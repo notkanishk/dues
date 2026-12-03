@@ -39,14 +39,17 @@ const validDate = (iso: string) => {
 };
 
 const all = {
-  /** Each printed value is found on the page (the Locator); a total of zero and an ambiguous numeric date never count. */
-  "grounded-in-text": ({ invoice, total }, _, located) => {
+  /**
+   * Each printed value is found on the page exactly as read (the Locator; a fuzzy match is not grounded); an ambiguous
+   * numeric date never counts. A total above zero is plausibility's.
+   */
+  "grounded-in-text": ({ invoice }, _, located) => {
     const signal: Signal = {};
     for (const field of ["grand_total", "bill_date", "bill_number", "vendor_gstin"] as const) {
       if (invoice[field] === null) continue;
-      signal[field] = verdict(located[field].status === "located");
+      const found = located[field];
+      signal[field] = verdict(found.status === "located" && found.exact);
     }
-    if (signal.grand_total && (total?.paise ?? 0) <= 0) signal.grand_total = "fail";
     if (signal.bill_date && ambiguousDate(invoice.bill_date!)) signal.bill_date = "fail";
     return signal;
   },
@@ -76,8 +79,8 @@ export type ValidatorName = keyof typeof all;
 export const validators: Record<ValidatorName, Validator> = all;
 const names = Object.keys(validators) as [ValidatorName, ...ValidatorName[]];
 
-/** `validators`: which to run, by name, in order. */
-export const ValidatorConfig = z.array(z.enum(names));
+/** `validators`: which to run, by name, in order, each once. */
+export const ValidatorConfig = z.array(z.enum(names)).refine((list) => new Set(list).size === list.length, "a validator is named twice");
 export type ValidatorConfig = z.infer<typeof ValidatorConfig>;
 export const defaultValidatorConfig: ValidatorConfig = names;
 
