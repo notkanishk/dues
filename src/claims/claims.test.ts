@@ -110,6 +110,12 @@ describe("Claim naming", () => {
     expect(claimName(rebuilt)).toEqual({ ok: true, name: "2026/December1", month: "2026-12" });
   });
 
+  it("Renamed only in a later month: a time-zone change that puts the rebuild in an earlier month keeps the name", () => {
+    // Named 2026/December1 in Kolkata (30 November 20:00 UTC); the Claimant moves to Los Angeles, where the rebuild falls in November.
+    const moved = build({ builtAt: new Date("2026-12-01T02:00:00Z"), zone: "America/Los_Angeles", previous: named("2026/December1", "2026-12") });
+    expect(claimName(moved)).toEqual({ ok: true, name: "2026/December1", month: "2026-12" });
+  });
+
   it("Name fixed at submission: a Claim named 2026/November2 marked submitted in December keeps its name", () => {
     const submitted = build({ builtAt: new Date("2026-12-02T06:00:00Z"), submittedOnce: true, previous: named("2026/November2", "2026-11") });
     expect(claimName(submitted)).toEqual({ ok: true, name: "2026/November2", month: "2026-11" });
