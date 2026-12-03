@@ -964,11 +964,11 @@ function updateBill(slice: Slice, expenseId: string, billId: string, change: Par
 export type BillStatus = "expected" | "ready" | "claimed" | "reimbursed" | "cancelled";
 export type ExpenseStatus = "draft" | "open" | "settled" | "closed";
 /**
- * The first of the spec's five reasons an open Expense is open, in the spec's order; null for any other status,
- * and null for an open Expense that waits on none of them (see whyOpen).
+ * The first of the six reasons an open Expense is open, in this order; null for any other status, and null for an open
+ * Expense none of them fits (see whyOpen).
  */
 export type OpenReason =
-  | { readonly code: "awaiting_goods" | "refund_owed" | "bill_missing" | "in_claim" }
+  | { readonly code: "awaiting_goods" | "refund_owed" | "bill_missing" | "in_claim" | "ready_to_file" }
   | { readonly code: "mismatch"; readonly amount: Money };
 
 export function deriveBill(bill: BillState): BillStatus {
@@ -1005,8 +1005,9 @@ function whyOpen(expense: ExpenseState, open: Money | null): OpenReason | null {
   // The signed Open amount: positive when Bills, Refunds and written off fall short of the Payment.
   if (open && open.paise !== 0) return { code: "mismatch", amount: open };
   if (live.some((b) => deriveBill(b) === "claimed")) return { code: "in_claim" };
-  // ponytail: open question for the owner. An open Expense with nothing left to wait for (every Bill covered and
-  // nothing claimed, or a blank amount with nothing expected) has none of the five reasons; null until the spec names one.
+  // Owner decision S1 (27 Nov 2026): nothing left to wait for and at least one Bill to put on a Claim. Reimbursed and
+  // cancelled Bills do not hold it back. A blank amount (no Open amount) fits none of the six: null.
+  if (open?.paise === 0 && live.some((b) => deriveBill(b) === "ready")) return { code: "ready_to_file" };
   return null;
 }
 
