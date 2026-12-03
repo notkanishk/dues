@@ -229,12 +229,18 @@ describe("claude-cli Adapter", () => {
       ["a server error (500)", { stdout: apiError(500), exit: 1 }, "transient"],
       ["a network error (no API status)", { stdout: result({ subtype: "error_during_execution", is_error: true, result: "Connection error" }), exit: 1 }, "transient"],
       ["a model this CLI cannot reach (404)", { stdout: apiError(404), exit: 1 }, "version"],
-      ["a crash with no result", { stderr: "Segmentation fault", exit: 139 }, "transient"],
+      ["a crash with no result", { stderr: "Segmentation fault", signal: "SIGSEGV" }, "transient"],
       ["a kill by signal", { signal: "SIGKILL" }, "transient"],
       ["output that is not JSON", { stdout: "Welcome to Claude Code", exit: 0 }, "transient"],
     ] as const)("%s: unavailable", async (_, scenario, reason) => {
       const { reader } = fake(scenario);
       expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason });
+    });
+
+    it("the CLI rejects how it was called (exits 1 by itself, no JSON result): unavailable (version), a deploy fault", async () => {
+      // As recorded on dev (CLI 2.1.332) before the draft-07 fix: a usage or schema error, not worth a retry.
+      const { reader } = fake({ stderr: "Error: --json-schema is not a valid JSON Schema", exit: 1 });
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "version" });
     });
 
     it("no claude on PATH: unavailable (not_installed), a deployment fault, not the model's version", async () => {
