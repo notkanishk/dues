@@ -1,5 +1,6 @@
 // Claims: the pure parts (design §6 Claim package hides them). Money only through src/money.
-import type { Money } from "@/src/money/money";
+import type { Mail } from "@/src/books/funds";
+import { claimTotal, formatRupees, type Money } from "@/src/money/money";
 
 const ONES = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split(" ");
 const TENS = ",,Twenty,Thirty,Forty,Fifty,Sixty,Seventy,Eighty,Ninety".split(",");
@@ -32,4 +33,38 @@ export function amountInWords(total: Money): string {
   if (!Number.isSafeInteger(total.paise) || total.paise < 0 || total.paise % 100 !== 0) throw new RangeError("Only a whole-rupee Claim total is put in words");
   const rupees = total.paise / 100;
   return `Rupees ${rupees === 0 ? "Zero" : rupeeWords(rupees).join(" ")} Only`;
+}
+
+export type Filled<T> = { readonly ok: true } & T;
+/** A template naming a variable Dues does not fill is refused, never sent with the braces left in. */
+export type Unknown = { readonly ok: false; readonly unknown: readonly string[] };
+
+/** Fills every {name} from `values`; a {name} with no value refuses the whole fill, naming each once in order. */
+export function fillTemplate(template: string, values: Readonly<Record<string, string>>): Filled<{ text: string }> | Unknown {
+  const unknown = new Set<string>();
+  const text = template.replace(/\{(\w+)\}/g, (raw, name: string) => (Object.hasOwn(values, name) ? values[name] : (unknown.add(name), raw)));
+  return unknown.size ? { ok: false, unknown: [...unknown] } : { ok: true, text };
+}
+
+/** What the mail variables are made from. */
+export type MailClaim = { readonly claimant: string; readonly claimName: string; readonly lines: readonly Money[] };
+
+/**
+ * The Fund's mail filled for one Claim: subject and body from the template and nothing else; To and CC as the Fund
+ * (or the Claimant's version of it) has them. Refused, naming each, if subject or body holds a variable Dues does not fill.
+ */
+export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | Unknown {
+  const total = claimTotal(claim.lines);
+  // ponytail: {date_range}, {purpose}, {breakdown} wait for their formats (owner); until then they refuse like unknowns.
+  const values = {
+    claimant: claim.claimant,
+    claim_name: claim.claimName,
+    total: formatRupees(total),
+    total_in_words: amountInWords(total),
+    bill_count: String(claim.lines.length),
+  };
+  const subject = fillTemplate(mail.subject, values);
+  const body = fillTemplate(mail.body, values);
+  if (!subject.ok || !body.ok) return { ok: false, unknown: [...new Set([...(subject.ok ? [] : subject.unknown), ...(body.ok ? [] : body.unknown)])] };
+  return { ok: true, mail: { ...mail, subject: subject.text, body: body.text } };
 }
