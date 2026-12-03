@@ -1,6 +1,9 @@
 # Dues stack. Lives on the host as /opt/dues/compose.yaml; run only by /usr/local/sbin/dues-deploy:
 #   docker compose --env-file .image.env up -d --remove-orphans --wait
 # .image.env holds DUES_IMAGE=dues:<12-char commit>, built on the host; secrets come from /opt/dues/.env.
+# The bill reader's credential (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, written by dues-claude-login)
+# is in .env too, but only the worker, which reads bills, may hold it: every other service that loads .env
+# blanks both (`environment` overrides `env_file`). A new service that loads .env must do the same.
 # Every service has a healthcheck so `--wait` means "healthy", not just "started".
 name: dues
 
@@ -12,6 +15,8 @@ services:
     environment:
       TZ: UTC
       PGTZ: UTC
+      CLAUDE_CODE_OAUTH_TOKEN: "" # the bill reader's; worker only
+      ANTHROPIC_API_KEY: ""
     volumes:
       - pgdata:/var/lib/postgresql
     networks: [internal]
@@ -41,6 +46,8 @@ services:
     env_file: .env # DATABASE_URL
     environment:
       GOTENBERG_URL: http://gotenberg:3000
+      CLAUDE_CODE_OAUTH_TOKEN: "" # the bill reader's; worker only
+      ANTHROPIC_API_KEY: ""
     ports:
       - "3000:3000" # the only published port; the host firewall limits who may reach it
     networks: [internal, edge]
@@ -58,7 +65,10 @@ services:
     image: ${DUES_IMAGE:?DUES_IMAGE is set by dues-deploy in .image.env}
     command: ["worker.js"]
     restart: unless-stopped
-    env_file: .env # DATABASE_URL
+    # DATABASE_URL; and exactly one of CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, which the bill reader
+    # (src/reading/claude-cli.ts) hands to the Claude Code CLI and to nothing else. edge: it reaches
+    # api.anthropic.com, claude.ai and platform.claude.com.
+    env_file: .env
     environment:
       GOTENBERG_URL: http://gotenberg:3000
     networks: [internal, edge]

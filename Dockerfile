@@ -1,5 +1,16 @@
 # One image, two processes: web (default CMD) and worker (`command: ["worker.js"]` in compose).
+# The worker reads bills with the Claude Code CLI (ADR 0006), so the runtime is Debian slim, not distroless:
+# the CLI needs bash and glibc, and poppler-utils (pdftoppm) for PDFs. Only the worker gets a credential.
 # Bases pinned by multi-arch index digest; raise deliberately (ADR 0007).
+
+# Claude Code CLI, pinned (the model claude-opus-5-5 needs >= 2.1.280). npm needs Node >= 22 to install it;
+# its postinstall copies this platform's native binary over bin/claude.exe, and only that binary is kept.
+FROM node:26.13.0-trixie-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072 AS claude
+ARG CLAUDE_CODE_VERSION=2.1.332
+ENV DISABLE_UPDATES=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+RUN npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && cp "$(npm root --global)/@anthropic-ai/claude-code/bin/claude.exe" /claude \
+ && [ "$(HOME=/tmp /claude --version | cut -d' ' -f1)" = "${CLAUDE_CODE_VERSION}" ]
 
 FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS build
 WORKDIR /src
@@ -9,9 +20,13 @@ RUN bun install --frozen-lockfile
 COPY . .
 RUN bun run build
 
-FROM oven/bun:1.4.5-distroless@sha256:3a210956422ad81cf7532e1fc1f2eb9275d6ef4c2337a9d25d530f798e80726a
+FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends poppler-utils \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=claude /claude /usr/local/bin/claude
 WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0 TZ=UTC
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0 TZ=UTC DISABLE_UPDATES=1
 COPY --from=build /src/.next/standalone ./
 COPY --from=build /src/.next/static ./.next/static
 COPY --from=build /src/dist/scripts/start-web.js ./start-web.js
@@ -20,5 +35,5 @@ COPY --from=build /src/drizzle ./drizzle
 # ponytail: app files stay root-owned and read-only to the app; give .next/cache to the user if ISR or next/image arrive.
 USER 65532:65532
 EXPOSE 3000
-# Entrypoint is bun (base image).
+# The base entrypoint runs a .js file with bun, and any command on PATH (such as `claude`) as itself.
 CMD ["start-web.js"]
