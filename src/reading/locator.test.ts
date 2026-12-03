@@ -39,8 +39,8 @@ describe("locate: amounts", () => {
       { grand_total: "4,331.00" }, [page(line(100, "Total", "331", "00"))], no],
     ["a partial digit match is not a match: the value is only the end of a printed number",
       { grand_total: "331.00" }, [page(line(100, "Total", "4331.00"))], no],
-    ["digit look-alikes O/0, l/1, S/5, B/8, Z/2 are folded",
-      { grand_total: "2,851.00" }, [page(line(100, "Total", "Z,B5l.OO"))], at(46, 100, 94, 112)],
+    ["digit look-alikes O/0, l/1, S/5, B/8, Z/2 are folded; a match only after folding is not exact",
+      { grand_total: "2,851.00" }, [page(line(100, "Total", "Z,B5l.OO"))], fuzzy(46, 100, 94, 112)],
     ["a handwritten 2270-00 matches 2,270.00 printed",
       { grand_total: "2270-00" }, [page(line(100, "Total", "₹2,270.00"))], at(46, 100, 100, 112)],
     ["a currency mark and /- around the amount stay in the word's box",
@@ -85,6 +85,26 @@ describe("locate: amounts", () => {
       { grand_total: "51" }, [page(line(100, "Sl.", "Item"))], no],
     ["pick weighs the label words nearest the value: Total, not Sub Total, on one line",
       { grand_total: "500", grand_total_label: "Total" }, [page(line(100, "Sub", "Total", "500", "|", "Total", "500"))], at(142, 100, 160, 112)],
+    // Several bare-digit words are one amount only in valid grouping (review of 4 Dec 2026, round 2): a first word of
+    // 1-3 digits, then 3-digit (Western) or 2-digit-then-3 (Indian) rupee words, then optionally 2 digits of paise.
+    ["a PIN code in two words is not a total with the same digits",
+      { grand_total: "5,600.01" }, [page(line(100, "Bengaluru", "560", "001"))], no],
+    ["a PIN code in two words is not a total with the same digits, again",
+      { grand_total: "4,000.01" }, [page(line(100, "Mumbai", "400", "001"))], no],
+    ["a serial number and a 00 are not a hundred", { grand_total: "100" }, [page(line(100, "1", "00", "Widget"))], no],
+    ["page numbers are not an amount", { grand_total: "12" }, [page(line(100, "Page", "1", "2"))], no],
+    ["a phone number is not an amount", { grand_total: "804331" }, [page(line(100, "Ph", "080", "4331", "00"))], no],
+    ["Indian grouping in words is one amount", { grand_total: "1,00,000.50" }, [page(line(100, "Total", "1", "00", "000", "50"))], at(46, 100, 112, 112)],
+    // Currency words and marks around the value (round 2).
+    ["a currency word between label and value does not count against the label",
+      { grand_total: "1000", grand_total_label: "Total" }, [page(line(100, "Sub", "Total", "1,000.00"), line(130, "Total", "Rs.", "1,000.00"))], at(70, 130, 118, 142)],
+    ["INR glued after the amount", { grand_total: "1416" }, [page(line(100, "Total", "1,416.00INR"))], at(46, 100, 112, 112)],
+    ["a trailing dash after the amount", { grand_total: "4331" }, [page(line(100, "Total", "4,331.00-"))], at(46, 100, 100, 112)],
+    ["a trailing point after the amount", { grand_total: "4331" }, [page(line(100, "Total", "4331."))], at(46, 100, 76, 112)],
+    ["a space after the thousands comma", { grand_total: "1416" }, [page(line(100, "Total", "1,", "416.00"))], at(46, 100, 100, 112)],
+    ["a space after the decimal point", { grand_total: "1416.00" }, [page(line(100, "Total", "1,416.", "00"))], at(46, 100, 100, 112)],
+    // A printed negative amount is a deduction or a credit, never the total paid: it does not ground a total.
+    ["a negative printed amount is not the total", { grand_total: "1366" }, [page(line(100, "Total", "-1,366.00"))], no],
   ])("%s", (_, fields, pages, expected) => {
     expect(locate(invoice(fields), pages).grand_total).toEqual(expected);
   });
@@ -132,7 +152,10 @@ describe("locate: bill number and GSTIN", () => {
   it.each<[string, Partial<Invoice>, Page[], Located]>([
     ["letters and digits only", { bill_number: "CRG/2026/42" }, [page(line(100, "Bill", "No", "CRG-2026-42"))], at(58, 100, 124, 112)],
     ["spaced", { bill_number: "CRG-2026-42" }, [page(line(100, "No.", "CRG", "-", "2026", "-", "42"))], at(34, 100, 124, 112)],
-    ["look-alikes folded", { bill_number: "CRG-2026-0042" }, [page(line(100, "No", "CRG-2O26-OO42"))], at(28, 100, 106, 112)],
+    ["look-alikes folded, not exact", { bill_number: "CRG-2026-0042" }, [page(line(100, "No", "CRG-2O26-OO42"))], fuzzy(28, 100, 106, 112)],
+    ["a look-alike under 8 characters locates, not exact: INV-8123 read, INV-B123 printed",
+      { bill_number: "INV-8123" }, [page(line(100, "No", "INV-B123"))], fuzzy(28, 100, 76, 112)],
+    ["case and spacing are not folding: exact", { bill_number: "crg-2026-42" }, [page(line(100, "No", "CRG", "2026", "42"))], at(28, 100, 94, 112)],
     ["1 edit at 8 characters, located as fuzzy", { bill_number: "DL-123456" }, [page(line(100, "No", "DL-123457"))], fuzzy(28, 100, 82, 112)],
     ["a character missing is part of the value, not a match", { bill_number: "DL-123456" }, [page(line(100, "No", "DL-12345"))], no],
     ["no edit below 8 characters", { bill_number: "DL-12345" }, [page(line(100, "No", "DL-12346"))], no],
@@ -154,22 +177,22 @@ describe("locate: bill number and GSTIN", () => {
     ["a character more is not a match", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE1234F1ZWX"))], no],
     ["glued to its label: the box is on the GSTIN", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN:29ABCDE1234F1ZW"))], at(46, 100, 136, 112)],
     ["3 edits is not a match", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE9284F1ZV"))], no],
-    ["look-alikes folded", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "Z9A8CDEl234FlZW"))], at(46, 100, 136, 112)],
+    ["look-alikes folded, not exact", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "Z9A8CDEl234FlZW"))], fuzzy(46, 100, 136, 112)],
   ])("GSTIN: %s", (_, fields, pages, expected) => {
     expect(locate(invoice(fields), pages).vendor_gstin).toEqual(expected);
   });
 });
 
 describe("locate: property", () => {
-  // Oracle in paise: a total is located exactly when all of it is printed together on one line, and its box is the
-  // union of exactly its words. Pages mix decimal and handwritten forms, look-alikes, gaps, missing parts, noise
+  // Oracle in paise: a total is located when all of it is printed together on one line, and its box is the union of
+  // exactly its words; exact when no look-alike was folded. Pages mix decimal and handwritten forms, look-alikes, gaps, missing parts, noise
   // numbers and content-stream order. Paise never 00 here, so no part of a value is itself the value (tabled above).
   function rng(seed: number) {
     return () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
   }
   const looks: Record<string, string> = { "0": "O", "1": "l", "5": "S", "8": "B", "2": "Z" };
 
-  it("over 1000 random pages, a total is located exactly when it is wholly printed, over exactly its words", () => {
+  it("over 1000 random pages, a total is located when it is wholly printed, over exactly its words, exact unless folded", () => {
     const random = rng(20261204);
     const int = (n: number) => Math.floor(random() * n);
     const counts = { located: 0, not: 0 };
@@ -178,14 +201,21 @@ describe("locate: property", () => {
       const rupees = String(Math.floor(paise / 100)), cents = String(paise % 100).padStart(2, "0");
       const value = random() < 0.5 ? `${rupees}.${cents}` : `${rupees}-${cents}`;
       const decimal = random() < 0.5; // printed 4331.25, or handwritten 4 331 25
-      const digits = decimal ? rupees : rupees + cents;
-      const chunks: string[] = [];
-      for (let i = 0; i < digits.length; ) { const n = 1 + int(3); chunks.push(digits.slice(i, i + n)); i += n; }
+      // rupees as one word, or in words grouped Western (4 331 000) or Indian (43 31 000): bare digits only group so
+      const style = int(3), chunks: string[] = [];
+      for (let rest = rupees; rest; ) {
+        const n = style === 0 ? rest.length : style === 1 || chunks.length === 0 ? 3 : 2;
+        chunks.unshift(rest.slice(-n)); rest = rest.slice(0, -n);
+      }
       // the paise as their own column, or on the rupees when those are one word (4 331.25 is two numbers)
-      if (decimal) { if (chunks.length > 1 || random() < 0.5) chunks.push(`.${cents}`); else chunks[0] += `.${cents}`; }
+      if (!decimal) chunks.push(cents);
+      else if (chunks.length > 1 || random() < 0.5) chunks.push(`.${cents}`); else chunks[0] += `.${cents}`;
+      let folded = false;
       const printed = chunks.map((c) => {
         const at = [...c].findIndex((ch) => looks[ch]);
-        return random() < 0.3 && at >= 0 && c.replace(/\D/g, "").length > 1 ? c.slice(0, at) + looks[c[at]] + c.slice(at + 1) : c;
+        if (!(random() < 0.3 && at >= 0 && c.replace(/\D/g, "").length > 1)) return c;
+        folded = true;
+        return c.slice(0, at) + looks[c[at]] + c.slice(at + 1);
       });
       const missing = random() < 0.2 && printed.length > 1;
       if (missing) printed.splice(int(printed.length), 1);
@@ -205,7 +235,7 @@ describe("locate: property", () => {
       const found = locate(invoice({ grand_total: value }), [{ width: 1000, height: 400, source, words }]).grand_total;
       if (!missing && gapAt < 0) {
         const xs = valueWords.map((w) => w.quad), right = xs[xs.length - 1][1][0];
-        expect(found, `${value} printed ${printed.join(" ")}`).toEqual(at(xs[0][0][0], 100, right, 112));
+        expect(found, `${value} printed ${printed.join(" ")}`).toEqual(at(xs[0][0][0], 100, right, 112, 0, !folded)); // exact only unfolded
         counts.located++;
       } else {
         expect(found, `${value} printed ${printed.join(" ")}${gapAt >= 0 ? ` gap before ${gapAt}` : ""}`).toEqual(no);

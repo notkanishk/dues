@@ -41,6 +41,8 @@ describe("grounded-in-text", () => {
     ["a numeric date with a day over 12 is not ambiguous", proposal({ bill_date: "13/04/2026" }), located({ bill_date: box }), { bill_date: "pass" }],
     ["a date with the same day and month is not ambiguous", proposal({ bill_date: "04.04.2026" }), located({ bill_date: box }), { bill_date: "pass" }],
     ["GSTIN", proposal({ vendor_gstin: "29ABCDE1234F1ZW" }), located(), { vendor_gstin: "fail" }],
+    ["a printed total with no converted total is not grounded, even when located",
+      proposal({ grand_total: "4,331.00" }, null), located({ grand_total: box }), { grand_total: "fail" }],
   ])("%s", (_, p, l, expected) => {
     expect(grounded(p, [], l)).toEqual(expected);
   });

@@ -136,6 +136,11 @@ describe("pdfium-text-layer", () => {
     expect(await pdfiumTextLayer().read(doc(fictionalPdf(...Array(201).fill(page))))).toEqual({ status: "unavailable", reason: "unreadable" });
   });
 
+  it("is unreadable when a page at the device scale overflows a 32-bit integer (a 3,000,000 pt media box)", async () => {
+    const huge = fictionalPdf([text(20, 150, "Total"), "/MediaBox [0 0 3000000 200]"]);
+    expect(await pdfiumTextLayer().read(doc(huge))).toEqual({ status: "unavailable", reason: "unreadable" });
+  });
+
   it("is unavailable for an image, and for bytes that are not a PDF", async () => {
     expect(await pdfiumTextLayer().read(doc(new Uint8Array([0xff, 0xd8, 0xff]), "image/jpeg"))).toEqual({ status: "unavailable", reason: "unsupported" });
     expect(await pdfiumTextLayer().read(doc(new TextEncoder().encode("not a pdf")))).toEqual({ status: "unavailable", reason: "unreadable" });
