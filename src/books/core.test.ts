@@ -872,6 +872,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
             const short = refund.amount.paise - refund.receivedAmount!.paise;
             expect(short).toBeGreaterThan(0);
             expect(inFull(refund)).toBe(false);
+            // Only while the gap is still in the Open amount (P1-2): never below zero by claiming it.
+            expect(deriveExpense(before.expenses[event.expenseId]!).openAmount!.paise).toBeGreaterThanOrEqual(short);
             expect(before.expenses[event.expenseId]!.bills.some((b) => b.fromRefundId === refund.id)).toBe(false);
             expect(event).toMatchObject({ kind: "no_bill", amount: rupees(short), remarks: `Refund short by ${formatRupees(rupees(short))}` });
             open[event.expenseId]! -= short;
@@ -1861,6 +1863,17 @@ describe("ClaimRefundShortfall (Claim the difference) and UndoClaimRefundShortfa
 
   it("refuses a Refund outside the Actor's slice", () => {
     expect(run(short(), claim("r-9"), ["b-2"]).decision).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  // Reviewer P1-2: a correction that already covered the gap left Open amount −₹20.00 after the claim.
+  it.each([
+    ["the Payment corrected down by the ₹20.00 first: Open amount ₹0.00", 78000],
+    ["part of it covered: Open amount ₹10.00, short of the ₹20.00", 79000],
+  ])("refuses it when %s", (_, paise) => {
+    const covered = run(short(), { type: "CorrectExpense", expenseId: "e-1", amount: rupees(paise) }).slice;
+    expect(derived(covered).openAmount).toEqual(rupees(paise - 78000));
+    expect(run(covered, claim(), ["b-2"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(orderPage(covered, "e-1", mickey, now)!.refunds).toEqual([{ id: "r-1", status: "received", commands: [] }]);
   });
 
   // Reviewer P1-1: its No bill names the Refund, so it stays with it; nor does it take a partial Refund of its own.
