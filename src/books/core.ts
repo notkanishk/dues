@@ -744,6 +744,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
           const noBill = expense.bills.find((b) => b.fromBillId === bill.id);
           if (!noBill || noBill.cancelled || !noBill.amount) return reject("invalid_transition");
           if (locked(noBill)) return reject("locked");
+          if (refundedOf(expense, noBill.id)) return reject("invalid_transition"); // money back on it stays with it (O4)
           return ok([
             ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
             { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
@@ -828,6 +829,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (command.type === "UndoClaimRefundShortfall") {
         if (!noBill || noBill.cancelled || !noBill.amount) return reject("invalid_transition");
         if (locked(noBill)) return reject("locked");
+        if (refundedOf(expense, noBill.id)) return reject("invalid_transition"); // money back on it stays with it (O4)
         return ok([
           ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
           { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
