@@ -9,6 +9,12 @@ import type { ExtractInput, ExtractResult, Extractor, RawExtraction } from "./ex
 
 export const MODEL = "claude-opus-5-5";
 const MAX_TURNS = 8;
+/** One bill, at most 4 pages, read by Opus; past this the run is stopped and the read is `unavailable`. */
+export const READ_TIMEOUT_MS = 180_000;
+/** SIGTERM to the process group, then SIGKILL after this. */
+export const KILL_GRACE_MS = 5_000;
+/** Once the result is printed, whatever is still running is stopped after this. */
+export const RESULT_GRACE_MS = 2_000;
 
 const TEXT_LAYER = "text-layer.txt";
 
@@ -45,8 +51,15 @@ function credential(env: NodeJS.ProcessEnv) {
   return undefined;
 }
 
-export function claudeCli(opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Extractor {
+type Timing = { timeoutMs: number; killGraceMs: number; resultGraceMs: number };
+
+export function claudeCli(opts: { env?: NodeJS.ProcessEnv } & Partial<Timing> = {}): Extractor {
   const env = opts.env ?? process.env;
+  const timing: Timing = {
+    timeoutMs: opts.timeoutMs ?? READ_TIMEOUT_MS,
+    killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
+    resultGraceMs: opts.resultGraceMs ?? RESULT_GRACE_MS,
+  };
   return {
     async extract(input: ExtractInput): Promise<ExtractResult> {
       const signIn = credential(env);
@@ -73,7 +86,7 @@ export function claudeCli(opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } 
         await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
         if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
         const childEnv = { PATH: env.PATH, HOME: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
-        const run = await runClaude(args, { cwd: billDir, env: childEnv });
+        const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
         return classify(run, input.schema);
       } finally {
         await Promise.all([billDir, config].map((dir) => rm(dir, { recursive: true, force: true })));
@@ -82,15 +95,52 @@ export function claudeCli(opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } 
   };
 }
 
-type Run = { stdout: string; notFound: boolean };
+type Run = { stdout: string; notFound?: boolean; timedOut?: boolean };
 
-function runClaude(args: string[], opts: { cwd: string; env: Record<string, string | undefined> }): Promise<Run> {
+const isResult = (stdout: string) => {
+  try {
+    return JSON.parse(stdout)?.type === "result";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Spawns the CLI (argument array, no shell) as the leader of its own process group, so a stop reaches
+ * everything it started: SIGTERM, then SIGKILL after the grace period. Stopped on timeout, shortly
+ * after its result is printed, and at once (leftovers) when it exits.
+ */
+function runClaude(args: string[], opts: { cwd: string; env: Record<string, string | undefined> }, t: Timing): Promise<Run> {
   return new Promise((resolve) => {
-    const child = spawn("claude", args, { ...opts, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("claude", args, { ...opts, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    const timers: NodeJS.Timeout[] = [];
+    const done = (run: Run) => {
+      timers.forEach(clearTimeout);
+      resolve(run);
+    };
+    const signal = (sig: NodeJS.Signals) => {
+      try {
+        if (child.pid) process.kill(-child.pid, sig);
+      } catch {} // the group is already gone
+    };
+    const stop = () => {
+      signal("SIGTERM");
+      timers.push(setTimeout(() => signal("SIGKILL"), t.killGraceMs));
+    };
     let stdout = "";
-    child.stdout.on("data", (c) => (stdout += c));
-    child.on("error", (err: NodeJS.ErrnoException) => resolve({ stdout, notFound: err.code === "ENOENT" }));
-    child.on("close", () => resolve({ stdout, notFound: false }));
+    let answered = false;
+    let timedOut = false;
+    timers.push(setTimeout(() => ((timedOut = !answered), stop()), t.timeoutMs));
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      if (!answered && isResult(stdout)) {
+        answered = true;
+        timers.push(setTimeout(stop, t.resultGraceMs));
+      }
+    });
+    child.on("exit", () => signal("SIGKILL"));
+    child.on("error", (err: NodeJS.ErrnoException) => done({ stdout, notFound: err.code === "ENOENT" }));
+    child.on("close", () => done({ stdout, timedOut }));
   });
 }
 
@@ -100,6 +150,7 @@ function runClaude(args: string[], opts: { cwd: string; env: Record<string, stri
  */
 function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
   if (run.notFound) return { status: "unavailable", reason: "version" };
+  if (run.timedOut) return { status: "unavailable", reason: "timeout" };
   let r;
   try {
     r = JSON.parse(run.stdout);
