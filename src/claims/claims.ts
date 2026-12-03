@@ -9,7 +9,7 @@ export type Unknown = { readonly ok: false; readonly unknown: readonly string[] 
 /** Fills every {name} from `values`; a {name} with no value refuses the whole fill, naming each once in order. */
 export function fillTemplate(template: string, values: Readonly<Record<string, string>>): Filled<{ text: string }> | Unknown {
   const unknown = new Set<string>();
-  const text = template.replace(/\{(\w+)\}/g, (raw, name: string) => (Object.hasOwn(values, name) ? values[name] : (unknown.add(name), raw)));
+  const text = template.replace(/\{([\w-]+)\}/g, (raw, name: string) => (Object.hasOwn(values, name) ? values[name] : (unknown.add(name), raw)));
   return unknown.size ? { ok: false, unknown: [...unknown] } : { ok: true, text };
 }
 
