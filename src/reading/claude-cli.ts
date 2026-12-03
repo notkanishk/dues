@@ -93,16 +93,19 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
         "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
         ...signIn.bare,
       ];
-      const config = await mkdtemp(join(runBase, "config-"));
-      const billDir = await mkdtemp(join(runBase, "bill-"));
+      const made: string[] = []; // removed in `finally`, whichever were made
       try {
+        const config = await mkdtemp(join(runBase, "config-"));
+        made.push(config);
+        const billDir = await mkdtemp(join(runBase, "bill-"));
+        made.push(billDir);
         await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
         if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
         const childEnv = { PATH: env.PATH, HOME: config, TMPDIR: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
         const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
         return classify(run, input.schema);
       } finally {
-        await Promise.all([billDir, config].map((dir) => rm(dir, { recursive: true, force: true })));
+        await Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true })));
       }
     },
   };
