@@ -1,12 +1,16 @@
 ## ADDED Requirements
 
 ### Requirement: Money stored as integer paise
-The system SHALL store every money amount as an integer number of paise together with a currency code, and SHALL display amounts in rupees with two decimal places. The system MUST NOT store or compute money with fractional or floating-point values.
+The system SHALL store every money amount as an integer number of paise together with a currency code, and SHALL display amounts in rupees with two decimal places, a negative amount as "-₹1.50". The system MUST NOT store or compute money with fractional or floating-point values.
 
 #### Scenario: Amount stored as paise
 - **WHEN** a Claimant records a Payment of ₹2,500.50
 - **THEN** the stored amount is 250050 paise with currency code INR
 - **AND** it is displayed as ₹2,500.50
+
+#### Scenario: Negative amount
+- **WHEN** an amount of -150 paise is displayed
+- **THEN** it reads "-₹1.50"
 
 #### Scenario: Sums stay exact
 - **WHEN** the system adds three Bills of ₹0.10, ₹0.20 and ₹0.30

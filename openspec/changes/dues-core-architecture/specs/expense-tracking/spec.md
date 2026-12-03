@@ -1,7 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Expense ownership and fields
-The system SHALL record each Expense with an id, paid-on date, Payment amount, owning Claimant, Payment method, payee, vendor, kind (online, shop or service), Orderer (default the Claimant), Payback flag, optional order reference, a free-text "what for", the Fund it is claimed from, an optional link to a Purpose inside that Fund, optional UPI reference, source (manual, document, amazon or back-fill), Payment proof documents and notes, and every Expense, Bill and Refund MUST belong to exactly one Claimant.
+The system SHALL record each Expense with an id, paid-on date, Payment amount, owning Claimant, Payment method, payee, vendor, kind (online, shop or service), Orderer (default the Claimant), Payback flag, optional order reference, a free-text "what for", the Fund it is claimed from, an optional link to a Purpose inside that Fund, optional UPI reference, source (manual, document, amazon or back-fill), Payment proof documents and notes, and every Expense, Bill and Refund MUST belong to exactly one Claimant. A Payment dated after today in the Claimant's time zone MUST be refused.
+
+#### Scenario: Payment dated in the future
+- **WHEN** a Claimant in Asia/Kolkata records a Payment dated tomorrow in Asia/Kolkata
+- **THEN** the system refuses
+
+#### Scenario: Today in the Claimant's zone
+- **WHEN** a Claimant in Asia/Kolkata records at 01:00 IST on 1 December a Payment dated 1 December, which is still 30 November in UTC
+- **THEN** the Payment is accepted
 
 #### Scenario: Default Orderer
 - **WHEN** a Claimant adds an Expense without naming an Orderer
@@ -39,7 +47,7 @@ The system SHALL give each Expense one status of draft, open, settled or closed,
 - **THEN** the system refuses
 
 ### Requirement: Open amount invariant
-The system SHALL compute every Expense's Open amount as the Payment minus the sum of its Bills minus the sum of its Refunds minus the amount written off, in integer paise, and SHALL treat an Expense as settled in amount only when the Open amount is zero.
+The system SHALL compute every Expense's Open amount as the Payment minus the sum of its Bills minus the sum of its Refunds (a received Refund at the amount actually received) minus the amount written off, in integer paise, and SHALL treat an Expense as settled in amount only when the Open amount is zero.
 
 #### Scenario: Partly covered
 - **WHEN** an Expense has a Payment of ₹1,000.00, one Bill of ₹400.00 and no Refunds
@@ -48,6 +56,10 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 #### Scenario: Bills and Refunds together
 - **WHEN** an Expense has a Payment of ₹1,000.00, Bills of ₹700.00 and a Refund of ₹300.00
 - **THEN** the Open amount is ₹0.00
+
+#### Scenario: Refund received for less than expected
+- **WHEN** an Expense has a Payment of ₹1,000.00, a Bill of ₹700.00 and an expected Refund of ₹300.00 that is marked received for ₹295.00
+- **THEN** the Open amount is ₹5.00
 
 #### Scenario: Written off
 - **WHEN** an Expense has a Payment of ₹1,000.00, a Bill of ₹730.00 and ₹270.00 written off
@@ -58,7 +70,7 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 - **THEN** the Open amount is exactly 1 paise
 
 ### Requirement: Why an Expense is open
-The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), in claim (everything is covered and the Expense waits for Reimbursement).
+The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), ready to file (the Expense is open, every Bill is ready, the Open amount is ₹0.00 and nothing is on a Claim), in claim (everything is covered and the Expense waits for Reimbursement). Ready to file and in claim never both apply: ready to file needs nothing on a Claim, and in claim needs at least one Bill on one.
 
 #### Scenario: Awaiting goods
 - **WHEN** an online Expense has an expected Bill
@@ -81,6 +93,18 @@ The system SHALL show, wherever an open Expense appears, exactly one reason it i
 - **THEN** its reason is "mismatch ₹50.00"
 - **AND** it appears at once with no waiting period
 
+#### Scenario: Ready to file
+- **WHEN** an open Expense of ₹1,180.00 has one ready Bill of ₹1,180.00, an Open amount of ₹0.00 and nothing on a Claim
+- **THEN** its reason is ready to file
+
+#### Scenario: Ready to file gives way to in claim
+- **WHEN** that Bill is added to a Claim
+- **THEN** its reason is in claim, not ready to file
+
+#### Scenario: Reason order
+- **WHEN** a reason from earlier in the order also applies
+- **THEN** the earlier one is shown, in the order awaiting goods, refund owed, bill missing, mismatch, ready to file, in claim
+
 #### Scenario: In claim
 - **WHEN** all Bills are covered and at least one is claimed and not reimbursed
 - **THEN** its reason is in claim
@@ -101,7 +125,11 @@ The system SHALL keep an Expense's amount, payee, date and Payment method editab
 - **THEN** the Expense's fields are editable again
 
 ### Requirement: Closing an Expense
-The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off, SHALL cancel the Expense's unclaimed Bills, and MUST block closing when any Bill is on a submitted Claim.
+The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off, SHALL cancel the Expense's unclaimed Bills, SHALL take any of its Bills off a draft Claim and cancel them, as a return does, and MUST block closing when any Bill is on a submitted Claim.
+
+#### Scenario: Closing takes Bills off a draft Claim
+- **WHEN** a Claimant closes an Expense whose Bill of ₹250.00 is on a draft Claim
+- **THEN** the Bill leaves that draft Claim and is cancelled
 
 #### Scenario: Close as personal
 - **WHEN** a Claimant closes an open Expense as personal
@@ -176,12 +204,16 @@ The system SHALL create the Bill of a shop or service Expense (other than an ent
 - **THEN** a Payment proof Bill of ₹250.00 is ready
 
 ### Requirement: Entry without a bill
-The system SHALL offer "+ Add without a bill" on Home, one sheet that creates an open Expense and one Bill of kind no bill of the same amount, Fulfilled and ready, so it goes straight into Ready to file. The entry SHALL carry What for, Amount, Date of the transaction (default today, any past date allowed), Fund (Makerspace first and preselected), an optional Purpose, an optional free-text Vendor/payee, Kind (shop, service or online), Ordered by, Payment method (default Cash; UPI or card allowed when there is no screenshot), Payback, and Remarks (the form's remarks column, starting as "No bill (cash)", editable). It MUST NOT have a bill number, GSTIN, order reference, UPI reference, document, matching or review. It SHALL be editable from Ready to file until it is on a submitted Claim, SHALL count against the Advance like any other spending on its Fund, MUST NOT appear in Waiting for invoice or raise an invoice reminder, and MUST NOT offer a recents list or quick re-add; any number of entries can be made for the same day or trip. "Add a bill" on the entry SHALL attach a document and turn it into a normal Bill, which goes through review like any other.
+The system SHALL offer "+ Add without a bill" on Home, one sheet that creates an open Expense and one Bill of kind no bill of the same amount, Fulfilled and ready, so it goes straight into Ready to file. The entry SHALL carry What for, Amount, Date of the transaction (default today, any past date allowed), Fund (Makerspace first and preselected), an optional Purpose, an optional free-text Vendor/payee, Kind (shop, service or online), Ordered by, Payment method (preselecting the Claimant's own active Payment method labelled "Cash", case-insensitive and trimmed, and none if they have none, see identity-access; UPI or card allowed when there is no screenshot), Payback, and Remarks (the form's remarks column, starting as "No bill (cash)", editable). It MUST NOT have a bill number, GSTIN, order reference, UPI reference, document, matching or review. It SHALL be editable from Ready to file until it is on a submitted Claim, SHALL count against the Advance like any other spending on its Fund, MUST NOT appear in Waiting for invoice or raise an invoice reminder, and MUST NOT offer a recents list or quick re-add; any number of entries can be made for the same day or trip. "Add a bill" on the entry SHALL attach a document and turn it into a normal Bill, which goes through review like any other.
 
 #### Scenario: Cash ride
-- **WHEN** a Claimant adds ₹60.00 "Auto to hardware market" in Makerspace with the default Payment method
+- **WHEN** a Claimant who has a Payment method "Cash" adds ₹60.00 "Auto to hardware market" in Makerspace with the preselected Payment method
 - **THEN** an open Expense of ₹60.00 with Payment method Cash exists, kind service
 - **AND** one no-bill Bill of ₹60.00 with remarks "No bill (cash)" is ready in Ready to file
+
+#### Scenario: No Cash method
+- **WHEN** a Claimant with no Payment method labelled "Cash" opens the sheet
+- **THEN** no Payment method is preselected
 
 #### Scenario: Past date
 - **WHEN** the Claimant sets the Date to a day last week
@@ -251,9 +283,21 @@ The system SHALL show an online Expense as an Order page: at the top the Payment
 - **WHEN** the Claimant moves a Bill to another payment
 - **THEN** the Bill belongs to that Expense
 
+#### Scenario: Move of a Bill larger than the target's remainder
+- **WHEN** the Claimant moves a Bill of ₹2,100.00 to an Expense with ₹1,500.00 still to cover
+- **THEN** the system refuses, with a hint to correct the amount first
+
+#### Scenario: Never between two Claimants
+- **WHEN** anyone, an admin included, tries to move a Bill to an Expense of another Claimant
+- **THEN** the system refuses
+
 #### Scenario: Detach
 - **WHEN** the Claimant detaches a Bill
 - **THEN** it becomes its own invoice-only Expense
+
+#### Scenario: Detached Expense keeps the Order's kind
+- **WHEN** a Bill is detached from an online Order
+- **THEN** its Expense keeps the Order's kind (online) and can be corrected
 
 #### Scenario: Edit
 - **WHEN** the Claimant taps Edit on a Bill
@@ -306,7 +350,7 @@ The system SHALL treat "No more invoices" as "stop waiting" and ask one question
 - **THEN** the Order stays open
 
 ### Requirement: Order cancellation and Refunds
-The system SHALL reduce the expected remainder by a cancelled amount and create an expected Refund of the same amount, SHALL turn the whole remainder into a Refund when everything left is cancelled, SHALL support several Refunds per Expense with reason cancelled, returned or partial, and SHALL let the Claimant mark a Refund received.
+The system SHALL reduce the expected remainder by a cancelled amount and create an expected Refund of the same amount, SHALL turn the whole remainder into a Refund when everything left is cancelled, SHALL support several Refunds per Expense with reason cancelled, returned or partial, and SHALL let the Claimant mark a Refund received, recording the amount actually received (default the expected amount; it may differ, for example by bank fees). A partial Refund on a delivered Bill counts against the Open amount only: the Bill stays as invoiced.
 
 #### Scenario: Partial cancellation
 - **WHEN** ₹500.00 of an expected remainder of ₹1,800.00 is cancelled
@@ -321,6 +365,15 @@ The system SHALL reduce the expected remainder by a cancelled amount and create 
 #### Scenario: Refund received
 - **WHEN** a Claimant marks an expected Refund received
 - **THEN** its status becomes received and the refunded-on date is recorded
+- **AND** the amount received defaults to the expected amount
+
+#### Scenario: Amount received differs
+- **WHEN** a Claimant marks an expected Refund of ₹500.00 received for ₹495.00
+- **THEN** ₹495.00 is the Refund's amount from then on, in the Open amount and in Advance left
+
+#### Scenario: Partial Refund on a delivered Bill
+- **WHEN** a partial Refund of ₹90.00 is recorded on a delivered Bill of ₹400.00
+- **THEN** the Open amount falls by ₹90.00 and the Bill stays ₹400.00
 
 #### Scenario: Several Refunds
 - **WHEN** an Expense has a cancelled Refund and a returned Refund
@@ -373,12 +426,16 @@ The system SHALL mark an Order's Expense settled when its Bills plus Refunds equ
 - **THEN** the Expense is not settled (see "Settling needs received Refunds")
 
 ### Requirement: Bill corrections after a document is attached
-The system SHALL keep a Bill's amount, Bill number and date editable after its document is attached, SHALL show "differs from the document" until the Claimant confirms the document says so, SHALL write each edit to the audit log, and MUST lock these fields once the Bill is on a submitted Claim.
+The system SHALL keep a Bill's amount, Bill number and date editable after its document is attached, SHALL show "differs from the document" from the edit until the Claimant confirms the document says so, SHALL write each edit to the audit log, and MUST lock these fields once the Bill is on a submitted Claim.
 
 #### Scenario: Reader got the amount wrong
 - **WHEN** a Claimant changes a Bill's amount from ₹1,180.00 to ₹1,108.00 after the document is attached
 - **THEN** the Bill shows "differs from the document"
 - **AND** an audit entry is written
+
+#### Scenario: Mark stays until the document is confirmed
+- **WHEN** the Claimant has edited a Bill's amount and has not confirmed that the document says so
+- **THEN** the Bill still shows "differs from the document", whatever else has been confirmed
 
 #### Scenario: Confirmed against the document
 - **WHEN** the Claimant confirms the document shows the edited values
@@ -396,11 +453,15 @@ The system SHALL NOT mark an Expense settled while any Refund is still expected,
 - **THEN** the Expense stays open with reason refund owed
 
 ### Requirement: Purpose
-The system SHALL let a Claimant keep named Purposes, each with a name, its Fund and an active flag; a Purpose is an optional group inside a Fund, and an Expense MAY link to one Purpose of its Fund; Purposes are breakdown groups inside that Fund's Claim. Zero or more Purposes MAY be active at once, an active Purpose MUST preselect its Fund, and ending a Purpose MUST stop it catching new payments without changing Expenses already in it. Each Purpose belongs to one Claimant. Which Fund a new Purpose starts on is an open question.
+The system SHALL let a Claimant keep named Purposes, each with a name, its Fund and an active flag; a Purpose is an optional group inside a Fund, and an Expense MAY link to one Purpose of its Fund; Purposes are breakdown groups inside that Fund's Claim. Zero or more Purposes MAY be active at once, an active Purpose MUST preselect its Fund, and ending a Purpose MUST stop it catching new payments without changing Expenses already in it. Each Purpose belongs to one Claimant. A new Purpose SHALL start on the Fund currently preselected on the prompt.
 
 #### Scenario: New Purpose
 - **WHEN** a Claimant creates the Purpose "Robotics trip" in the Fund "Travel grant"
 - **THEN** it belongs to that Fund and is active
+
+#### Scenario: New Purpose starts on the preselected Fund
+- **WHEN** a Claimant creates a Purpose while the prompt has "Travel grant" preselected
+- **THEN** the Purpose starts on "Travel grant"
 
 #### Scenario: No Purpose
 - **WHEN** an Expense has no Purpose
@@ -413,6 +474,10 @@ The system SHALL let a Claimant keep named Purposes, each with a name, its Fund 
 #### Scenario: Two active Purposes
 - **WHEN** two Purposes are active and a payment is logged
 - **THEN** the "What for?" step offers both as choices plus None
+
+#### Scenario: Active Purposes in different Funds
+- **WHEN** two or more Purposes are active in different Funds
+- **THEN** Makerspace is preselected, or the shared Fund when all are in one
 
 #### Scenario: No active Purpose
 - **WHEN** no Purpose is active
@@ -427,7 +492,7 @@ The system SHALL let a Claimant keep named Purposes, each with a name, its Fund 
 - **THEN** only their own are returned
 
 ### Requirement: Funds on the upload prompt
-The system SHALL show Funds as choices on the upload and payment prompt in the Claimant's own order, with Makerspace first and preselected, SHALL let each Claimant order and hide Funds for themselves only, and SHALL show the chip as "Makerspace" and, with the Advance on, "Makerspace · Advance". The Fund's "What for?" hint MUST show as grey example text.
+The system SHALL show Funds as choices on the upload and payment prompt in the Claimant's own order, preselecting the first Fund in that order (Makerspace is first only by default, until the Claimant reorders), SHALL let each Claimant order and hide Funds for themselves only, and SHALL show the chip as "Makerspace" and, with the Advance on, "Makerspace · Advance". The Fund's "What for?" hint MUST show as grey example text.
 
 #### Scenario: Default order
 - **WHEN** a Claimant who has not ordered their Funds opens the prompt
@@ -435,7 +500,7 @@ The system SHALL show Funds as choices on the upload and payment prompt in the C
 
 #### Scenario: Own order
 - **WHEN** a Claimant moves "Travel grant" above Makerspace
-- **THEN** their prompt lists it first and other Claimants' prompts are unchanged
+- **THEN** their prompt lists it first and preselects it, and other Claimants' prompts are unchanged
 
 #### Scenario: Hidden Fund
 - **WHEN** a Claimant hides a Fund
@@ -457,7 +522,7 @@ The system SHALL treat Funds and Purposes the same whether a Claimant's Advance 
 - **THEN** they still choose Funds, use Purposes and file one Claim per Fund
 
 ### Requirement: Advance balance
-The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's Advance left as the Advance total minus the sum of Payments plus the sum of Refunds received plus the sum of Reimbursements received, over the Claimant's Expenses of that Fund, using the amount actually received; Expenses of other Funds MUST NOT affect it; it MAY go below zero.
+The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's Advance left as the Advance total minus the sum of Payments plus the sum of Refunds received plus the sum of Reimbursements received, over the Claimant's Expenses of that Fund, using the amount actually received; draft Expenses MUST NOT lower it; an Expense closed as duplicate counts for neither its Payment nor its Refunds; Expenses of other Funds MUST NOT affect it; it MAY go below zero.
 
 #### Scenario: Payment lowers it
 - **WHEN** the Makerspace Advance total is ₹10,000.00 and a ₹2,500.00 Payment is logged in Makerspace
@@ -470,6 +535,18 @@ The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's
 #### Scenario: Refund raises it
 - **WHEN** a Refund of ₹500.00 on a Makerspace Expense is marked received
 - **THEN** Advance left rises by ₹500.00
+
+#### Scenario: Refund received for less
+- **WHEN** an expected Refund of ₹500.00 on a Makerspace Expense is marked received for ₹495.00
+- **THEN** Advance left rises by ₹495.00
+
+#### Scenario: Draft does not lower it
+- **WHEN** a draft Expense of ₹800.00 exists in Makerspace
+- **THEN** Advance left does not change until it is confirmed
+
+#### Scenario: Duplicate counts for nothing
+- **WHEN** an Expense of ₹1,000.00 with a received Refund of ₹100.00 is closed as duplicate
+- **THEN** neither the Payment nor the Refund counts in Advance left
 
 #### Scenario: Other Fund untouched
 - **WHEN** a ₹4,000.00 Payment is logged in the Fund "Travel grant", which has no Advance on
