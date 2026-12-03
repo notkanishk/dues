@@ -43,15 +43,18 @@ A Claimant's Payment to a colleague who already paid a vendor for the lab. The P
 _Avoid_: Reimbursing someone, refund to colleague
 
 **Refund**:
-Money a vendor returns for an Expense after a cancellation or return. An Expense can have several Refunds.
+Money a vendor returns for an Expense after a cancellation or return. An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected.
 _Avoid_: Reversal, cashback
 
 **Open amount**:
 The part of an Expense's Payment not yet covered by a Bill or a Refund: goods still coming, a refund still owed, or a bill not yet in hand. An Expense is settled when its Open amount is zero, every Refund has arrived and every Bill is reimbursed or cancelled.
 _Avoid_: Balance, pending, outstanding
 
+**Ready to file**:
+The reason an open Expense shows once nothing is expected or missing, no Refund is expected, its Open amount is zero, nothing is claimed and awaiting Reimbursement, and at least one Bill is ready. Reimbursed and cancelled Bills do not block it. It gives way to in claim once a Bill is claimed.
+
 **Fund**:
-Where an Expense's money comes from and how it is claimed: a name, a mail and form template, and optionally the Claimant's own Advance. Each Fund files as its own Claim.
+Where an Expense's money comes from and how it is claimed: a name, a mail and form template, and optionally the Claimant's own Advance. Each Fund files as its own Claim. Each Claimant orders their Funds, and the first in their order is the default Fund; Makerspace is first until they reorder.
 _Avoid_: Budget, account, pot
 
 **Purpose**:

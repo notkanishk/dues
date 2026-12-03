@@ -166,18 +166,18 @@ The system SHALL ask only "What for?" after a Payment is logged, and on the same
 - **THEN** the Orderer is the Claimant
 
 #### Scenario: Ordered by a colleague
-- **WHEN** the Claimant picks Priya under "Ordered by"
-- **THEN** the Orderer is Priya
+- **WHEN** the Claimant picks Daisy under "Ordered by"
+- **THEN** the Orderer is Daisy
 
 ### Requirement: Payee type asked once
 The system SHALL, the first time a payee that is a person (not a shop) appears, ask one question, "Shop", "Online order" or "Paying someone back", SHALL remember the answer for that payee, and MUST NOT ask again for that payee. "Paying someone back" makes the Expense a Payback (see paybacks).
 
 #### Scenario: First time
-- **WHEN** a payment to a person payee Priya appears for the first time
+- **WHEN** a payment to a person payee Daisy appears for the first time
 - **THEN** the Claimant is asked Shop, Online order or Paying someone back
 
 #### Scenario: Remembered
-- **WHEN** the Claimant answered Paying someone back and pays Priya again
+- **WHEN** the Claimant answered Paying someone back and pays Daisy again
 - **THEN** the Expense is a Payback and no question is asked
 
 #### Scenario: Shop payee
