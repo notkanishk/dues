@@ -47,7 +47,7 @@ The system SHALL give each Expense one status of draft, open, settled or closed,
 - **THEN** the system refuses
 
 ### Requirement: Open amount invariant
-The system SHALL compute every Expense's Open amount as the Payment minus the sum of its Bills minus the sum of its Refunds (a received Refund at the amount actually received) minus the amount written off, in integer paise, and SHALL treat an Expense as settled in amount only when the Open amount is zero.
+The system SHALL compute every Expense's Open amount as the Payment minus the sum of its Bills' claimable amounts minus the sum of its Refunds (a received Refund at the amount actually received; a partial Refund on a Bill claimed in full not at all, as it is handled outside Dues) minus the amount written off, in integer paise, and SHALL treat an Expense as settled in amount only when the Open amount is zero. A Bill's claimable amount is its amount less the partial Refunds on it claimed net (see "Partial Refund on a delivered Bill"), so a partial Refund leaves the Open amount where it was either way.
 
 #### Scenario: Partly covered
 - **WHEN** an Expense has a Payment of ₹1,000.00, one Bill of ₹400.00 and no Refunds
@@ -60,6 +60,14 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 #### Scenario: Refund received for less than expected
 - **WHEN** an Expense has a Payment of ₹1,000.00, a Bill of ₹700.00 and an expected Refund of ₹300.00 that is marked received for ₹295.00
 - **THEN** the Open amount is ₹5.00
+
+#### Scenario: Partial Refund claimed net
+- **WHEN** an Expense has a Payment of ₹1,000.00, a Bill of ₹1,000.00 and a partial Refund of ₹200.00 on it claimed net
+- **THEN** the Bill's claimable amount is ₹800.00 and the Open amount is ₹0.00
+
+#### Scenario: Partial Refund claimed in full
+- **WHEN** the same partial Refund is claimed in full
+- **THEN** the Bill's claimable amount is ₹1,000.00 and the Open amount is ₹0.00
 
 #### Scenario: Written off
 - **WHEN** an Expense has a Payment of ₹1,000.00, a Bill of ₹730.00 and ₹270.00 written off
@@ -108,7 +116,7 @@ The system SHALL show, wherever an open Expense appears, exactly one reason it i
 #### Scenario: Refund received for less shows a mismatch
 - **WHEN** an Expense of ₹1,000.00 has a Bill of ₹700.00 and an expected Refund of ₹300.00 that is marked received for ₹295.00
 - **THEN** its reason is "mismatch ₹5.00"
-- **AND** it is settled like any mismatch, by correcting an amount or writing the ₹5.00 off
+- **AND** it is settled like any mismatch, by correcting an amount or writing the ₹5.00 off, or by claiming the difference (see "Claim the difference")
 
 #### Scenario: Reason order
 - **WHEN** a reason from earlier in the order also applies
@@ -363,7 +371,7 @@ The system SHALL treat "No more invoices" as "stop waiting" and ask one question
 - **THEN** the Order stays open
 
 ### Requirement: Order cancellation and Refunds
-The system SHALL reduce the expected remainder by a cancelled amount and create an expected Refund of the same amount, SHALL turn the whole remainder into a Refund when everything left is cancelled, SHALL support several Refunds per Expense with reason cancelled, returned or partial, and SHALL let the Claimant mark a Refund received, recording the amount actually received (default the expected amount; it may differ, for example by bank fees). A partial Refund on a delivered Bill counts against the Open amount only: the Bill stays as invoiced.
+The system SHALL reduce the expected remainder by a cancelled amount and create an expected Refund of the same amount, SHALL turn the whole remainder into a Refund when everything left is cancelled, SHALL support several Refunds per Expense with reason cancelled, returned or partial (see "Partial Refund on a delivered Bill"), and SHALL let the Claimant mark a Refund received, recording the amount actually received (default the expected amount; it may differ, for example by bank fees).
 
 #### Scenario: Partial cancellation
 - **WHEN** ₹500.00 of an expected remainder of ₹1,800.00 is cancelled
@@ -384,13 +392,54 @@ The system SHALL reduce the expected remainder by a cancelled amount and create 
 - **WHEN** a Claimant marks an expected Refund of ₹500.00 received for ₹495.00
 - **THEN** ₹495.00 is the Refund's amount from then on, in the Open amount and in Advance left
 
-#### Scenario: Partial Refund on a delivered Bill
-- **WHEN** a partial Refund of ₹90.00 is recorded on a delivered Bill of ₹400.00
-- **THEN** the Open amount falls by ₹90.00 and the Bill stays ₹400.00
-
 #### Scenario: Several Refunds
 - **WHEN** an Expense has a cancelled Refund and a returned Refund
 - **THEN** both count against the Open amount
+
+### Requirement: Partial Refund on a delivered Bill
+The system SHALL let a Claimant record a partial Refund on a delivered Bill, of at most what is left of the Bill after its earlier partial Refunds, and SHALL keep the Bill at its printed amount. Each partial Refund SHALL record how the Bill is claimed: net (the default), when the Bill's claimable amount and its Claim line are its amount less the partial Refunds claimed net, with the remark "₹200.00 refunded"; or in full, when the Bill is claimed at its printed amount and the money back is handled outside Dues, outside the Open amount, so the Expense still settles. On a Bill on a submitted Claim the Bill stays claimed in full as filed and the refunded amount becomes Owed to university (see "Return after submission creates Owed to university"). The system MUST refuse a partial Refund on an expected or cancelled Bill (invalid transition), on a Bill on a reimbursed Claim (locked), or larger than what is left of the Bill (validation). A partial Refund is a Refund like any other: it is expected until received, blocks settling while expected, and counts at the amount actually received in Advance left.
+
+#### Scenario: Claimed net by default
+- **WHEN** a partial Refund of ₹200.00 is recorded on a delivered Invoice of ₹1,000.00
+- **THEN** the Bill stays ₹1,000.00, its claimable amount is ₹800.00 with remark "₹200.00 refunded", and the Open amount is ₹0.00
+- **AND** once the Refund is received and the ₹800.00 reimbursed, the Expense is settled
+
+#### Scenario: Filed in full
+- **WHEN** the Claimant chooses "file the full ₹1,000.00" for that partial Refund
+- **THEN** the Bill's claimable amount is ₹1,000.00 with no remark, the ₹200.00 is handled outside Dues, and the Open amount is ₹0.00
+- **AND** once the Refund is received and the ₹1,000.00 reimbursed, the Expense is settled
+
+#### Scenario: Several partial Refunds
+- **WHEN** partial Refunds of ₹200.00 and ₹150.00 claimed net are on a Bill of ₹1,000.00
+- **THEN** its claimable amount is ₹650.00 with remark "₹350.00 refunded"
+
+#### Scenario: More than is left
+- **WHEN** a Bill of ₹1,000.00 already has ₹200.00 back and a partial Refund of ₹800.01 is recorded
+- **THEN** the system refuses
+
+#### Scenario: Already on a submitted Claim
+- **WHEN** a partial Refund of ₹200.00 is recorded on a Bill of ₹1,000.00 on a submitted Claim
+- **THEN** the Bill stays claimed at ₹1,000.00 and an Owed to university record of ₹200.00 with status open exists
+
+#### Scenario: Not on an expected, cancelled or reimbursed Bill
+- **WHEN** a partial Refund is recorded on an Order's expected Bill, on a cancelled Bill or on a Bill on a reimbursed Claim
+- **THEN** the system refuses
+
+### Requirement: Claim the difference
+The system SHALL, for a Refund received for less than expected whose difference shows in the Open amount, offer one-tap "Claim the difference", which adds a no-bill Bill of the difference, Fulfilled and ready, with the Expense's What for and the remark "Refund short by ₹20.00", so the Expense can settle once it is reimbursed. It SHALL be offered once per Refund while that Bill stands, and SHALL be undoable until the Bill is on a submitted Claim. It MUST NOT be offered for a Refund received in full or for more, for one still expected, or for a partial Refund on a Bill claimed in full.
+
+#### Scenario: Refund short by a bank fee
+- **WHEN** a Refund of ₹800.00 is received as ₹780.00 and the Claimant taps "Claim the difference"
+- **THEN** a no-bill Bill of ₹20.00 with remark "Refund short by ₹20.00" is ready, the Open amount is ₹0.00 and the reason is ready to file
+- **AND** once that Bill is reimbursed, the Expense is settled
+
+#### Scenario: Once per Refund
+- **WHEN** the Claimant claims the difference of the same Refund again
+- **THEN** the system refuses
+
+#### Scenario: Undo
+- **WHEN** the Claimant undoes it before the Bill is on a submitted Claim
+- **THEN** the Bill is gone and the reason is "mismatch ₹20.00" again
 
 ### Requirement: Return after delivery before submission
 The system SHALL, when a Bill not on a submitted Claim is returned, make it cancelled permanently, create an expected Refund, and MUST NOT let the Bill become ready again, including after a Claim is recalled.
@@ -405,7 +454,7 @@ The system SHALL, when a Bill not on a submitted Claim is returned, make it canc
 - **THEN** the returned Bill is still cancelled and cannot be added again
 
 ### Requirement: Return after submission creates Owed to university
-The system SHALL, when a Bill on a submitted Claim is returned and refunded, create an Owed to university record (Claimant, Bill, Claim, amount, status open) with an attention item, SHALL let the Claimant mark it repaid with a date, and MUST NOT show it on any form or as a negative line.
+The system SHALL, when a Bill on a submitted Claim is returned and refunded, or a partial Refund is recorded on it (for the refunded amount), create an Owed to university record (Claimant, Bill, Claim, amount, status open) with an attention item, SHALL let the Claimant mark it repaid with a date, and MUST NOT show it on any form or as a negative line.
 
 #### Scenario: Return after submission
 - **WHEN** a Bill of ₹600.00 on a submitted Claim is returned

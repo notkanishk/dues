@@ -12,7 +12,7 @@ The system SHALL record each Claim with an id, owning Claimant, the one Fund it 
 - **THEN** only their own Claims are returned
 
 ### Requirement: Claim eligibility of Bills
-The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its exact amount. A no-bill Bill is ready without a document and can be claimed.
+The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its claimable amount, exact in paise: its amount less the partial Refunds on it claimed net, with the remark "₹200.00 refunded" when there are any (see expense-tracking "Partial Refund on a delivered Bill"). A no-bill Bill is ready without a document and can be claimed.
 
 #### Scenario: Not ready
 - **WHEN** a Claimant adds an expected Bill to a Claim
@@ -41,6 +41,18 @@ The system SHALL allow only ready Bills on a Claim and MUST block a Bill that ma
 #### Scenario: Exact line amount
 - **WHEN** a Bill of ₹1,180.25 is added
 - **THEN** its Claim line is ₹1,180.25 in paise precision
+
+#### Scenario: Line net of a partial Refund
+- **WHEN** a Bill printed ₹1,000.00 with a partial Refund of ₹200.00 claimed net is added
+- **THEN** its Claim line is ₹800.00 with remark "₹200.00 refunded"
+
+#### Scenario: Line filed in full
+- **WHEN** the same Bill's partial Refund is claimed in full
+- **THEN** its Claim line is ₹1,000.00 with no refund remark
+
+#### Scenario: Line for a Refund short
+- **WHEN** the no-bill Bill from "Claim the difference" of ₹20.00 is added
+- **THEN** its Claim line is ₹20.00 with remark "Refund short by ₹20.00"
 
 ### Requirement: Building a draft Claim
 The system SHALL create a draft Claim from the Bills a Claimant selects, with all ready Bills selected by default, and SHALL run the duplicate check across all Claimants when Bills are added. Each Fund MUST file as its own Claim, with its own total and its own "File" in Ready to file, and Purposes MUST be breakdown groups inside that Fund's Claim. Review MUST happen at filing time in one sitting: the Claimant reviews every ready-to-file Bill, then the filled form and the mail breakdown.

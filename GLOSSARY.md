@@ -43,7 +43,7 @@ A Claimant's Payment to a colleague who already paid a vendor for the lab. The P
 _Avoid_: Reimbursing someone, refund to colleague
 
 **Refund**:
-Money a vendor returns for an Expense after a cancellation or return. An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected.
+Money a vendor returns for an Expense after a cancellation, a return, or part of a delivered Bill (a partial Refund). An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected; a shortfall can be claimed as a No bill. A partial Refund's Bill is claimed net of it, or in full with the money back handled outside Dues.
 _Avoid_: Reversal, cashback
 
 **Open amount**:
@@ -106,15 +106,19 @@ One submitted form of one Fund and the Bills sent with it, filed by one Claimant
 _Avoid_: Batch, report, reimbursement
 
 **Claim line**:
-One row on a Claim; always exactly one Fulfilled Bill at its amount.
+One row on a Claim; always exactly one Fulfilled Bill at its Claimable amount.
 _Avoid_: Row, entry
+
+**Claimable amount**:
+What a Bill is claimed for: its printed amount less the partial Refunds on it claimed net, remarked "₹200.00 refunded". The Bill itself keeps its printed amount.
+_Avoid_: Net amount, adjusted amount
 
 **Reimbursement**:
 The single bank credit from the university that pays a Claim in full.
 _Avoid_: Payout, settlement
 
 **Owed to university**:
-Money a Claimant must give back because a Bill they already claimed was later returned and refunded to them; settled by repaying it.
+Money a Claimant must give back because a Bill on a submitted Claim was later returned, or partly refunded, to them; settled by repaying it.
 _Avoid_: Clawback, negative claim
 
 **Ledger**:

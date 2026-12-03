@@ -428,7 +428,7 @@ Owner: "rest im okay with the recommendations." and "keep no cap, go ahead". Eac
 - O1 (built): moving a Bill larger than the target's remainder is refused with a hint. "The Order page".
 - O2 (built): a detached Expense keeps the Order's kind. "The Order page".
 - O3 (build with Claims): closing an Expense takes its Bills off a draft Claim and cancels them. "Closing an Expense".
-- O4 (build): a partial Refund on a delivered Bill counts against the Open amount only. "Order cancellation and Refunds".
+- O4 (built; corrected 3 Dec 2026): a partial Refund on a delivered Bill makes only the net claimable by default (₹1,000.00 Invoice, ₹200.00 back: claimable ₹800.00, remark "₹200.00 refunded", the Bill keeps its printed ₹1,000.00); per partial Refund the Claimant may file the full amount instead, the money back then handled outside Dues; on a Bill already on a submitted Claim, the refunded amount becomes Owed to university. Either way the Expense settles. Model: the Refund stores its `claim_as` (net | full); the claimable amount, the remark and "handled outside Dues" are derived (D3). "Partial Refund on a delivered Bill"; "Open amount invariant"; "Claim eligibility of Bills" (claims).
 
 **Status and display**
 - S1 (build): a sixth open reason, ready to file; it cannot coexist with in claim. "Why an Expense is open".
@@ -441,4 +441,5 @@ Owner: "rest im okay with the recommendations." and "keep no cap, go ahead". Eac
 - R2 (S1, precise): ready to file = open; nothing expected or missing its document; no Refund expected; Open amount ₹0.00; nothing claimed and not yet reimbursed; at least one Bill ready. Reimbursed and cancelled Bills don't block it. Order: awaiting goods, refund owed, bill missing, mismatch, in claim, ready to file. "Why an Expense is open".
 - R3 (M1 × "order number preferred"): an order number still leads the Check ranking (M5); M1 only stops an automatic split when another candidate has the exact amount. "Candidate Expenses for a bill"; "Anything else raises a Check".
 - R4 (X2): the audit-log requirement of platform-foundations lists admin read entries (actor the admin, owner the Claimant) beside changes.
-- R5 (A3): a Refund received for less than expected leaves a small Open amount shown as "mismatch ₹x", settled like any mismatch (correct or write off). "Why an Expense is open".
+- R5 (A3): a Refund received for less than expected leaves a small Open amount shown as "mismatch ₹x", settled like any mismatch (correct or write off), or by A3b. "Why an Expense is open".
+- A3b (built; owner 3 Dec 2026): the shortfall of a Refund received for less is reimbursed: one-tap "Claim the difference" adds a ready no-bill Bill of the difference ("Refund short by ₹20.00"), once per Refund, undoable until submitted; the Expense settles once it is reimbursed. "Claim the difference".
