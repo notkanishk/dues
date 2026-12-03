@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import type { Server } from "bun";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -220,10 +221,19 @@ describe("download", () => {
   });
 
   it("refuses a declared length over the cap without reading it", async () => {
-    const { url } = fixtureServer({
-      "GET /api/documents/101/download/": { body: pdf, headers: { "content-type": "application/pdf", "content-length": String(MAX_BYTES + 1) } },
-    });
-    expect(await adapter(url).download(101, "original")).toMatchObject({ status: "contract_mismatch" });
+    // Bun.serve rewrites Content-Length, so a raw socket declares it, sends a few bytes and stalls: reading the body
+    // would time out, so contract_mismatch means it was refused unread.
+    const raw = createServer((socket) =>
+      socket.once("data", () => socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: ${MAX_BYTES + 1}\r\n\r\n%PDF-1.7`)),
+    );
+    await new Promise<void>((done) => raw.listen(0, "127.0.0.1", done));
+    try {
+      const { port } = raw.address() as { port: number };
+      expect(await adapter(`http://127.0.0.1:${port}`, { timeoutMs: 300 }).download(101, "original")).toMatchObject({ status: "contract_mismatch" });
+    } finally {
+      raw.close();
+      raw.unref();
+    }
   });
 
   it("stops a streamed body at the cap", async () => {
