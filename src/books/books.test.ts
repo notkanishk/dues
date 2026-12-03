@@ -487,54 +487,6 @@ describe("Order flow", () => {
     expect((await read(mickey, expenseId)).refunds).toMatchObject([{ refundedOn: "2026-11-24", status: "received" }]);
   });
 
-  // Owner decision O4: a partial Refund on a delivered Bill counts against the Open amount only; the Bill stays as invoiced.
-  it("Partial Refund: ₹200.00 back on a ready ₹1,000.00 Bill → the Bill stays ₹1,000.00, Open amount −₹200.00, refund owed, then \"mismatch −₹200.00\"", async () => {
-    const mickey = claimant();
-    const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
-    // No command attaches a document yet (LogDocument, Phase 2): the link goes in directly.
-    await db.update(bills).set({ paperlessId: 7 }).where(eq(bills.expenseId, expenseId));
-    const [billId] = (await read(mickey, expenseId)).bills.map((b) => b.id);
-
-    const made = ok(await books.execute(mickey, { type: "ExpectRefund", billId: billId!, amount: rupees(20000), reason: "partial" }));
-    expect(made.events).toMatchObject([{ type: "RefundExpected", expenseId, billId, amount: rupees(20000), reason: "partial" }]);
-    expect(await read(mickey, expenseId)).toMatchObject({
-      status: "open",
-      openAmount: rupees(-20000),
-      reason: { code: "refund_owed" },
-      bills: [{ id: billId, amount: rupees(100000), status: "ready", cancelReason: null }],
-      refunds: [{ amount: rupees(20000), reason: "partial", billId, status: "expected" }],
-    });
-    const [refund] = (await read(mickey, expenseId)).refunds;
-    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" }));
-    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(-20000), reason: { code: "mismatch", amount: rupees(-20000) }, bills: [{ amount: rupees(100000) }] });
-    expect((await auditRowsOf(mickey)).slice(2).map((r) => [r.command, r.event, r.entity, r.fromState, r.toState])).toEqual([
-      ["ExpectRefund", "RefundExpected", "refund", null, "expected"],
-      ["MarkRefundReceived", "RefundReceived", "refund", "expected", "received"],
-    ]);
-  });
-
-  it("Partial Refund on an Order's delivered Bill: ₹200.00 on the ₹1,200.00 Bill leaves the ₹1,800.00 still expected", async () => {
-    const mickey = claimant();
-    const { expenseId, deliveredBillId } = await delivered(mickey);
-    ok(await books.execute(mickey, { type: "ExpectRefund", billId: deliveredBillId, amount: rupees(20000), reason: "partial" }));
-    expect(await billsOf(mickey, expenseId)).toEqual([
-      [180000, "expected"],
-      [120000, "expected"],
-    ]);
-    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(-20000), reason: { code: "awaiting_goods" } });
-  });
-
-  it("refuses a partial Refund on the expected Bill, over the Bill's amount, or with Item cancelled's reason on a delivered Bill, and changes nothing", async () => {
-    const mickey = claimant();
-    const { expenseId, expectedBillId, deliveredBillId } = await delivered(mickey);
-    const before = await auditRowsOf(mickey);
-    expect(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(100), reason: "partial" })).toEqual({ ok: false, reason: "invalid_transition" });
-    expect(await books.execute(mickey, { type: "ExpectRefund", billId: deliveredBillId, amount: rupees(120001), reason: "partial" })).toEqual({ ok: false, reason: "validation", field: "amount" });
-    expect(await books.execute(mickey, { type: "ExpectRefund", billId: deliveredBillId, amount: rupees(100) })).toEqual({ ok: false, reason: "invalid_transition" });
-    expect(await refundsOf(mickey, expenseId)).toEqual([]);
-    expect(await auditRowsOf(mickey)).toEqual(before);
-  });
-
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
   it("Refund received with no amount: the ₹800.00 expected is what came back, and the cancelled Order settles", async () => {
     const mickey = claimant();

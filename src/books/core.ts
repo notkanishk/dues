@@ -71,12 +71,8 @@ export type SplitExpectedBill = {
   readonly amount: Money;
   readonly fulfilledOn: string;
 };
-/**
- * "Item cancelled" (W2.3), reason cancelled (the default): part of an Order's expected remainder is cancelled; all of it
- * cancels the expected Bill. Reason partial (owner decision O4): money back on a delivered Bill, at most its amount; it
- * counts against the Open amount only and the Bill stays as invoiced.
- */
-export type ExpectRefund = { readonly type: "ExpectRefund"; readonly billId: string; readonly amount: Money; readonly reason?: "cancelled" | "partial" };
+/** "Item cancelled" (W2.3): part of an Order's expected remainder is cancelled; all of it cancels the expected Bill. */
+export type ExpectRefund = { readonly type: "ExpectRefund"; readonly billId: string; readonly amount: Money };
 /** Cancels an expected Bill before fulfilment, all of what is left of it (W2.3, Bill lifecycle). */
 export type CancelBill = { readonly type: "CancelBill"; readonly billId: string };
 /** A delivered Bill sent back before it is on a submitted Claim (W2.5): off any draft Claim, cancelled for good, its amount an expected Refund. */
@@ -513,17 +509,6 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       ]);
     }
     case "ExpectRefund":
-      if (command.reason === "partial") {
-        const found = findBill(slice, command.billId);
-        if (!found.ok) return found;
-        const { expense, bill } = found;
-        if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // delivered Bills only
-        if (!isPayment(command.amount) || command.amount.paise > bill.amount.paise) return rejectField("amount");
-        const [refundId] = slice.newIds as [string];
-        return ok([{ type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial" }]);
-      }
-      if (command.reason !== undefined && command.reason !== "cancelled") return rejectField("reason");
-    // falls through
     case "CancelBill": {
       const found = expectedBill(slice, command.billId);
       if (!found.ok) return found;
