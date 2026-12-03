@@ -455,7 +455,8 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           )
           .groupBy(expenses.fundId),
         q
-          .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${refunds.amountPaise})` })
+          // What actually came back (owner decision A3), not what was expected.
+          .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${refunds.receivedPaise})` })
           .from(refunds)
           .innerJoin(expenses, eq(expenses.id, refunds.expenseId))
           // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).

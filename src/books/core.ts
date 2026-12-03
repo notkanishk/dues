@@ -77,8 +77,11 @@ export type ExpectRefund = { readonly type: "ExpectRefund"; readonly billId: str
 export type CancelBill = { readonly type: "CancelBill"; readonly billId: string };
 /** A delivered Bill sent back before it is on a submitted Claim (W2.5): off any draft Claim, cancelled for good, its amount an expected Refund. */
 export type ReturnBill = { readonly type: "ReturnBill"; readonly billId: string };
-/** The money is back (W2.4): the expected Refund is received on its refunded-on date. */
-export type MarkRefundReceived = { readonly type: "MarkRefundReceived"; readonly refundId: string; readonly refundedOn: string };
+/**
+ * The money is back (W2.4): the expected Refund is received on its refunded-on date. amount is what actually came back
+ * (owner decision A3); omitted, the expected amount. It may differ, after a bank fee say: the difference is then a mismatch.
+ */
+export type MarkRefundReceived = { readonly type: "MarkRefundReceived"; readonly refundId: string; readonly refundedOn: string; readonly amount?: Money };
 /**
  * Corrects an Expense's amount, payee, paid-on date, Payment method, Fund, Purpose or What for (expense-tracking,
  * Expense corrections): only the fields given change.
@@ -229,7 +232,8 @@ export type Event =
       readonly amount: Money;
       readonly reason: RefundReason;
     }
-  | { readonly type: "RefundReceived"; readonly refundId: string; readonly expenseId: string; readonly refundedOn: string }
+  /** amount: what actually came back. */
+  | { readonly type: "RefundReceived"; readonly refundId: string; readonly expenseId: string; readonly refundedOn: string; readonly amount: Money }
   | {
       readonly type: "ExpenseCorrected";
       readonly expenseId: string;
@@ -313,9 +317,12 @@ export type RefundState = {
   id: string;
   /** The Bill it came from. */
   billId: string | null;
+  /** The amount expected. */
   amount: Money;
   reason: RefundReason;
   received: boolean;
+  /** What actually came back, once received (owner decision A3); absent or null: the amount expected. */
+  receivedAmount?: Money | null;
   writtenOff: boolean;
 };
 export type ExpenseState = {
@@ -754,7 +761,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!expense || !refund) return reject("not_found");
       if (deriveRefund(refund) !== "expected") return reject("invalid_transition");
       if (!isDate(command.refundedOn)) return rejectField("refundedOn");
-      return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn }]);
+      if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
+      return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn, amount: command.amount ?? refund.amount }]);
     }
   }
 }
@@ -893,7 +901,7 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "RefundReceived": {
       const expense = slice.expenses[event.expenseId]!;
-      const refunds = expense.refunds.map((r) => (r.id === event.refundId ? { ...r, received: true } : r));
+      const refunds = expense.refunds.map((r) => (r.id === event.refundId ? { ...r, received: true, receivedAmount: event.amount } : r));
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, refunds } } };
     }
     case "BillCorrected":
@@ -985,12 +993,12 @@ export const deriveRefund = (refund: RefundState): RefundStatus =>
 
 /**
  * Open amount = Payment − Σ Bills (not cancelled) − Σ Refunds (not written off) − Σ written off; null while any of those
- * amounts is blank. A written-off Refund counts once, in written off.
+ * amounts is blank. A written-off Refund counts once, in written off; a received one at what came back (A3).
  */
 function openAmount(expense: ExpenseState): Money | null {
   const covering = [
     ...expense.bills.filter((b) => !b.cancelled).map((b) => b.amount),
-    ...expense.refunds.filter((r) => !r.writtenOff).map((r) => r.amount),
+    ...expense.refunds.filter((r) => !r.writtenOff).map((r) => (r.received && r.receivedAmount) || r.amount),
     expense.writtenOff,
   ];
   if (!expense.amount || covering.some((m) => m === null)) return null;
