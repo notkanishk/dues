@@ -15,6 +15,9 @@ export type Unavailable = { status: "unavailable"; reason: "unsupported" | "unre
 /** checksum: the stored document's checksum, the cache key's first part. */
 export type PageDocument = { bytes: Uint8Array; mime: string; checksum: string };
 
+/** Over this, a document is refused unread: no bill is that big, and copying it (into the WASM heap, off paperless) is not free. */
+export const MAX_BYTES = 50 * 1024 * 1024;
+
 /** The port. Pages come back in document order. */
 export type PageText = { read(doc: PageDocument): Promise<Page[] | Unavailable> };
 /** One Adapter behind the port, with what it is (part of the cache key). */

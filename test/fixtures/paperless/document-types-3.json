@@ -1,0 +1,8 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    { "id": 3, "slug": "payment-proof", "name": "Payment proof", "match": "", "matching_algorithm": 0, "is_insensitive": true, "document_count": 2, "owner": null, "user_can_change": true }
+  ]
+}

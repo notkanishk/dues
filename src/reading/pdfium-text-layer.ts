@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
-import type { Page, PageTextConfig, PageTextSource, Unavailable, Word } from "./page-text";
+import { MAX_BYTES, type Page, type PageTextConfig, type PageTextSource, type Unavailable, type Word } from "./page-text";
 
 // The pdfium-text-layer Adapter behind the PageText port (design §3a). Its own file, so the port and the canned fake
 // load no WASM.
@@ -28,8 +28,6 @@ function loadPdfium() {
 
 // Text render modes 3 (drawn nowhere) and 7 (clip only): invisible, the mark of an OCR layer added over a scan.
 const INVISIBLE = new Set([3, 7]);
-/** Over this, the file is refused unread: no bill is that big, and the copy into the WASM heap is not free. */
-export const MAX_BYTES = 50 * 1024 * 1024;
 /** Over this many pages the document is unreadable, not cut short: no bill is that long, and a cut would hide pages. */
 export const MAX_PAGES = 200;
 // FPDF_PageToDevice gives whole device pixels: mapping onto a page this many times larger keeps 0.001 pt.

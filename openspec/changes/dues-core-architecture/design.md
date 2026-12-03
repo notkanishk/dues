@@ -163,7 +163,8 @@ Three parts sit between a stored document and a highlighted, validated proposal.
 ### 4. Paperless (Adapter Module)
 
 - **Interface**: `getDocument(id) → {id, ownerUsername, checksum, mime, text, type, tags, fields, created}`; `download(id, "archive" | "original") → bytes`; `annotate(id, {type?, correspondent?, addTags?, removeTags?, fields?})` (set semantics, safe to repeat; one API call, so a state move is add one `reimb:*` and remove the other two together: `bulk_edit` `modify_tags` or a PATCH with the full tag set); `upload(bytes, meta) → id` (resolves only when paperless has finished consuming); `findByChecksum(sha256) → id?`; `listInbox(olderThan) → ids`.
-  - **Error modes**: `not_found`, `unavailable`.
+  - **Error modes**: `not_found`, `unavailable` (network, timeout, 5xx/429: retry), `refused` (401/403: token or a missing permission), `contract_mismatch` (a response that does not parse, 400/406, a download over 50 MB, a custom field paperless lacks); `upload` also `rejected` (paperless's consumer refused the file). Returned, never thrown.
+  - **API**: version 10 pinned in the `Accept` header, served by paperless-ngx 3.0.0 to 3.5.1 (`src/paperless/http.ts` cites the source).
 - **Hides**: the service-account token, tag / type / custom-field ID lookup and creation, `post_document` + task polling, `bulk_edit`, pagination, API version header.
 - **Seam**: real HTTP Adapter and an in-memory fake (used by Intake, Reactions and Claim package tests). The real Adapter has a small contract-test suite run against a live paperless in Phase 0 and before upgrades.
 
