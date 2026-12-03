@@ -1,12 +1,19 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp } from "node:fs/promises";
 import { claudeCli } from "./claude-cli";
 import { RawExtraction } from "./extractor";
 
 // The claude-cli Adapter, driven against a fake `claude` on PATH (test/fake-claude/claude).
 // Fictional bills only: invented shops, cartoon characters, made-up figures.
+
+// The real mkdtemp, wrapped so one test can make the second dir fail.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...real, mkdtemp: vi.fn(real.mkdtemp) };
+});
 
 const FAKE = join(import.meta.dirname, "../../test/fake-claude/claude");
 
@@ -286,6 +293,16 @@ describe("claude-cli Adapter", () => {
       };
       const { reader } = fake({ stdout: success({ invoices: [smudged] }) });
       expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [smudged] } });
+    });
+
+    it("the second dir cannot be made: the first is removed, the CLI never runs, the error passes on", async () => {
+      const { reader, ran, runBase } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      const real = vi.mocked(mkdtemp).getMockImplementation()!;
+      vi.mocked(mkdtemp).mockImplementationOnce(real).mockRejectedValueOnce(Object.assign(new Error("no space left on device"), { code: "ENOSPC" }));
+
+      await expect(reader.extract(bill)).rejects.toThrow("no space left on device");
+      expect(readdirSync(runBase)).toEqual([]);
+      expect(ran()).toBe(false);
     });
 
     it.each([
