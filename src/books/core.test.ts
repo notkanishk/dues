@@ -790,8 +790,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           expense.refunds.filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, pick(["expected", "written_off"] as const)]),
         );
         if (next() % 5 === 0) answers["r-unknown"] = "expected";
-        // One step in four is Claim the difference or its undo: a Refund received short is rare, and both need one.
-        const shortfall = next() % 4 === 0;
+        // One step in three is Claim the difference or its undo: a Refund received short is rare, and both need one.
+        const shortfall = next() % 3 === 0;
         const command: Command = shortfall
           ? pick([
               { type: "ClaimRefundShortfall", refundId: receivedId },
