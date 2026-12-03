@@ -76,11 +76,15 @@ The system SHALL display moments, decide "today" and age reminders in the viewin
 - **THEN** the extracted date is 5 March, not the previous UTC day
 
 ### Requirement: Append-only audit log
-The system SHALL write an audit entry (who, what, when, from-state, to-state) before every state change and every edit of an Expense, Bill, Refund, Claim or Owed to university record. Audit entries MUST NOT be edited or deleted.
+The system SHALL write an audit entry (who, what, when, from-state, to-state) before every state change and every edit of an Expense, Bill, Refund, Claim or Owed to university record. The system SHALL also write a read entry (actor the admin, owner the Claimant) each time an admin opens another Claimant's Expense, Order or Claim (see identity-access), listed beside the changes; a Claimant's own reads are not logged. Audit entries MUST NOT be edited or deleted.
 
 #### Scenario: Entry written before change
 - **WHEN** a Claimant corrects an Expense amount
 - **THEN** an audit entry with the actor, the old value, the new value and the moment is written before the new value is stored
+
+#### Scenario: Admin read listed beside changes
+- **WHEN** an admin opens another Claimant's Expense
+- **THEN** the audit log lists a read entry with the admin as actor and the Claimant as owner, among that Expense's change entries
 
 #### Scenario: Entry cannot be altered
 - **WHEN** any user or API call attempts to modify or delete an existing audit entry
