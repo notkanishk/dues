@@ -428,3 +428,10 @@ Owner: "rest im okay with the recommendations." and "keep no cap, go ahead". Eac
 - S2: "Differs from the document" shows until the Claimant confirms the document says so; FUNCTIONAL §3.2 corrected to match. "Bill corrections after a document is attached".
 - S3 (build with sign-in, task 2.7): a Payment dated after today in the Claimant's time zone is refused. "Expense ownership and fields".
 - S4 (built): negative amounts show as "-₹1.50". "Money stored as integer paise" (platform-foundations).
+
+**Reconciliations (orchestrator, 3 Dec; within the intent of the owner's answers above)**
+- R1 (F1 × F2 × entry sheet): the default Fund everywhere is the first Fund in the Claimant's own order; Makerspace only until they reorder. This replaces F2's "Makerspace is preselected" and applies to the entry-without-a-bill sheet. "Purpose"; "Funds on the upload prompt"; "Entry without a bill".
+- R2 (S1, precise): ready to file = open; nothing expected or missing its document; no Refund expected; Open amount ₹0.00; nothing claimed and not yet reimbursed; at least one Bill ready. Reimbursed and cancelled Bills don't block it. Order: awaiting goods, refund owed, bill missing, mismatch, in claim, ready to file. "Why an Expense is open".
+- R3 (M1 × "order number preferred"): an order number still leads the Check ranking (M5); M1 only stops an automatic split when another candidate has the exact amount. "Candidate Expenses for a bill"; "Anything else raises a Check".
+- R4 (X2): the audit-log requirement of platform-foundations lists admin read entries (actor the admin, owner the Claimant) beside changes.
+- R5 (A3): a Refund received for less than expected leaves a small Open amount shown as "mismatch ₹x", settled like any mismatch (correct or write off). "Why an Expense is open".

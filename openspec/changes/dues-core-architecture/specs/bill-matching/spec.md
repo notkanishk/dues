@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Candidate Expenses for a bill
-The system SHALL look for the Claimant's Expenses a bill belongs to, leading with the amount: a candidate has an Open amount equal to the bill total and an Expense date within ±10 days of the Bill date, and an online Expense whose Open amount is larger than the bill total is also a candidate (see "A smaller invoice splits the Order"). The vendor is a soft signal, because a UPI payee name is often a gateway or a person. An exact Expense ID or order number, when known, MUST be preferred. A still-open online Order from the bill's shop is also a candidate outside the ±10 days, for a bill no larger than its Open amount, with a Check, so that one purchase never becomes two Expenses; there is no day cap, and the old Order keeps being nudged by Reminders until "No more invoices".
+The system SHALL look for the Claimant's Expenses a bill belongs to, leading with the amount: a candidate has an Open amount equal to the bill total and an Expense date within ±10 days of the Bill date, and an online Expense whose Open amount is larger than the bill total is also a candidate (see "A smaller invoice splits the Order"). The vendor is a soft signal, because a UPI payee name is often a gateway or a person. An exact Expense ID or order number, when known, MUST lead the ranking (see "Anything else raises a Check"); an exact amount on another candidate only stops an automatic split, never the order number's lead. A still-open online Order from the bill's shop is also a candidate outside the ±10 days, for a bill no larger than its Open amount, with a Check, so that one purchase never becomes two Expenses; there is no day cap, and the old Order keeps being nudged by Reminders until "No more invoices".
 
 #### Scenario: Clear candidate
 - **WHEN** a bill of ₹1,180.00 from Sample Tools has one Expense with Open amount ₹1,180.00, 3 days earlier, under any payee name
@@ -119,7 +119,7 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 #### Scenario: Order number leads the ranking
 - **WHEN** a ₹1,200.00 Invoice carries the order number of a ₹3,000.00 online Expense, and another Expense has an Open amount of exactly ₹1,200.00 within the window
 - **THEN** it does not split automatically and a Check is raised
-- **AND** the Expense matching on order number is the better fit and the Bill attaches to it, the Check naming the other
+- **AND** the Expense matching on order number is ranked the better fit, and the Check names the other
 
 #### Scenario: Ranking ends at the lowest ID
 - **WHEN** two Expenses tie on order number, amount, vendor and date distance

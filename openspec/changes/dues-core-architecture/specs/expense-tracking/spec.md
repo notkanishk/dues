@@ -70,7 +70,7 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 - **THEN** the Open amount is exactly 1 paise
 
 ### Requirement: Why an Expense is open
-The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), ready to file (the Expense is open; nothing is expected or missing its document; no Refund is expected; the Open amount is ₹0.00; nothing is claimed and not yet reimbursed; and at least one Bill is ready), in claim (everything is covered and at least one Bill is claimed and not yet reimbursed, waiting for Reimbursement). Reimbursed and cancelled Bills never block ready to file. Ready to file and in claim never both apply: ready to file needs nothing claimed and unreimbursed, and in claim needs at least one Bill so.
+The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), in claim (everything is covered and at least one Bill is claimed and not yet reimbursed, waiting for Reimbursement), ready to file (the Expense is open; nothing is expected or missing its document; no Refund is expected; the Open amount is ₹0.00; nothing is claimed and not yet reimbursed; and at least one Bill is ready). Reimbursed and cancelled Bills never block ready to file. Ready to file and in claim never both apply: ready to file needs nothing claimed and unreimbursed, and in claim needs at least one Bill so.
 
 #### Scenario: Awaiting goods
 - **WHEN** an online Expense has an expected Bill
@@ -112,7 +112,7 @@ The system SHALL show, wherever an open Expense appears, exactly one reason it i
 
 #### Scenario: Reason order
 - **WHEN** a reason from earlier in the order also applies
-- **THEN** the earlier one is shown, in the order awaiting goods, refund owed, bill missing, mismatch, ready to file, in claim
+- **THEN** the earlier one is shown, in the order awaiting goods, refund owed, bill missing, mismatch, in claim, ready to file
 
 #### Scenario: In claim
 - **WHEN** all Bills are covered and at least one is claimed and not reimbursed
