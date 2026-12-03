@@ -18,7 +18,9 @@ const proposal = (fields: Partial<Invoice> = {}, total: Money | null = rupees(43
   },
   total, date,
 });
-const box: Located = { status: "located", boxes: [{ page: 0, quad: [[0, 0], [1, 0], [1, 1], [0, 1]] }], source: { name: "canned", model: "cartoon", version: "1" } };
+const boxed = (exact: boolean): Located =>
+  ({ status: "located", exact, boxes: [{ page: 0, quad: [[0, 0], [1, 0], [1, 1], [0, 1]] }], source: { name: "canned", model: "cartoon", version: "1" } });
+const box = boxed(true), fuzzy = boxed(false);
 const no: Located = { status: "not_located" };
 const located = (found: Partial<Record<Field, Located>> = {}): Record<Field, Located> =>
   ({ grand_total: no, bill_date: no, bill_number: no, vendor_gstin: no, ...found });
@@ -31,7 +33,10 @@ describe("grounded-in-text", () => {
       proposal({ grand_total: "4,331.00", bill_number: "CRG-42", bill_date: "12 Nov 2026" }),
       located({ grand_total: box, bill_number: box }), { grand_total: "pass", bill_number: "pass", bill_date: "fail" }],
     ["a field with no value says nothing", proposal(), located(), {}],
-    ["a total of zero does not count as grounded", proposal({ grand_total: "0.00" }, rupees(0)), located({ grand_total: box }), { grand_total: "fail" }],
+    ["a total of zero is plausibility's to judge, not grounding's", proposal({ grand_total: "0.00" }, rupees(0)), located({ grand_total: box }), { grand_total: "pass" }],
+    ["a value located only fuzzily is not grounded: DL-123457 read, DL-123456 printed",
+      proposal({ bill_number: "DL-123457", vendor_gstin: "29ABCDE1234F1ZW" }), located({ bill_number: fuzzy, vendor_gstin: fuzzy }),
+      { bill_number: "fail", vendor_gstin: "fail" }],
     ["an ambiguous numeric date does not count as grounded", proposal({ bill_date: "03/04/2026" }), located({ bill_date: box }), { bill_date: "fail" }],
     ["a numeric date with a day over 12 is not ambiguous", proposal({ bill_date: "13/04/2026" }), located({ bill_date: box }), { bill_date: "pass" }],
     ["a date with the same day and month is not ambiguous", proposal({ bill_date: "04.04.2026" }), located({ bill_date: box }), { bill_date: "pass" }],
@@ -39,6 +44,7 @@ describe("grounded-in-text", () => {
   ])("%s", (_, p, l, expected) => {
     expect(grounded(p, [], l)).toEqual(expected);
   });
+  it.todo('label risk: "a bill number carries label risk (a \'Reference Number\' read as the bill number)" (design §3, grounding rules); how it is judged is not in the design; owner to decide');
 });
 
 describe("gstin-check-digit", () => {
@@ -131,5 +137,9 @@ describe("the configured list", () => {
 
   it("rejects a validator that does not exist", () => {
     expect(ValidatorConfig.safeParse(["grounded-in-text", "astrology"]).success).toBe(false);
+  });
+
+  it("rejects a validator named twice", () => {
+    expect(ValidatorConfig.safeParse(["plausibility", "grounded-in-text", "plausibility"]).success).toBe(false);
   });
 });
