@@ -51,6 +51,7 @@ const ISOLATION = {
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
   DISABLE_TELEMETRY: "1",
   DISABLE_ERROR_REPORTING: "1",
+  CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", // none from the dirs above the run's, on the token path
 };
 
 /** The subscription token wins when both are set; `dues-claude-login` writes only one. */
