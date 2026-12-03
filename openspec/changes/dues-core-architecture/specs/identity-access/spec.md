@@ -130,16 +130,16 @@ The system SHALL let a user with the `admin` role read and act on every Claimant
 - **WHEN** an admin corrects another Claimant's Expense amount
 - **THEN** the audit log records the admin as actor and the Claimant as owner
 
-### Requirement: Consent to external reading
-The system SHALL keep, per Claimant, a setting that allows their documents to be read by external providers, off by default and changeable at any time, and SHALL record each change in the audit log.
+### Requirement: Every Claimant's bills are read, with no opt-in
+The system SHALL have every Claimant's bills read by the bill reader, the Claude Code CLI on the server (owner decision C1), and MUST NOT keep a per-Claimant setting that allows or stops it.
 
-#### Scenario: Default off
-- **WHEN** a new Claimant signs in for the first time
-- **THEN** external reading is off for them
+#### Scenario: New Claimant
+- **WHEN** a new Claimant signs in for the first time and uploads a bill
+- **THEN** the Claude Code reader reads it, and no setting was asked for or offered
 
-#### Scenario: Opt in
-- **WHEN** a Claimant turns external reading on
-- **THEN** their next uploads may be read by external providers and the audit log records the change
+#### Scenario: No setting
+- **WHEN** a Claimant opens Settings
+- **THEN** there is no setting for who reads their bills
 
 ### Requirement: Advance is a personal amount on a Fund
 The system SHALL keep per Claimant and Fund whether the Advance is on and, when on, one total amount in paise, off by default, and MUST NOT share it with any other Claimant, even on a team Fund and even with an admin: it is an exception to "admin may see everything". The system MUST NOT keep top-up or return records: the Claimant edits the total. See expense-tracking for the balance.

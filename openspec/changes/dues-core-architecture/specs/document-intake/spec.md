@@ -183,20 +183,24 @@ The system SHALL, the first time a payee that is a person (not a shop) appears, 
 #### Scenario: Shop payee
 - **WHEN** the payee is a shop
 - **THEN** no question is asked
-### Requirement: Providers configured, ordered and privacy-marked
-The system SHALL read documents through an ordered list of configured providers, each marked `internal` or `external`, SHALL send a Claimant's document to an `external` provider only if that Claimant has opted in, and SHALL skip a provider that answers `refused` until it is reconfigured, falling through to the next one.
+### Requirement: One bill reader, swappable
+The system SHALL read every Claimant's documents with the Claude Code CLI on the server (the `claude-cli` Adapter, owner decision C1), with no opt-in, behind the Extractor port, so that another reader, such as a future internal one on the makerspace GPU, is added as another Adapter without changing its callers. The system SHALL stop sending documents to a reader that answers `refused` until someone signs it in again, and SHALL retry a reading that answered `unavailable` later, a bounded number of times.
 
-#### Scenario: External skipped without opt-in
-- **WHEN** the first provider is external and the Claimant has not opted in
-- **THEN** the document goes to the next internal provider and nothing is sent outside the network
+#### Scenario: Every bill
+- **WHEN** any Claimant uploads a bill
+- **THEN** the Claude Code reader reads it, whatever the Claimant's settings
 
-#### Scenario: Expired provider
-- **WHEN** the first provider answers `refused`
-- **THEN** the next provider in the list reads the document and the expired one is not retried until reconfigured
+#### Scenario: Signed-out reader
+- **WHEN** the reader answers `refused`
+- **THEN** it is sent no more documents until someone signs it in again
 
-#### Scenario: Swap by configuration
-- **WHEN** the maintainer replaces the provider row with another OpenAI-compatible endpoint
-- **THEN** new documents are read by it with no code change
+#### Scenario: Reader unavailable
+- **WHEN** the reader answers `unavailable` for a document
+- **THEN** that document is read again later, a bounded number of times
+
+#### Scenario: Swap by Adapter
+- **WHEN** the maintainer adds another reader as an Adapter behind the Extractor port
+- **THEN** new documents can be read by it with no change to the code that asks for a reading
 
 ### Requirement: Readings and proposals
 The system SHALL store each extractor's result for a document as an append-only Reading recording the extractor name, model, version, whether it was pulled or pushed and by whom, SHALL treat a repeated submission from the same extractor version as the same Reading, and SHALL build the proposal shown to the Claimant from all Readings of the document. Readings MUST only propose: a value the Claimant confirmed, or a Bill on a submitted Claim, MUST NOT change. A second Reading only adds care: it MUST NOT remove a stop or confirm anything. Where the provider could not read a field, a Claude Code Reading fills it like any single Reading.
@@ -323,7 +327,7 @@ The system SHALL keep one connection per Claimant, shown in Settings as connecte
 - **THEN** it shows "Connect from your computer." with no line to copy
 
 ### Requirement: Dues' own consent page
-The system SHALL show its own consent page around the sign-in redirect when a Claude Code connects, apart from the external-reading opt-in, because Zitadel has no per-application consent screen. The page SHALL say in plain words that Claude Code sends the pages of the Claimant's bills to Anthropic under their own account, that it can read their unconfirmed bills and propose values, that it cannot confirm a bill or build or send a Claim, and that they can disconnect any time in Settings, and SHALL offer "Allow" and "Don't allow". A computer that was allowed MUST NOT be asked again until Disconnect.
+The system SHALL show its own consent page around the sign-in redirect when a Claude Code connects, because Zitadel has no per-application consent screen. The page SHALL say in plain words that Claude Code sends the pages of the Claimant's bills to Anthropic under their own account, that it can read their unconfirmed bills and propose values, that it cannot confirm a bill or build or send a Claim, and that they can disconnect any time in Settings, and SHALL offer "Allow" and "Don't allow". A computer that was allowed MUST NOT be asked again until Disconnect.
 
 #### Scenario: Allow
 - **WHEN** the Claimant presses Allow
