@@ -56,7 +56,7 @@ export type NameInput = {
 
 /**
  * The name a Claim takes when its package is built: "{year}/" plus the Fund's pattern, {n} being its place among the
- * Claimant's Claims named that month. Kept on a rebuild in the same month, renamed in a later month, frozen once submitted.
+ * Claimant's Claims named that month. Kept on a rebuild in the same or an earlier month, renamed in a later month, frozen once submitted.
  */
 export function claimName(input: NameInput): Filled<Named> | Unknown | { readonly ok: false; readonly clash: string } {
   const { previous } = input;
@@ -68,7 +68,8 @@ export function claimName(input: NameInput): Filled<Named> | Unknown | { readonl
     new Intl.DateTimeFormat("en", { timeZone: input.zone, year: "numeric", month: "2-digit" }).formatToParts(input.builtAt).map((p) => [p.type, p.value]),
   );
   const month = `${at.year}-${at.month}`;
-  if (previous?.month === month) return { ok: true, ...previous };
+  // "YYYY-MM" compares in order as text; only a later month renames (a zone change can make it earlier).
+  if (previous && previous.month >= month) return { ok: true, ...previous };
   const monthName = new Intl.DateTimeFormat("en", { timeZone: input.zone, month: "long" }).format(input.builtAt);
   const taken = new Set(input.others.map((o) => o.name));
   // ponytail: count + 1, stepping past a name a rename left standing; names are never reused while they stand.
