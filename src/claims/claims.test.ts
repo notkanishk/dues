@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { claimTotal, formatRupees, parseRupees } from "@/src/money/money";
-import { amountInWords } from "./claims";
+import type { Mail } from "@/src/books/funds";
+import { amountInWords, fillMail, fillTemplate } from "./claims";
 
 // claims spec. Figures are hand-typed fictional amounts; people are cartoon characters.
 const rs = (text: string) => parseRupees(text)!;
@@ -42,4 +43,49 @@ describe("Claim totals", () => {
   it("refuses an amount below zero", () => {
     expect(() => amountInWords({ paise: -100, currency: "INR" })).toThrow(RangeError);
   });
+});
+
+// claims "The mail holds only what the Fund's template puts there"; FUNCTIONAL §2 Fund "mail".
+describe("Fund templates", () => {
+  const mail = (subject: string, body: string): Mail => ({ to: ["accounts@example.test"], cc: ["mickey@example.test"], subject, body });
+  const claim = { claimant: "Dexter", claimName: "2026/November1", lines: [rs("1,180.25"), rs("1,000.00"), rs("180.00")] };
+
+  it("Variables filled: name, bill count, total and the total in words", () => {
+    const filled = fillMail(mail("Claim {claim_name}", "Claim {claim_name}: {bill_count} bills, {total} ({total_in_words})"), claim);
+    expect(filled).toEqual({
+      ok: true,
+      mail: {
+        to: ["accounts@example.test"],
+        cc: ["mickey@example.test"],
+        subject: "Claim 2026/November1",
+        body: "Claim 2026/November1: 3 bills, ₹2,361.00 (Rupees Two Thousand Three Hundred Sixty-One Only)",
+      },
+    });
+  });
+
+  it("{claimant} is the Claimant", () => {
+    expect(fillMail(mail("From {claimant}", "{claimant}, {claimant}"), claim)).toMatchObject({ ok: true, mail: { subject: "From Dexter", body: "Dexter, Dexter" } });
+  });
+
+  it("Nothing extra: a subject without variables comes out exactly as written, To and CC as the Fund has them", () => {
+    expect(fillMail(mail("Contingency reimbursement", "Please find attached."), claim)).toEqual({ ok: true, mail: mail("Contingency reimbursement", "Please find attached.") });
+  });
+
+  it("An unknown variable refuses the fill and names it", () => {
+    expect(fillMail(mail("Claim {claim_name} for {approver}", "{total} {Total} {approver}"), claim)).toEqual({ ok: false, unknown: ["approver", "Total"] });
+  });
+
+  it("Text in braces that is not a variable name is left alone", () => {
+    expect(fillTemplate("{ } {} {a b}", {})).toEqual({ ok: true, text: "{ } {} {a b}" });
+  });
+
+  it.todo("{date_range}: format not decided (owner question)");
+  it.todo("{purpose}: format not decided (owner question)");
+  it.todo("Breakdown: when the body contains {breakdown}, it lists the Claim's lines grouped by Purpose (format not decided)");
+  it.todo("No-bill line in the breakdown: a line from a no-bill Bill is marked \"no bill\"");
+  it.todo("Edit before it is made: the Claimant changes a word in the draft body; the draft that is made carries the change and the Fund's template is unchanged");
+  it.todo("Sample claim: a Fund's preview shows the form and the mail side by side, filled from a sample claim");
+  it.todo("Use my last claim: the preview is filled from the Claimant's last Claim of that Fund");
+  it.todo("Snapshot keeps past Claims: a Fund's mail template edited after a Claim was filed; the filed Claim still shows the version it used");
+  it.todo("My version: a Claimant's personal version of the mail is used for their Claims only; other Claimants use the team version");
 });
