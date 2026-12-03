@@ -1,0 +1,48 @@
+#!/usr/bin/env bun
+// Fake `claude` for the claude-cli Adapter tests. Never calls anything.
+// A test copies this file as `claude` into its own directory beside a scenario.json, and puts that
+// directory first on PATH. The fake records its argv, env, cwd and the files in its cwd to
+// record.json there, then replays the scenario:
+//   {stdout?, stderr?, exit?, signal?}  print, then exit with that code or kill itself with that signal
+//   hang         never answer
+//   linger       answer, then stay running (as a CLI waiting on background work)
+//   orphan       answer and exit, leaving a grandchild running
+//   ignoreTerm   ignore SIGTERM, so only SIGKILL stops it
+//   flood        write to stdout without end (64 KiB a millisecond, so an uncapped reader can't eat all RAM)
+// stdout gets a trailing newline, as the real CLI prints it. hang, linger, orphan and flood start a grandchild (`sleep 60`) in the same process group.
+import { spawn } from "node:child_process";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const here = import.meta.dir;
+const scenario = JSON.parse(readFileSync(join(here, "scenario.json"), "utf8"));
+const files = readdirSync(".").sort();
+const record = {
+  argv: process.argv.slice(2),
+  env: { ...process.env },
+  cwd: process.cwd(),
+  files,
+  contents: Object.fromEntries(files.filter((f) => statSync(f).isFile()).map((f) => [f, readFileSync(f).toString("base64")])),
+  pid: process.pid,
+  childPid: undefined,
+};
+
+if (scenario.ignoreTerm) process.on("SIGTERM", () => {});
+if (scenario.hang || scenario.linger || scenario.orphan || scenario.flood) {
+  record.childPid = spawn("sleep", ["60"], { stdio: "ignore" }).pid;
+}
+writeFileSync(join(here, "record.json"), JSON.stringify(record));
+
+const stay = () => setInterval(() => {}, 1000);
+if (scenario.hang) {
+  stay();
+} else if (scenario.flood) {
+  const junk = "x".repeat(64 * 1024);
+  setInterval(() => process.stdout.write(junk), 1);
+} else {
+  if (scenario.stdout) process.stdout.write(`${scenario.stdout}\n`);
+  if (scenario.stderr) process.stderr.write(scenario.stderr);
+  if (scenario.linger) stay();
+  else if (scenario.signal) process.kill(process.pid, scenario.signal);
+  else process.exitCode = scenario.exit ?? 0;
+}

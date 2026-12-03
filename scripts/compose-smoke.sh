@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Seam (b): the production compose file comes up healthy and /api/health answers.
-# Builds the image, runs deploy/compose.yaml the way dues-deploy does (own project name, throwaway .env),
-# checks 200, stops Postgres and checks 503, then removes the containers, networks and volume.
+# Builds the image, runs deploy/compose.yaml the way dues-deploy does (own project name, throwaway .env and
+# reader.env with a fake credential), checks that only the worker gets the credential, that the CLI runs in
+# the hardened worker, 200, then stops Postgres and checks 503, then removes the containers, networks and volume.
 # Works against any DOCKER_HOST. The web port is published on 127.0.0.1:$SMOKE_PORT; with a remote
 # DOCKER_HOST, forward that port first (ssh -L) so HEALTH_URL reaches it.
 set -euo pipefail
@@ -20,6 +21,7 @@ POSTGRES_PASSWORD=$pw
 POSTGRES_DB=dues
 DATABASE_URL=postgres://dues:$pw@postgres:5432/dues
 ENV
+printf 'CLAUDE_CODE_OAUTH_TOKEN=fake-smoke-token\n' > "$dir/reader.env"
 printf 'DUES_IMAGE=%s\n' "$IMAGE" > "$dir/.image.env"
 cat > "$dir/compose.override.yaml" <<YAML
 services:
@@ -31,6 +33,10 @@ dc() { docker compose -p "$PROJECT" --project-directory "$dir" -f "$dir/compose.
 cleanup() { dc down -v --remove-orphans >/dev/null 2>&1 || true; rm -r -- "${dir:?}"; }
 trap cleanup EXIT
 
+holders=$(dc config --format json | jq -r '.services | to_entries[] | select(.value.environment | tostring | test("fake-smoke-token")) | .key')
+[[ "$holders" == worker ]] || { echo "FAIL: the reader credential reaches: ${holders:-nothing}, want worker only" >&2; exit 1; }
+echo "ok: the reader credential reaches the worker only"
+
 [[ "${SMOKE_SKIP_BUILD:-}" == 1 ]] || docker build -q -t "$IMAGE" . >/dev/null
 dc up -d --wait --wait-timeout 180
 dc ps --format '{{.Service}} {{.Health}}'
@@ -38,6 +44,11 @@ dc ps --format '{{.Service}} {{.Health}}'
 code() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$HEALTH_URL" || true; }
 got=$(code); [[ "$got" == 200 ]] || { echo "FAIL: health $got, want 200" >&2; dc logs --tail 30 >&2; exit 1; }
 echo "ok: health 200 with the stack up"
+v=$(dc exec -T worker claude --version) || { echo "FAIL: claude does not run in the worker" >&2; exit 1; }
+echo "ok: claude ${v%% *} runs in the read-only worker"
+! dc exec -T worker touch /app/probe 2>/dev/null || { echo "FAIL: the worker's root filesystem is writable" >&2; exit 1; }
+dc exec -T worker sh -c 'd=$(mktemp -d /run/dues-reader/bill-XXXXXX) && rmdir "$d"' || { echo "FAIL: /run/dues-reader is not writable" >&2; exit 1; }
+echo "ok: worker root read-only, /run/dues-reader writable"
 
 dc stop postgres >/dev/null
 got=$(code); [[ "$got" == 503 ]] || { echo "FAIL: health $got with Postgres stopped, want 503" >&2; exit 1; }

@@ -147,6 +147,105 @@ EOF
 chmod 0440 /etc/sudoers.d/dues-deploy
 visudo -cf /etc/sudoers.d/dues-deploy
 
+log "dues-claude-login and dues-claude-status: the bill reader's sign-in"
+# Root only, interactive. The secret is read with `read -s` and written with builtins only, so it never
+# appears on screen, in argv (ps), in shell history or in a log. Exactly one of the two variables is kept.
+cat > /usr/local/sbin/dues-claude-login <<'EOF'
+#!/usr/bin/env bash
+# Usage: dues-claude-login   Sign the bill reader in to Claude, or switch to another account or key.
+# Writes CLAUDE_CODE_OAUTH_TOKEN (a subscription token) or ANTHROPIC_API_KEY (a Console API key) as the one
+# line of /opt/dues/reader.env, which only the worker loads (compose.yaml), and removes both from .env if an
+# older setup left them there. Then recreates the worker (the process that reads bills) and tests it.
+set -euo pipefail
+umask 077
+[[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+cd /opt/dues
+[[ -f .image.env && -f .env ]] || { echo "no Dues stack in /opt/dues yet: deploy first" >&2; exit 1; }
+image="$(cut -d= -f2 .image.env)"
+
+echo "How should the bill reader sign in to Claude?"
+echo "  a) a Claude account (subscription token from claude setup-token)"
+echo "  b) a Console API key"
+read -r -p "a or b: " choice
+case "$choice" in
+  a)
+    var=CLAUDE_CODE_OAUTH_TOKEN
+    echo
+    echo "Next, claude setup-token runs in a throwaway reader container. It prints a link: open it in any"
+    echo "browser signed in to the dedicated Claude account for Dues, approve, and paste the code it shows"
+    echo "back here. It then prints a token: copy it. This screen is cleared afterwards."
+    read -r -p "Press Enter to start. " _
+    # No env file, no log driver: the token it prints goes only to this terminal.
+    docker run --rm -it --log-driver none --network bridge --user 65532:65532 \
+      -e HOME=/tmp -e DISABLE_UPDATES=1 -e DISABLE_TELEMETRY=1 -e DISABLE_ERROR_REPORTING=1 \
+      --entrypoint claude "$image" setup-token || { echo "claude setup-token did not finish; nothing changed" >&2; exit 1; }
+    read -r -s -p "Paste the token it printed (hidden): " secret; echo
+    printf '\033[3J\033[H\033[2J' # clear the screen and scrollback, which held the printed token
+    ;;
+  b)
+    var=ANTHROPIC_API_KEY
+    read -r -s -p "Paste the Console API key (hidden): " secret; echo
+    ;;
+  *) echo "nothing changed" >&2; exit 1 ;;
+esac
+[[ "$secret" =~ ^[A-Za-z0-9_-]{20,}$ ]] || { unset secret; echo "that does not look like a token or key; nothing changed" >&2; exit 1; }
+
+tmp="$(mktemp /opt/dues/.reader.env.XXXXXX)"
+trap 'rm -f "$tmp" "${tmpenv:-}"' EXIT
+printf '%s=%s\n' "$var" "$secret" > "$tmp"
+unset secret
+chown root:root "$tmp"
+chmod 0600 "$tmp"
+mv "$tmp" reader.env
+if grep -q -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env; then
+  tmpenv="$(mktemp /opt/dues/.env.XXXXXX)"
+  # grep -v exits 1 when every line matched (nothing kept) and 2 on a read error; only 0 or 1 is safe to keep.
+  grep -v -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env > "$tmpenv" || [[ $? -eq 1 ]] || { rm -f "$tmpenv"; echo "could not read /opt/dues/.env; nothing changed" >&2; exit 1; }
+  chown root:root "$tmpenv"; chmod 0600 "$tmpenv"
+  mv "$tmpenv" .env
+  echo "Removed an old reader credential from /opt/dues/.env; recreating web so it no longer holds it."
+  docker compose --env-file .image.env up -d --no-deps --force-recreate --wait web
+fi
+logger -t dues-claude-login "bill reader credential set: ${var}"
+echo "Saved ${var} in /opt/dues/reader.env (any other one removed)."
+
+echo "Restarting the worker, which reads bills."
+docker compose --env-file .image.env up -d --no-deps --force-recreate --wait worker
+exec /usr/local/sbin/dues-claude-status
+EOF
+chmod 0700 /usr/local/sbin/dues-claude-login
+
+cat > /usr/local/sbin/dues-claude-status <<'EOF'
+#!/usr/bin/env bash
+# Usage: dues-claude-status   Which kind of credential the bill reader has (never its value), the CLI
+# version, and whether a tiny test call to Claude succeeds. Exit 0 only if the test call passes.
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
+cd /opt/dues
+dc() { docker compose --env-file .image.env "$@"; }
+bare=()
+if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' reader.env 2>/dev/null; then kind="subscription token (CLAUDE_CODE_OAUTH_TOKEN)"
+elif grep -q '^ANTHROPIC_API_KEY=.' reader.env 2>/dev/null; then kind="Console API key (ANTHROPIC_API_KEY)"; bare=(--bare)
+else echo "credential: none. Run dues-claude-login."; exit 1; fi
+echo "credential: ${kind}"
+echo "CLI:        $(dc exec -T worker claude --version)"
+
+# The worker's own environment, its credential included; a throwaway config dir where the reader keeps
+# its own (the worker's /tmp is noexec); no tools.
+d=/run/dues-reader/status
+out="$(dc exec -T -e HOME=$d -e TMPDIR=$d -e CLAUDE_CONFIG_DIR=$d \
+  -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_TELEMETRY=1 -e DISABLE_ERROR_REPORTING=1 worker \
+  sh -c 'mkdir -p "$HOME"; claude "$@"; s=$?; rm -rf "$HOME"; exit $s' sh \
+  -p "Reply with OK" --output-format json --model claude-opus-5-5 --tools "" --max-turns 1 "${bare[@]}" 2>/dev/null)" || true
+if jq -e '.is_error == false and (.result | test("OK"))' >/dev/null 2>&1 <<<"$out"; then
+  echo "test call: pass"
+else
+  echo "test call: FAIL ($(jq -r '"subtype=\(.subtype // "none") api_status=\(.api_error_status // "none")"' 2>/dev/null <<<"$out" || echo "no result"))"
+  exit 1
+fi
+EOF
+chmod 0700 /usr/local/sbin/dues-claude-status
+
 log "firewall (own table; never flushes Docker's rules)"
 block_rules=""
 if [[ -n "$BLOCK_HOSTS" ]]; then
