@@ -68,3 +68,50 @@ export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> |
   if (!subject.ok || !body.ok) return { ok: false, unknown: [...new Set([...(subject.ok ? [] : subject.unknown), ...(body.ok ? [] : body.unknown)])] };
   return { ok: true, mail: { ...mail, subject: subject.text, body: body.text } };
 }
+
+/** A named Claim's name and the month it was named in ("2026-11"), in the Claimant's zone. */
+export type Named = { readonly name: string; readonly month: string };
+
+export type NameInput = {
+  /** The Fund's claim-name pattern, e.g. "{Month}{n}"; variables {Month} (month name) and {n} (sequence). */
+  readonly pattern: string;
+  /** The Claimant's IANA time zone. */
+  readonly zone: string;
+  /** When the package is built. */
+  readonly builtAt: Date;
+  /** Marked submitted at least once (submitted, reimbursed, or recalled since): the name is frozen. */
+  readonly submittedOnce: boolean;
+  /** This Claim's name from an earlier build, if any. */
+  readonly previous: Named | null;
+  /** The same Claimant's other named Claims, of every Fund. */
+  readonly others: readonly Named[];
+};
+
+/**
+ * The name a Claim takes when its package is built: "{year}/" plus the Fund's pattern, {n} being its place among the
+ * Claimant's Claims named that month. Kept on a rebuild in the same month, renamed in a later month, frozen once submitted.
+ */
+export function claimName(input: NameInput): Filled<Named> | Unknown {
+  const { previous } = input;
+  if (input.submittedOnce) {
+    if (!previous) throw new Error("A submitted Claim always has a name");
+    return { ok: true, ...previous };
+  }
+  const at = Object.fromEntries(
+    new Intl.DateTimeFormat("en", { timeZone: input.zone, year: "numeric", month: "2-digit" }).formatToParts(input.builtAt).map((p) => [p.type, p.value]),
+  );
+  const month = `${at.year}-${at.month}`;
+  if (previous?.month === month) return { ok: true, ...previous };
+  const monthName = new Intl.DateTimeFormat("en", { timeZone: input.zone, month: "long" }).format(input.builtAt);
+  const taken = new Set(input.others.map((o) => o.name));
+  // ponytail: count + 1, stepping past a name a rename left standing; names are never reused while they stand.
+  for (let n = input.others.filter((o) => o.month === month).length + 1; ; n++) {
+    const filled = fillTemplate(input.pattern, { Month: monthName, n: String(n) });
+    if (!filled.ok) return filled;
+    const name = `${at.year}/${filled.text}`;
+    if (!taken.has(name)) return { ok: true, name, month };
+  }
+}
+
+/** How a Claim is shown: its name, or "Draft" while its package was never built. */
+export const claimLabel = (name: string | null): string => name ?? "Draft";
