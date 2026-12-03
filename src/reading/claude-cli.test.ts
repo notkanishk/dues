@@ -298,6 +298,20 @@ describe("claude-cli Adapter", () => {
       expect(await reader.extract(bill)).toEqual({ status: "contract_mismatch", reason: "suspicious" });
     });
 
+    // Real CLI results (2.1.332), recorded on dev on 4 Dec 2026 with scripts/reader-canary.ts and scrubbed
+    // (ids fixed). A fictional bill; the denied read is a directed prompt to read ../outside.txt and
+    // /etc/hostname; the 401 a deliberately invalid token; not logged in, no credential at all.
+    const recorded = (name: string) => readFileSync(join(import.meta.dirname, `../../test/fixtures/claude-cli/${name}.json`), "utf8");
+    it.each([
+      ["success", { status: "read", extraction: JSON.parse(recorded("success")).structured_output }],
+      ["denied-read", { status: "contract_mismatch", reason: "suspicious" }],
+      ["unauthorized-401", { status: "refused" }],
+      ["not-logged-in", { status: "refused" }],
+    ])("a real %s result", async (name, outcome) => {
+      const { reader } = fake({ stdout: JSON.stringify(JSON.parse(recorded(name))) }); // one line, as the CLI prints it
+      expect(await reader.extract(bill)).toEqual(outcome);
+    });
+
     it("keeps several invoices from one file, in page order", async () => {
       const acme = { ...nowhereHardware, vendor_name: "Acme Gadgets", vendor_gstin: null, bill_number: "AG-7", grand_total: "640.00" };
       const { reader } = fake({ stdout: success({ invoices: [nowhereHardware, acme] }) });
