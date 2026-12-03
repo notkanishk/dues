@@ -47,6 +47,10 @@ describe("Fund templates", () => {
     expect(fillMail(mail("Claim {claim_name} for {approver}", "{total} {Total} {approver}"), claim)).toEqual({ ok: false, unknown: ["approver", "Total"] });
   });
 
+  it("A hyphenated name in braces is an unknown variable, refused rather than left in the mail", () => {
+    expect(fillMail(mail("Claim {claim-name}", "Total {total}"), claim)).toEqual({ ok: false, unknown: ["claim-name"] });
+  });
+
   it("Text in braces that is not a variable name is left alone", () => {
     expect(fillTemplate("{ } {} {a b}", {})).toEqual({ ok: true, text: "{ } {} {a b}" });
   });
