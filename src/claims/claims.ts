@@ -91,7 +91,7 @@ export type NameInput = {
  * The name a Claim takes when its package is built: "{year}/" plus the Fund's pattern, {n} being its place among the
  * Claimant's Claims named that month. Kept on a rebuild in the same month, renamed in a later month, frozen once submitted.
  */
-export function claimName(input: NameInput): Filled<Named> | Unknown {
+export function claimName(input: NameInput): Filled<Named> | Unknown | { readonly ok: false; readonly clash: string } {
   const { previous } = input;
   if (input.submittedOnce) {
     if (!previous) throw new Error("A submitted Claim always has a name");
@@ -110,6 +110,7 @@ export function claimName(input: NameInput): Filled<Named> | Unknown {
     if (!filled.ok) return filled;
     const name = `${at.year}/${filled.text}`;
     if (!taken.has(name)) return { ok: true, name, month };
+    if (!input.pattern.includes("{n}")) return { ok: false, clash: name };
   }
 }
 
