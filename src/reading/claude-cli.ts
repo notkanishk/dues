@@ -26,7 +26,7 @@ export const RUN_BASE = "/run/dues-reader";
 // The CLI runs as the worker's uid, so `Read` alone would approve any path it can open, /proc/<pid>/environ
 // included. Three layers keep it in the bill's dir: the allow rule, these deny rules, and the setting below.
 // `//` is an absolute path in permission rules; `./` is relative to the run's cwd.
-const DENIED_READS = ["proc", "app", "etc", "root", "home", "var", "tmp"].map((dir) => `Read(//${dir}/**)`);
+const DENIED_READS = ["proc", "app", "etc", "root", "home", "var", "tmp", "sys", "dev", "opt"].map((dir) => `Read(//${dir}/**)`);
 
 // Field rules as in the extraction experiment (design §3); only the file paragraph is new.
 // The bill's content never goes into argv: it stays in files in the bill's directory.
