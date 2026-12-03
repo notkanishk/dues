@@ -237,7 +237,9 @@ describe("claude-cli Adapter", () => {
       ["a server error (500)", { stdout: apiError(500), exit: 1 }, "transient"],
       ["a network error (no API status)", { stdout: result({ subtype: "error_during_execution", is_error: true, result: "Connection error" }), exit: 1 }, "transient"],
       ["a model this CLI cannot reach (404)", { stdout: apiError(404), exit: 1 }, "version"],
-      ["a crash with no result", { stderr: "Segmentation fault", signal: "SIGSEGV" }, "transient"],
+      // Dies by a signal it did not get from us. SIGTERM, not SIGSEGV: Bun traps SIGSEGV in its crash handler,
+      // which hung this test on CI runners; the Adapter judges by "killed by a signal", not which one.
+      ["a crash with no result", { stderr: "Segmentation fault", signal: "SIGTERM" }, "transient"],
       ["a kill by signal", { signal: "SIGKILL" }, "transient"],
       ["output that is not JSON", { stdout: "Welcome to Claude Code", exit: 0 }, "transient"],
     ] as const)("%s: unavailable", async (_, scenario, reason) => {
