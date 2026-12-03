@@ -191,7 +191,7 @@ function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
   if (run.overflow) return { status: "unavailable", reason: "transient" };
   const r = run.result;
   if (r?.type !== "result") return { status: "unavailable", reason: "transient" }; // a crash, a kill, or no result
-  // dontAsk with --tools Read leaves nothing to deny unless the bill asked for more than reading.
+  // dontAsk leaves nothing to deny unless the bill asked for more than reading its own dir.
   if (Array.isArray(r.permission_denials) && r.permission_denials.length > 0) return { status: "contract_mismatch", reason: "suspicious" };
   const api = r.api_error_status;
   if (api === 401 || api === 403) return { status: "refused" };
