@@ -81,9 +81,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777,nosuid,nodev,noexec # heartbeat file (worker/heartbeat.ts), dues-claude-status
-      # Each read's bill dir and CLI config dir (RUN_BASE in claude-cli.ts). Not noexec: the CLI may load
-      # native code from its TMPDIR, which is its config dir here.
-      - /run/dues-reader:size=64m,uid=65532,gid=65532,mode=0700,nosuid,nodev
+      # Each read's bill dir and CLI config dir (RUN_BASE in claude-cli.ts). noexec: the CLI runs with its
+      # TMPDIR (its config dir) here, and the dev canary (scripts/reader-canary.ts) read bills under noexec.
+      - /run/dues-reader:size=64m,uid=65532,gid=65532,mode=0700,nosuid,nodev,noexec
     depends_on:
       web: { condition: service_healthy } # web has applied the migrations
     healthcheck:
