@@ -76,6 +76,7 @@ export function pdfiumTextLayer(): PageTextSource {
           if (!text) return unreadable;
           const width = pdf.FPDF_GetPageWidthF(page); // as displayed: the crop box, turned by /Rotate
           const height = pdf.FPDF_GetPageHeightF(page);
+          if (Math.max(width, height) * SCALE > 2 ** 31 - 1) return unreadable; // device pixels are 32-bit ints
           const shown = page;
           const toPage = (x: number, y: number) => {
             pdf.FPDF_PageToDevice(shown, 0, 0, Math.round(width * SCALE), Math.round(height * SCALE), 0, x, y, xy, xy + 4);

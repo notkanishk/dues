@@ -8,7 +8,10 @@ import type { Page, Quad, Source, Word } from "./page-text";
 
 type Invoice = RawExtraction["invoices"][number];
 export type Field = "grand_total" | "bill_date" | "bill_number" | "vendor_gstin";
-/** exact: the printed value is the read value; false when it is a few characters away (bill number, GSTIN). */
+/**
+ * exact: the printed value is the read value before look-alikes are folded; false when it matches only folded, or is a
+ * few characters away (bill number, GSTIN).
+ */
 export type Located =
   | { status: "located"; exact: boolean; boxes: [{ page: number; quad: Quad }]; source: Source }
   | { status: "not_located" };
@@ -36,32 +39,45 @@ const fold = (text: string) =>
  * length: the value's letters and digits, for the sliver check.
  */
 type Match = { length: number; test(keys: readonly string[]): number | null };
-type Kind = { key(text: string): string | null; match(value: string): Match | null };
+type Fold = (text: string) => string;
+type Kind = { key(text: string, f?: Fold): string | null; match(value: string, f?: Fold): Match | null };
+/** No look-alike folding: what a match must also pass to be exact. */
+const upper: Fold = (text) => text.toUpperCase();
 
 /** Handwritten `4331-00` is ₹4,331.00. */
 const dashPaise = (text: string) => text.replace(/-(\d{2})$/, ".$1");
 
 /**
  * Amounts compare as integer paise. A printed number without a decimal point is whole rupees. Words join as one
- * number (`4,331` `.00`), with a decimal point only at the start of the last word (a paise column); words with no
- * decimal point also join by their digits as rupees and paise (handwritten `4` `331` `00`).
+ * number (`4,331` `.00`), with a decimal point only at the start of the last word (a paise column) and a word ending
+ * in a comma joined to the next (`1,` `416.00`). Several bare-digit words are rupees only in valid grouping, joined
+ * with commas (`4` `331` is 4,331; `560` `001` is 5,60,001, never 5,600.01); a last word of 2 digits is the paise
+ * (handwritten `4` `331` `00`). A printed negative amount is a deduction or a credit, never the total: no key.
  */
 const amount: Kind = {
-  key(text) {
-    const bare = fold(text.trim().replace(/^(₹|rs\.?|inr)\s*/i, "").replace(/(\/-|:)$/, ""));
+  key(text, f = fold) {
+    const t = text.trim();
+    if (t.startsWith("-")) return null;
+    const bare = f(t.replace(/^(₹|rs\.?|inr)\s*/i, "").replace(/(\/-|[-:.]|inr)$/i, ""));
     return /^[\d,.-]*$/.test(bare) ? bare : null;
   },
-  match(value) {
-    const read = parseRupees(dashPaise(amount.key(value.replace(/\s/g, "")) ?? ""));
+  match(value, f = fold) {
+    const read = parseRupees(dashPaise(amount.key(value.replace(/\s/g, ""), f) ?? ""));
     if (!read) return null;
     const digits = `${Math.floor(read.paise / 100)}${String(read.paise % 100).padStart(2, "0")}`;
     return {
       length: digits.length,
       test(keys) {
-        const words = keys.filter(Boolean), text = words.join("");
-        if (words.length > 1 && words.some((k, i) => k.includes(".") && (i < words.length - 1 || !k.startsWith(".")))) return null;
-        if (parseRupees(dashPaise(text))?.paise === read.paise) return 0;
-        return words.length > 1 && !text.includes(".") && text.replace(/\D/g, "") === digits ? 0 : null;
+        const words: string[] = [];
+        for (const k of keys.filter(Boolean)) if (words.at(-1)?.endsWith(",")) words[words.length - 1] += k; else words.push(k);
+        if (words.length === 1) return parseRupees(dashPaise(words[0]))?.paise === read.paise ? 0 : null;
+        // a last word of 2 digits is never a rupee group (both groupings end in 3), so it is the paise.
+        // ponytail: so `Qty 14 16` is ₹14.16; two adjacent 2-digit cells need a layout model to tell apart.
+        const last = words[words.length - 1], paise = /^(\d{2}|\.\d{1,2})$/.test(last);
+        const rupees = paise ? words.slice(0, -1) : words;
+        if (rupees.some((w) => w.includes(".")) || (rupees.length > 1 && rupees.some((w) => !/^\d+$/.test(w)))) return null;
+        const text = rupees.join(",") + (paise ? `.${last.replace(".", "")}` : "");
+        return parseRupees(text)?.paise === read.paise ? 0 : null;
       },
     };
   },
@@ -69,9 +85,9 @@ const amount: Kind = {
 
 /** Dates keep their separators but not their spacing or kind: `12 / 11 / 2026` is `12-11-2026`; never fuzzy. */
 const date: Kind = {
-  key: (text) => fold(text).replace(/[\s,]/g, "").replace(/[-./]/g, "/"),
-  match(value) {
-    const read = date.key(value)!;
+  key: (text, f = fold) => f(text).replace(/[\s,]/g, "").replace(/[-./]/g, "/"),
+  match(value, f = fold) {
+    const read = date.key(value, f)!;
     return { length: read.replace(/[^0-9A-Z]/g, "").length, test: (keys) => (keys.join("") === read ? 0 : null) };
   },
 };
@@ -82,9 +98,9 @@ const date: Kind = {
  */
 const maxEdits = (length: number) => (length >= 14 ? 2 : length >= 8 ? 1 : 0);
 const id: Kind = {
-  key: (text) => fold(text).replace(/[^0-9A-Z]/g, ""),
-  match(value) {
-    const read = id.key(value)!;
+  key: (text, f = fold) => f(text).replace(/[^0-9A-Z]/g, ""),
+  match(value, f = fold) {
+    const read = id.key(value, f)!;
     return {
       length: read.length,
       test(keys) {
@@ -106,10 +122,11 @@ const GAP = 3;
 // ponytail: a value is never longer than this many words; a cap on the run scan, not a rule.
 const MAX_WORDS = 12;
 
-type Candidate = { page: number; line: number; start: number; end: number; quad: Quad; edits: number; label: number };
+type Candidate = { page: number; line: number; start: number; end: number; quad: Quad; edits: number; exact: boolean; label: number };
 
 function find(value: string | null, label: string | null, kind: Kind, pages: readonly Page[]): Located {
   const match = value === null ? null : kind.match(value.replace(/\s/g, " "));
+  const plain = value === null ? null : kind.match(value.replace(/\s/g, " "), upper);
   if (!match || match.length === 0) return { status: "not_located" };
   const candidates: Candidate[] = [];
 
@@ -118,6 +135,7 @@ function find(value: string | null, label: string | null, kind: Kind, pages: rea
     const lines = linesOf(words);
     lines.forEach((line, l) => {
       const keys = line.map((w) => kind.key(w.text));
+      const plainKeys = line.map((w) => kind.key(w.text, upper));
       for (let i = 0; i < line.length; i++) {
         if (!keys[i]) continue; // a run starts and ends on a word that holds part of the value
         for (let j = i; j < line.length && j < i + MAX_WORDS && keys[j] !== null; j++) {
@@ -130,18 +148,20 @@ function find(value: string | null, label: string | null, kind: Kind, pages: rea
           const box = bounds(quad), [w, h] = [box.x1 - box.x0, box.y1 - box.y0];
           if (w <= 0 || h <= 0 || w < match.length * h * SLIVER) continue;
           if (words.some((other) => !run.includes(other) && covered(other, box))) continue;
-          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, label: labelFit(label, lines, l, i) });
+          const unfolded = plainKeys.slice(i, j + 1);
+          const exact = edits === 0 && !!plain && !unfolded.includes(null) && plain.test(unfolded as string[]) === 0;
+          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, exact, label: labelFit(label, lines, l, i) });
         }
       }
     });
   });
 
-  // pick: the closest match; among equals, the one whose preceding text best fits the printed label; then the first,
+  // pick: the closest match, unfolded before folded; among equals, the one whose preceding text best fits the printed label; then the first,
   // and of runs from one word the longest (`4` `331` is ₹4,331 too, but `4` `331` `00` is the whole printed value).
   const best = candidates.sort((a, b) =>
-    a.edits - b.edits || b.label - a.label || a.page - b.page || a.line - b.line || a.start - b.start || b.end - a.end)[0];
+    a.edits - b.edits || +b.exact - +a.exact || b.label - a.label || a.page - b.page || a.line - b.line || a.start - b.start || b.end - a.end)[0];
   return best
-    ? { status: "located", exact: best.edits === 0, boxes: [{ page: best.page, quad: best.quad }], source: pages[best.page].source }
+    ? { status: "located", exact: best.exact, boxes: [{ page: best.page, quad: best.quad }], source: pages[best.page].source }
     : { status: "not_located" };
 }
 
@@ -201,7 +221,7 @@ function union(words: readonly Word[]): Quad {
 /**
  * How well the label fits the words just before the match: on its line, or ending the line above when the match
  * starts a line. Read back from the match to a number or a wide gap; each label word found counts 1 and each other
- * word costs 1, so `Total 500` beats `Sub Total 500` for the label Total.
+ * word but a currency word (`Rs.`, `INR`, `₹`) costs 1, so `Total 500` beats `Sub Total 500` for the label Total.
  */
 function labelFit(label: string | null, lines: readonly Word[][], l: number, start: number) {
   const wanted = label?.toLowerCase().match(/[a-z]+/g);
@@ -211,6 +231,7 @@ function labelFit(label: string | null, lines: readonly Word[][], l: number, sta
   let next = value;
   for (const w of [...before].reverse()) {
     if (/\d/.test(w.text) || (next && apart(w, next))) break;
+    if (/^(₹|rs\.?|inr|\(inr\))$/i.test(w.text)) { next = w; continue; } // a currency word is neither label nor other
     seen.push(...(w.text.toLowerCase().match(/[a-z]+/g) ?? []));
     next = w;
   }

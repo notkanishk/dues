@@ -41,15 +41,16 @@ const validDate = (iso: string) => {
 const all = {
   /**
    * Each printed value is found on the page exactly as read (the Locator; a fuzzy match is not grounded); an ambiguous
-   * numeric date never counts. A total above zero is plausibility's.
+   * numeric date never counts, nor a printed total with no converted total. A total above zero is plausibility's.
    */
-  "grounded-in-text": ({ invoice }, _, located) => {
+  "grounded-in-text": ({ invoice, total }, _, located) => {
     const signal: Signal = {};
     for (const field of ["grand_total", "bill_date", "bill_number", "vendor_gstin"] as const) {
       if (invoice[field] === null) continue;
       const found = located[field];
       signal[field] = verdict(found.status === "located" && found.exact);
     }
+    if (signal.grand_total && total === null) signal.grand_total = "fail"; // a total that did not convert is not grounded
     if (signal.bill_date && ambiguousDate(invoice.bill_date!)) signal.bill_date = "fail";
     return signal;
   },
