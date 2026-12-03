@@ -1,0 +1,9 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "all": [4],
+  "results": [
+    { "id": 4, "name": "Amount", "data_type": "monetary", "extra_data": { "select_options": [], "default_currency": "INR" }, "document_count": 1 }
+  ]
+}
