@@ -30,13 +30,15 @@ Host hardening: see `deploy/host/bootstrap.sh`.
 The worker reads every bill with the Claude Code CLI (ADR 0006), model Claude Opus 5.5, signed in to a Claude account kept for Dues alone, not anyone's own. Two root commands on the host, installed by `bootstrap.sh`:
 
 - **`dues-claude-login`** signs the reader in, or switches it to another account or key. It asks:
-  - **a) a Claude account.** It runs `claude setup-token` in a throwaway container of the reader's image. Open the link it prints in any browser signed in to the Dues Claude account, approve, and paste the code back into the terminal. It prints a token: copy it, and paste it at the hidden prompt `Paste the token it printed (hidden):`. The screen and scrollback are cleared after.
+  - **a) a Claude account.** It runs `claude setup-token` in a throwaway container of the reader's image. Open the link it prints in any browser signed in to the Dues Claude account, approve, and paste the code back into the terminal. It prints a token: copy it, and paste it at the hidden prompt `Paste the token it printed (hidden):`. The terminal's screen and scrollback are cleared after, but that clear does not reach a tmux or screen scrollback, an SSH client's session log, or a clipboard manager's history: clear those yourself, or run the login outside them.
   - **b) a Console API key.** Paste it at the hidden prompt.
 
-  It writes exactly one line to `/opt/dues/.env` (root, 0600), `CLAUDE_CODE_OAUTH_TOKEN=<token>` or `ANTHROPIC_API_KEY=<key>`, and removes the other. It then recreates the worker and runs `dues-claude-status`. Running it again switches accounts or kinds of credential. The secret is never shown, logged, passed as an argument or kept in shell history.
+  It writes exactly one line to `/opt/dues/reader.env` (root, 0600), `CLAUDE_CODE_OAUTH_TOKEN=<token>` or `ANTHROPIC_API_KEY=<key>`, replacing whatever was there, and removes either variable from `/opt/dues/.env` if an older setup left it there. It then recreates the worker and runs `dues-claude-status`. Running it again switches accounts or kinds of credential. The secret is never shown, logged, passed as an argument or kept in shell history.
 - **`dues-claude-status`** prints which kind of credential is set (never its value), the CLI version, and whether a one-line test call (`Reply with OK`) succeeds. It exits non-zero if the test call fails, for example after the token has expired: run `dues-claude-login` again.
 
-Only the worker holds the credential: `compose.yaml` blanks both variables for Postgres and web, and the reader hands it to the CLI and to nothing else. The worker needs to reach `api.anthropic.com`, `claude.ai` and `platform.claude.com`.
+Only the worker holds the credential: only it loads `reader.env` (`.env`, which every service loads, never holds it), and the reader hands it to the CLI and to nothing else. The worker needs to reach `api.anthropic.com`, `claude.ai` and `platform.claude.com`.
+
+The worker runs the CLI on untrusted bills, so `compose.yaml` confines it: no Linux capabilities, `no-new-privileges`, an init process that reaps what the CLI leaves, 1 GiB of memory and 256 tasks, and a read-only root filesystem. Its only writable places are two tmpfs mounts: `/tmp` (the heartbeat file; `noexec`) and `/run/dues-reader`, where each read gets its own bill and config dirs. The CLI may read only its bill's dir: `Read(./**)` is allowed, `/proc`, `/app`, `/etc`, `/root`, `/home`, `/var` and `/tmp` are denied, and any denied read discards the reading as suspicious.
 
 Anthropic's terms ask services that act for other people to use a Console API key; the owner chose the subscription token knowing this (3 Dec 2026), and switching is one `dues-claude-login`.
 
@@ -86,4 +88,4 @@ Every deploy first takes a database copy, once Postgres is running: `/var/backup
 
 ## Testing the compose file
 
-`bun run test:compose` builds the image and brings `compose.yaml` up the way a host does, under the project name `dues-scratch-smoke` with a throwaway `.env` and web on `127.0.0.1:53000`. It checks that every service is healthy and `/api/health` is 200, then stops Postgres and checks for 503, then removes everything. With a remote `DOCKER_HOST`, forward port 53000 first (`ssh -L 53000:127.0.0.1:53000 <host>`).
+`bun run test:compose` builds the image and brings `compose.yaml` up the way a host does, under the project name `dues-scratch-smoke` with a throwaway `.env` and web on `127.0.0.1:53000`. It writes a fake reader credential to a throwaway `reader.env` and checks that only the worker gets it. It checks that every service is healthy, `/api/health` is 200, `claude --version` runs in the worker, the worker's root filesystem is read-only and `/run/dues-reader` writable, then stops Postgres and checks for 503, then removes everything. With a remote `DOCKER_HOST`, forward port 53000 first (`ssh -L 53000:127.0.0.1:53000 <host>`).
