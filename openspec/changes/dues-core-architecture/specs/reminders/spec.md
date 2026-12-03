@@ -107,8 +107,8 @@ The system SHALL raise one invoice reminder, and only one, when an Expense has w
 - **THEN** one "Invoice waiting" item is raised
 
 #### Scenario: Colleague ordered
-- **WHEN** an Expense ordered by Priya from Sample Tools has waited 15 days
-- **THEN** the item reads "Ask Priya for the Sample Tools invoice"
+- **WHEN** an Expense ordered by Daisy from Sample Tools has waited 15 days
+- **THEN** the item reads "Ask Daisy for the Sample Tools invoice"
 
 #### Scenario: Only once
 - **WHEN** the reminder has been raised and the Expense still waits

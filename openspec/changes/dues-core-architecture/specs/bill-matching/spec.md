@@ -179,11 +179,11 @@ The system SHALL, when no Expense matches, log a new invoice-only Expense at onc
 The system SHALL expect, for a payment to a person marked "Paying someone back", a bill of that amount from any vendor, SHALL skip the vendor check, and SHALL match on amount and date. A Payback is neutral on vendor: with several candidates the bill MUST raise a Check, and a bill attaches automatically to a Payback alone only for its exact amount. See paybacks.
 
 #### Scenario: Any vendor
-- **WHEN** a ₹900.00 bill from Sample Tools arrives 2 days after a ₹900.00 Payback to Priya
+- **WHEN** a ₹900.00 bill from Sample Tools arrives 2 days after a ₹900.00 Payback to Daisy
 - **THEN** it matches the Payback Expense without a vendor comparison
 
 #### Scenario: Several candidates
-- **WHEN** a ₹900.00 bill from Sample Tools fits a ₹900.00 Payback to Priya and another ₹900.00 Expense
+- **WHEN** a ₹900.00 bill from Sample Tools fits a ₹900.00 Payback to Daisy and another ₹900.00 Expense
 - **THEN** it attaches to the better fit and a Check is raised
 
 #### Scenario: Alone, exact amount

@@ -572,8 +572,8 @@ The system SHALL present Home as three lists, Waiting for invoice (open Expenses
 - **THEN** "+ Add without a bill" is offered
 
 #### Scenario: Invoice with a colleague
-- **WHEN** a Payment's Orderer is Priya and no Bill has arrived
-- **THEN** its line in Waiting for invoice reads "Invoice with Priya"
+- **WHEN** a Payment's Orderer is Daisy and no Bill has arrived
+- **THEN** its line in Waiting for invoice reads "Invoice with Daisy"
 
 #### Scenario: Green
 - **WHEN** the Advance total is ₹10,000.00 and ₹1,600.00 or more is left
