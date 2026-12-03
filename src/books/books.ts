@@ -539,6 +539,17 @@ const ownersFor = (tx: Tx, actor: Actor, command: AnyCommand) =>
         : ownersOf(tx, actor, command);
 
 export function createBooks({ db, now, enqueue }: Deps) {
+  /**
+   * A read entry (decision X2; identity-access "Admin sees everything"): written when the Actor opened another
+   * Claimant's Expense or Order, which only an admin by session can, before the data is returned; an own read writes
+   * nothing. `command` is the query, `event` is "Read"; the entity is the Expense, so it lists among its changes.
+   * ponytail: Claims have no query yet; `claim` passes its Claim here with entity "claim" when it lands.
+   */
+  const auditRead = async (actor: Actor, query: "expense" | "order", expense: { id: string; claimantId: string }) => {
+    if (expense.claimantId === actor.claimantId) return;
+    await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: expense.claimantId, command: query, event: "Read", entity: "expense", entityId: expense.id });
+  };
+
   async function attempt(actor: Actor, command: AnyCommand, key: string | undefined): Promise<Result> {
     return db.transaction(async (tx) => {
       const owners = await ownersFor(tx, actor, command);
@@ -645,6 +656,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!found) return notFound;
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);
+      await auditRead(actor, "expense", row);
       return {
         ok: true as const,
         expense: {
@@ -707,6 +719,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const page = orderPage({ newIds: [], expenses: { [state.id]: state } }, state.id, actor, now());
       if (!page) return notFound; // only an online Expense has an Order page
+      await auditRead(actor, "order", row);
       const derived = deriveExpense(state);
       const billOf = (billId: string) => billStates.find((b) => b.id === billId)!;
       const refundOf = (refundId: string) => refundStates.find((r) => r.id === refundId)!;
