@@ -202,10 +202,12 @@ function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
   if (r.is_error && !String(r.subtype).startsWith("error_max")) {
     if (api === 429) return { status: "unavailable", reason: "quota" };
     if (api === 404) return { status: "unavailable", reason: "version" };
-    // ponytail: the documented fields do not mark a missing or rejected login without an API status, so
-    // the CLI's own error text decides, read only on an error result (a bill's text can't make one) and
-    // failing closed: `refused` stops the reader until someone signs in. Record real 401, 429 and
-    // not-logged-in outputs on dev (with the canary, tasks.md) and match their fields instead.
+    // ponytail: a missing login has no field of its own. Recorded on dev (CLI 2.1.332, fixture
+    // not-logged-in.json): is_error, api_error_status null, no api_error_type, terminal_reason "api_error",
+    // the same fields as a network error. So the CLI's own error text decides, read only on an error result
+    // (a bill's text can't make one) and failing closed: `refused` stops the reader until someone signs in.
+    // A real 401 carries api_error_status 401 (unauthorized-401.json) and needs no text. Revisit when the
+    // CLI marks a missing login in a field.
     if (api == null && SIGNED_OUT.test(String(r.result))) return { status: "refused" };
     return { status: "unavailable", reason: "transient" };
   }
