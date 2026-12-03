@@ -458,7 +458,8 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${refunds.amountPaise})` })
           .from(refunds)
           .innerJoin(expenses, eq(expenses.id, refunds.expenseId))
-          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`))
+          // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).
+          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`))
           .groupBy(expenses.fundId),
       ]).then(([p, r]) => [paise(p), paise(r)])
     : [new Map<string, Money>(), new Map<string, Money>()];
