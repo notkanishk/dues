@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
 import { z } from "zod";
 
 // PageText (design §3a, ADR 0007): a document's pages as words with boxes, from whichever source can read them.
@@ -66,83 +63,7 @@ export function cannedPageText(source: Source, result: Page[] | Unavailable): Pa
 
 // ---- config ----
 
-/** `pageText`, in order. Only built sources parse; `ppocr-onnx` ({name, tier}) joins with task 3.2m. */
+/** `pageText`, in order. Only built sources parse; `ppocr-onnx` ({name, tier}) joins with task 3.2m. Built by `fromConfig`. */
 export const PageTextConfig = z.array(z.discriminatedUnion("name", [z.strictObject({ name: z.literal("pdfium-text-layer") })])).min(1);
 export type PageTextConfig = z.infer<typeof PageTextConfig>;
 export const defaultPageTextConfig: PageTextConfig = [{ name: "pdfium-text-layer" }];
-
-export function fromConfig(config: PageTextConfig): PageTextSource[] {
-  return config.map((entry) => {
-    switch (entry.name) {
-      case "pdfium-text-layer": return pdfiumTextLayer();
-    }
-  });
-}
-
-// ---- pdfium-text-layer ----
-
-const require = createRequire(import.meta.url);
-const wasmPath = require.resolve("@embedpdf/pdfium/pdfium.wasm");
-const pdfiumVersion: string = JSON.parse(readFileSync(new URL("../package.json", `file://${wasmPath}`), "utf8")).version;
-let pdfium: Promise<WrappedPdfiumModule> | undefined;
-
-function loadPdfium() {
-  pdfium ??= init({ wasmBinary: readFileSync(wasmPath).buffer } as never).then((m) => (m.PDFiumExt_Init(), m));
-  return pdfium;
-}
-
-const INVISIBLE = 3; // text render mode 3: drawn nowhere, the mark of an OCR layer added over a scan
-
-/**
- * The PDF's own text layer through PDFium: each character's loose box (its full cell, so a value's box has a steady
- * line height), grouped into words at whitespace and line ends. Invisible text is left out: that is someone else's
- * OCR over a scan (paperless's archive PDF), not a born-digital layer, so such a page falls to the next source.
- */
-export function pdfiumTextLayer(): PageTextSource {
-  const source = { name: "pdfium-text-layer", model: "pdfium", version: pdfiumVersion };
-  return {
-    source,
-    async read({ bytes, mime }) {
-      if (mime !== "application/pdf") return { status: "unavailable", reason: "unsupported" };
-      const m = await loadPdfium();
-      const heap = () => (m.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8; // emscripten types are not installed
-      const data = m.pdfium.wasmExports.malloc(bytes.length);
-      const rect = m.pdfium.wasmExports.malloc(16);
-      heap().set(bytes, data);
-      const doc = m.FPDF_LoadMemDocument(data, bytes.length, "");
-      try {
-        if (!doc) return { status: "unavailable", reason: "unreadable" };
-        const pages: Page[] = [];
-        for (let index = 0; index < m.FPDF_GetPageCount(doc); index++) {
-          const page = m.FPDF_LoadPage(doc, index);
-          const text = m.FPDFText_LoadPage(page);
-          const width = m.FPDF_GetPageWidthF(page);
-          const height = m.FPDF_GetPageHeightF(page);
-          // ponytail: page rotation is ignored (boxes are in the unrotated page); handle /Rotate when a rotated bill shows up.
-          const words: Word[] = [];
-          let word: { text: string; x0: number; y0: number; x1: number; y1: number } | undefined;
-          const end = () => { if (word) words.push({ text: word.text, quad: [[word.x0, word.y0], [word.x1, word.y0], [word.x1, word.y1], [word.x0, word.y1]] }); word = undefined; };
-          for (let i = 0; i < m.FPDFText_CountChars(text); i++) {
-            const char = String.fromCodePoint(m.FPDFText_GetUnicode(text, i));
-            const object = m.FPDFText_GetTextObject(text, i);
-            if (/\s/.test(char) || !object || m.FPDFTextObj_GetTextRenderMode(object) === INVISIBLE) { end(); continue; }
-            m.FPDFText_GetLooseCharBox(text, i, rect);
-            const [l, t, r, b] = new Float32Array(heap().buffer, rect, 4); // FS_RECTF, PDF space (y up)
-            const box = { x0: l, y0: height - t, x1: r, y1: height - b };
-            if (!word) word = { text: char, ...box };
-            else Object.assign(word, { text: word.text + char, x0: Math.min(word.x0, box.x0), y0: Math.min(word.y0, box.y0), x1: Math.max(word.x1, box.x1), y1: Math.max(word.y1, box.y1) });
-          }
-          end();
-          m.FPDFText_ClosePage(text);
-          m.FPDF_ClosePage(page);
-          pages.push({ width, height, source, words });
-        }
-        return pages;
-      } finally {
-        if (doc) m.FPDF_CloseDocument(doc);
-        m.pdfium.wasmExports.free(rect);
-        m.pdfium.wasmExports.free(data);
-      }
-    },
-  };
-}
