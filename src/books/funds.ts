@@ -87,6 +87,8 @@ export type EditFund = { readonly type: "EditFund"; readonly fundId: string } & 
 export type ShareFund = { readonly type: "ShareFund"; readonly fundId: string };
 /** Archive: off the upload prompt, its history kept. Who may: as for EditFund. */
 export type ArchiveFund = { readonly type: "ArchiveFund"; readonly fundId: string };
+/** Unarchive: back on the prompt. Who may: as for ArchiveFund (decision F4). */
+export type UnarchiveFund = { readonly type: "UnarchiveFund"; readonly fundId: string };
 /** "My version" of a team Fund, for the Actor only. A field given as null goes back to the team's. */
 export type SetPersonalVersion = { readonly type: "SetPersonalVersion"; readonly fundId: string } & Partial<Overridable>;
 /** "Reset to team version". */
@@ -100,13 +102,14 @@ export type HideFund = { readonly type: "HideFund"; readonly fundId: string; rea
  * it on or replaces the total (never a top-up); null turns it off. Never another Claimant's, an admin's included.
  */
 export type SetAdvance = { readonly type: "SetAdvance"; readonly fundId: string; readonly total: Money | null };
-export type FundCommand = CreateFund | EditFund | ShareFund | ArchiveFund | SetPersonalVersion | ResetToTeamVersion | OrderFunds | HideFund | SetAdvance;
+export type FundCommand = CreateFund | EditFund | ShareFund | ArchiveFund | UnarchiveFund | SetPersonalVersion | ResetToTeamVersion | OrderFunds | HideFund | SetAdvance;
 /** Every Fund command, once: the type makes a new one fail the typecheck until it is listed here. */
 const FUND_COMMAND_TYPES: Record<FundCommand["type"], true> = {
   CreateFund: true,
   EditFund: true,
   ShareFund: true,
   ArchiveFund: true,
+  UnarchiveFund: true,
   SetPersonalVersion: true,
   ResetToTeamVersion: true,
   OrderFunds: true,
@@ -116,7 +119,7 @@ const FUND_COMMAND_TYPES: Record<FundCommand["type"], true> = {
 const FUND_COMMANDS: readonly string[] = Object.keys(FUND_COMMAND_TYPES);
 export const isFundCommand = (command: { type: string }): command is FundCommand => FUND_COMMANDS.includes(command.type);
 /** Commands on the Fund's own row (its team version); the rest change only the Actor's own settings. */
-const ON_THE_FUND: readonly string[] = ["EditFund", "ShareFund", "ArchiveFund"] satisfies FundCommand["type"][];
+const ON_THE_FUND: readonly string[] = ["EditFund", "ShareFund", "ArchiveFund", "UnarchiveFund"] satisfies FundCommand["type"][];
 
 type Change<T> = { readonly from: T; readonly to: T };
 type Changes<T> = { readonly [K in keyof T]?: Change<T[K]> };
@@ -126,6 +129,7 @@ export type FundEvent =
   | { readonly type: "FundEdited"; readonly fundId: string; readonly changes: Changes<TeamFields>; readonly teamVersion: number }
   | { readonly type: "FundShared"; readonly fundId: string }
   | { readonly type: "FundArchived"; readonly fundId: string }
+  | { readonly type: "FundUnarchived"; readonly fundId: string }
   | { readonly type: "PersonalVersionSet"; readonly fundId: string; readonly claimantId: string; readonly changes: Changes<Overridable>; readonly basedOn: number }
   | { readonly type: "PersonalVersionReset"; readonly fundId: string; readonly claimantId: string }
   | { readonly type: "FundsOrdered"; readonly claimantId: string; readonly fundIds: readonly string[] }
@@ -224,6 +228,9 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
     case "ArchiveFund":
       if (!mayEditTeam) return reject("forbidden");
       return fund.archived ? reject("invalid_transition") : ok({ type: "FundArchived", fundId: fund.id });
+    case "UnarchiveFund":
+      if (!mayEditTeam) return reject("forbidden");
+      return fund.archived ? ok({ type: "FundUnarchived", fundId: fund.id }) : reject("invalid_transition");
     case "SetPersonalVersion": {
       if (!fund.team) return reject("invalid_transition"); // a private Fund has one version, its creator's
       const bad = invalidField(command, OVERRIDABLE);
@@ -330,8 +337,8 @@ export function fundEntries(slice: FundSlice, events: readonly FundEvent[], acto
       };
     const fund = slice.funds[event.fundId];
     const before = event.type === "FundCreated" ? undefined : fund;
-    const after = event.type === "FundCreated" ? { team: false, archived: false } : event.type === "FundShared" ? { ...fund!, team: true } : event.type === "FundArchived" ? { ...fund!, archived: true } : fund;
-    const onTheFund = ["FundCreated", "FundEdited", "FundShared", "FundArchived"].includes(event.type);
+    const after = event.type === "FundCreated" ? { team: false, archived: false } : event.type === "FundShared" ? { ...fund!, team: true } : event.type === "FundArchived" ? { ...fund!, archived: true } : event.type === "FundUnarchived" ? { ...fund!, archived: false } : fund;
+    const onTheFund = ["FundCreated", "FundEdited", "FundShared", "FundArchived", "FundUnarchived"].includes(event.type);
     return {
       ownerId: onTheFund ? (event.type === "FundCreated" ? event.creatorId : (fund!.creatorId ?? actor.claimantId)) : actor.claimantId,
       event: event.type,
@@ -357,6 +364,9 @@ export async function writeFund(tx: Tx, event: FundEvent, at: Date) {
       return;
     case "FundArchived":
       await tx.update(funds).set({ archived: true }).where(eq(funds.id, event.fundId));
+      return;
+    case "FundUnarchived":
+      await tx.update(funds).set({ archived: false }).where(eq(funds.id, event.fundId));
       return;
     case "PersonalVersionSet": {
       const set = { ...valuesOf(event.changes), basedOn: event.basedOn };

@@ -336,8 +336,22 @@ describe("The prompt (prompt query): Funds in the Claimant's order, and the What
       { id: travel, name: "Travel grant", chip: "Travel grant", whatForHint: "e.g. soldering supplies" },
       { id: MAKERSPACE, name: "Makerspace", chip: "Makerspace", whatForHint: null },
     ]);
-    expect(mine.preselectedFundId).toBe(MAKERSPACE);
+    // R1: the first Fund in the Claimant's own order is preselected, and a payment naming none goes there.
+    expect(mine.preselectedFundId).toBe(travel);
+    expect(await linksOf(mickey, await logged(mickey))).toMatchObject({ fundId: travel, purposeId: null });
     expect((await promptOf(dexter)).funds[0]?.id).toBe(MAKERSPACE);
+    expect((await promptOf(dexter)).preselectedFundId).toBe(MAKERSPACE);
+  });
+
+  it("Active Purposes in different Funds: the first Fund in the Claimant's own order is preselected, Makerspace until they reorder (R1)", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    await purpose(mickey, travel);
+    await purpose(mickey, MAKERSPACE, "O-week stall");
+    expect(await promptOf(mickey)).toMatchObject({ preselectedFundId: MAKERSPACE, preselectedPurposeId: null });
+    ok(await books.execute(mickey, { type: "OrderFunds", fundIds: [travel, MAKERSPACE] }));
+    expect(await promptOf(mickey)).toMatchObject({ preselectedFundId: travel, preselectedPurposeId: null });
+    expect(await linksOf(mickey, await logged(mickey))).toMatchObject({ fundId: travel, purposeId: null });
   });
 
   it("a hidden or archived Fund's Purposes stay off the prompt, and the payment does not go into them", async () => {

@@ -2,7 +2,7 @@
 // first, then the shell's loads, writes and reads, as for Funds.
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { funds, purposes } from "@/src/db/schema";
+import { funds, paymentMethods, purposes } from "@/src/db/schema";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, MAKERSPACE, own, type Rejected, reject, rejectField } from "./core";
 import { isUuid, listFunds, visible } from "./funds";
@@ -104,18 +104,18 @@ export async function listPurposes(q: Q, actor: Actor) {
 
 /**
  * Pure: what the prompt preselects, and so where a payment goes when nobody answers. The one active Purpose, in its
- * Fund; else the Fund every active Purpose is in; else Makerspace (or, hidden, the Claimant's first Fund).
+ * Fund; else the Fund every active Purpose is in; else the first Fund in the Claimant's own order, which is Makerspace
+ * until they reorder (decisions F1, R1). Makerspace only when nothing at all is offered.
  */
-// ponytail: two or more active Purposes in different Funds preselect Makerspace, and an ordered list still preselects
-// Makerspace; the spec states neither (listed for the owner).
 export function preselect(fundIds: readonly string[], active: readonly { readonly id: string; readonly fundId: string }[]) {
   const inFunds = [...new Set(active.map((p) => p.fundId))];
-  const fundId = inFunds.length === 1 ? inFunds[0]! : fundIds.includes(MAKERSPACE) ? MAKERSPACE : (fundIds[0] ?? MAKERSPACE);
+  const fundId = inFunds.length === 1 ? inFunds[0]! : (fundIds[0] ?? MAKERSPACE);
   return { fundId, purposeId: active.length === 1 ? active[0]!.id : null };
 }
 
 /**
- * The prompt for the Actor's own payments: the Funds they are offered, in their order, with the hint in effect for
+ * The prompt for the Actor's own payments, and the entry-without-a-bill sheet, which preselects the same Fund and
+ * Payment method: the Funds they are offered, in their order, with the hint in effect for
  * them; their own active Purposes in those Funds (none: no Purpose step; any: None is always a choice); what is preselected.
  * An admin's is their own: no other Claimant's Purpose or private Fund.
  */
@@ -130,11 +130,20 @@ export async function promptOf(q: Q, actor: Actor) {
       .orderBy(purposes.id)
   ).filter((p) => fundIds.includes(p.fundId));
   const chosen = preselect(fundIds, active);
+  // Default Cash (decision P1): the Actor's own active method labelled "Cash", case-insensitive and trimmed; none if
+  // they have none. The oldest when several are. Nothing is seeded, so a new Claimant has none.
+  const [cash] = await q
+    .select({ id: paymentMethods.id })
+    .from(paymentMethods)
+    .where(and(eq(paymentMethods.claimantId, actor.claimantId), eq(paymentMethods.archived, false), sql`lower(btrim(${paymentMethods.label})) = 'cash'`))
+    .orderBy(paymentMethods.id)
+    .limit(1);
   return {
     // The chip (expense-tracking "Funds on the upload prompt"): "Makerspace", or "Makerspace · Advance" with the Actor's own Advance on.
     funds: offered.map((f) => ({ id: f.id, name: f.name, chip: f.advance ? `${f.name} · Advance` : f.name, whatForHint: f.effective.whatForHint })),
     purposes: active,
     preselectedFundId: chosen.fundId,
     preselectedPurposeId: chosen.purposeId,
+    preselectedPaymentMethodId: cash?.id ?? null,
   };
 }

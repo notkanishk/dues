@@ -402,6 +402,42 @@ describe("Funds on the upload prompt", () => {
     expect((await listed(dexter)).find((f) => f.id === travel)).toMatchObject({ archived: true });
   });
 
+  it("Unarchive: the creator unarchives an archived Fund and it is offered on the prompt again, audited archived → team", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const travel = await created(mickey);
+    ok(await books.execute(mickey, { type: "ShareFund", fundId: travel }));
+    ok(await books.execute(mickey, { type: "ArchiveFund", fundId: travel }));
+    expect(ok(await books.execute(mickey, { type: "UnarchiveFund", fundId: travel })).events).toEqual([{ type: "FundUnarchived", fundId: travel }]);
+    expect(await offered(mickey, [travel])).toEqual([travel]);
+    expect(await offered(dexter, [travel])).toEqual([travel]);
+    expect((await auditOf(travel)).at(-1)).toMatchObject({
+      command: "UnarchiveFund",
+      event: "FundUnarchived",
+      entity: "fund",
+      actorId: mickey.claimantId,
+      ownerId: mickey.claimantId,
+      fromState: "archived",
+      toState: "team",
+    });
+    expect(await books.execute(mickey, { type: "UnarchiveFund", fundId: travel })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("Unarchive refused: neither creator nor admin is forbidden on a team Fund, and not_found on a private one; an admin over MCP or Intake is no admin; nothing is written", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const team = await created(mickey);
+    const mine = await created(mickey, { name: "Science fair grant" });
+    ok(await books.execute(mickey, { type: "ShareFund", fundId: team }));
+    for (const fundId of [team, mine]) ok(await books.execute(mickey, { type: "ArchiveFund", fundId }));
+    const rows = [(await auditOf(team)).length, (await auditOf(mine)).length];
+    for (const actor of [dexter, { ...admin(), via: "mcp" as const }, { ...admin(), via: "intake" as const }]) {
+      expect(await books.execute(actor, { type: "UnarchiveFund", fundId: team }), actor.via).toEqual({ ok: false, reason: "forbidden" });
+      expect(await books.execute(actor, { type: "UnarchiveFund", fundId: mine }), actor.via).toEqual({ ok: false, reason: "not_found" });
+    }
+    expect(await books.execute({ ...mickey, roles: [] }, { type: "UnarchiveFund", fundId: team })).toEqual({ ok: false, reason: "forbidden" });
+    expect([(await auditOf(team)).length, (await auditOf(mine)).length]).toEqual(rows);
+    expect((await listed(mickey)).filter((f) => [team, mine].includes(f.id)).map((f) => f.archived)).toEqual([true, true]);
+  });
+
   it("Hint: the prompt carries the Fund's What for? hint, the Claimant's own when they made one", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const travel = await created(mickey, { whatForHint: "e.g. soldering supplies" });
@@ -431,6 +467,8 @@ describe("Fund access, Actor by Fund state", () => {
     EditFund: { private: { creator: N, other: nf, admin: N }, team: { creator: N, other: no, admin: N }, archived: { creator: N, other: no, admin: N }, makerspace: { other: no, admin: N } },
     ShareFund: { private: { creator: N, other: nf, admin: N }, team: { creator: iv, other: no, admin: iv }, archived: { creator: iv, other: no, admin: iv }, makerspace: { other: no, admin: iv } },
     ArchiveFund: { private: { creator: N, other: nf, admin: N }, team: { creator: N, other: no, admin: N }, archived: { creator: iv, other: no, admin: iv }, makerspace: { other: no, admin: N } },
+    // F4: unarchive has archive's rights; only an archived Fund can be unarchived.
+    UnarchiveFund: { private: { creator: iv, other: nf, admin: iv }, team: { creator: iv, other: no, admin: iv }, archived: { creator: N, other: no, admin: N }, makerspace: { other: no, admin: iv } },
     SetPersonalVersion: { private: { creator: iv, other: nf, admin: iv }, team: { creator: N, other: N, admin: N }, archived: { creator: N, other: N, admin: N }, makerspace: { other: N, admin: N } },
     ResetToTeamVersion: { private: { creator: iv, other: nf, admin: iv }, team: { creator: N, other: N, admin: N }, archived: { creator: N, other: N, admin: N }, makerspace: { other: N, admin: N } },
     HideFund: { private: { creator: N, other: nf, admin: N }, team: { creator: N, other: N, admin: N }, archived: { creator: N, other: N, admin: N }, makerspace: { other: N, admin: N } },
@@ -460,14 +498,14 @@ describe("Fund access, Actor by Fund state", () => {
             : op === "SetPersonalVersion" ? { type: op, fundId, whatForHint: "e.g. mine" }
             : op === "HideFund" ? { type: op, fundId, hidden: true }
             : op === "OrderFunds" ? { type: op, fundIds: [fundId] }
-            : { type: op as "ShareFund" | "ArchiveFund" | "ResetToTeamVersion", fundId },
+            : { type: op as "ShareFund" | "ArchiveFund" | "UnarchiveFund" | "ResetToTeamVersion", fundId },
           );
     const want = expected[op]![state][who]!;
     const label = `${op} on a ${state} Fund by ${who}`;
     expect(want.ok ? { ok: result.ok } : result, label).toEqual(want);
     if (!want.ok || PER_CLAIMANT.includes(op)) expect(await bystander(), label).toEqual(seen);
     if (!want.ok) expect((await auditOf(fundId)).length, label).toBe(rows);
-    if (result.ok && ["EditFund", "ShareFund", "ArchiveFund"].includes(op))
+    if (result.ok && ["EditFund", "ShareFund", "ArchiveFund", "UnarchiveFund"].includes(op))
       expect((await auditOf(fundId)).at(-1), label).toMatchObject({ actorId: actor.claimantId, ownerId: owner.claimantId, command: op });
     if (!want.ok) return;
     // A cell that succeeds also did what it says, seen through the Actor's own Settings or templates.
@@ -476,6 +514,7 @@ describe("Fund access, Actor by Fund state", () => {
       EditFund: { name: "Renamed" },
       ShareFund: { sharing: "team" },
       ArchiveFund: { archived: true },
+      UnarchiveFund: { archived: false },
       SetPersonalVersion: { myVersion: { whatForHint: "e.g. mine" } },
       ResetToTeamVersion: { myVersion: null },
       HideFund: { hidden: true },

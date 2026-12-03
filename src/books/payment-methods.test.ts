@@ -230,6 +230,74 @@ describe("The Expense's Payment method", () => {
   });
 });
 
+describe("Default Cash (decision P1): the payment prompt and the entry-without-a-bill sheet (both read the prompt query)", () => {
+  const preselected = async (actor: Actor) => {
+    const read = await books.prompt(actor);
+    if (!read.ok) throw new Error(`expected the prompt, got ${JSON.stringify(read)}`);
+    return read.preselectedPaymentMethodId;
+  };
+
+  it("Default Cash: an active method labelled \" cash \" is preselected, not the Claimant's other methods", async () => {
+    const mickey = claimant();
+    await method(mickey, "Travel card");
+    const paidCash = await method(mickey, " cash ");
+    await method(mickey, "Cashback card");
+    expect(await preselected(mickey)).toBe(paidCash);
+  });
+
+  it("matches \"Cash\" in any case, and follows a rename into or out of it", async () => {
+    const mickey = claimant();
+    const wallet = await method(mickey, "Wallet");
+    expect(await preselected(mickey)).toBeNull();
+    ok(await books.execute(mickey, { type: "EditPaymentMethod", paymentMethodId: wallet, label: "CASH" }));
+    expect(await preselected(mickey)).toBe(wallet);
+    ok(await books.execute(mickey, { type: "EditPaymentMethod", paymentMethodId: wallet, label: "Petty cash" }));
+    expect(await preselected(mickey)).toBeNull();
+  });
+
+  it("No Cash method: none is preselected and none is created for them", async () => {
+    const mickey = claimant();
+    expect(await preselected(mickey)).toBeNull();
+    await method(mickey, "Travel card");
+    expect(await preselected(mickey)).toBeNull();
+    expect((await methodsOf(mickey)).map((m) => m.label)).toEqual(["Travel card"]);
+  });
+
+  it("Archived Cash: a Claimant whose only method labelled Cash is archived has none preselected", async () => {
+    const mickey = claimant();
+    const paidCash = await method(mickey, "Cash");
+    ok(await books.execute(mickey, { type: "ArchivePaymentMethod", paymentMethodId: paidCash }));
+    expect(await preselected(mickey)).toBeNull();
+  });
+
+  it("only the Claimant's own: another Claimant's Cash is never preselected, an admin's prompt included", async () => {
+    const [mickey, minnie, dexter] = [claimant(), admin(), claimant()];
+    await method(mickey, "Cash");
+    expect(await preselected(dexter)).toBeNull();
+    expect(await preselected(minnie)).toBeNull();
+    const hers = await method(minnie, "Cash");
+    expect(await preselected(minnie)).toBe(hers);
+  });
+
+  it("Cash ride: the entry made with the preselected method records Cash", async () => {
+    const mickey = claimant();
+    const paidCash = await method(mickey, "Cash");
+    const entry = ok(
+      await books.execute(mickey, {
+        type: "LogNoBillEntry",
+        kind: "service",
+        amount: { paise: 6000, currency: "INR" },
+        paidOn: "2026-11-27",
+        whatFor: "Auto to hardware market",
+        paymentMethodId: (await preselected(mickey)) ?? undefined,
+      }),
+    ).events[0];
+    if (entry?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+    const read = await books.expense(mickey, entry.expenseId);
+    expect(read.ok && read.expense.paymentMethodId).toBe(paidCash);
+  });
+});
+
 describe("The Payment method link's storage", () => {
   it("is refused by the database itself for another Claimant's method", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
