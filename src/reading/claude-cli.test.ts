@@ -132,4 +132,37 @@ describe("claude-cli Adapter", () => {
       expect(ran()).toBe(false);
     });
   });
+
+  describe("the bill's directory", () => {
+    const b64 = (text: string) => Buffer.from(text).toString("base64");
+
+    it("runs in a fresh directory holding only the bill's pages and its text layer", async () => {
+      const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      await reader.extract(bill);
+
+      const { cwd, files, contents } = record();
+      expect(cwd).not.toBe(process.cwd());
+      expect(files).toEqual(["page-1.jpg", "page-2.jpg", "text-layer.txt"]);
+      expect(contents).toEqual({
+        "page-1.jpg": b64("fake jpeg, page 1"),
+        "page-2.jpg": b64("fake jpeg, page 2"),
+        "text-layer.txt": b64(bill.textLayer),
+      });
+    });
+
+    it("a photo has no text layer, so only its page is there", async () => {
+      const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      await reader.extract({ images: [bill.images[0]], schema: RawExtraction });
+      expect(record().files).toEqual(["page-1.jpg"]);
+    });
+
+    it("removes the bill's directory and the config dir after a read", async () => {
+      const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      await reader.extract(bill);
+
+      const { cwd, env } = record();
+      expect(existsSync(cwd)).toBe(false);
+      expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
+    });
+  });
 });
