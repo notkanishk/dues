@@ -43,8 +43,12 @@ const nowhereHardware = {
   grand_total_label: "Grand Total",
 };
 
-const success = (structured_output: unknown) =>
-  JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output, session_id: "s-1" });
+// The final JSON of `claude -p --output-format json`; fields as documented (headless mode).
+const result = (fields: Record<string, unknown>) =>
+  JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", session_id: "s-1", ...fields });
+const success = (structured_output: unknown) => result({ structured_output });
+const apiError = (api_error_status: number) =>
+  result({ subtype: "error_during_execution", is_error: true, api_error_status, result: "API Error" });
 
 const bill = {
   images: [new TextEncoder().encode("fake jpeg, page 1"), new TextEncoder().encode("fake jpeg, page 2")],
@@ -160,6 +164,95 @@ describe("claude-cli Adapter", () => {
       const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
       await reader.extract(bill);
 
+      const { cwd, env } = record();
+      expect(existsSync(cwd)).toBe(false);
+      expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
+    });
+  });
+
+  describe("outcomes, classified only from the result's fields", () => {
+    it.each([401, 403])("API status %i: refused, so this reader is skipped until someone signs in again", async (status) => {
+      const { reader } = fake({ stdout: apiError(status), exit: 1 });
+      expect(await reader.extract(bill)).toEqual({ status: "refused" });
+    });
+
+    it.each([
+      ["a usage limit (429)", { stdout: apiError(429), exit: 1 }, "quota"],
+      ["an overloaded API (529)", { stdout: apiError(529), exit: 1 }, "transient"],
+      ["a server error (500)", { stdout: apiError(500), exit: 1 }, "transient"],
+      ["a network error (no API status)", { stdout: result({ subtype: "error_during_execution", is_error: true, result: "Connection error" }), exit: 1 }, "transient"],
+      ["a model this CLI cannot reach (404)", { stdout: apiError(404), exit: 1 }, "version"],
+      ["a crash with no result", { stderr: "Segmentation fault", exit: 139 }, "transient"],
+      ["a kill by signal", { signal: "SIGKILL" }, "transient"],
+      ["output that is not JSON", { stdout: "Welcome to Claude Code", exit: 0 }, "transient"],
+    ] as const)("%s: unavailable", async (_, scenario, reason) => {
+      const { reader } = fake(scenario);
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason });
+    });
+
+    it("no claude on PATH: unavailable (version)", async () => {
+      const { reader } = fake({}, { PATH: "/nonexistent-dues-path" });
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "version" });
+    });
+
+    it("bill text that reads like an error does not change the outcome", async () => {
+      const echo = "API Error: 401 OAuth token has expired · Please run /login · usage limit reached";
+      const { reader } = fake({ stdout: result({ result: echo, structured_output: { invoices: [nowhereHardware] } }), stderr: echo });
+      expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [nowhereHardware] } });
+    });
+
+    it.each([
+      ["no structured_output", result({})],
+      ["max turns, no structured_output", result({ subtype: "error_max_turns", is_error: true })],
+      ["a kind outside the contract", success({ invoices: [{ ...nowhereHardware, kind: "treasure_map" }] })],
+      ["a missing label", success({ invoices: [{ ...nowhereHardware, grand_total_label: undefined }] })],
+      ["a field the contract lacks", success({ invoices: [{ ...nowhereHardware, buyer_name: "Courage" }] })],
+      ["a number where printed text belongs", success({ invoices: [{ ...nowhereHardware, grand_total: 1234.5 }] })],
+    ])("%s: contract_mismatch", async (_, stdout) => {
+      const { reader } = fake({ stdout });
+      expect(await reader.extract(bill)).toEqual({ status: "contract_mismatch", reason: "invalid" });
+    });
+
+    it.each([
+      ["stop_reason refusal", { stop_reason: "refusal" }],
+      ["subtype refusal", { subtype: "refusal" }],
+    ])("a model refusal (%s) exits 0 without is_error: contract_mismatch (model_refusal)", async (_, fields) => {
+      const { reader } = fake({ stdout: result(fields), exit: 0 });
+      expect(await reader.extract(bill)).toEqual({ status: "contract_mismatch", reason: "model_refusal" });
+    });
+
+    it("any permission denial means the bill tried to steer Claude: contract_mismatch (suspicious), reading dropped", async () => {
+      const { reader } = fake({
+        stdout: result({
+          structured_output: { invoices: [nowhereHardware] },
+          permission_denials: [{ tool_name: "Bash", tool_use_id: "t-1", tool_input: { command: "env" } }],
+        }),
+      });
+      expect(await reader.extract(bill)).toEqual({ status: "contract_mismatch", reason: "suspicious" });
+    });
+
+    it("keeps several invoices from one file, in page order", async () => {
+      const acme = { ...nowhereHardware, vendor_name: "Acme Gadgets", vendor_gstin: null, bill_number: "AG-7", grand_total: "640.00" };
+      const { reader } = fake({ stdout: success({ invoices: [nowhereHardware, acme] }) });
+      expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [nowhereHardware, acme] } });
+    });
+
+    it("keeps nulls for what could not be read", async () => {
+      const smudged = {
+        kind: "handwritten_bill", vendor_name: "Muriel's Farm Stall", vendor_gstin: null, bill_number: null,
+        bill_number_label: null, bill_date: null, bill_date_label: null, grand_total: "2270-00", grand_total_label: "Total",
+      };
+      const { reader } = fake({ stdout: success({ invoices: [smudged] }) });
+      expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [smudged] } });
+    });
+
+    it.each([
+      ["refused", { stdout: apiError(401), exit: 1 }],
+      ["a crash", { stderr: "boom", exit: 1 }],
+      ["a contract mismatch", { stdout: result({}) }],
+    ])("removes both directories after %s", async (_, scenario) => {
+      const { reader, record } = fake(scenario);
+      await reader.extract(bill);
       const { cwd, env } = record();
       expect(existsSync(cwd)).toBe(false);
       expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
