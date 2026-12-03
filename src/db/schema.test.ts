@@ -188,6 +188,16 @@ describe("Amounts", () => {
     const [received] = await db.update(refunds).set({ refundedOn: "2026-11-24", receivedPaise: 48000 }).where(at).returning();
     expect([received!.amountPaise, received!.receivedPaise]).toEqual([50000, 48000]);
   });
+
+  it("keeps how a partial Refund's Bill is claimed (O4): net or full on a partial Refund, and on no other", async () => {
+    const expense = await logExpense(dexter);
+    const insert = (reason: string, claimAs: string | null) => db.insert(refunds).values({ expenseId: expense.id, amountPaise: 20000, reason, claimAs }).returning();
+    await refusedWith(CHECK_VIOLATION, insert("partial", null));
+    await refusedWith(CHECK_VIOLATION, insert("partial", "half"));
+    await refusedWith(CHECK_VIOLATION, insert("cancelled", "net"));
+    expect((await insert("partial", "full"))[0]!.claimAs).toBe("full");
+    expect((await insert("returned", null))[0]!.claimAs).toBeNull();
+  });
 });
 
 describe("Write-offs", () => {

@@ -490,6 +490,81 @@ describe("Order flow", () => {
     expect((await read(mickey, expenseId)).refunds).toMatchObject([{ refundedOn: "2026-11-24", status: "received" }]);
   });
 
+  // Owner decision O4 (3 Dec 2026): money back on a delivered Bill, claimed net by default or in full.
+  describe("Partial Refund on a delivered Bill (O4)", () => {
+    // A ₹1,000.00 shop Expense whose Invoice is attached: one ready Bill.
+    const invoiced = async (actor: Actor) => {
+      const expenseId = expenseIdOf(await books.execute(actor, logExpense("shop", 100000)));
+      // No command attaches a document yet (LogDocument, Phase 2): the link goes in directly.
+      await db.update(bills).set({ paperlessId: 7, kind: "invoice" }).where(eq(bills.expenseId, expenseId));
+      const [billId] = (await read(actor, expenseId)).bills.map((b) => b.id);
+      return { expenseId, billId: billId! };
+    };
+
+    it("claimed net: ₹1,000.00 with ₹200.00 back → the Bill stays ₹1,000.00, ₹800.00 claimable \"₹200.00 refunded\", ready to file once the money is in", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      const made = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
+      expect(made.events).toMatchObject([{ type: "RefundExpected", expenseId, billId, amount: rupees(20000), reason: "partial", claimAs: "net" }]);
+      expect(await read(mickey, expenseId)).toMatchObject({
+        status: "open",
+        openAmount: rupees(0),
+        reason: { code: "refund_owed" },
+        bills: [{ id: billId, amount: rupees(100000), claimable: rupees(80000), claimRemark: "₹200.00 refunded", status: "ready" }],
+        refunds: [{ amount: rupees(20000), reason: "partial", claimAs: "net", billId, status: "expected" }],
+      });
+      const [refund] = (await read(mickey, expenseId)).refunds;
+      ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" }));
+      // Settled once the ₹800.00 is reimbursed: pinned on the pure core until Claims.
+      expect(await read(mickey, expenseId)).toMatchObject({ status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" } });
+      expect((await auditRowsOf(mickey)).slice(2).map((r) => [r.command, r.event, r.entity, r.fromState, r.toState])).toEqual([
+        ["ExpectRefund", "RefundExpected", "refund", null, "expected"],
+        ["MarkRefundReceived", "RefundReceived", "refund", "expected", "received"],
+      ]);
+    });
+
+    it("filed in full: the ₹1,000.00 is claimable with no remark, the ₹200.00 handled outside Dues, ready to file once the money is in", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial", claimAs: "full" }));
+      const [refund] = (await read(mickey, expenseId)).refunds;
+      expect(refund).toMatchObject({ reason: "partial", claimAs: "full", status: "expected" });
+      ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" }));
+      expect(await read(mickey, expenseId)).toMatchObject({
+        openAmount: rupees(0),
+        reason: { code: "ready_to_file" },
+        bills: [{ amount: rupees(100000), claimable: rupees(100000), claimRemark: null, status: "ready" }],
+      });
+    });
+
+    it("a Bill with nothing back is claimable at its amount; Item cancelled has no choice", async () => {
+      const mickey = claimant();
+      const { expenseId } = await invoiced(mickey);
+      expect(await read(mickey, expenseId)).toMatchObject({ bills: [{ claimable: rupees(100000), claimRemark: null }] });
+      const placed = await order(mickey, 80000);
+      ok(await books.execute(mickey, { type: "CancelBill", billId: placed.expectedBillId }));
+      expect((await read(mickey, placed.expenseId)).refunds).toMatchObject([{ reason: "cancelled", claimAs: null }]);
+    });
+
+    it("refuses more than is left of the Bill, the expected Bill, and an unknown choice, and changes nothing", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
+      const before = await auditRowsOf(mickey);
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80001), reason: "partial", claimAs: "full" })).toEqual({ ok: false, reason: "validation", field: "amount" });
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(100), reason: "partial", claimAs: "half" as never })).toEqual({ ok: false, reason: "validation", field: "claimAs" });
+      const placed = await order(mickey, 80000);
+      const afterOrder = await auditRowsOf(mickey);
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId: placed.expectedBillId, amount: rupees(100), reason: "partial" })).toEqual({ ok: false, reason: "invalid_transition" });
+      expect((await read(mickey, expenseId)).refunds).toHaveLength(1);
+      expect(await auditRowsOf(mickey)).toEqual(afterOrder);
+      expect(afterOrder.slice(0, before.length)).toEqual(before);
+    });
+
+    // The core records it (core.test.ts); the loader fills Claim membership, the record and its attention item with Claims.
+    it.todo("on a Bill on a submitted Claim: the ₹200.00 becomes an open Owed to university record with an attention item");
+  });
+
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
   it("Refund received with no amount: the ₹800.00 expected is what came back, and the cancelled Order settles", async () => {
     const mickey = claimant();
