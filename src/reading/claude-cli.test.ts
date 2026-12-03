@@ -1,0 +1,87 @@
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { claudeCli } from "./claude-cli";
+import { RawExtraction } from "./extractor";
+
+// The claude-cli Adapter, driven against a fake `claude` on PATH (test/fake-claude/claude).
+// Fictional bills only: invented shops, cartoon characters, made-up figures.
+
+const FAKE = join(import.meta.dirname, "../../test/fake-claude/claude");
+
+type Scenario = { stdout?: string; stderr?: string; exit?: number; hang?: boolean; signal?: string };
+
+function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, timeoutMs?: number) {
+  const dir = mkdtempSync(join(tmpdir(), "dues-fake-claude-"));
+  copyFileSync(FAKE, join(dir, "claude"));
+  chmodSync(join(dir, "claude"), 0o755);
+  writeFileSync(join(dir, "scenario.json"), JSON.stringify(scenario));
+  const reader = claudeCli({
+    env: {
+      PATH: `${dir}:${process.env.PATH}`,
+      DATABASE_URL: "postgres://mickey:cheese@postgres:5432/dues",
+      CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token",
+      ...env,
+    },
+    timeoutMs,
+  });
+  const record = () => JSON.parse(readFileSync(join(dir, "record.json"), "utf8"));
+  return { reader, record };
+}
+
+const nowhereHardware = {
+  kind: "tax_invoice",
+  vendor_name: "Nowhere Hardware",
+  vendor_gstin: "29ABCDE1234F1Z5",
+  bill_number: "NH/26-27/0042",
+  bill_number_label: "Invoice No.",
+  bill_date: "12-11-2026",
+  bill_date_label: "Dated",
+  grand_total: "1,234.50",
+  grand_total_label: "Grand Total",
+};
+
+const success = (structured_output: unknown) =>
+  JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output, session_id: "s-1" });
+
+const bill = {
+  images: [new TextEncoder().encode("fake jpeg, page 1"), new TextEncoder().encode("fake jpeg, page 2")],
+  textLayer: "NOWHERE HARDWARE\nTax Invoice  Invoice No. NH/26-27/0042\nGrand Total 1,234.50",
+  schema: RawExtraction,
+};
+
+describe("claude-cli Adapter", () => {
+  it("runs the CLI headless with exactly the read-only flags and returns what it read", async () => {
+    const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+
+    expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [nowhereHardware] } });
+
+    const [p, prompt, ...flags] = record().argv;
+    expect(p).toBe("-p");
+    expect(prompt).toMatch(/never guess/i);
+    const schemaAt = flags.indexOf("--json-schema") + 1;
+    expect(flags).toEqual([
+      "--output-format", "json",
+      "--json-schema", flags[schemaAt],
+      "--model", "claude-opus-5-5",
+      "--tools", "Read",
+      "--allowedTools", "Read",
+      "--disallowedTools", "mcp__*",
+      "--strict-mcp-config",
+      "--disable-slash-commands",
+      "--permission-mode", "dontAsk",
+      "--max-turns", "8",
+      "--settings", '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}',
+    ]);
+    // Contract 2 as frozen (design §3): nine fields, each value with its printed label.
+    const item = JSON.parse(flags[schemaAt]).properties.invoices.items;
+    expect(item.required).toEqual([
+      "kind", "vendor_name", "vendor_gstin", "bill_number", "bill_number_label",
+      "bill_date", "bill_date_label", "grand_total", "grand_total_label",
+    ]);
+    expect(item.properties.kind.enum).toEqual([
+      "tax_invoice", "ecommerce_invoice", "receipt", "handwritten_bill", "payment_confirmation", "other",
+    ]);
+  });
+});

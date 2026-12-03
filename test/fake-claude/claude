@@ -1,0 +1,35 @@
+#!/usr/bin/env bun
+// Fake `claude` for the claude-cli Adapter tests. Never calls anything.
+// A test copies this file as `claude` into its own directory beside a scenario.json, and puts that
+// directory first on PATH. The fake records its argv, env, cwd and the files in its cwd to
+// record.json there, then replays the scenario: {stdout?, stderr?, exit?, hang?, signal?}.
+import { spawn } from "node:child_process";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const here = import.meta.dir;
+const scenario = JSON.parse(readFileSync(join(here, "scenario.json"), "utf8"));
+const files = readdirSync(".").sort();
+const record = {
+  argv: process.argv.slice(2),
+  env: { ...process.env },
+  cwd: process.cwd(),
+  files,
+  contents: Object.fromEntries(files.filter((f) => statSync(f).isFile()).map((f) => [f, readFileSync(f).toString("base64")])),
+  childPid: undefined,
+};
+
+if (scenario.hang) {
+  // A grandchild, as a real CLI may have: the Adapter must kill the whole group.
+  record.childPid = spawn("sleep", ["60"], { stdio: "ignore" }).pid;
+}
+writeFileSync(join(here, "record.json"), JSON.stringify(record));
+
+if (scenario.hang) {
+  setInterval(() => {}, 1000);
+} else {
+  if (scenario.stdout) process.stdout.write(scenario.stdout);
+  if (scenario.stderr) process.stderr.write(scenario.stderr);
+  if (scenario.signal) process.kill(process.pid, scenario.signal);
+  else process.exitCode = scenario.exit ?? 0;
+}
