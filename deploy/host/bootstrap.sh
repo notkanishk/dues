@@ -199,10 +199,12 @@ chmod 0600 "$tmp"
 mv "$tmp" reader.env
 if grep -q -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env; then
   tmpenv="$(mktemp /opt/dues/.env.XXXXXX)"
-  grep -v -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env > "$tmpenv" || true
+  # grep -v exits 1 when every line matched (nothing kept) and 2 on a read error; only 0 or 1 is safe to keep.
+  grep -v -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env > "$tmpenv" || [[ $? -eq 1 ]] || { rm -f "$tmpenv"; echo "could not read /opt/dues/.env; nothing changed" >&2; exit 1; }
   chown root:root "$tmpenv"; chmod 0600 "$tmpenv"
   mv "$tmpenv" .env
-  echo "Removed an old reader credential from /opt/dues/.env; web needs recreating (next deploy does it)."
+  echo "Removed an old reader credential from /opt/dues/.env; recreating web so it no longer holds it."
+  docker compose --env-file .image.env up -d --no-deps --force-recreate --wait web
 fi
 logger -t dues-claude-login "bill reader credential set: ${var}"
 echo "Saved ${var} in /opt/dues/reader.env (any other one removed)."
