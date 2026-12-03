@@ -1,21 +1,23 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  cannedPageText, fromConfig, PageTextConfig, pageText, pdfiumTextLayer,
+  cannedPageText, PageTextConfig, pageText,
   type Page, type PageCache, type PageTextSource, type Quad,
 } from "./page-text";
+import { fromConfig, pdfiumTextLayer } from "./pdfium-text-layer";
 
 // PageText (design §3a, task 3.2e): words with boxes in page points, origin top-left, y down.
 // Fictional PDFs are written by hand below: Helvetica (a standard font, no embedding), one content stream per page.
 
-/** A minimal PDF, one 300 x 200 pt page per content stream. */
-function fictionalPdf(...pages: string[]): Uint8Array {
+/** A minimal PDF, one 300 x 200 pt page per content stream, or [content stream, page boxes and /Rotate]. */
+function fictionalPdf(...pages: (string | [content: string, boxes: string])[]): Uint8Array {
   const n = pages.length;
   const objs = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + 2 * i} 0 R`).join(" ")}] /Count ${n} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ...pages.flatMap((content, i) => [
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`,
+    ...pages.map((page) => (typeof page === "string" ? [page, "/MediaBox [0 0 300 200]"] : page)).flatMap(([content, boxes], i) => [
+      `<< /Type /Page /Parent 2 0 R ${boxes} /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ]),
   ];
@@ -73,6 +75,67 @@ describe("pdfium-text-layer", () => {
     expect(pages[0].words.map((w) => w.text)).toEqual(["Courage", "Hardware"]);
   });
 
+  // Boxes are in the page as displayed: inside the crop box, origin its top-left, turned by /Rotate (review of 4 Dec 2026).
+  const read = async (pdf: Uint8Array) => {
+    const pages = await pdfiumTextLayer().read(doc(pdf));
+    if (!Array.isArray(pages)) throw new Error(`unavailable: ${pages.reason}`);
+    return pages[0];
+  };
+  const totalAt = (page: Page) => page.words.find((w) => w.text === "Total")!.quad;
+
+  it("measures from the crop box, not the media box", async () => {
+    const page = await read(fictionalPdf([text(120, 150, "Total"), "/MediaBox [0 0 300 200] /CropBox [100 50 300 200]"]));
+    expect([page.width, page.height]).toEqual([200, 150]);
+    expect(left(totalAt(page))).toBeCloseTo(20, 2);
+    expect(top(totalAt(page))).toBeLessThan(50);
+    expect(bottom(totalAt(page))).toBeGreaterThan(50);
+  });
+
+  it("measures from a media box that does not start at the origin", async () => {
+    const page = await read(fictionalPdf([text(120, 250, "Total"), "/MediaBox [100 100 400 300]"]));
+    expect([page.width, page.height]).toEqual([300, 200]);
+    expect(left(totalAt(page))).toBeCloseTo(20, 2);
+    expect(top(totalAt(page))).toBeLessThan(50);
+    expect(bottom(totalAt(page))).toBeGreaterThan(50);
+  });
+
+  it("turns boxes with the page's /Rotate 90: the line runs down the page", async () => {
+    const page = await read(fictionalPdf([text(20, 150, "Total"), "/MediaBox [0 0 300 200] /Rotate 90"]));
+    expect([page.width, page.height]).toEqual([200, 300]);
+    const q = totalAt(page);
+    expect(top(q)).toBeCloseTo(20, 2);
+    expect(bottom(q)).toBeCloseTo(42.23, 2);
+    expect(left(q)).toBeLessThan(150); // the baseline, at PDF y 150, is now x 150; the letters rise to its right
+    expect(right(q)).toBeGreaterThan(150);
+    expect(right(q) - left(q)).toBeLessThan(13);
+  });
+
+  it("leaves out clipping-only invisible text (render mode 7)", async () => {
+    const page = await read(fictionalPdf(`${text(20, 150, "Courage")} ${text(20, 100, "4331.00", 7)}`));
+    expect(page.words.map((w) => w.text)).toEqual(["Courage"]);
+  });
+
+  it("leaves out text off the page, character by character, and clips a character over its edge", async () => {
+    const page = await read(fictionalPdf(`${text(20, 150, "Courage")} ${text(1000, 1000, "Offpage")} ${text(280, 100, "Dexter")}`));
+    expect(page.words.map((w) => w.text)).toEqual(["Courage", "Dext"]); // Helvetica: "Dex" ends at 297.78, "t" crosses 300
+    expect(right(page.words[1].quad)).toBeLessThanOrEqual(300);
+  });
+
+  it("refuses a file over 50 MB as unreadable", async () => {
+    const pdf = fictionalPdf(text(20, 150, "Courage"));
+    const big = new Uint8Array(50 * 1024 * 1024 + 1);
+    big.set(pdf);
+    big.fill(0x20, pdf.length); // trailing spaces after %%EOF: still a readable PDF
+    expect(await pdfiumTextLayer().read(doc(big))).toEqual({ status: "unavailable", reason: "unreadable" });
+  });
+
+  it("reads up to 200 pages; more is unreadable (no bill is that long)", async () => {
+    const page = text(20, 150, "Courage");
+    const two = await pdfiumTextLayer().read(doc(fictionalPdf(...Array(200).fill(page))));
+    expect(Array.isArray(two) && two.length).toBe(200);
+    expect(await pdfiumTextLayer().read(doc(fictionalPdf(...Array(201).fill(page))))).toEqual({ status: "unavailable", reason: "unreadable" });
+  });
+
   it("is unavailable for an image, and for bytes that are not a PDF", async () => {
     expect(await pdfiumTextLayer().read(doc(new Uint8Array([0xff, 0xd8, 0xff]), "image/jpeg"))).toEqual({ status: "unavailable", reason: "unsupported" });
     expect(await pdfiumTextLayer().read(doc(new TextEncoder().encode("not a pdf")))).toEqual({ status: "unavailable", reason: "unreadable" });
@@ -80,6 +143,10 @@ describe("pdfium-text-layer", () => {
 });
 
 describe("canned PageText", () => {
+  it("the port and the fake load no PDFium: the Adapter lives in its own file", () => {
+    expect(readFileSync(new URL("./page-text.ts", import.meta.url), "utf8")).not.toMatch(/@embedpdf/);
+  });
+
   it("answers every read with the pages it was given", async () => {
     const pages = [ocrPage("Mickey")];
     const source = cannedPageText(ocr, pages);
