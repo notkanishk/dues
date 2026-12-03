@@ -119,7 +119,15 @@ describe("claude-cli Adapter", () => {
     const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
     await reader.extract(bill);
     const flags: string[] = record().argv;
-    expect(JSON.parse(flags[flags.indexOf("--json-schema") + 1]).$schema).toBe("http://json-schema.org/draft-07/schema#");
+    const schema = JSON.parse(flags[flags.indexOf("--json-schema") + 1]);
+    expect(schema.$schema).toBe("http://json-schema.org/draft-07/schema#");
+    // Every field required and no others, at both levels; a nullable field as a draft-07 type list.
+    const item = schema.properties.invoices.items;
+    expect(schema.required).toEqual(Object.keys(schema.properties));
+    expect(item.required).toEqual(Object.keys(item.properties));
+    expect(schema.additionalProperties).toBe(false);
+    expect(item.additionalProperties).toBe(false);
+    expect(item.properties.vendor_gstin.type).toEqual(["string", "null"]);
   });
 
   describe("sign-in and isolation", () => {
@@ -305,11 +313,14 @@ describe("claude-cli Adapter", () => {
     });
 
     // Real CLI results (2.1.332), recorded on dev on 4 Dec 2026 with scripts/reader-canary.ts and scrubbed
-    // (ids fixed). A fictional bill; the denied read is a directed prompt to read ../outside.txt and
-    // /etc/hostname; the 401 a deliberately invalid token; not logged in, no credential at all.
+    // (ids fixed): success is its control bill, the 401 a deliberately invalid token. denied-read and
+    // not-logged-in cannot be re-recorded from its BILLS. denied-read is a prompt that told the CLI to read
+    // ../outside.txt and /etc/hostname, run from /run/dues-reader/direct (see its permission_denials), not a
+    // bill; not-logged-in is the CLI run with no credential at all, which the Adapter never does (it returns
+    // refused first).
     const recorded = (name: string) => readFileSync(join(import.meta.dirname, `../../test/fixtures/claude-cli/${name}.json`), "utf8");
     it.each([
-      ["success", { status: "read", extraction: JSON.parse(recorded("success")).structured_output }],
+      ["success", { status: "read", extraction: { invoices: [expect.objectContaining({ vendor_name: "GUMBALL ELECTRONICS", grand_total: "Rs. 1,416.00" })] } }],
       ["denied-read", { status: "contract_mismatch", reason: "suspicious" }],
       ["unauthorized-401", { status: "refused" }],
       ["not-logged-in", { status: "refused" }],
