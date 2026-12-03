@@ -1,6 +1,8 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { claimTotal, formatRupees, parseRupees } from "@/src/money/money";
 import type { Mail } from "@/src/books/funds";
+import * as claims from "./claims";
 import { amountInWords, claimLabel, claimName, fillMail, fillTemplate, type NameInput } from "./claims";
 
 // claims spec. Figures are hand-typed fictional amounts; people are cartoon characters.
@@ -174,4 +176,27 @@ describe("Claim naming", () => {
     expect(claimLabel(null)).toBe("Draft");
     expect(claimLabel("2026/November1")).toBe("2026/November1");
   });
+});
+
+// claims "Dues never sends mail"; FUNCTIONAL principle 8; design §6: no send call anywhere in the module.
+describe("No send path", () => {
+  it("nothing the Claims module exports sends", () => {
+    expect(Object.keys(claims).filter((name) => /send|smtp|transport|deliver|dispatch/i.test(name))).toEqual([]);
+  });
+
+  it("no Claims source reaches a network, a mailer or a child process", () => {
+    const dir = new URL(".", import.meta.url);
+    const sources = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+    expect(sources.length).toBeGreaterThan(0);
+    for (const file of sources) {
+      const text = readFileSync(new URL(file, dir), "utf8");
+      expect(text, file).not.toMatch(/\bfetch\s*\(|node:(net|http|https|tls|dgram|child_process)|nodemailer|smtp|googleapis|\.send\s*\(/i);
+    }
+  });
+
+  it.todo("Gmail draft: with the compose scope granted, a Gmail draft exists with the form PDF and Bill files attached and the body from the Fund's mail template, and nothing is sent");
+  it.todo("Zip fallback: with no Gmail draft, the Claimant downloads a zip of all the files and \"copy body\" copies the body; the app sends nothing");
+  it.todo("Gmail blocked: the Claimant gets an .eml file and sends it themselves");
+  it.todo("No send path: when any step of building, drafting or downloading a Claim completes, no mail has left the system by Dues");
+  it.todo("\"Sent it?\": yes marks the Claim submitted; anything else leaves it a draft");
 });
