@@ -94,7 +94,7 @@ describe("claude-cli Adapter", () => {
       "--allowedTools", "Read(./**)", // the bill's own directory, relative to the run's cwd
       "--disallowedTools",
       "Read(//proc/**)", "Read(//app/**)", "Read(//etc/**)", "Read(//root/**)",
-      "Read(//home/**)", "Read(//var/**)", "Read(//tmp/**)",
+      "Read(//home/**)", "Read(//var/**)", "Read(//tmp/**)", "Read(//sys/**)", "Read(//dev/**)", "Read(//opt/**)",
       "mcp__*",
       "--strict-mcp-config",
       "--disable-slash-commands",
