@@ -836,6 +836,9 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       }
       const short = shortfall(refund);
       if (!short || noBill) return reject("invalid_transition"); // once per Refund, while its No bill stands
+      // Only while the gap is still open: a correction may have covered it already (P1-2).
+      const open = openAmount(expense);
+      if (!open || minus(open, short).paise < 0) return reject("invalid_transition");
       const [billId] = slice.newIds as [string];
       return ok([
         {
