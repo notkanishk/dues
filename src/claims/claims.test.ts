@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { claimTotal, formatRupees, parseRupees } from "@/src/money/money";
 import type { Mail } from "@/src/books/funds";
-import { amountInWords, fillMail, fillTemplate } from "./claims";
+import { amountInWords, claimLabel, claimName, fillMail, fillTemplate, type NameInput } from "./claims";
 
 // claims spec. Figures are hand-typed fictional amounts; people are cartoon characters.
 const rs = (text: string) => parseRupees(text)!;
@@ -88,4 +88,82 @@ describe("Fund templates", () => {
   it.todo("Use my last claim: the preview is filled from the Claimant's last Claim of that Fund");
   it.todo("Snapshot keeps past Claims: a Fund's mail template edited after a Claim was filed; the filed Claim still shows the version it used");
   it.todo("My version: a Claimant's personal version of the mail is used for their Claims only; other Claimants use the team version");
+});
+
+// claims "Claim naming"; identity-access: the month is taken in the Claimant's time zone.
+describe("Claim naming", () => {
+  const build = (over: Partial<NameInput> = {}): NameInput => ({
+    pattern: "{Month}{n}",
+    zone: "Asia/Kolkata",
+    builtAt: new Date("2026-11-20T06:00:00Z"),
+    submittedOnce: false,
+    previous: null,
+    others: [],
+    ...over,
+  });
+  const named = (name: string, month: string) => ({ name, month });
+
+  it("First of the month: 2026/November1", () => {
+    expect(claimName(build())).toEqual({ ok: true, name: "2026/November1", month: "2026-11" });
+  });
+
+  it("Second of the month: 2026/November2", () => {
+    expect(claimName(build({ others: [named("2026/November1", "2026-11")] }))).toMatchObject({ name: "2026/November2" });
+  });
+
+  it("Sequence per Claimant: another Claimant's Claims are not passed in, so theirs starts at 1", () => {
+    expect(claimName(build({ others: [] }))).toMatchObject({ name: "2026/November1" });
+  });
+
+  it("Earlier months do not count", () => {
+    expect(claimName(build({ others: [named("2026/October1", "2026-10"), named("2026/October2", "2026-10")] }))).toMatchObject({ name: "2026/November1" });
+  });
+
+  it("Named Claims of other Funds count: the sequence is among the Claimant's named Claims", () => {
+    expect(claimName(build({ pattern: "Travel {Month}{n}", others: [named("2026/November1", "2026-11")] }))).toMatchObject({ name: "2026/Travel November2" });
+  });
+
+  it("A name left free by a rename is not reused while a later one stands", () => {
+    // November1 was renamed into December; November2 still stands, so the next November Claim is not November2 again.
+    expect(claimName(build({ others: [named("2026/November2", "2026-11")] }))).toMatchObject({ name: "2026/November3" });
+  });
+
+  it("Rebuilt in the same month: the name is kept", () => {
+    const previous = named("2026/November2", "2026-11");
+    expect(claimName(build({ previous, others: [named("2026/November1", "2026-11"), named("2026/November3", "2026-11")] }))).toMatchObject({ name: "2026/November2" });
+  });
+
+  it("Rebuilt in a later month: built 30 November as 2026/November2, rebuilt 2 December before submission → 2026/December1", () => {
+    const rebuilt = build({ builtAt: new Date("2026-12-02T06:00:00Z"), previous: named("2026/November2", "2026-11"), others: [named("2026/November1", "2026-11")] });
+    expect(claimName(rebuilt)).toEqual({ ok: true, name: "2026/December1", month: "2026-12" });
+  });
+
+  it("Name fixed at submission: a Claim named 2026/November2 marked submitted in December keeps its name", () => {
+    const submitted = build({ builtAt: new Date("2026-12-02T06:00:00Z"), submittedOnce: true, previous: named("2026/November2", "2026-11") });
+    expect(claimName(submitted)).toEqual({ ok: true, name: "2026/November2", month: "2026-11" });
+  });
+
+  it("Recalled and rebuilt in a later month: the name stays", () => {
+    const recalled = build({ builtAt: new Date("2027-01-05T06:00:00Z"), submittedOnce: true, previous: named("2026/November1", "2026-11") });
+    expect(claimName(recalled)).toMatchObject({ name: "2026/November1" });
+  });
+
+  it("The month is the Claimant's: 30 November 20:00 UTC is 1 December in Kolkata, still November in Los Angeles", () => {
+    const at = new Date("2026-11-30T20:00:00Z");
+    expect(claimName(build({ builtAt: at }))).toMatchObject({ name: "2026/December1", month: "2026-12" });
+    expect(claimName(build({ builtAt: at, zone: "America/Los_Angeles" }))).toMatchObject({ name: "2026/November1", month: "2026-11" });
+  });
+
+  it("The year is the build year in the Claimant's zone: 31 December 20:00 UTC in Kolkata is 2027/January1", () => {
+    expect(claimName(build({ builtAt: new Date("2026-12-31T20:00:00Z") }))).toMatchObject({ name: "2027/January1" });
+  });
+
+  it("A pattern naming a variable Dues does not fill is refused and the variable named", () => {
+    expect(claimName(build({ pattern: "{Month}-{Day}{n}" }))).toEqual({ ok: false, unknown: ["Day"] });
+  });
+
+  it("Draft unnamed: a Claim whose package was never built shows only \"Draft\"", () => {
+    expect(claimLabel(null)).toBe("Draft");
+    expect(claimLabel("2026/November1")).toBe("2026/November1");
+  });
 });
