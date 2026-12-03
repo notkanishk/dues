@@ -1,6 +1,6 @@
 # Deploying Dues
 
-Two hosts, dev and prod, each a Debian Docker LXC. Each runs the same stack from [`compose.yaml`](compose.yaml): web and worker from one image, Postgres 19, Gotenberg. Only web's port 3000 is published; the internal proxy serves it as `dues.example.org`. Real host names and addresses live in `private/DEPLOY.local.md`, never here.
+Two hosts, dev and prod, each a Debian Docker LXC. Each runs the same stack from [`compose.yaml`](compose.yaml): web and worker from one image (Debian slim, with the Claude Code CLI that reads bills), Postgres 19, Gotenberg. Only web's port 3000 is published; the internal proxy serves it as `dues.example.org`. Real host names and addresses live in `private/DEPLOY.local.md`, never here.
 
 Host hardening: see `deploy/host/bootstrap.sh`.
 
@@ -21,8 +21,24 @@ Host hardening: see `deploy/host/bootstrap.sh`.
    The two passwords must match. Compose cannot share one value between them, because `dues-deploy` passes `--env-file .image.env`, so `.env` is never used for substitution.
 
 5. Check: `sudo -n /usr/local/sbin/dues-deploy --check` as `runner` prints `ok: <host> <env>`.
+6. After the first deploy, sign the bill reader in to Claude (below).
 
 `compose.yaml` is not copied by hand: each deploy installs the one from the commit it deploys.
+
+## Signing the bill reader in to Claude
+
+The worker reads every bill with the Claude Code CLI (ADR 0006), model Claude Opus 5.5, signed in to a Claude account kept for Dues alone, not anyone's own. Two root commands on the host, installed by `bootstrap.sh`:
+
+- **`dues-claude-login`** signs the reader in, or switches it to another account or key. It asks:
+  - **a) a Claude account.** It runs `claude setup-token` in a throwaway container of the reader's image. Open the link it prints in any browser signed in to the Dues Claude account, approve, and paste the code back into the terminal. It prints a token: copy it, and paste it at the hidden prompt `Paste the token it printed (hidden):`. The screen and scrollback are cleared after.
+  - **b) a Console API key.** Paste it at the hidden prompt.
+
+  It writes exactly one line to `/opt/dues/.env` (root, 0600), `CLAUDE_CODE_OAUTH_TOKEN=<token>` or `ANTHROPIC_API_KEY=<key>`, and removes the other. It then recreates the worker and runs `dues-claude-status`. Running it again switches accounts or kinds of credential. The secret is never shown, logged, passed as an argument or kept in shell history.
+- **`dues-claude-status`** prints which kind of credential is set (never its value), the CLI version, and whether a one-line test call (`Reply with OK`) succeeds. It exits non-zero if the test call fails, for example after the token has expired: run `dues-claude-login` again.
+
+Only the worker holds the credential: `compose.yaml` blanks both variables for Postgres and web, and the reader hands it to the CLI and to nothing else. The worker needs to reach `api.anthropic.com`, `claude.ai` and `platform.claude.com`.
+
+Anthropic's terms ask services that act for other people to use a Console API key; the owner chose the subscription token knowing this (3 Dec 2026), and switching is one `dues-claude-login`.
 
 ## How a deploy runs
 
