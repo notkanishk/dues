@@ -104,13 +104,12 @@ export async function listPurposes(q: Q, actor: Actor) {
 
 /**
  * Pure: what the prompt preselects, and so where a payment goes when nobody answers. The one active Purpose, in its
- * Fund; else the Fund every active Purpose is in; else Makerspace (or, hidden, the Claimant's first Fund).
+ * Fund; else the Fund every active Purpose is in; else the first Fund in the Claimant's own order, which is Makerspace
+ * until they reorder (decisions F1, R1). Makerspace only when nothing at all is offered.
  */
-// ponytail: two or more active Purposes in different Funds preselect Makerspace, and an ordered list still preselects
-// Makerspace; the spec states neither (listed for the owner).
 export function preselect(fundIds: readonly string[], active: readonly { readonly id: string; readonly fundId: string }[]) {
   const inFunds = [...new Set(active.map((p) => p.fundId))];
-  const fundId = inFunds.length === 1 ? inFunds[0]! : fundIds.includes(MAKERSPACE) ? MAKERSPACE : (fundIds[0] ?? MAKERSPACE);
+  const fundId = inFunds.length === 1 ? inFunds[0]! : (fundIds[0] ?? MAKERSPACE);
   return { fundId, purposeId: active.length === 1 ? active[0]!.id : null };
 }
 
