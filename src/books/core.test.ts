@@ -1209,6 +1209,7 @@ describe("Order commands", () => {
       ["returned", { type: "ReturnBill", billId: "b-1" }, { ok: false, reason: "invalid_transition" }],
       ["detached", { type: "DetachBill", billId: "b-1" }, { ok: false, reason: "invalid_transition" }],
       ["corrected below the ₹200.00 back", { type: "CorrectBill", billId: "b-1", amount: rupees(19999) }, { ok: false, reason: "validation", field: "amount" }],
+      ["corrected down to the ₹200.00 back: some of it is always left", { type: "CorrectBill", billId: "b-1", amount: rupees(20000) }, { ok: false, reason: "validation", field: "amount" }],
     ] as const)("a Bill with a partial Refund is not %s", (_, command, rejection) => {
       const slice = run(invoiced(), partial(20000), ["r-1"]).slice;
       slice.expenses["e-1"]!.kind = "online"; // so Detach is otherwise open to it
@@ -1225,7 +1226,7 @@ describe("Order commands", () => {
       const entry = decide(fresh, { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-19" }, mickey, now);
       if (!entry.ok) throw new Error("expected Ok");
       const slice = run(entry.events.reduce(apply, fresh), partial(2000), ["r-1"]).slice;
-      expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(1999) }).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
+      for (const paise of [1999, 2000]) expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(paise) }).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
       expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(7000) }).decision).toMatchObject({ ok: true });
     });
 
