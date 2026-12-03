@@ -664,8 +664,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (status !== "draft" && status !== "open") return reject("invalid_transition");
       if (onSubmittedClaim(expense)) return reject("locked");
       if (!CLOSE_REASONS.includes(command.reason)) return rejectField("reason");
-      // One answer for each expected Refund, and nothing else.
-      const expected = expense.refunds.filter((r) => deriveRefund(r) === "expected");
+      // One answer for each expected Refund Dues waits for, and nothing else: claimed in full is never written off (O4).
+      const expected = expense.refunds.filter(awaited);
       const answers = command.refunds ?? {};
       const answered = expected.every((r) => answers[r.id] === "expected" || answers[r.id] === "written_off");
       if (!answered || Object.keys(answers).length !== expected.length) return rejectField("refunds");
@@ -813,7 +813,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const found = findRefund(slice, command.refundId);
       if (!found.ok) return found;
       const { expense, refund } = found;
-      if (deriveRefund(refund) !== "expected") return reject("invalid_transition");
+      if (!awaited(refund)) return reject("invalid_transition");
       if (!isDate(command.refundedOn)) return rejectField("refundedOn");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
       return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn, amount: command.amount ?? refund.amount }]);
@@ -917,8 +917,13 @@ const stays = (expense: ExpenseState, bill: BillState) => !!bill.fromRefundId ||
 const partialsOn = (expense: ExpenseState, billId: string) => expense.refunds.filter((r) => r.reason === "partial" && r.billId === billId);
 /** Σ partial Refunds on a Bill, in paise: what has come back on it, expected or received. */
 const refundedOf = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).map((r) => r.amount)).paise;
-/** A partial Refund on a Bill claimed in full (O4): handled outside Dues (or owed to the university), so outside the Open amount. */
+/**
+ * A partial Refund claimed in full (O4; owner, 4 Dec 2026: "will manage the difference outside of Dues"): recorded for
+ * history only. Outside the Open amount, never waited for, received or written off, so never in Advance left.
+ */
 const outsideDues = (refund: RefundState) => refund.reason === "partial" && refund.claimAs === "full";
+/** A Refund Dues waits for: expected, and not claimed in full. It holds settling back and is answered on closing. */
+const awaited = (refund: RefundState) => deriveRefund(refund) === "expected" && !outsideDues(refund);
 
 /**
  * A Bill's claimable amount (owner decision O4), what its Claim line reads: its amount less the partial Refunds on it
@@ -1173,7 +1178,7 @@ function openAmount(expense: ExpenseState): Money | null {
 function whyOpen(expense: ExpenseState, open: Money | null): OpenReason | null {
   const live = expense.bills.filter((b) => !b.cancelled);
   if (live.some((b) => !b.fulfilledOn)) return { code: "awaiting_goods" };
-  if (expense.refunds.some((r) => deriveRefund(r) === "expected")) return { code: "refund_owed" };
+  if (expense.refunds.some(awaited)) return { code: "refund_owed" };
   if (live.some((b) => b.paperlessId === null && b.kind !== "no_bill")) return { code: "bill_missing" };
   // The signed Open amount: positive when Bills, Refunds and written off fall short of the Payment.
   if (open && open.paise !== 0) return { code: "mismatch", amount: open };
@@ -1197,7 +1202,7 @@ export function deriveExpense(expense: ExpenseState): {
   if (expense.closedReason) return at("closed");
   if (expense.draft) return at("draft");
   const settled =
-    open?.paise === 0 && bills.every((b) => b === "reimbursed" || b === "cancelled") && expense.refunds.every((r) => deriveRefund(r) !== "expected");
+    open?.paise === 0 && bills.every((b) => b === "reimbursed" || b === "cancelled") && !expense.refunds.some(awaited);
   return settled ? at("settled") : at("open", whyOpen(expense, open));
 }
 
