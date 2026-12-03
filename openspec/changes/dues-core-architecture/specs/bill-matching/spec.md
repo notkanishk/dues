@@ -33,7 +33,7 @@ The system SHALL look for the Claimant's Expenses a bill belongs to, leading wit
 - **THEN** only Claimant A's Expenses are considered
 
 ### Requirement: Auto-attach only on a strong match
-The system SHALL attach a bill of exactly the Open amount automatically as a Fulfilled Bill only when the date is within the window AND (the vendor or order number matches, OR there is exactly one candidate). A bill smaller than the Open amount follows "A smaller invoice splits the Order". An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split (see "A smaller invoice splits the Order").
+The system SHALL attach a bill of exactly the Open amount automatically as a Fulfilled Bill only when the date is within the window AND (the vendor or order number matches, OR there is exactly one candidate). A bill smaller than the Open amount follows "A smaller invoice splits the Order". An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split (see "A smaller invoice splits the Order"). An order number still leads the Check ranking: the exact-amount rule only stops an automatic split, and it applies only when another candidate has the exact amount.
 
 #### Scenario: Vendor matches
 - **WHEN** a bill matches one of two candidates on amount, date and vendor
@@ -115,6 +115,11 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 - **WHEN** a bill fits two Expenses, one matching on vendor and one matching on exact amount within the window, and neither matches on order number
 - **THEN** the Expense matching on exact amount within the window is the better fit and the Bill attaches to it
 - **AND** the Check "could also be" names the other
+
+#### Scenario: Order number leads the ranking
+- **WHEN** a ₹1,200.00 Invoice carries the order number of a ₹3,000.00 online Expense, and another Expense has an Open amount of exactly ₹1,200.00 within the window
+- **THEN** it does not split automatically and a Check is raised
+- **AND** the Expense matching on order number is the better fit and the Bill attaches to it, the Check naming the other
 
 #### Scenario: Ranking ends at the lowest ID
 - **WHEN** two Expenses tie on order number, amount, vendor and date distance
