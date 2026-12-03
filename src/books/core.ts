@@ -1,6 +1,6 @@
 // Books' functional core (design §1): decide and apply are pure; the shell (books.ts) does the I/O.
 import { isDeepStrictEqual } from "node:util";
-import { type Money, minus, sum, zero } from "@/src/money/money";
+import { formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
 
 // ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
@@ -71,8 +71,24 @@ export type SplitExpectedBill = {
   readonly amount: Money;
   readonly fulfilledOn: string;
 };
-/** "Item cancelled" (W2.3): part of an Order's expected remainder is cancelled; all of it cancels the expected Bill. */
-export type ExpectRefund = { readonly type: "ExpectRefund"; readonly billId: string; readonly amount: Money };
+/**
+ * "Item cancelled" (W2.3), reason cancelled (the default): part of an Order's expected remainder is cancelled; all of it
+ * cancels the expected Bill. Reason partial (owner decision O4): money back on a delivered Bill, at most what is left of
+ * it, and the Bill keeps its printed amount. claimAs says how the Bill is claimed: net of it (the default) or in full.
+ */
+export type ExpectRefund = {
+  readonly type: "ExpectRefund";
+  readonly billId: string;
+  readonly amount: Money;
+  readonly reason?: "cancelled" | "partial";
+  readonly claimAs?: ClaimAs;
+};
+/**
+ * How a Bill with a partial Refund is claimed (owner decision O4). net: at its claimable amount, what is left of it.
+ * full: at its printed amount, the money back handled outside Dues. Fixed when the Refund is recorded.
+ */
+export type ClaimAs = "net" | "full";
+const CLAIM_AS: readonly string[] = ["net", "full"] satisfies ClaimAs[];
 /** Cancels an expected Bill before fulfilment, all of what is left of it (W2.3, Bill lifecycle). */
 export type CancelBill = { readonly type: "CancelBill"; readonly billId: string };
 /** A delivered Bill sent back before it is on a submitted Claim (W2.5): off any draft Claim, cancelled for good, its amount an expected Refund. */
@@ -231,6 +247,20 @@ export type Event =
       readonly billId: string; // the Bill it came from
       readonly amount: Money;
       readonly reason: RefundReason;
+      /** A partial Refund's only (O4). */
+      readonly claimAs?: ClaimAs;
+    }
+  /**
+   * A partial Refund on a Bill on a submitted Claim (O4), as a return after submission: the money back is owed to the
+   * university. Not kept in the slice; the Claims tasks store and show the record.
+   */
+  | {
+      readonly type: "OwedToUniversityRecorded";
+      readonly owedId: string;
+      readonly claimantId: string;
+      readonly expenseId: string;
+      readonly billId: string;
+      readonly amount: Money;
     }
   /** amount: what actually came back. */
   | { readonly type: "RefundReceived"; readonly refundId: string; readonly expenseId: string; readonly refundedOn: string; readonly amount: Money }
@@ -324,6 +354,8 @@ export type RefundState = {
   /** What actually came back, once received (owner decision A3); absent or null: the amount expected. */
   receivedAmount?: Money | null;
   writtenOff: boolean;
+  /** A partial Refund's (O4); absent or null otherwise, and a partial one without it is claimed net. */
+  claimAs?: ClaimAs | null;
 };
 export type ExpenseState = {
   id: string;
@@ -509,6 +541,10 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       ]);
     }
     case "ExpectRefund":
+      if (command.reason === "partial") return partialRefund(slice, command);
+      if (command.reason !== undefined && command.reason !== "cancelled") return rejectField("reason");
+      if (command.claimAs !== undefined) return rejectField("claimAs");
+    // falls through
     case "CancelBill": {
       const found = expectedBill(slice, command.billId);
       if (!found.ok) return found;
@@ -529,6 +565,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const { expense, bill } = found;
       if (bill.cancelled) return reject("invalid_transition"); // cancelled is for good, even after a recall
       if (!bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // goods never came: cancel instead
+      if (refundedOf(expense, bill.id)) return reject("invalid_transition"); // money back on it: undecided (O4)
       const [refundId] = slice.newIds as [string];
       return ok([
         ...(bill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: bill.id, expenseId: expense.id } as const] : []),
@@ -561,6 +598,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!Object.keys(changes).length) return ok([]);
       const { from, to } = changes.amount ?? {};
       const entry = entryBill(expense);
+      if (entry && to && to.paise < refundedOf(expense, entry.id)) return rejectField("amount"); // never below what came back
       // An entry's No bill carries its Payment's amount and date (Fulfilled on the day paid).
       const carried = { ...(changes.amount && { amount: changes.amount }), ...(changes.paidOn && { fulfilledOn: changes.paidOn }) };
       const moved: Event[] | Rejected = entry
@@ -582,6 +620,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       // any other Bill (an Order's expected remainder, a Bill still waiting for its document) is refused.
       if (bill.paperlessId === null && bill.kind !== "no_bill") return reject("invalid_transition");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
+      if (command.amount !== undefined && command.amount.paise < refundedOf(expense, bill.id)) return rejectField("amount"); // never below what came back
       if (command.billNo != null && bill.kind !== "invoice") return rejectField("billNo"); // only an Invoice has one
       if (command.billDate != null && !isDate(command.billDate)) return rejectField("billDate");
       if (command.remarks !== undefined && bill.kind === "no_bill" && !command.remarks?.trim()) return rejectField("remarks");
@@ -707,6 +746,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const { expense, bill } = found;
       // Only a delivered Bill moves: the expected remainder is the Order's own, and cancelled is for good.
       if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition");
+      // Its partial Refunds stay with its Expense: a Bill with money back on it stays too (undecided, O4).
+      if (refundedOf(expense, bill.id)) return reject("invalid_transition");
       const out = moveExpected(expense, bill.amount.paise);
       if (!Array.isArray(out)) return out;
       if (command.type === "DetachBill") {
@@ -775,6 +816,48 @@ const ok = (events: Event[], jobs: Job[] = []): Decision => ({ ok: true, events,
 const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim === "reimbursed";
 const onSubmittedClaim = (expense: ExpenseState) => expense.bills.some(locked);
 
+/**
+ * Money back on a delivered Bill (owner decision O4), at most what is left of it. On a draft Claim or none, claimed as
+ * the Claimant chooses; on a submitted Claim, claimed in full as filed and owed to the university, as a return after
+ * submission is. A Bill on a reimbursed Claim stays locked (undecided).
+ */
+function partialRefund(slice: Slice, command: ExpectRefund): Decision {
+  const found = findBill(slice, command.billId, "submitted");
+  if (!found.ok) return found;
+  const { expense, bill } = found;
+  if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // delivered Bills only
+  const filed = bill.claim === "submitted";
+  if (command.claimAs !== undefined && (!CLAIM_AS.includes(command.claimAs) || (filed && command.claimAs !== "full"))) return rejectField("claimAs");
+  if (!isPayment(command.amount) || command.amount.paise > bill.amount.paise - refundedOf(expense, bill.id)) return rejectField("amount");
+  const [refundId, owedId] = slice.newIds as [string, string];
+  const at = { expenseId: expense.id, billId: bill.id, amount: command.amount };
+  return ok([
+    { type: "RefundExpected", refundId, ...at, reason: "partial", claimAs: filed ? "full" : (command.claimAs ?? "net") },
+    ...(filed ? [{ type: "OwedToUniversityRecorded", owedId, claimantId: expense.claimantId, ...at } as const] : []),
+  ]);
+}
+
+/** The partial Refunds on a Bill (O4), however it is claimed. */
+const partialsOn = (expense: ExpenseState, billId: string) => expense.refunds.filter((r) => r.reason === "partial" && r.billId === billId);
+/** Σ partial Refunds on a Bill, in paise: what has come back on it, expected or received. */
+const refundedOf = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).map((r) => r.amount)).paise;
+/** A partial Refund on a Bill claimed in full (O4): handled outside Dues (or owed to the university), so outside the Open amount. */
+const outsideDues = (refund: RefundState) => refund.reason === "partial" && refund.claimAs === "full";
+
+/**
+ * A Bill's claimable amount (owner decision O4), what its Claim line reads: its amount less the partial Refunds on it
+ * claimed net, with the remark "₹200.00 refunded" when there are any. Null while its amount is blank.
+ */
+export function claimable(expense: ExpenseState, billId: string): { amount: Money | null; remark: string | null } {
+  const bill = expense.bills.find((b) => b.id === billId);
+  const { amount, net } = bill ? claimableOf(expense, bill) : { amount: null, net: zero };
+  return { amount, remark: amount && net.paise ? `${formatRupees(net)} refunded` : null };
+}
+const claimableOf = (expense: ExpenseState, bill: BillState) => {
+  const net = sum(partialsOn(expense, bill.id).filter((r) => !outsideDues(r)).map((r) => r.amount));
+  return { amount: bill.amount && minus(bill.amount, net), net };
+};
+
 /** { [field]: { from, to } } when the command gives a value that differs from the current one, else nothing. */
 function changed<K extends string, T>(field: K, from: T, to: T | undefined): { [P in K]?: Change<T> } {
   if (to === undefined || isDeepStrictEqual(from, to)) return {};
@@ -784,14 +867,14 @@ export const reject = (reason: Rejected["reason"]): Rejected => ({ ok: false, re
 
 /**
  * The Bill and its open Expense (not draft, not closed), or not_found when it is not in the Actor's slice (the loader
- * scoped it). A Bill on a submitted Claim is locked for every command (design §1).
+ * scoped it). A Bill on a submitted Claim is locked for every command (design §1) but the one that names it open.
  */
-function findBill(slice: Slice, billId: string) {
+function findBill(slice: Slice, billId: string, open?: "submitted") {
   for (const expense of Object.values(slice.expenses)) {
     const bill = expense.bills.find((b) => b.id === billId);
     if (!bill) continue;
     if (expense.draft || expense.closedReason) return reject("invalid_transition");
-    if (locked(bill)) return reject("locked");
+    if (locked(bill) && bill.claim !== open) return reject("locked");
     return { ok: true as const, expense, bill };
   }
   return reject("not_found");
@@ -896,6 +979,7 @@ export function apply(slice: Slice, event: Event): Slice {
         reason: event.reason,
         received: false,
         writtenOff: false,
+        ...(event.claimAs && { claimAs: event.claimAs }),
       };
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, refunds: [...expense.refunds, refund] } } };
     }
@@ -955,6 +1039,8 @@ export function apply(slice: Slice, event: Event): Slice {
       const bills = expense.bills.filter((b) => b.id !== event.billId);
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, bills } } };
     }
+    case "OwedToUniversityRecorded":
+      return slice; // ponytail: no Owed to university in the slice until Claims read it
   }
 }
 
@@ -992,13 +1078,15 @@ export const deriveRefund = (refund: RefundState): RefundStatus =>
   refund.received ? "received" : refund.writtenOff ? "written_off" : "expected";
 
 /**
- * Open amount = Payment − Σ Bills (not cancelled) − Σ Refunds (not written off) − Σ written off; null while any of those
- * amounts is blank. A written-off Refund counts once, in written off; a received one at what came back (A3).
+ * Open amount = Payment − Σ claimable amounts of Bills (not cancelled) − Σ Refunds (not written off) − Σ written off;
+ * null while any of those amounts is blank. A written-off Refund counts once, in written off; a received one at what came
+ * back (A3). A partial Refund claimed net counts here and in its Bill's claimable amount, so it moves nothing; one on a
+ * Bill claimed in full is outside Dues and counts in neither (O4).
  */
 function openAmount(expense: ExpenseState): Money | null {
   const covering = [
-    ...expense.bills.filter((b) => !b.cancelled).map((b) => b.amount),
-    ...expense.refunds.filter((r) => !r.writtenOff).map((r) => (r.received && r.receivedAmount) || r.amount),
+    ...expense.bills.filter((b) => !b.cancelled).map((b) => claimableOf(expense, b).amount),
+    ...expense.refunds.filter((r) => !r.writtenOff && !outsideDues(r)).map((r) => (r.received && r.receivedAmount) || r.amount),
     expense.writtenOff,
   ];
   if (!expense.amount || covering.some((m) => m === null)) return null;
