@@ -228,9 +228,17 @@ describe("claude-cli Adapter", () => {
       expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason });
     });
 
-    it("no claude on PATH: unavailable (version)", async () => {
+    it("no claude on PATH: unavailable (not_installed), a deployment fault, not the model's version", async () => {
       const { reader } = fake({}, { PATH: "/nonexistent-dues-path" });
-      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "version" });
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "not_installed" });
+    });
+
+    it.each([
+      ["Not logged in · Please run /login"],
+      ["Invalid API key · Please run /login"],
+    ])("signed out with no API status (%s): refused, not retried as transient", async (text) => {
+      const { reader } = fake({ stdout: result({ is_error: true, result: text }), exit: 1 });
+      expect(await reader.extract(bill)).toEqual({ status: "refused" });
     });
 
     it("bill text that reads like an error does not change the outcome", async () => {
@@ -254,6 +262,7 @@ describe("claude-cli Adapter", () => {
     it.each([
       ["stop_reason refusal", { stop_reason: "refusal" }],
       ["subtype refusal", { subtype: "refusal" }],
+      ["subtype model_refusal", { subtype: "model_refusal" }],
     ])("a model refusal (%s) exits 0 without is_error: contract_mismatch (model_refusal)", async (_, fields) => {
       const { reader } = fake({ stdout: result(fields), exit: 0 });
       expect(await reader.extract(bill)).toEqual({ status: "contract_mismatch", reason: "model_refusal" });
