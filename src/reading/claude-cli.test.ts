@@ -113,6 +113,15 @@ describe("claude-cli Adapter", () => {
     ]);
   });
 
+  it("sends the schema as draft-07, which the CLI accepts", async () => {
+    // Recorded on dev (CLI 2.1.332, 4 Dec 2026): a 2020-12 `$schema` makes the CLI exit 1 with no result,
+    // "--json-schema is not a valid JSON Schema", so every read came back unavailable (transient).
+    const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+    await reader.extract(bill);
+    const flags: string[] = record().argv;
+    expect(JSON.parse(flags[flags.indexOf("--json-schema") + 1]).$schema).toBe("http://json-schema.org/draft-07/schema#");
+  });
+
   describe("sign-in and isolation", () => {
     const isolation = {
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
