@@ -1,0 +1,289 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+import { MAX_BYTES } from "../reading/page-text";
+import type { Annotation, DocumentId, Failure, Paperless, PaperlessDocument, Result, UploadMeta } from "./paperless";
+
+// The Paperless HTTP Adapter (design §4): paperless-ngx's REST API with a service-account token.
+// Sources: https://docs.paperless-ngx.com/api/ and paperless-ngx v3.5.1 source (src/documents/views.py,
+// serialisers.py, filters.py; src/paperless/settings/__init__.py).
+
+/**
+ * API version 10, sent on every call as `Accept: application/json; version=10` (docs, "API Versioning"). Served by
+ * paperless-ngx 3.0.0 to 3.5.1 (ALLOWED_VERSIONS ["9", "10"]); 2.x stops at 9, and its tasks list differs.
+ */
+export const API_VERSION = 10;
+/** Per call, body included. */
+export const TIMEOUT_MS = 30_000;
+/** How long `upload` waits for paperless to consume a file (OCR of a photo runs to tens of seconds). */
+export const CONSUME_TIMEOUT_MS = 300_000;
+export const POLL_MS = 2_000;
+const PAGE_SIZE = 100; // StandardPagination allows up to 100000 per page
+const INBOX = "inbox"; // the tag phone shares arrive with (document-intake spec)
+
+export type PaperlessHttpConfig = {
+  /** https, with an optional path prefix. */
+  baseUrl: string;
+  /** The service account's API token. Sent only in the Authorization header; never logged or returned. */
+  token: string;
+  /** Lets an http base URL through for a loopback host (local dev, tests). */
+  allowInsecureLocal?: boolean;
+  timeoutMs?: number;
+  consumeTimeoutMs?: number;
+  pollMs?: number;
+};
+
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\]|[a-z0-9.-]+\.localhost)$/i;
+
+// Response shapes: only the fields Dues reads; paperless adds more, which zod strips.
+const Doc = z.object({
+  id: z.number(),
+  owner: z.number().nullable(),
+  document_type: z.number().nullable(),
+  tags: z.array(z.number()),
+  custom_fields: z.array(z.object({ field: z.number(), value: z.unknown() })),
+  content: z.string(),
+  mime_type: z.string(),
+  created: z.string(), // a date since API version 9
+  // Newest first, root included (serialisers.py get_versions); the newest is the file download and content serve.
+  versions: z.array(z.object({ checksum: z.string() })).min(1),
+});
+const Named = z.object({ id: z.number(), name: z.string() });
+const page = <T extends z.ZodType>(item: T) => z.object({ next: z.string().nullable(), results: z.array(item) });
+const Ids = page(z.object({ id: z.number() }));
+const Tasks = page(
+  z.object({
+    // PaperlessTask.Status: pending, started, success, failure, revoked
+    status: z.string(),
+    related_document_ids: z.array(z.number()),
+    result_data: z.record(z.string(), z.unknown()).nullable(),
+  }),
+);
+
+type Kind = "tags" | "document_types" | "correspondents" | "custom_fields";
+type Send = { query?: Record<string, string | number>; json?: unknown; form?: FormData };
+type Sent = Result<{ res: Response; signal: AbortSignal }>;
+
+const ok = <T>(value: T) => ({ status: "ok", value }) as const;
+const mismatch = (detail: string): Failure => ({ status: "contract_mismatch", detail });
+const lost = (signal: AbortSignal): Failure => ({ status: "unavailable", reason: signal.aborted ? "timeout" : "network" });
+
+export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
+  const base = new URL(config.baseUrl.endsWith("/") ? config.baseUrl : `${config.baseUrl}/`);
+  const local = base.protocol === "http:" && config.allowInsecureLocal && LOOPBACK.test(base.hostname);
+  if (base.protocol !== "https:" && !local) {
+    throw new Error("paperless: the base URL must be https (http only for a loopback host with allowInsecureLocal)");
+  }
+  if (!config.token) throw new Error("paperless: the service-account token is empty");
+  const auth = `Token ${config.token}`; // docs, "Authorization": token authentication
+  const timeoutMs = config.timeoutMs ?? TIMEOUT_MS;
+  const pollMs = config.pollMs ?? POLL_MS;
+  const consumeTimeoutMs = config.consumeTimeoutMs ?? CONSUME_TIMEOUT_MS;
+
+  /** One request. Expected HTTP outcomes become values; details name the call, never the token or host. */
+  async function send(method: string, path: string, { query, json, form }: Send = {}): Promise<Sent> {
+    const url = new URL(path, base);
+    for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
+    const signal = AbortSignal.timeout(timeoutMs);
+    const headers: Record<string, string> = { Authorization: auth, Accept: `application/json; version=${API_VERSION}` };
+    if (json !== undefined) headers["Content-Type"] = "application/json";
+    let res: Response;
+    try {
+      // manual: a redirect is never followed, so the token never goes anywhere but the configured host.
+      res = await fetch(url, { method, headers, body: form ?? (json === undefined ? undefined : JSON.stringify(json)), signal, redirect: "manual" });
+    } catch {
+      return lost(signal);
+    }
+    if (res.ok) return ok({ res, signal });
+    await res.body?.cancel().catch(() => {});
+    if (res.status === 404) return { status: "not_found" };
+    if (res.status === 401 || res.status === 403) return { status: "refused" };
+    if (res.status === 429 || res.status >= 500) return { status: "unavailable", reason: "server" };
+    return mismatch(`${method} ${path}: HTTP ${res.status}`); // 3xx, 400, 406 (version not served)
+  }
+
+  async function call<T extends z.ZodType>(method: string, path: string, schema: T, init?: Send): Promise<Result<z.infer<T>>> {
+    const sent = await send(method, path, init);
+    if (sent.status !== "ok") return sent;
+    let body: unknown;
+    try {
+      body = await sent.value.res.json();
+    } catch {
+      return sent.value.signal.aborted ? lost(sent.value.signal) : mismatch(`${method} ${path}: not JSON`);
+    }
+    const parsed = schema.safeParse(body);
+    return parsed.success ? ok(parsed.data) : mismatch(`${method} ${path}: unexpected response`);
+  }
+
+  /** Names for ids. One the account cannot see is left out. */
+  async function names(kind: Kind, ids: number[]): Promise<Result<Map<number, string>>> {
+    if (ids.length === 0) return ok(new Map());
+    const got = await call("GET", `api/${kind}/`, page(Named), { query: { id__in: ids.join(","), page_size: ids.length } });
+    return got.status === "ok" ? ok(new Map(got.value.results.map((r) => [r.id, r.name]))) : got;
+  }
+
+  /** The id for a name (exact case first; filters.py CHAR_KWARGS has iexact, not exact); created when asked. */
+  async function idFor(kind: Kind, name: string, create: boolean): Promise<Result<number | null>> {
+    const found = await call("GET", `api/${kind}/`, page(Named), { query: { name__iexact: name } });
+    if (found.status !== "ok") return found;
+    const hit = found.value.results.find((r) => r.name === name) ?? found.value.results[0];
+    if (hit) return ok(hit.id);
+    if (!create) return ok(null);
+    // MATCH_NONE (models.py MatchingModel): paperless never puts Dues' tags or types on a document by itself.
+    const made = await call("POST", `api/${kind}/`, Named, { json: { name, matching_algorithm: 0 } });
+    return made.status === "ok" ? ok(made.value.id) : made;
+  }
+
+  const created = async (kind: Kind, name: string): Promise<Result<number>> => {
+    const id = await idFor(kind, name, true);
+    return id.status === "ok" ? ok(id.value!) : id;
+  };
+
+  return {
+    async getDocument(id) {
+      const got = await call("GET", `api/documents/${id}/`, Doc);
+      if (got.status !== "ok") return got;
+      const d = got.value;
+      const [owner, type, tags, fields] = await Promise.all([
+        d.owner === null ? ok(null) : call("GET", `api/users/${d.owner}/`, z.object({ username: z.string() })),
+        names("document_types", d.document_type === null ? [] : [d.document_type]),
+        names("tags", d.tags),
+        names("custom_fields", d.custom_fields.map((f) => f.field)),
+      ]);
+      if (owner.status !== "ok") return owner;
+      if (type.status !== "ok") return type;
+      if (tags.status !== "ok") return tags;
+      if (fields.status !== "ok") return fields;
+      const document: PaperlessDocument = {
+        id: d.id,
+        ownerUsername: owner.value?.username ?? null,
+        checksum: d.versions[0].checksum,
+        mime: d.mime_type,
+        text: d.content,
+        type: (d.document_type !== null && type.value.get(d.document_type)) || null,
+        tags: d.tags.flatMap((t) => tags.value.get(t) ?? []),
+        fields: Object.fromEntries(d.custom_fields.flatMap((f) => (fields.value.has(f.field) ? [[fields.value.get(f.field)!, f.value]] : []))),
+        created: d.created,
+      };
+      return ok(document);
+    },
+
+    async download(id, kind) {
+      // views.py original_requested: `original=true`; otherwise the archive version when there is one.
+      const sent = await send("GET", `api/documents/${id}/download/`, { query: kind === "original" ? { original: "true" } : {} });
+      if (sent.status !== "ok") return sent;
+      const { res, signal } = sent.value;
+      const tooBig = mismatch(`document ${id} is over ${MAX_BYTES} bytes`);
+      if (Number(res.headers.get("content-length")) > MAX_BYTES) {
+        await res.body?.cancel().catch(() => {});
+        return tooBig;
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for await (const chunk of res.body ?? []) {
+          size += chunk.length;
+          if (size > MAX_BYTES) {
+            await res.body?.cancel().catch(() => {});
+            return tooBig;
+          }
+          chunks.push(chunk);
+        }
+      } catch {
+        return lost(signal);
+      }
+      const bytes = new Uint8Array(size);
+      let at = 0;
+      for (const c of chunks) bytes.set(c, (at += c.length) - c.length);
+      return ok(bytes);
+    },
+
+    async annotate(id, a: Annotation) {
+      const got = await call("GET", `api/documents/${id}/`, Doc);
+      if (got.status !== "ok") return got;
+      const d = got.value;
+      const patch: Record<string, unknown> = {};
+      // Fields first: a missing one stops the write before any tag or type is created.
+      if (a.fields) {
+        // A PATCH replaces the document's whole custom-field list (drf-writable-nested), so the others go back too.
+        const merged = new Map(d.custom_fields.map((f) => [f.field, f.value]));
+        for (const [name, value] of Object.entries(a.fields)) {
+          const field = await idFor("custom_fields", name, false);
+          if (field.status !== "ok") return field;
+          if (field.value === null) return mismatch(`paperless has no custom field "${name}"`);
+          merged.set(field.value, value);
+        }
+        patch.custom_fields = [...merged].map(([field, value]) => ({ field, value }));
+      }
+      if (a.addTags || a.removeTags) {
+        const tags = new Set(d.tags);
+        for (const name of a.removeTags ?? []) {
+          const tag = await idFor("tags", name, false);
+          if (tag.status !== "ok") return tag;
+          if (tag.value !== null) tags.delete(tag.value);
+        }
+        for (const name of a.addTags ?? []) {
+          const tag = await created("tags", name);
+          if (tag.status !== "ok") return tag;
+          tags.add(tag.value);
+        }
+        patch.tags = [...tags];
+      }
+      if (a.type !== undefined) {
+        const type = await created("document_types", a.type);
+        if (type.status !== "ok") return type;
+        patch.document_type = type.value;
+      }
+      if (a.correspondent !== undefined) {
+        const who = await created("correspondents", a.correspondent);
+        if (who.status !== "ok") return who;
+        patch.correspondent = who.value;
+      }
+      if (Object.keys(patch).length === 0) return ok(undefined);
+      const written = await call("PATCH", `api/documents/${id}/`, z.object({ id: z.number() }), { json: patch });
+      return written.status === "ok" ? ok(undefined) : written;
+    },
+
+    async upload(bytes: Uint8Array, meta: UploadMeta) {
+      // docs, "POSTing documents": multipart field `document`; answers the consume task's UUID as a JSON string.
+      const form = new FormData();
+      form.append("document", new File([bytes as BlobPart], meta.filename, { type: meta.mime }));
+      if (meta.title) form.append("title", meta.title);
+      const task = await call("POST", "api/documents/post_document/", z.string(), { form });
+      if (task.status !== "ok") return task;
+      const deadline = Date.now() + consumeTimeoutMs;
+      for (;;) {
+        // `/api/tasks/?task_id=`: paginated in API 10 (views.py TasksViewSet.get_queryset); empty until the task is recorded.
+        const polled = await call("GET", "api/tasks/", Tasks, { query: { task_id: task.value } });
+        if (polled.status !== "ok") return polled;
+        const t = polled.value.results[0];
+        if (t?.status === "success") {
+          const doc = t.related_document_ids[0]; // result_data.document_id (models.py related_document_ids)
+          return doc === undefined ? mismatch("upload succeeded with no document id") : ok(doc as DocumentId);
+        }
+        if (t?.status === "failure" || t?.status === "revoked") {
+          return { status: "rejected", detail: String(t.result_data?.error_message ?? t.status) };
+        }
+        if (Date.now() + pollMs > deadline) return { status: "unavailable", reason: "timeout" };
+        await sleep(pollMs);
+      }
+    },
+
+    async findByChecksum(sha256) {
+      // filters.py DocumentFilterSet: `checksum` takes CHAR_KWARGS (iexact); `fields=id` trims the payload.
+      const found = await call("GET", "api/documents/", Ids, { query: { checksum__iexact: sha256, fields: "id" } });
+      return found.status === "ok" ? ok(found.value.results[0]?.id ?? null) : found;
+    },
+
+    async listInbox(olderThan) {
+      const ids: DocumentId[] = [];
+      for (let n = 1; ; n++) {
+        // Pages by number, not by `next`: paperless builds `next` from its own idea of its host and scheme.
+        const query = { tags__name__iexact: INBOX, added__lt: olderThan.toISOString(), fields: "id", page_size: PAGE_SIZE, page: n };
+        const got = await call("GET", "api/documents/", Ids, { query });
+        if (got.status !== "ok") return got;
+        ids.push(...got.value.results.map((r) => r.id));
+        if (!got.value.next) return ok(ids);
+      }
+    },
+  };
+}

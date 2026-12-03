@@ -1,0 +1,62 @@
+// The Paperless port (design §4, ADR 0001): paperless-ngx keeps every file, its OCR text and checksum; Dues reads
+// documents and writes browsing metadata back. Names in, names out: tag, type, correspondent and custom-field ids
+// never leave the Adapter. Expected outcomes are values, never thrown.
+
+export type DocumentId = number;
+
+export type PaperlessDocument = {
+  id: DocumentId;
+  /** The paperless user who owns it: the Claimant it belongs to, if any (document-intake). */
+  ownerUsername: string | null;
+  /** SHA-256 of the stored original, lower-case hex (ADR 0002). */
+  checksum: string;
+  mime: string;
+  /** paperless's OCR or text-layer content. */
+  text: string;
+  type: string | null;
+  tags: string[];
+  /** Custom fields by name, values as paperless stores them. */
+  fields: Record<string, unknown>;
+  /** The document's date, YYYY-MM-DD. */
+  created: string;
+};
+
+/**
+ * Set semantics, safe to repeat; one write, so a `reimb:*` state move (add one, remove the others) lands together.
+ * Tags, types and correspondents are created when missing; a custom field must already exist (task 3.13).
+ */
+export type Annotation = {
+  type?: string;
+  correspondent?: string;
+  addTags?: string[];
+  removeTags?: string[];
+  fields?: Record<string, string | number | null>;
+};
+
+export type UploadMeta = { filename: string; mime: string; title?: string };
+
+export type Failure =
+  /** Network, timeout or a 5xx/429: try again later. */
+  | { status: "unavailable"; reason: "network" | "timeout" | "server" }
+  | { status: "not_found" }
+  /** 401/403: the token is wrong or the service account lacks a permission. */
+  | { status: "refused" }
+  /** paperless answered something Dues does not understand, or is not set up as Dues expects. */
+  | { status: "contract_mismatch"; detail: string };
+
+export type Result<T> = { status: "ok"; value: T } | Failure;
+
+export type Paperless = {
+  getDocument(id: DocumentId): Promise<Result<PaperlessDocument>>;
+  /** archive: paperless's searchable PDF when it made one, else the original. */
+  download(id: DocumentId, kind: "archive" | "original"): Promise<Result<Uint8Array>>;
+  annotate(id: DocumentId, annotation: Annotation): Promise<Result<void>>;
+  /**
+   * Resolves only once paperless has consumed the file. rejected: paperless's consumer refused it (bad type,
+   * a duplicate where duplicates are refused). A timeout may still end in a document: check findByChecksum first.
+   */
+  upload(bytes: Uint8Array, meta: UploadMeta): Promise<Result<DocumentId> | { status: "rejected"; detail: string }>;
+  findByChecksum(sha256: string): Promise<Result<DocumentId | null>>;
+  /** Documents still tagged `inbox` that were added before `olderThan`. */
+  listInbox(olderThan: Date): Promise<Result<DocumentId[]>>;
+};
