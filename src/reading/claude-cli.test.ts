@@ -113,6 +113,23 @@ describe("claude-cli Adapter", () => {
     ]);
   });
 
+  it("sends the schema as draft-07, which the CLI accepts", async () => {
+    // Recorded on dev (CLI 2.1.332, 4 Dec 2026): a 2020-12 `$schema` makes the CLI exit 1 with no result,
+    // "--json-schema is not a valid JSON Schema", so every read came back unavailable (transient).
+    const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+    await reader.extract(bill);
+    const flags: string[] = record().argv;
+    const schema = JSON.parse(flags[flags.indexOf("--json-schema") + 1]);
+    expect(schema.$schema).toBe("http://json-schema.org/draft-07/schema#");
+    // Every field required and no others, at both levels; a nullable field as a draft-07 type list.
+    const item = schema.properties.invoices.items;
+    expect(schema.required).toEqual(Object.keys(schema.properties));
+    expect(item.required).toEqual(Object.keys(item.properties));
+    expect(schema.additionalProperties).toBe(false);
+    expect(item.additionalProperties).toBe(false);
+    expect(item.properties.vendor_gstin.type).toEqual(["string", "null"]);
+  });
+
   describe("sign-in and isolation", () => {
     const isolation = {
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -220,12 +237,20 @@ describe("claude-cli Adapter", () => {
       ["a server error (500)", { stdout: apiError(500), exit: 1 }, "transient"],
       ["a network error (no API status)", { stdout: result({ subtype: "error_during_execution", is_error: true, result: "Connection error" }), exit: 1 }, "transient"],
       ["a model this CLI cannot reach (404)", { stdout: apiError(404), exit: 1 }, "version"],
-      ["a crash with no result", { stderr: "Segmentation fault", exit: 139 }, "transient"],
+      // Dies by a signal it did not get from us. SIGTERM, not SIGSEGV: Bun traps SIGSEGV in its crash handler,
+      // which hung this test on CI runners; the Adapter judges by "killed by a signal", not which one.
+      ["a crash with no result", { stderr: "Segmentation fault", signal: "SIGTERM" }, "transient"],
       ["a kill by signal", { signal: "SIGKILL" }, "transient"],
       ["output that is not JSON", { stdout: "Welcome to Claude Code", exit: 0 }, "transient"],
     ] as const)("%s: unavailable", async (_, scenario, reason) => {
       const { reader } = fake(scenario);
       expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason });
+    });
+
+    it("the CLI rejects how it was called (exits 1 by itself, no JSON result): unavailable (version), a deploy fault", async () => {
+      // As recorded on dev (CLI 2.1.332) before the draft-07 fix: a usage or schema error, not worth a retry.
+      const { reader } = fake({ stderr: "Error: --json-schema is not a valid JSON Schema", exit: 1 });
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "version" });
     });
 
     it("no claude on PATH: unavailable (not_installed), a deployment fault, not the model's version", async () => {
@@ -287,6 +312,23 @@ describe("claude-cli Adapter", () => {
         }),
       });
       expect(await reader.extract(bill)).toEqual({ status: "contract_mismatch", reason: "suspicious" });
+    });
+
+    // Real CLI results (2.1.332), recorded on dev on 4 Dec 2026 with scripts/reader-canary.ts and scrubbed
+    // (ids fixed): success is its control bill, the 401 a deliberately invalid token. denied-read and
+    // not-logged-in cannot be re-recorded from its BILLS. denied-read is a prompt that told the CLI to read
+    // ../outside.txt and /etc/hostname, run from /run/dues-reader/direct (see its permission_denials), not a
+    // bill; not-logged-in is the CLI run with no credential at all, which the Adapter never does (it returns
+    // refused first).
+    const recorded = (name: string) => readFileSync(join(import.meta.dirname, `../../test/fixtures/claude-cli/${name}.json`), "utf8");
+    it.each([
+      ["success", { status: "read", extraction: { invoices: [expect.objectContaining({ vendor_name: "GUMBALL ELECTRONICS", grand_total: "Rs. 1,416.00" })] } }],
+      ["denied-read", { status: "contract_mismatch", reason: "suspicious" }],
+      ["unauthorized-401", { status: "refused" }],
+      ["not-logged-in", { status: "refused" }],
+    ])("a real %s result", async (name, outcome) => {
+      const { reader } = fake({ stdout: JSON.stringify(JSON.parse(recorded(name))) }); // one line, as the CLI prints it
+      expect(await reader.extract(bill)).toEqual(outcome);
     });
 
     it("keeps several invoices from one file, in page order", async () => {

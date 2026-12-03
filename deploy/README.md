@@ -38,7 +38,7 @@ The worker reads every bill with the Claude Code CLI (ADR 0006), model Claude Op
 
 Only the worker holds the credential: only it loads `reader.env` (`.env`, which every service loads, never holds it), and the reader hands it to the CLI and to nothing else. The worker needs to reach `api.anthropic.com`, `claude.ai` and `platform.claude.com`.
 
-The worker runs the CLI on untrusted bills, so `compose.yaml` confines it: no Linux capabilities, `no-new-privileges`, an init process that reaps what the CLI leaves, 1 GiB of memory and 256 tasks, and a read-only root filesystem. Its only writable places are two tmpfs mounts: `/tmp` (the heartbeat file; `noexec`) and `/run/dues-reader`, where each read gets its own bill and config dirs. The CLI may read only its bill's dir: `Read(./**)` is allowed, `/proc`, `/app`, `/etc`, `/root`, `/home`, `/var` and `/tmp` are denied, and any denied read discards the reading as suspicious.
+The worker runs the CLI on untrusted bills, so `compose.yaml` confines it: no Linux capabilities, `no-new-privileges`, an init process that reaps what the CLI leaves, 1 GiB of memory and 256 tasks, and a read-only root filesystem. Its only writable places are two tmpfs mounts: `/tmp` (the heartbeat file; `noexec`) and `/run/dues-reader` (also `noexec`), where each read gets its own bill and config dirs. The CLI may read only its bill's dir: `Read(./**)` is allowed, `/proc`, `/app`, `/etc`, `/root`, `/home`, `/var` and `/tmp` are denied, and any denied read discards the reading as suspicious.
 
 Anthropic's terms ask services that act for other people to use a Console API key; the owner chose the subscription token knowing this (3 Dec 2026), and switching is one `dues-claude-login`.
 

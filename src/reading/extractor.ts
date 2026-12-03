@@ -37,7 +37,8 @@ export type ExtractResult =
   | { status: "read"; extraction: RawExtraction }
   /**
    * Try again later; bounded retry belongs to the caller. quota: a usage limit; version: the reader cannot
-   * run this model; not_installed: the reader's program is missing from this deployment, a deploy fault.
+   * run this model or rejects how it was called; not_installed: the reader's program is missing from this
+   * deployment. version and not_installed are deploy faults, not worth a retry.
    */
   | { status: "unavailable"; reason: "quota" | "transient" | "version" | "timeout" | "not_installed" }
   /** Signed out, expired or revoked: skip this reader until someone signs in again. */
