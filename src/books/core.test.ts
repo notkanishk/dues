@@ -4,6 +4,7 @@ import {
   type Actor,
   apply,
   type BillState,
+  claimable,
   type Command,
   decide,
   deriveBill,
@@ -1003,6 +1004,140 @@ describe("Order commands", () => {
         ok: false,
         reason: "invalid_transition",
       });
+    });
+  });
+
+  // Owner decision O4 (3 Dec 2026): money back on a delivered Bill. Claimed net by default, the Bill's claimable amount is
+  // what is left of it; claimed in full, the money back is handled outside Dues. Either way the Bill keeps its printed amount.
+  describe("ExpectRefund with reason partial (O4)", () => {
+    // A ₹1,000.00 shop Expense whose Invoice is attached: one ready Bill b-1.
+    const invoiced = (): Slice => {
+      const logged = decide(fresh, logExpense("shop", 100000), mickey, now);
+      if (!logged.ok) throw new Error("expected Ok");
+      const slice = logged.events.reduce(apply, fresh);
+      Object.assign(slice.expenses["e-1"]!.bills[0]!, { paperlessId: 7, kind: "invoice" });
+      return slice;
+    };
+    const partial = (paise: number, claimAs?: "net" | "full", billId = "b-1") =>
+      ({ type: "ExpectRefund", billId, amount: rupees(paise), reason: "partial", ...(claimAs && { claimAs }) }) as const;
+    const line = (slice: Slice, billId = "b-1") => claimable(slice.expenses["e-1"]!, billId);
+    const reimbursed = (slice: Slice) => {
+      for (const b of slice.expenses["e-1"]!.bills) if (!b.cancelled) b.claim = "reimbursed";
+      return slice;
+    };
+
+    it("Claimed net (the default): ₹200.00 back on a ₹1,000.00 Invoice → the Bill stays ₹1,000.00, ₹800.00 claimable \"₹200.00 refunded\", Open amount ₹0.00", () => {
+      const { decision, slice } = run(invoiced(), partial(20000), ["r-1"]);
+      expect(decision).toEqual({
+        ok: true,
+        jobs: [],
+        events: [{ type: "RefundExpected", refundId: "r-1", expenseId: "e-1", billId: "b-1", amount: rupees(20000), reason: "partial", claimAs: "net" }],
+      });
+      expect(amounts(slice)).toEqual([100000]);
+      expect(line(slice)).toEqual({ amount: rupees(80000), remark: "₹200.00 refunded" });
+      expect(derived(slice)).toEqual({ status: "open", openAmount: rupees(0), reason: { code: "refund_owed" }, bills: ["ready"] });
+      const back = run(slice, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25" }).slice;
+      expect(derived(back)).toEqual({ status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: ["ready"] });
+      expect(derived(reimbursed(back))).toEqual({ status: "settled", openAmount: rupees(0), reason: null, bills: ["reimbursed"] });
+    });
+
+    it("Claimed in full: the Bill is claimable at its ₹1,000.00 with no remark, the ₹200.00 handled outside Dues, and it settles", () => {
+      const { decision, slice } = run(invoiced(), partial(20000, "full"), ["r-1"]);
+      expect(decision).toMatchObject({ ok: true, events: [{ type: "RefundExpected", reason: "partial", claimAs: "full", amount: rupees(20000) }] });
+      expect(line(slice)).toEqual({ amount: rupees(100000), remark: null });
+      expect(derived(slice)).toEqual({ status: "open", openAmount: rupees(0), reason: { code: "refund_owed" }, bills: ["ready"] });
+      const back = run(slice, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25" }).slice;
+      expect(derived(back)).toMatchObject({ openAmount: rupees(0), reason: { code: "ready_to_file" } });
+      expect(derived(reimbursed(back))).toMatchObject({ status: "settled", openAmount: rupees(0) });
+    });
+
+    it("Claimed in full, received for less: what came back is outside Dues too, so no mismatch", () => {
+      const slice = run(run(invoiced(), partial(20000, "full"), ["r-1"]).slice, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25", amount: rupees(19000) }).slice;
+      expect(derived(slice)).toMatchObject({ openAmount: rupees(0), reason: { code: "ready_to_file" } });
+    });
+
+    it("two partial Refunds claimed net add up: ₹200.00 and ₹150.00 → ₹650.00 claimable \"₹350.00 refunded\"", () => {
+      const slice = run(run(invoiced(), partial(20000), ["r-1"]).slice, partial(15000, "net"), ["r-2"]).slice;
+      expect(line(slice)).toEqual({ amount: rupees(65000), remark: "₹350.00 refunded" });
+      expect(derived(slice).openAmount).toEqual(rupees(0));
+    });
+
+    it("a Bill with nothing refunded is claimable at its amount, with no remark", () => {
+      expect(line(invoiced())).toEqual({ amount: rupees(100000), remark: null });
+    });
+
+    it("what is left of the Bill is the most it takes: after ₹200.00 back (net or full), ₹800.00 is accepted and ₹800.01 refused", () => {
+      for (const claimAs of ["net", "full"] as const) {
+        const once = run(invoiced(), partial(20000, claimAs), ["r-1"]).slice;
+        expect(run(once, partial(80000), ["r-2"]).decision).toMatchObject({ ok: true });
+        expect(run(once, partial(80001), ["r-2"]).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
+      }
+    });
+
+    it("on a Bill on a draft Claim: accepted, the Bill stays on the Claim, its claimable amount falls", () => {
+      const slice = invoiced();
+      slice.expenses["e-1"]!.bills[0]!.claim = "draft";
+      const after = run(slice, partial(20000), ["r-1"]).slice;
+      expect(after.expenses["e-1"]!.bills[0]).toMatchObject({ amount: rupees(100000), claim: "draft" });
+      expect(line(after)).toEqual({ amount: rupees(80000), remark: "₹200.00 refunded" });
+    });
+
+    it("on a Bill on a submitted Claim: claimed in full as filed, and the ₹200.00 becomes Owed to university", () => {
+      const slice = invoiced();
+      slice.expenses["e-1"]!.bills[0]!.claim = "submitted";
+      const { decision, slice: after } = run(slice, partial(20000), ["r-1", "o-1"]);
+      expect(decision).toEqual({
+        ok: true,
+        jobs: [],
+        events: [
+          { type: "RefundExpected", refundId: "r-1", expenseId: "e-1", billId: "b-1", amount: rupees(20000), reason: "partial", claimAs: "full" },
+          { type: "OwedToUniversityRecorded", owedId: "o-1", claimantId: mickey.claimantId, expenseId: "e-1", billId: "b-1", amount: rupees(20000) },
+        ],
+      });
+      expect(line(after)).toEqual({ amount: rupees(100000), remark: null });
+      expect(derived(after).openAmount).toEqual(rupees(0));
+      // The Claim is filed: it cannot be claimed net any more.
+      expect(run(slice, partial(20000, "net"), ["r-1", "o-1"]).decision).toEqual({ ok: false, reason: "validation", field: "claimAs" });
+    });
+
+    it.each([
+      ["the expected Bill: goods not yet come are cancelled, not partly refunded", () => delivered(), partial(100, undefined, "b-1"), { ok: false, reason: "invalid_transition" }],
+      ["a returned (cancelled) Bill", () => run(invoiced(), { type: "ReturnBill", billId: "b-1" }, ["r-0"]).slice, partial(100), { ok: false, reason: "invalid_transition" }],
+      ["a Bill on a reimbursed Claim (locked)", () => reimbursed(invoiced()), partial(100), { ok: false, reason: "locked" }],
+      ["a zero amount", () => invoiced(), partial(0), { ok: false, reason: "validation", field: "amount" }],
+      ["more than the Bill", () => invoiced(), partial(100001), { ok: false, reason: "validation", field: "amount" }],
+      ["an unknown choice", () => invoiced(), { ...partial(100), claimAs: "half" } as never, { ok: false, reason: "validation", field: "claimAs" }],
+      ["a choice on Item cancelled", () => delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(100), claimAs: "full" } as never, { ok: false, reason: "validation", field: "claimAs" }],
+      ["an unknown reason", () => invoiced(), { ...partial(100), reason: "returned" } as never, { ok: false, reason: "validation", field: "reason" }],
+      ["a Bill outside the Actor's slice", () => invoiced(), partial(100, undefined, "b-9"), { ok: false, reason: "not_found" }],
+    ])("refuses %s", (_, slice, command, rejection) => {
+      expect(run(slice(), command, ["r-1", "o-1"]).decision).toEqual(rejection);
+    });
+
+    // Undecided by the owner (listed in the report): a Bill with money back on it is not returned, moved or detached,
+    // and is never corrected below what came back.
+    it.each([
+      ["returned", { type: "ReturnBill", billId: "b-1" }, { ok: false, reason: "invalid_transition" }],
+      ["detached", { type: "DetachBill", billId: "b-1" }, { ok: false, reason: "invalid_transition" }],
+      ["corrected below the ₹200.00 back", { type: "CorrectBill", billId: "b-1", amount: rupees(19999) }, { ok: false, reason: "validation", field: "amount" }],
+    ] as const)("a Bill with a partial Refund is not %s", (_, command, rejection) => {
+      const slice = run(invoiced(), partial(20000), ["r-1"]).slice;
+      slice.expenses["e-1"]!.kind = "online"; // so Detach is otherwise open to it
+      expect(run(slice, command, ["x"]).decision).toEqual(rejection);
+    });
+
+    it("a Bill with a partial Refund is not moved to another Expense", () => {
+      const slice = run(invoiced(), partial(20000), ["r-1"]).slice;
+      const target = run(slice, logExpense("online", 50000), ["e-2", "b-2"]).slice;
+      expect(run(target, { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    });
+
+    it("an entry's Payment is never corrected below what came back on its No bill", () => {
+      const entry = decide(fresh, { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-19" }, mickey, now);
+      if (!entry.ok) throw new Error("expected Ok");
+      const slice = run(entry.events.reduce(apply, fresh), partial(2000), ["r-1"]).slice;
+      expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(1999) }).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
+      expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(7000) }).decision).toMatchObject({ ok: true });
     });
   });
 
