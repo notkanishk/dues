@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Candidate Expenses for a bill
-The system SHALL look for the Claimant's Expenses a bill belongs to, leading with the amount: a candidate has an Open amount equal to the bill total and an Expense date within ±10 days of the Bill date, and an online Expense whose Open amount is larger than the bill total is also a candidate (see "A smaller invoice splits the Order"). The vendor is a soft signal, because a UPI payee name is often a gateway or a person. An exact Expense ID or order number, when known, MUST be preferred.
+The system SHALL look for the Claimant's Expenses a bill belongs to, leading with the amount: a candidate has an Open amount equal to the bill total and an Expense date within ±10 days of the Bill date, and an online Expense whose Open amount is larger than the bill total is also a candidate (see "A smaller invoice splits the Order"). The vendor is a soft signal, because a UPI payee name is often a gateway or a person. An exact Expense ID or order number, when known, MUST be preferred. A still-open online Order from the bill's shop is also a candidate outside the ±10 days, for a bill no larger than its Open amount, with a Check, so that one purchase never becomes two Expenses; there is no day cap, and the old Order keeps being nudged by Reminders until "No more invoices".
 
 #### Scenario: Clear candidate
 - **WHEN** a bill of ₹1,180.00 from Sample Tools has one Expense with Open amount ₹1,180.00, 3 days earlier, under any payee name
@@ -12,15 +12,28 @@ The system SHALL look for the Claimant's Expenses a bill belongs to, leading wit
 - **THEN** it is not a candidate
 
 #### Scenario: Outside the window
-- **WHEN** the Expense is 11 days from the Bill date
+- **WHEN** a shop Expense is 11 days from the Bill date
 - **THEN** it is not a candidate
+
+#### Scenario: Old open Order takes the bill
+- **WHEN** a ₹2,100.00 Invoice from Sample Tools is dated 40 days after a ₹4,870.00 online Expense from Sample Tools, whose Open amount is still ₹4,870.00
+- **THEN** the Invoice attaches to that Order, up to its Open amount, with a Check
+- **AND** no second Expense is logged
+
+#### Scenario: No day cap
+- **WHEN** the same Invoice is dated 400 days after the Order and the Order is still open
+- **THEN** it still attaches to that Order with a Check
+
+#### Scenario: Old Order keeps being nudged
+- **WHEN** the Invoice attached to the old Order does not use up its Open amount
+- **THEN** Reminders keep raising "Goods late" for it until the Claimant chooses "No more invoices"
 
 #### Scenario: Other Claimants excluded
 - **WHEN** a bill belongs to Claimant A
 - **THEN** only Claimant A's Expenses are considered
 
 ### Requirement: Auto-attach only on a strong match
-The system SHALL attach a bill of exactly the Open amount automatically as a Fulfilled Bill only when the date is within the window AND (the vendor or order number matches, OR there is exactly one candidate). A bill smaller than the Open amount follows "A smaller invoice splits the Order".
+The system SHALL attach a bill of exactly the Open amount automatically as a Fulfilled Bill only when the date is within the window AND (the vendor or order number matches, OR there is exactly one candidate). A bill smaller than the Open amount follows "A smaller invoice splits the Order". An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split (see "A smaller invoice splits the Order").
 
 #### Scenario: Vendor matches
 - **WHEN** a bill matches one of two candidates on amount, date and vendor
@@ -35,7 +48,7 @@ The system SHALL attach a bill of exactly the Open amount automatically as a Ful
 - **THEN** it is not attached automatically (see the Check below)
 
 ### Requirement: A smaller invoice splits the Order
-The system SHALL attach a bill smaller than an online Expense's Open amount automatically, splitting the Order's expected Bill, when the date is within the window AND the order number or the shop matches. The shop includes the platform and learned aliases. Otherwise the bill MUST attach to the best candidate with a Check.
+The system SHALL attach a bill smaller than an online Expense's Open amount automatically, splitting the Order's expected Bill, when the date is within the window AND the order number or the shop matches. The shop includes the platform and learned aliases. Otherwise the bill MUST attach to the best candidate with a Check. An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split it.
 
 #### Scenario: Order number matches
 - **WHEN** a ₹2,100.00 Invoice dated within the window carries the order number of a ₹4,870.00 online Expense with an expected Bill of ₹4,870.00
@@ -54,6 +67,11 @@ The system SHALL attach a bill smaller than an online Expense's Open amount auto
 #### Scenario: Outside the window
 - **WHEN** the Invoice date is outside the window
 - **THEN** it is not attached automatically
+
+#### Scenario: Could split, but matches another candidate exactly
+- **WHEN** a ₹2,100.00 Invoice from Sample Tools, dated within the window, could split a ₹4,870.00 online Expense from Sample Tools and also exactly matches the ₹2,100.00 Open amount of another Expense
+- **THEN** the Order is not split
+- **AND** a Check is raised
 
 #### Scenario: Exact amount unchanged
 - **WHEN** an Invoice equals the Open amount
@@ -86,12 +104,21 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 - **THEN** the Bill is detached and the expected Bill is ₹4,870.00 again
 
 ### Requirement: Anything else raises a Check
-The system SHALL attach any bill that is not auto-attached to the best candidate, SHALL raise a visible "Check: could also be <Expense ID>" in attention with a one-tap move, SHALL let the Claimant confirm or move it, and MUST keep the Bill off every Claim until then. See claims for the claim block.
+The system SHALL attach any bill that is not auto-attached to the best candidate, SHALL raise a visible "Check: could also be <Expense ID>" in attention with a one-tap move, SHALL let the Claimant confirm or move it, and MUST keep the Bill off every Claim until then. The best candidate SHALL be ranked by order number, then exact amount within the window, then vendor, then nearest date, then lowest ID. See claims for the claim block.
 
 #### Scenario: Check raised
 - **WHEN** a bill fits two Expenses with no vendor or order match
 - **THEN** it is attached to the better fit
 - **AND** the Check "could also be" the other Expense is raised
+
+#### Scenario: Check ranking
+- **WHEN** a bill fits two Expenses, one matching on vendor and one matching on exact amount within the window, and neither matches on order number
+- **THEN** the Expense matching on exact amount within the window is the better fit and the Bill attaches to it
+- **AND** the Check "could also be" names the other
+
+#### Scenario: Ranking ends at the lowest ID
+- **WHEN** two Expenses tie on order number, amount, vendor and date distance
+- **THEN** the one with the lower ID is the better fit
 
 #### Scenario: Confirm
 - **WHEN** the Claimant confirms the match
@@ -120,6 +147,22 @@ The system SHALL, whenever the Claimant confirms or moves a match, remember the 
 - **WHEN** a later bill from Sample Tools meets an Expense with payee "GatewayPay Merchant 77"
 - **THEN** the vendor counts as matching
 
+### Requirement: A Bill on a submitted or reimbursed Claim never moves
+The system MUST lock a Bill that is on a submitted or reimbursed Claim so that it can never move to another Expense. When a reimbursed invoice later turns out to belong to the payment of an old Order, the Claimant SHALL close that Order with "No more invoices", then "Not claiming", with a remark, for example "reimbursed under E-x".
+
+#### Scenario: Locked after submission
+- **WHEN** a Bill is on a submitted Claim and the Claimant tries to move it to another Expense
+- **THEN** the system refuses
+
+#### Scenario: Locked after reimbursement
+- **WHEN** a Bill is on a reimbursed Claim and the Claimant tries to move it
+- **THEN** the system refuses
+
+#### Scenario: Reimbursed invoice belongs to an old Order
+- **WHEN** a ₹2,100.00 Invoice was reimbursed under Expense E-12 and turns out to belong to the payment of the old Order E-7
+- **THEN** the Bill stays on E-12
+- **AND** the Claimant closes E-7 with "No more invoices" → "Not claiming" and the remark "reimbursed under E-12"
+
 ### Requirement: No match logs a new Expense
 The system SHALL, when no Expense matches, log a new invoice-only Expense at once from the bill, and the Bill MUST be claimable immediately. If the vendor cannot be read it MUST show "Unknown" and review MUST ask for the vendor once. See document-intake.
 
@@ -133,11 +176,19 @@ The system SHALL, when no Expense matches, log a new invoice-only Expense at onc
 - **THEN** the Expense's vendor shows "Unknown" and review asks for it once
 
 ### Requirement: Bill for a Payback matches on amount and date
-The system SHALL expect, for a payment to a person marked "Paying someone back", a bill of that amount from any vendor, SHALL skip the vendor check, and SHALL match on amount and date. See paybacks.
+The system SHALL expect, for a payment to a person marked "Paying someone back", a bill of that amount from any vendor, SHALL skip the vendor check, and SHALL match on amount and date. A Payback is neutral on vendor: with several candidates the bill MUST raise a Check, and a bill attaches automatically to a Payback alone only for its exact amount. See paybacks.
 
 #### Scenario: Any vendor
 - **WHEN** a ₹900.00 bill from Sample Tools arrives 2 days after a ₹900.00 Payback to Priya
 - **THEN** it matches the Payback Expense without a vendor comparison
+
+#### Scenario: Several candidates
+- **WHEN** a ₹900.00 bill from Sample Tools fits a ₹900.00 Payback to Priya and another ₹900.00 Expense
+- **THEN** it attaches to the better fit and a Check is raised
+
+#### Scenario: Alone, exact amount
+- **WHEN** a ₹900.00 bill fits only the ₹900.00 Payback
+- **THEN** it attaches automatically
 
 ### Requirement: Late payment confirmation attaches to the Expense
 The system SHALL attach a payment confirmation arriving after the bill, with amount within ±₹1, date within ±10 days and payee similar to the vendor (or a learned alias), to the existing Expense as Payment proof, filling paid-on date, Payment method and reference, instead of creating a new Expense.
@@ -153,6 +204,10 @@ The system SHALL attach a payment confirmation arriving after the bill, with amo
 #### Scenario: Outside date window
 - **WHEN** the confirmation date is 11 days from the Expense date
 - **THEN** it is not attached
+
+#### Scenario: Two equally fitting invoice-only Expenses
+- **WHEN** a confirmation of ₹1,180.00 fits two invoice-only Expenses of ₹1,180.00 from Sample Tools equally well
+- **THEN** a new Expense is logged and the confirmation is not attached to either
 
 ### Requirement: Invoice before payment
 The system SHALL keep working when the invoice arrives before the payment confirmation: the bill logs an Expense (see "No match logs a new Expense"), the late confirmation attaches to it, and a merge of several invoice-only Expenses is only suggested, in one tap, never automatically.
