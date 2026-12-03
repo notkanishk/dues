@@ -105,6 +105,11 @@ The system SHALL show, wherever an open Expense appears, exactly one reason it i
 - **WHEN** that Bill is added to a Claim
 - **THEN** its reason is in claim, not ready to file
 
+#### Scenario: Refund received for less shows a mismatch
+- **WHEN** an Expense of ₹1,000.00 has a Bill of ₹700.00 and an expected Refund of ₹300.00 that is marked received for ₹295.00
+- **THEN** its reason is "mismatch ₹5.00"
+- **AND** it is settled like any mismatch, by correcting an amount or writing the ₹5.00 off
+
 #### Scenario: Reason order
 - **WHEN** a reason from earlier in the order also applies
 - **THEN** the earlier one is shown, in the order awaiting goods, refund owed, bill missing, mismatch, ready to file, in claim
