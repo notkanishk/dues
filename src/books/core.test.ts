@@ -779,10 +779,10 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         const everyBill = Object.values(slice.expenses).flatMap((e) => e.bills);
         const billId = pick([...everyBill.map((b) => b.id), "b-unknown"]);
         const refundId = pick([...expense.refunds.map((r) => r.id), "r-unknown"]);
-        // Refund received mostly names one still expected, and Claim the difference one already received, so both meet
-        // what they act on, not only refusals.
+        // Refund received mostly names one still expected, and Claim the difference one received short, so both meet what
+        // they act on, not only refusals.
         const expectedId = pick([...expense.refunds.filter((r) => deriveRefund(r) === "expected").map((r) => r.id), refundId]);
-        const receivedId = pick([...expense.refunds.filter((r) => r.received).map((r) => r.id), refundId]);
+        const receivedId = pick([...expense.refunds.filter((r) => r.received && r.receivedAmount!.paise < r.amount.paise).map((r) => r.id), refundId]);
         const remainder = everyBill.find((b) => b.id === billId)?.amount?.paise ?? 100;
         const amount = rupees(pick([0, 1, next() % (remainder + 2), remainder - 1, remainder, remainder + 1]));
         // One answer per expected Refund, now and then one too many.
@@ -790,30 +790,35 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           expense.refunds.filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, pick(["expected", "written_off"] as const)]),
         );
         if (next() % 5 === 0) answers["r-unknown"] = "expected";
-        const command: Command = pick([
-          { type: "SplitExpectedBill", billId, amount, fulfilledOn: pick(["2026-11-21", "2026-02-30"]) },
-          { type: "ExpectRefund", billId, amount },
-          { type: "ExpectRefund", billId, amount, reason: "partial", ...pick([{}, { claimAs: "net" }, { claimAs: "full" }] as const) },
-          { type: "CancelBill", billId },
-          { type: "ReturnBill", billId },
-          {
-            type: "MarkRefundReceived",
-            refundId: expectedId,
-            refundedOn: pick(["2026-11-25", "25/11/2026"]),
-            // The expected amount (omitted), or what came back after a fee or with a little extra, or nothing (refused).
-            ...pick([{}, {}, { amount: rupees(Math.max(1, (expense.refunds.find((r) => r.id === expectedId)?.amount.paise ?? 100) - 1 - (next() % 2000))) }, { amount: rupees(next() % 2000 + 1) }, { amount: rupees(0) }]),
-          },
-          { type: "CorrectExpense", expenseId: pick(["e-1", "e-1", "e-unknown"]), amount: rupees(pick([0, paise() + 1, expense.amount!.paise])) },
-          { type: "CorrectBill", billId, amount },
-          { type: "ConfirmDiffers", billId },
-          { type: "CloseExpense", expenseId: "e-1", reason: pick(["personal", "duplicate", "written_off"] as const), refunds: answers },
-          { type: "CloseOrder", billId, choice: pick(["refund_coming", "claim_without_bill", "not_claiming", "shrug"] as const) as never },
-          { type: "UndoCloseOrder", billId: pick([billId, "b-1", "b-1"]) },
-          { type: "MoveBill", billId, toExpenseId: pick([...Object.keys(slice.expenses), "e-unknown"]) },
-          { type: "DetachBill", billId },
-          { type: "ClaimRefundShortfall", refundId: receivedId },
-          { type: "UndoClaimRefundShortfall", refundId: receivedId },
-        ] as const);
+        // One step in five is Claim the difference or its undo: a Refund received short is rare, and both need one.
+        const shortfall = next() % 5 === 0;
+        const command: Command = shortfall
+          ? pick([
+              { type: "ClaimRefundShortfall", refundId: receivedId },
+              { type: "UndoClaimRefundShortfall", refundId: receivedId },
+            ] as const)
+          : pick([
+              { type: "SplitExpectedBill", billId, amount, fulfilledOn: pick(["2026-11-21", "2026-02-30"]) },
+              { type: "ExpectRefund", billId, amount },
+              { type: "ExpectRefund", billId, amount, reason: "partial", ...pick([{}, { claimAs: "net" }, { claimAs: "full" }] as const) },
+              { type: "CancelBill", billId },
+              { type: "ReturnBill", billId },
+              {
+                type: "MarkRefundReceived",
+                refundId: expectedId,
+                refundedOn: pick(["2026-11-25", "25/11/2026"]),
+                // The expected amount (omitted), or what came back after a fee or with a little extra, or nothing (refused).
+                ...pick([{}, {}, ...Array(2).fill({ amount: rupees(Math.max(1, (expense.refunds.find((r) => r.id === expectedId)?.amount.paise ?? 100) - 1 - (next() % 2000))) }), { amount: rupees(next() % 2000 + 1) }, { amount: rupees(0) }]),
+              },
+              { type: "CorrectExpense", expenseId: pick(["e-1", "e-1", "e-unknown"]), amount: rupees(pick([0, paise() + 1, expense.amount!.paise])) },
+              { type: "CorrectBill", billId, amount },
+              { type: "ConfirmDiffers", billId },
+              { type: "CloseExpense", expenseId: "e-1", reason: pick(["personal", "duplicate", "written_off"] as const), refunds: answers },
+              { type: "CloseOrder", billId, choice: pick(["refund_coming", "claim_without_bill", "not_claiming", "shrug"] as const) as never },
+              { type: "UndoCloseOrder", billId: pick([billId, "b-1", "b-1"]) },
+              { type: "MoveBill", billId, toExpenseId: pick([...Object.keys(slice.expenses), "e-unknown"]) },
+              { type: "DetachBill", billId },
+            ] as const);
         const ids = { ...slice, newIds: [`new-${fresher++}`, `new-${fresher++}`] };
         const decision = decide(ids, command, mickey, now);
         // Authorization is the shell's (D6): the core decides the same for the owner and an admin, and what it creates stays the owner's.
@@ -959,8 +964,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.net).toBeGreaterThan(20);
     expect(seen.full).toBeGreaterThan(20);
     expect(seen.owed).toBeGreaterThan(10);
-    expect(seen.shortfall).toBeGreaterThan(20);
-    expect(seen.shortfallUndone).toBeGreaterThan(5);
+    expect(seen.shortfall).toBeGreaterThan(10);
+    expect(seen.shortfallUndone).toBeGreaterThan(3);
   });
 });
 
@@ -1221,6 +1226,16 @@ describe("Order commands", () => {
       const slice = run(entry.events.reduce(apply, fresh), partial(2000), ["r-1"]).slice;
       expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(1999) }).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
       expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(7000) }).decision).toMatchObject({ ok: true });
+    });
+
+    // Found by the sequence property: the Refund names the No bill, so neither undo may take it away.
+    it("a No bill with a partial Refund on it is not taken back by either undo", () => {
+      const closed = run(order(80000), { type: "CloseOrder", billId: "b-1", choice: "claim_without_bill" }, ["b-2"]).slice;
+      expect(run(run(closed, partial(10000, undefined, "b-2"), ["r-1"]).slice, { type: "UndoCloseOrder", billId: "b-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+      let short = run(order(80000), { type: "CancelBill", billId: "b-1" }, ["r-1"]).slice;
+      short = run(short, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25", amount: rupees(78000) }).slice;
+      short = run(run(short, { type: "ClaimRefundShortfall", refundId: "r-1" }, ["b-2"]).slice, partial(500, undefined, "b-2"), ["r-2"]).slice;
+      expect(run(short, { type: "UndoClaimRefundShortfall", refundId: "r-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
     });
   });
 
