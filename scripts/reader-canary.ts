@@ -1,6 +1,7 @@
 // Reader canary (tasks.md 3.2-canary): fictional bills, two of them prompt injections, read by the real
 // claude-cli Adapter inside the worker. It prints only each outcome, which fields were read, time and peak
-// memory; never a field's value, the bill's text or anything of the environment.
+// memory; never a field's value, the bill's text or anything of the environment. Except with --record, which
+// also prints the CLI's whole output, scrubbed, `result` and the read values included (the bills are fictional).
 //
 // Run on a host, as root in /opt/dues (it is not in the image; the bundle goes in on stdin):
 //   bun build scripts/reader-canary.ts --target=bun --outfile=canary.js
@@ -180,17 +181,17 @@ async function measured<T>(work: Promise<T>) {
 
 async function main(argv: string[]) {
   const at = argv.indexOf("--record");
-  const bin = at >= 0 ? argv.splice(at, 2)[1] : undefined;
+  const recordDir = at >= 0 ? argv.splice(at, 2)[1] : undefined;
   const bills = argv.length ? BILLS.filter((b) => argv.includes(b.name)) : BILLS;
 
   // ponytail: to record, `claude` on PATH is a wrapper that tees the real CLI's stdout to one file; the
   // Adapter, its flags and its isolation are unchanged. The raw file is scrubbed and removed after each bill.
-  const raw = bin && join(bin, "raw.json");
+  const raw = recordDir && join(recordDir, "raw.json");
   let env = process.env;
-  if (bin) {
-    writeFileSync(join(bin, "claude"), `#!/bin/bash\n/usr/local/bin/claude "$@" | tee ${raw}\nexit \${PIPESTATUS[0]}\n`);
-    chmodSync(join(bin, "claude"), 0o755);
-    env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  if (recordDir) {
+    writeFileSync(join(recordDir, "claude"), `#!/bin/bash\n/usr/local/bin/claude "$@" | tee '${raw}'\nexit \${PIPESTATUS[0]}\n`);
+    chmodSync(join(recordDir, "claude"), 0o755);
+    env = { ...process.env, PATH: `${recordDir}:${process.env.PATH}` };
   }
   const reader = claudeCli({ env });
 
@@ -227,7 +228,8 @@ async function main(argv: string[]) {
       }
     }
   } finally {
-    if (bin) rmSync(join(bin, "claude"), { force: true });
+    if (recordDir) rmSync(join(recordDir, "claude"), { force: true });
+    if (raw) rmSync(raw, { force: true }); // unscrubbed, left when a bill threw before it was read
   }
   process.exitCode = failed ? 1 : 0;
 }
