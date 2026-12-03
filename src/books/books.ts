@@ -10,6 +10,8 @@ import {
   type BillKind,
   type BillState,
   type BillStatus,
+  type ClaimAs,
+  claimable,
   type CloseChoice,
   type CloseReason,
   type Command,
@@ -126,6 +128,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         reason: r.reason as RefundReason,
         received: r.refundedOn !== null,
         receivedAmount: money(r.receivedPaise, r.currency), // null until received
+        claimAs: r.claimAs as ClaimAs | null, // the refunds_claim_as check keeps it one of these, on a partial Refund only
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
     const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
@@ -355,6 +358,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         amountPaise: event.amount.paise,
         currency: event.amount.currency,
         reason: event.reason,
+        claimAs: event.claimAs ?? null,
         createdAt: at,
       });
       return;
@@ -701,6 +705,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
             status: deriveBill(b),
+            // What its Claim line reads (O4): the amount less partial Refunds claimed net, and its remark.
+            claimable: claimable(state, b.id).amount,
+            claimRemark: claimable(state, b.id).remark,
           })),
           refunds: refundStates.map((r) => ({
             id: r.id,
@@ -708,6 +715,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             amount: r.amount,
             receivedAmount: r.receivedAmount, // what actually came back; null until received
             reason: r.reason,
+            claimAs: r.claimAs, // a partial Refund's, else null (O4)
             billId: r.billId,
             refundedOn: r.refundedOn,
             status: deriveRefund(r),
