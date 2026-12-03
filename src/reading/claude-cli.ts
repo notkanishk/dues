@@ -114,8 +114,11 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
 /** The JSON result is a few KiB; past this the run is killed and the read is `unavailable`. */
 export const MAX_STDOUT_BYTES = 1024 * 1024;
 
-/** `result` is stdout parsed once (the CLI's JSON, checked field by field), or undefined when it is not JSON. */
-type Run = { result?: any; notFound?: boolean; timedOut?: boolean; overflow?: boolean };
+/**
+ * `result` is stdout parsed once (the CLI's JSON, checked field by field), or undefined when it is not JSON.
+ * `exitCode` is null when a signal ended it, ours or not.
+ */
+type Run = { result?: any; exitCode?: number | null; notFound?: boolean; timedOut?: boolean; overflow?: boolean };
 
 const parse = (chunks: Buffer[]) => {
   try {
@@ -175,7 +178,7 @@ function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): 
     });
     child.on("exit", () => signal("SIGKILL"));
     child.on("error", (err: NodeJS.ErrnoException) => done({ notFound: err.code === "ENOENT" }));
-    child.on("close", () => done(overflow ? { overflow } : { result: result ?? parse(chunks), timedOut }));
+    child.on("close", (exitCode) => done(overflow ? { overflow } : { result: result ?? parse(chunks), exitCode, timedOut }));
   });
 }
 
@@ -190,6 +193,10 @@ function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
   if (run.timedOut) return { status: "unavailable", reason: "timeout" };
   if (run.overflow) return { status: "unavailable", reason: "transient" };
   const r = run.result;
+  // Exited non-zero by itself with no result: it rejected how it was called (a usage or schema error,
+  // "--json-schema is not a valid JSON Schema"), a deploy fault like not_installed. A stop of ours is
+  // a timeout, the overflow or after a result, all handled above; a crash ends by a signal (exitCode null).
+  if (r?.type !== "result" && run.exitCode) return { status: "unavailable", reason: "version" };
   if (r?.type !== "result") return { status: "unavailable", reason: "transient" }; // a crash, a kill, or no result
   // dontAsk leaves nothing to deny unless the bill asked for more than reading its own dir.
   if (Array.isArray(r.permission_denials) && r.permission_denials.length > 0) return { status: "contract_mismatch", reason: "suspicious" };
