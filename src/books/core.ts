@@ -599,7 +599,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!Object.keys(changes).length) return ok([]);
       const { from, to } = changes.amount ?? {};
       const entry = entryBill(expense);
-      if (entry && to && to.paise <= refundedOf(expense, entry.id)) return rejectField("amount"); // some of it is always left
+      if (entry && to && !leaves(to, refundedOf(expense, entry.id))) return rejectField("amount");
       // An entry's No bill carries its Payment's amount and date (Fulfilled on the day paid).
       const carried = { ...(changes.amount && { amount: changes.amount }), ...(changes.paidOn && { fulfilledOn: changes.paidOn }) };
       const moved: Event[] | Rejected = entry
@@ -621,7 +621,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       // any other Bill (an Order's expected remainder, a Bill still waiting for its document) is refused.
       if (bill.paperlessId === null && bill.kind !== "no_bill") return reject("invalid_transition");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
-      if (command.amount !== undefined && command.amount.paise <= refundedOf(expense, bill.id)) return rejectField("amount"); // some of it is always left
+      if (command.amount !== undefined && !leaves(command.amount, refundedOf(expense, bill.id))) return rejectField("amount");
       if (command.billNo != null && bill.kind !== "invoice") return rejectField("billNo"); // only an Invoice has one
       if (command.billDate != null && !isDate(command.billDate)) return rejectField("billDate");
       if (command.remarks !== undefined && bill.kind === "no_bill" && !command.remarks?.trim()) return rejectField("remarks");
@@ -729,15 +729,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
         }
         case "claim_without_bill": {
           // Gone (moved or detached) or returned: it is no longer this Order's leftover to take back.
-          const noBill = expense.bills.find((b) => b.fromBillId === bill.id);
-          if (!noBill || noBill.cancelled || !noBill.amount) return reject("invalid_transition");
-          if (locked(noBill)) return reject("locked");
-          if (refundedOf(expense, noBill.id)) return reject("invalid_transition"); // money back on it stays with it (O4)
-          return ok([
-            ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
-            { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
-            reopened,
-          ]);
+          return withdrawn(expense, expense.bills.find((b) => b.fromBillId === bill.id), reopened);
         }
       }
     }
@@ -813,15 +805,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const { expense, refund } = found;
       if (expense.draft || expense.closedReason) return reject("invalid_transition");
       const noBill = expense.bills.find((b) => b.fromRefundId === refund.id);
-      if (command.type === "UndoClaimRefundShortfall") {
-        if (!noBill || noBill.cancelled || !noBill.amount) return reject("invalid_transition");
-        if (locked(noBill)) return reject("locked");
-        if (refundedOf(expense, noBill.id)) return reject("invalid_transition"); // money back on it stays with it (O4)
-        return ok([
-          ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
-          { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
-        ]);
-      }
+      if (command.type === "UndoClaimRefundShortfall") return withdrawn(expense, noBill);
       const short = shortfall(refund);
       if (!short || noBill) return reject("invalid_transition"); // once per Refund, while its No bill stands
       // Only while the gap is still open: a correction may have covered it already (P1-2).
@@ -888,7 +872,7 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   if (bill.fromRefundId) return reject("invalid_transition"); // a shortfall's No bill: its gap is already a Refund's
   if (command.claimAs !== undefined && !CLAIM_AS.includes(command.claimAs)) return rejectField("claimAs");
   // Less than what is left: all of it back is a Return (ReturnBill), not a partial Refund.
-  if (!isPayment(command.amount) || command.amount.paise >= bill.amount.paise - refundedOf(expense, bill.id)) return rejectField("amount");
+  if (!isPayment(command.amount) || !leaves(bill.amount, sum([refundedOf(expense, bill.id), command.amount]))) return rejectField("amount");
   const [refundId] = slice.newIds as [string];
   return ok([{ type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? "net" }]);
 }
@@ -897,11 +881,29 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
  * A Bill that is not returned, moved or detached: one with money back on it, whose partial Refunds stay with its Expense
  * (undecided, O4), or a shortfall's No bill, which stays with its Refund so the difference is claimed once (A3b).
  */
-const stays = (expense: ExpenseState, bill: BillState) => !!bill.fromRefundId || refundedOf(expense, bill.id) > 0;
+const stays = (expense: ExpenseState, bill: BillState) => !!bill.fromRefundId || refundedOf(expense, bill.id).paise > 0;
 /** The partial Refunds on a Bill (O4), however it is claimed. */
 const partialsOn = (expense: ExpenseState, billId: string) => expense.refunds.filter((r) => r.reason === "partial" && r.billId === billId);
-/** Σ partial Refunds on a Bill, in paise: what has come back on it, expected or received. */
-const refundedOf = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).map((r) => r.amount)).paise;
+/** Σ partial Refunds on a Bill: what has come back on it, expected or received. */
+const refundedOf = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).map((r) => r.amount));
+/** Some of a Bill of this amount is left after this much back: all of it back is a Return, not a partial Refund. */
+const leaves = (amount: Money, back: Money) => minus(amount, back).paise > 0;
+
+/**
+ * Undo of a No bill a choice made, a leftover's ("No more invoices", Claim without a bill) or a shortfall's (Claim the
+ * difference): taken off a draft Claim, then withdrawn. Gone (moved, detached), returned, locked, or with money back on it
+ * (which stays with it, O4), it is not this choice's to take back.
+ */
+function withdrawn(expense: ExpenseState, noBill: BillState | undefined, ...then: Event[]): Decision {
+  if (!noBill || noBill.cancelled || !noBill.amount) return reject("invalid_transition");
+  if (locked(noBill)) return reject("locked");
+  if (refundedOf(expense, noBill.id).paise) return reject("invalid_transition");
+  return ok([
+    ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
+    { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
+    ...then,
+  ]);
+}
 /**
  * A partial Refund claimed in full (O4; owner, 4 Dec 2026: "will manage the difference outside of Dues"): recorded for
  * history only. Outside the Open amount, never waited for, received or written off, so never in Advance left.

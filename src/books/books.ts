@@ -691,7 +691,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           upiRef: row.upiRef,
           notes: row.notes,
           source: row.source,
-          bills: billStates.map((b) => ({
+          bills: billStates.map((b) => ({ b, line: claimable(state, b.id) })).map(({ b, line }) => ({
             id: b.id,
             reference: b.reference,
             kind: b.kind,
@@ -705,8 +705,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
             status: deriveBill(b),
             // What its Claim line reads (O4): the amount less partial Refunds claimed net, and its remark.
-            claimable: claimable(state, b.id).amount,
-            claimRemark: claimable(state, b.id).remark,
+            claimable: line.amount,
+            claimRemark: line.remark,
           })),
           refunds: refundStates.map((r) => ({
             id: r.id,
