@@ -544,6 +544,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
    * Claimant's Expense or Order, which only an admin by session can, before the data is returned; an own read writes
    * nothing. `command` is the query, `event` is "Read"; the entity is the Expense, so it lists among its changes.
    * ponytail: Claims have no query yet; `claim` passes its Claim here with entity "claim" when it lands.
+   * ponytail: the read entry is written outside the owner's lock, so it can sort just after an owner change the admin
+   * did not see; load and audit under `lockClaimant(owner)` if exact ordering ever matters.
    */
   const auditRead = async (actor: Actor, query: "expense" | "order", expense: { id: string; claimantId: string }) => {
     if (expense.claimantId === actor.claimantId) return;
