@@ -1,5 +1,7 @@
 # Pluggable extraction: Readings from pulled providers and pushed Claude Code
 
+> **Amended 3 Dec 2026 (owner decisions C1–C4), see [the amendment](#amendment-3-dec-2026-the-claude-code-cli-reads-every-bill) below:** the pulled reader is the Claude Code CLI on the server (`claude-cli` Adapter, Claude Opus 5.5), for every Claimant's bills, with no opt-in. It replaces the `openai-compatible` Adapter and BharatCode. The push path, Readings and the fold are unchanged.
+>
 > **Superseded in part by [ADR 0007](0007-typescript-only-modular-reading-pipeline.md) (2026-11-21):** highlight boxes and grounding now come from PageText (PDF text layer or PP-OCRv6) plus the Locator, not from paperless's OCR text and word positions. Providers, Readings and the fold are unchanged.
 
 Bills are read by vision-language models, not by OCR plus rules (an experiment on 42 real bills: rules 21% fully right; GLM-5.3 Flash, Claude Sonnet and Haiku 79–82%; models fail on different bills). Two kinds of reader feed one contract. **Providers** are pulled by Dues after upload through one OpenAI-compatible Adapter; each provider is a configuration row `{name, baseUrl, model, keyEnv, privacy: internal|external}` in an ordered list, so BharatCode today and Gemma on the makerspace GPU tomorrow differ only in config. **Claude Code** is pushed by the Claimant: a Dues plugin (an MCP connection plus one skill) lets their own Claude Code, on their own subscription, read their pending bills and submit what it read. Every reader returns values exactly as printed with their labels; Dues alone converts to paise and dates, runs validators and computes confidence. Each submission is stored as an append-only **Reading**; the proposal the Claimant confirms is a fold over all Readings of a document, and agreement between model families raises confidence. Readings only ever propose; confirmed values and Bills on submitted Claims are never overwritten.
@@ -23,3 +25,17 @@ Prototype on 42 real bills (aggregates only; data stays private), GLM vision mod
 - A provider that answers `refused` (expired or revoked key, plan ended) is skipped until reconfigured; the next provider in the list takes over.
 - Books accepts a revised extraction for a document and updates only unconfirmed fields.
 - The model name Claude Code reports is self-declared; the same Claimant plus the same model family counts as one vote.
+
+## Amendment, 3 Dec 2026: the Claude Code CLI reads every bill
+
+The owner decided (C1–C4, 27 Nov and 3 Dec 2026): "just replace bharatcode with claude code cli". Dues pulls every Reading from the Claude Code CLI, run headless on the server by a `claude-cli` Adapter behind the same Extractor port; the `canned` fake stays the second Adapter, so the Seam stays real.
+
+- **All bills (C1).** Every Claimant's bills are read this way. The earlier rule that only BharatCode may receive bill images or text, and the per-Claimant opt-in for external providers, do not apply to this reader: there is no opt-in setting for it.
+- **Model (C2):** Claude Opus 5.5 (`--model claude-opus-5-5`, Claude Code 2.1.280 or later; the image pins 2.1.332).
+- **Sign-in (C3):** a subscription token from `claude setup-token`, for a Claude account kept for Dues, not the maintainer's own. One root command on the host (`dues-claude-login`) signs in or switches; the token never passes through chat. The same command accepts a Console API key instead.
+- **Terms (C3a, owner informed).** Anthropic's terms (code.claude.com, legal and compliance) say services acting for other users should use a Console API key, and subscription limits assume individual use; `--bare` isolation also needs an API key. Shown this, the owner chose the subscription token anyway. Switching to an API key is one run of `dues-claude-login`.
+- **Isolation without `--bare`.** Each read runs in a fresh directory holding only that bill's pages and text layer, with an empty per-run config dir, only the Read tool, no MCP, no slash commands, `dontAsk`, reads blocked outside that directory, an allow-listed environment with exactly one credential, and a hard timeout that stops the whole process group. With an API key the Adapter also passes `--bare`.
+- **Outcomes** come only from the CLI's result fields, never from its text, because a bill's own text can be echoed there. 401 or 403: `refused` (skip the reader until someone signs in again). A usage limit, an outage, a crash or a timeout: `unavailable`, with a reason the caller uses to schedule its retry. No valid `structured_output`, or a model refusal: `contract_mismatch`. Any permission denial means the bill tried to make the reader do more than read: `contract_mismatch` (suspicious), and that reading is never used.
+- **Later.** An `openai-compatible` Adapter (for example Gemma on the makerspace GPU) can return as another Adapter behind the same port, with its own privacy rule then.
+- **Gate.** Opus 5.5 through the CLI has not yet been scored on the gold set; the swap rule of ADR 0007 applies before it reads real bills.
+

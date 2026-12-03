@@ -93,16 +93,23 @@ Named **Books**, not "ledger", because GLOSSARY reserves **Ledger** for the reco
 
 ### 3. Extractor (pulled providers) and Readings (ADR 0006)
 
-One contract, two kinds of reader. A provider is `Document → RawExtraction`, called by Dues; the Claimant's Claude Code is the same function turned around: it asks Intake which of the Claimant's unconfirmed Bills are still to read and hands back what it read, over MCP, which only reads and proposes.
+One contract, two kinds of reader. A provider is `Document → RawExtraction`, called by Dues (since 3 Dec 2026 the Claude Code CLI on the server, ADR 0006 amendment); the Claimant's Claude Code is the same function turned around: it asks Intake which of the Claimant's unconfirmed Bills are still to read and hands back what it read, over MCP, which only reads and proposes.
 
 - **Port** `Extractor.extract({images[], textLayer?, schema}) → RawExtraction | unavailable | refused | contract_mismatch`.
-  - `RawExtraction` (contract 2): `{ invoices: [{ kind, vendor_name, vendor_gstin, bill_number, bill_date, grand_total, …, each with its printed label }] }`, values **as printed**. The same JSON Schema is sent to providers as `response_format: json_schema`, is the MCP tool input, and is the fixture format.
+  - `RawExtraction` (contract 2): `{ invoices: [{ kind, vendor_name, vendor_gstin, bill_number, bill_date, grand_total, …, each with its printed label }] }`, values **as printed**. Defined once in Zod (`src/reading/extractor.ts`); the JSON Schema generated from it is sent to the CLI as `--json-schema`, is the MCP tool input, and is the fixture format.
   - **Invariants**: no conversion, no confidence, no Claimant data; a file may hold several invoices; unreadable fields are null, never guessed.
-  - **Error modes**: `unavailable` (retry later), `refused` (expired/revoked: skip this provider until reconfigured), `contract_mismatch`.
-- **Adapters**: one `openai-compatible` Adapter (BharatCode `glm-5.3-flash` and vLLM Gemma 4 are config rows) and a `canned` fake. Two Adapters, a real Seam. No rules Adapter.
-- **Config**: `extractors: [{name, baseUrl, model, keyEnv, privacy: internal|external}]`, tried in order; external rows are skipped for Claimants who have not opted in.
-- **Hides**: prompt, page rendering (text PDF: text layer + 100 dpi image; other PDFs 200 dpi; photos ≤ 2048 px; ≤ 4 pages), text layer, schema request, retries, provider quirks.
-- **Tested through its Interface**: contract tests on fictional fixtures against the fake; a recorded smoke test per configured provider.
+  - **Error modes**, each with a reason:
+    - `unavailable{reason: quota | transient | version | timeout}`: retry later; bounded retry belongs to the caller, which uses the reason to choose when.
+    - `refused`: signed out, expired or revoked (API 401/403); skip this reader until someone signs in again.
+    - `contract_mismatch{reason: invalid | model_refusal | suspicious}`: no usable reading. `suspicious` means the bill tried to make the reader do more than read; that reading is never used.
+- **Adapters**:
+  - `claude-cli`: the Claude Code CLI, headless, model Claude Opus 5.5, one run per bill. It replaces `openai-compatible` and BharatCode (owner, 3 Dec 2026).
+  - `canned`: fake for tests.
+  - Two Adapters, a real Seam. No rules Adapter. An `openai-compatible` Adapter (for example Gemma on the GPU host) can return as a third.
+- **Config**: one reader, no rows. The worker's environment holds exactly one credential, `CLAUDE_CODE_OAUTH_TOKEN` (a subscription token, owner's choice) or `ANTHROPIC_API_KEY` (a Console API key, which adds `--bare`), written by the host command `dues-claude-login`. No other config.
+- **Privacy**: every Claimant's bills go to Anthropic (owner decision C1, 3 Dec 2026). There is no per-Claimant opt-in for this reader. The credential reaches only the worker and, from it, only the CLI. Each run sees only that bill's files: a fresh directory with its pages and text layer, an empty per-run config dir, only the Read tool, reads outside that directory blocked, no MCP, an allow-listed environment. Bill content never goes into argv or logs.
+- **Hides**: the prompt; writing the pages and text layer into the run's directory; the flags and isolation; the schema request; classifying the outcome from the result's fields only (never its text, which can echo the bill); the timeout and stopping the CLI's whole process group. Page rendering (text PDF: text layer + 100 dpi image; other PDFs 200 dpi; photos ≤ 2048 px; ≤ 4 pages) produces the port's `images[]` before the call.
+- **Tested through its Interface**: the `claude-cli` Adapter against a fake `claude` executable on PATH that records its argv, environment, working directory and files and replays result outputs; no real Claude calls in tests. A test call on the host (`dues-claude-status`) after each sign-in.
 
 **Readings.** Every result, pulled or pushed, is stored as a Reading `{documentRef, checksum, extractor{name, model, version}, by: provider|claude-code, actor, raw, at}`: append-only, unique on (document, extractor name, model, version). The proposal is an order-independent fold over a document's Readings: Intake converts printed values (paise, ISO dates with plausibility checks, handwritten `2270-00` = ₹2,270.00), runs validators (subtotal + tax = total, GSTIN check digit, 12-digit UPI reference, value grounded in the page text, via the Locator; the list is §3a) and derives confidence from validators. A second Reading only adds care: Readings that differ stop total, date, bill number and GSTIN (compared after conversion; vendor and description never stop, the page value shows and the other stays on record); agreement removes no stop and never confirms, and "Two readings agree" shows only on a total that already stops, on a printed bill, when the readers are of different model families. Handwritten bills never auto-accept. Reviewing the folded proposal field by field is designed in `docs/research/notes/Bill review UX/design.md` §7 (variant R, approved 21 Nov 2026); see ADRs 0008 and 0009.
 
@@ -165,7 +172,7 @@ Three parts sit between a stored document and a highlighted, validated proposal.
 Capability `document-intake`.
 
 - **Interface**: `handleDocument(paperlessId) → Logged{events} | Skipped{reason} | Parked{reason}` (pull: runs the configured providers); `pending(actor) → [{documentRef, checksum, mime, have: [extractor]}]` (the Actor's unconfirmed Bills only) and `propose(actor, documentRef, rawExtraction, extractor) → Recorded{agreement, reviewUrl} | Rejected{not_found | locked | validation | contract_mismatch}` (push: the Claimant's Claude Code). All safe to call any number of times for the same document. `Skipped`: documents Dues uploaded itself (Claim forms) and documents already linked. `Parked`: the paperless owner is not a Claimant; surfaced to an admin, never dropped.
-- **Hides**: fetching the document, owner → Claimant resolution, provider order and privacy filtering, Readings and their fold (§3), matching `instrument` to the Claimant's Payment method hints, building the `LogDocument` command, the "couldn't read" path (Expense still logged with a blank amount), write-back to paperless.
+- **Hides**: fetching the document, owner → Claimant resolution, calling the reader (§3), Readings and their fold (§3), matching `instrument` to the Claimant's Payment method hints, building the `LogDocument` command, the "couldn't read" path (Expense still logged with a blank amount), write-back to paperless.
 - **Deliberately not here**: the match decision. Intake reports a fact (`LogDocument{documentRef, extraction}`); Books decides under its lock what the fact means (D5).
 - **Dependencies**: Paperless, Extractor, PageText, Locator, Claimants, Books.
 - **Driving Adapters**: the paperless webhook (pull) and the Dues MCP server (push; the only door for a Claude Code, read only: it lists unconfirmed Bills, fetches pages and adds a Reading, and cannot confirm a Bill or touch a Claim; OAuth through Zitadel, scope `extraction`, tools `documents_to_read`, `read_document`, `submit_extraction`), shipped to Claimants as a Claude Code plugin (remote MCP server + one skill: "read my bills"). There is no token API and no maintainer-only variant.
@@ -281,7 +288,7 @@ Ledger lines hold claimant, Claim name, bill number, bill date, description, amo
 
 ### D10. Stack-neutral shape: one app image, a worker process, Postgres, Gotenberg
 
-Web process and worker process from the same image; Postgres holds data and queue; Gotenberg as a sidecar; an OCR worker (PageText `ppocr-onnx`, same image, bounded memory) and, later, optional HTTP OCR services. All bound to the internal network on `<APP_HOST>`, served as `dues.example.org` through the internal proxy. Nothing in the Module map depends on Next.js, Drizzle or pg-boss specifically.
+Web process and worker process from the same image (Debian slim, since the worker runs the Claude Code CLI, which needs bash and glibc; only the worker holds its credential); Postgres holds data and queue; Gotenberg as a sidecar; an OCR worker (PageText `ppocr-onnx`, same image, bounded memory) and, later, optional HTTP OCR services. All bound to the internal network on `<APP_HOST>`, served as `dues.example.org` through the internal proxy. Nothing in the Module map depends on Next.js, Drizzle or pg-boss specifically.
 
 ## Risks / Trade-offs
 
@@ -382,7 +389,7 @@ What will be verified, whatever the stack:
 - Claim name fixed at package build, frozen at submission (claims).
 - `admin` sees and does everything, audited (identity-access).
 - UUIDv7 keys plus global unpadded References (ADR 0005, platform-foundations).
-- Pluggable extraction (ADR 0006): one OpenAI-compatible provider Adapter configured by rows; Claimant's Claude Code pushes Readings over MCP; append-only Readings folded into one proposal; external providers only with the Claimant's opt-in; rules extractor dropped.
+- Pluggable extraction (ADR 0006, amended 3 Dec 2026): the Claude Code CLI on the server (`claude-cli` Adapter, Claude Opus 5.5) reads every bill, with no opt-in; Claimant's Claude Code pushes Readings over MCP; append-only Readings folded into one proposal; rules extractor dropped.
 
 ## Decisions recorded 2026-11-27 (owner)
 
