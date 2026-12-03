@@ -43,12 +43,20 @@ A Claimant's Payment to a colleague who already paid a vendor for the lab. The P
 _Avoid_: Reimbursing someone, refund to colleague
 
 **Refund**:
-Money a vendor returns for an Expense after a cancellation, a return, or part of a delivered Bill (a partial Refund). An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected; a shortfall can be claimed as a No bill. A partial Refund's Bill is claimed net of it, or in full with the money back handled outside Dues.
+Money a vendor returns for an Expense after a cancellation, a return, or part of a delivered Bill (a partial Refund). An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected; a shortfall can be claimed as a No bill. A partial Refund's Bill is claimed net of it, or Claimed in full.
 _Avoid_: Reversal, cashback
 
 **Open amount**:
-The part of an Expense's Payment not yet covered by a Bill or a Refund: goods still coming, a refund still owed, or a bill not yet in hand. An Expense is settled when its Open amount is zero, every Refund has arrived and every Bill is reimbursed or cancelled.
+The part of an Expense's Payment not yet covered by a Bill at its Claimable amount, a Refund, or an amount written off: goods still coming, a refund still owed, or a bill not yet in hand. A partial Refund claimed in full is outside it. An Expense is settled when its Open amount is zero, every Refund Dues waits for has arrived and every Bill is reimbursed or cancelled.
 _Avoid_: Balance, pending, outstanding
+
+**Claimed in full**:
+How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left.
+_Avoid_: Gross, ignore the refund
+
+**Claim the difference**:
+Filing the shortfall of a Refund received for less than expected (a shortfall) as a ready No bill remarked "Refund short by ₹20.00", once per Refund, while that gap is still in the Open amount.
+_Avoid_: Top-up, adjustment
 
 **Ready to file**:
 The reason an open Expense shows once nothing is expected or missing, no Refund is expected, its Open amount is zero, nothing is claimed and awaiting Reimbursement, and at least one Bill is ready. Reimbursed and cancelled Bills do not block it. It gives way to in claim once a Bill is claimed.

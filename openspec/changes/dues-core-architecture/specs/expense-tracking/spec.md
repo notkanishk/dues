@@ -78,7 +78,7 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 - **THEN** the Open amount is exactly 1 paise
 
 ### Requirement: Why an Expense is open
-The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), in claim (everything is covered and at least one Bill is claimed and not yet reimbursed, waiting for Reimbursement), ready to file (the Expense is open; nothing is expected or missing its document; no Refund is expected; the Open amount is ₹0.00; nothing is claimed and not yet reimbursed; and at least one Bill is ready). Reimbursed and cancelled Bills never block ready to file. Ready to file and in claim never both apply: ready to file needs nothing claimed and unreimbursed, and in claim needs at least one Bill so.
+The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected, other than a partial Refund claimed in full, which Dues never waits for), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), in claim (everything is covered and at least one Bill is claimed and not yet reimbursed, waiting for Reimbursement), ready to file (the Expense is open; nothing is expected or missing its document; no Refund is expected; the Open amount is ₹0.00; nothing is claimed and not yet reimbursed; and at least one Bill is ready). Reimbursed and cancelled Bills never block ready to file. Ready to file and in claim never both apply: ready to file needs nothing claimed and unreimbursed, and in claim needs at least one Bill so.
 
 #### Scenario: Awaiting goods
 - **WHEN** an online Expense has an expected Bill
@@ -142,7 +142,7 @@ The system SHALL keep an Expense's amount, payee, date and Payment method editab
 - **THEN** the Expense's fields are editable again
 
 ### Requirement: Closing an Expense
-The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off, SHALL cancel the Expense's unclaimed Bills, SHALL take any of its Bills off a draft Claim and cancel them, as a return does, and MUST block closing when any Bill is on a submitted Claim.
+The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off (never for a partial Refund claimed in full, which is not asked about and never written off), SHALL cancel the Expense's unclaimed Bills, SHALL take any of its Bills off a draft Claim and cancel them, as a return does, and MUST block closing when any Bill is on a submitted Claim.
 
 #### Scenario: Closing takes Bills off a draft Claim
 - **WHEN** a Claimant closes an Expense whose Bill of ₹250.00 is on a draft Claim
@@ -152,6 +152,10 @@ The system SHALL let a Claimant close an Expense as personal, duplicate or writt
 - **WHEN** a Claimant closes an open Expense as personal
 - **THEN** its unclaimed Bills become cancelled
 - **AND** each expected Refund is kept expected or written off as the Claimant chooses
+
+#### Scenario: A partial Refund claimed in full is not written off
+- **WHEN** a Claimant closes an Expense whose Bill of ₹1,000.00 has a partial Refund of ₹200.00 claimed in full
+- **THEN** that Refund is not asked about, is not written off, and the Open amount does not change
 
 #### Scenario: Paperless tags on close
 - **WHEN** an Expense is closed
@@ -397,7 +401,9 @@ The system SHALL reduce the expected remainder by a cancelled amount and create 
 - **THEN** both count against the Open amount
 
 ### Requirement: Partial Refund on a delivered Bill
-The system SHALL let a Claimant record a partial Refund on a delivered Bill, of at most what is left of the Bill after its earlier partial Refunds, and SHALL keep the Bill at its printed amount. Each partial Refund SHALL record how the Bill is claimed: net (the default), when the Bill's claimable amount and its Claim line are its amount less the partial Refunds claimed net, with the remark "₹200.00 refunded"; or in full, when the Bill is claimed at its printed amount and the money back is handled outside Dues, outside the Open amount, so the Expense still settles. On a Bill on a submitted Claim the Bill stays claimed in full as filed and the refunded amount becomes Owed to university (see "Return after submission creates Owed to university"). The system MUST refuse a partial Refund on an expected or cancelled Bill (invalid transition), on a Bill on a reimbursed Claim (locked), or larger than what is left of the Bill (validation). A partial Refund is a Refund like any other: it is expected until received, blocks settling while expected, and counts at the amount actually received in Advance left.
+The system SHALL let a Claimant record a partial Refund on a delivered Bill, of less than what is left of the Bill after its earlier partial Refunds (all of it back is a Return), and SHALL keep the Bill at its printed amount. Each partial Refund SHALL record how the Bill is claimed: net (the default), when the Bill's claimable amount and its Claim line are its amount less the partial Refunds claimed net, with the remark "₹200.00 refunded", and the Refund is expected until received, blocks settling while expected, and counts at the amount actually received in Advance left; or in full, when the Bill is claimed at its printed amount and the money back is handled outside Dues (owner, 4 Dec 2026), so the Refund is recorded for history only: it is outside the Open amount, never blocks settling, is never marked received, never raises Advance left, is never written off, and its difference cannot be claimed. On a Bill on a submitted Claim the refunded amount becomes Owed to university (see "Return after submission creates Owed to university"); until Claims store that record, the system MUST refuse it as locked. The system MUST refuse a partial Refund on an expected or cancelled Bill (invalid transition), on a shortfall's no-bill Bill from "Claim the difference" (invalid transition), on a Bill on a reimbursed Claim (locked), or of what is left of the Bill or more (validation: return the Bill instead).
+
+Once a Bill has a partial Refund, the system MUST refuse to return, move or detach it, MUST refuse either undo ("No more invoices" or "Claim the difference") that would take back a no-bill Bill with one, and MUST refuse to correct the Bill's amount, or an entry's Payment, below the total of its partial Refunds.
 
 #### Scenario: Claimed net by default
 - **WHEN** a partial Refund of ₹200.00 is recorded on a delivered Invoice of ₹1,000.00
@@ -406,27 +412,43 @@ The system SHALL let a Claimant record a partial Refund on a delivered Bill, of 
 
 #### Scenario: Filed in full
 - **WHEN** the Claimant chooses "file the full ₹1,000.00" for that partial Refund
-- **THEN** the Bill's claimable amount is ₹1,000.00 with no remark, the ₹200.00 is handled outside Dues, and the Open amount is ₹0.00
-- **AND** once the Refund is received and the ₹1,000.00 reimbursed, the Expense is settled
+- **THEN** the Bill's claimable amount is ₹1,000.00 with no remark, the ₹200.00 is handled outside Dues, the Open amount is ₹0.00 and the reason is not refund owed
+- **AND** once the ₹1,000.00 is reimbursed, the Expense is settled, with the Refund never marked received
+
+#### Scenario: Filed in full is never received
+- **WHEN** the Claimant marks a partial Refund claimed in full received
+- **THEN** the system refuses, and Advance left does not change
 
 #### Scenario: Several partial Refunds
 - **WHEN** partial Refunds of ₹200.00 and ₹150.00 claimed net are on a Bill of ₹1,000.00
 - **THEN** its claimable amount is ₹650.00 with remark "₹350.00 refunded"
 
-#### Scenario: More than is left
-- **WHEN** a Bill of ₹1,000.00 already has ₹200.00 back and a partial Refund of ₹800.01 is recorded
-- **THEN** the system refuses
+#### Scenario: All that is left
+- **WHEN** a Bill of ₹1,000.00 already has ₹200.00 back and a partial Refund of ₹800.00 is recorded
+- **THEN** the system refuses: the Bill is returned instead
+
+#### Scenario: The whole Bill
+- **WHEN** a partial Refund of ₹1,000.00 is recorded on a Bill of ₹1,000.00
+- **THEN** the system refuses: the Bill is returned instead
 
 #### Scenario: Already on a submitted Claim
 - **WHEN** a partial Refund of ₹200.00 is recorded on a Bill of ₹1,000.00 on a submitted Claim
-- **THEN** the Bill stays claimed at ₹1,000.00 and an Owed to university record of ₹200.00 with status open exists
+- **THEN** with Claims, the Bill stays claimed at ₹1,000.00 and an Owed to university record of ₹200.00 with status open exists; until then the system refuses it as locked
 
-#### Scenario: Not on an expected, cancelled or reimbursed Bill
-- **WHEN** a partial Refund is recorded on an Order's expected Bill, on a cancelled Bill or on a Bill on a reimbursed Claim
+#### Scenario: Not on an expected, cancelled, shortfall or reimbursed Bill
+- **WHEN** a partial Refund is recorded on an Order's expected Bill, on a cancelled Bill, on a shortfall's no-bill Bill or on a Bill on a reimbursed Claim
+- **THEN** the system refuses
+
+#### Scenario: A Bill with money back stays put
+- **WHEN** a Bill has a partial Refund and the Claimant returns, moves or detaches it, or corrects its amount below the ₹200.00 back
+- **THEN** the system refuses
+
+#### Scenario: Undo keeps a No bill with money back
+- **WHEN** a no-bill Bill from "No more invoices" or "Claim the difference" has a partial Refund and the Claimant undoes that choice
 - **THEN** the system refuses
 
 ### Requirement: Claim the difference
-The system SHALL, for a Refund received for less than expected whose difference shows in the Open amount, offer one-tap "Claim the difference", which adds a no-bill Bill of the difference, Fulfilled and ready, with the Expense's What for and the remark "Refund short by ₹20.00", so the Expense can settle once it is reimbursed. It SHALL be offered once per Refund while that Bill stands, and SHALL be undoable until the Bill is on a submitted Claim. It MUST NOT be offered for a Refund received in full or for more, for one still expected, or for a partial Refund on a Bill claimed in full.
+The system SHALL, for a Refund received for less than expected whose difference shows in the Open amount, offer one-tap "Claim the difference", which adds a no-bill Bill of the difference, Fulfilled and ready, with the Expense's What for and the remark "Refund short by ₹20.00", so the Expense can settle once it is reimbursed. It SHALL be offered once per Refund while that Bill stands, and SHALL be undoable until the Bill is on a submitted Claim. It MUST NOT be offered, and the system MUST refuse it, for a Refund received in full or for more, for one still expected, for a partial Refund claimed in full, or when the Open amount is blank or less than the difference (a correction already covered it). The no-bill Bill it adds names its Refund: the system MUST refuse to return, move or detach it, so the difference is claimed once.
 
 #### Scenario: Refund short by a bank fee
 - **WHEN** a Refund of ₹800.00 is received as ₹780.00 and the Claimant taps "Claim the difference"
@@ -440,6 +462,14 @@ The system SHALL, for a Refund received for less than expected whose difference 
 #### Scenario: Undo
 - **WHEN** the Claimant undoes it before the Bill is on a submitted Claim
 - **THEN** the Bill is gone and the reason is "mismatch ₹20.00" again
+
+#### Scenario: Already covered
+- **WHEN** the Payment was corrected down by ₹20.00 after the Refund came back ₹20.00 short, so the Open amount is ₹0.00
+- **THEN** the system refuses to claim the difference
+
+#### Scenario: Its Bill stays with its Refund
+- **WHEN** the Claimant returns, moves or detaches the ₹20.00 no-bill Bill
+- **THEN** the system refuses
 
 ### Requirement: Return after delivery before submission
 The system SHALL, when a Bill not on a submitted Claim is returned, make it cancelled permanently, create an expected Refund, and MUST NOT let the Bill become ready again, including after a Claim is recalled.
@@ -508,7 +538,7 @@ The system SHALL keep a Bill's amount, Bill number and date editable after its d
 - **THEN** the system refuses
 
 ### Requirement: Settling needs received Refunds
-The system SHALL NOT mark an Expense settled while any Refund is still expected, even when the Open amount is zero.
+The system SHALL NOT mark an Expense settled while any Refund is still expected, even when the Open amount is zero. A partial Refund claimed in full is never waited for and does not hold settling back.
 
 #### Scenario: Expected Refund blocks settled
 - **WHEN** the Open amount is zero, all Bills are reimbursed or cancelled and one Refund is expected
@@ -584,7 +614,7 @@ The system SHALL treat Funds and Purposes the same whether a Claimant's Advance 
 - **THEN** they still choose Funds, use Purposes and file one Claim per Fund
 
 ### Requirement: Advance balance
-The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's Advance left as the Advance total minus the sum of Payments plus the sum of Refunds received plus the sum of Reimbursements received, over the Claimant's Expenses of that Fund, using the amount actually received; draft Expenses MUST NOT lower it; an Expense closed as duplicate counts for neither its Payment nor its Refunds; Expenses of other Funds MUST NOT affect it; it MAY go below zero.
+The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's Advance left as the Advance total minus the sum of Payments plus the sum of Refunds received plus the sum of Reimbursements received, over the Claimant's Expenses of that Fund, using the amount actually received; draft Expenses MUST NOT lower it; an Expense closed as duplicate counts for neither its Payment nor its Refunds; a partial Refund claimed in full is never received, so never counts; Expenses of other Funds MUST NOT affect it; it MAY go below zero.
 
 #### Scenario: Payment lowers it
 - **WHEN** the Makerspace Advance total is ₹10,000.00 and a ₹2,500.00 Payment is logged in Makerspace
