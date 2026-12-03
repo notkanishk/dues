@@ -1,7 +1,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { claudeCli } from "./claude-cli";
 import { RawExtraction } from "./extractor";
 
@@ -10,9 +10,13 @@ import { RawExtraction } from "./extractor";
 
 const FAKE = join(import.meta.dirname, "../../test/fake-claude/claude");
 
-type Scenario = { stdout?: string; stderr?: string; exit?: number; hang?: boolean; signal?: string };
+type Scenario = {
+  stdout?: string; stderr?: string; exit?: number; signal?: string;
+  hang?: boolean; linger?: boolean; orphan?: boolean; ignoreTerm?: boolean;
+};
+type Timing = { timeoutMs?: number; killGraceMs?: number; resultGraceMs?: number };
 
-function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, timeoutMs?: number) {
+function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, timing: Timing = {}) {
   const dir = mkdtempSync(join(tmpdir(), "dues-fake-claude-"));
   copyFileSync(FAKE, join(dir, "claude"));
   chmodSync(join(dir, "claude"), 0o755);
@@ -24,7 +28,7 @@ function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, 
       CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token",
       ...env,
     },
-    timeoutMs,
+    ...timing,
   });
   const record = () => JSON.parse(readFileSync(join(dir, "record.json"), "utf8"));
   const ran = () => existsSync(join(dir, "record.json"));
@@ -256,6 +260,54 @@ describe("claude-cli Adapter", () => {
       const { cwd, env } = record();
       expect(existsSync(cwd)).toBe(false);
       expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
+    });
+  });
+
+  describe("process lifetime", () => {
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const gone = (...pids: number[]) => vi.waitFor(() => expect(pids.filter(alive)).toEqual([]), { timeout: 2000 });
+
+    it("a run past the timeout: the whole process group is stopped, unavailable (timeout), directories removed", async () => {
+      const { reader, record } = fake({ hang: true }, {}, { timeoutMs: 300 });
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "timeout" });
+
+      const { pid, childPid, cwd, env } = record();
+      await gone(pid, childPid);
+      expect(existsSync(cwd)).toBe(false);
+      expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
+    });
+
+    it("a CLI that ignores SIGTERM is killed after the grace period", async () => {
+      const { reader, record } = fake({ hang: true, ignoreTerm: true }, {}, { timeoutMs: 300, killGraceMs: 300 });
+      const started = Date.now();
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "timeout" });
+      expect(Date.now() - started).toBeLessThan(3000);
+      await gone(record().pid, record().childPid);
+    });
+
+    it("a CLI that stays running after its result is stopped shortly after, and the result is kept", async () => {
+      const { reader, record } = fake(
+        { stdout: success({ invoices: [nowhereHardware] }), linger: true, ignoreTerm: true },
+        {},
+        { timeoutMs: 20_000, killGraceMs: 300, resultGraceMs: 200 },
+      );
+      const started = Date.now();
+      expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [nowhereHardware] } });
+      expect(Date.now() - started).toBeLessThan(3000);
+      await gone(record().pid, record().childPid);
+    });
+
+    it("nothing the CLI started outlives the read", async () => {
+      const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }), orphan: true });
+      expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [nowhereHardware] } });
+      await gone(record().childPid);
     });
   });
 });
