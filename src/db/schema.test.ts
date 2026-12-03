@@ -176,6 +176,18 @@ describe("Amounts", () => {
     // @ts-expect-error amountPaise is required here
     await refusedWith(NOT_NULL_VIOLATION, db.insert(owedToUniversity).values({ claimantId: dexter, billId: bill!.id }));
   });
+
+  it("keeps a received Refund's amount received beside its expected amount: both or neither with the date, never ₹0.00", async () => {
+    const expense = await logExpense(dexter);
+    const [refund] = await db.insert(refunds).values({ expenseId: expense.id, amountPaise: 50000, reason: "cancelled" }).returning();
+    expect(refund!.receivedPaise).toBeNull();
+    const at = eq(refunds.id, refund!.id);
+    await refusedWith(CHECK_VIOLATION, db.update(refunds).set({ refundedOn: "2026-11-24" }).where(at));
+    await refusedWith(CHECK_VIOLATION, db.update(refunds).set({ receivedPaise: 48000 }).where(at));
+    await refusedWith(CHECK_VIOLATION, db.update(refunds).set({ refundedOn: "2026-11-24", receivedPaise: 0 }).where(at));
+    const [received] = await db.update(refunds).set({ refundedOn: "2026-11-24", receivedPaise: 48000 }).where(at).returning();
+    expect([received!.amountPaise, received!.receivedPaise]).toEqual([50000, 48000]);
+  });
 });
 
 describe("Write-offs", () => {

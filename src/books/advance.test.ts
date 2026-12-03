@@ -181,6 +181,16 @@ describe("Advance balance", () => {
     expect(await leftOf(mickey, MAKERSPACE)).toBe(800_000);
   });
 
+  it("Refund received for less raises it by what came back: ₹500.00 expected, ₹480.00 received → ₹7,980.00 (owner decision A3)", async () => {
+    const mickey = claimant();
+    ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
+    const { billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
+    const refund = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(50_000) })).events.find((e) => e.type === "RefundExpected");
+    if (refund?.type !== "RefundExpected") throw new Error("expected RefundExpected");
+    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund.refundId, refundedOn: "2026-11-27", amount: rupees(48_000) }));
+    expect(await leftOf(mickey, MAKERSPACE)).toBe(798_000);
+  });
+
   it("Other Fund untouched: a ₹4,000.00 Payment in \"Travel grant\", with no Advance on, leaves Makerspace's ₹7,500.00", async () => {
     const mickey = claimant();
     const travel = await fund(mickey);
@@ -416,7 +426,7 @@ describe("Funds on the upload prompt: the chip", () => {
 // closed as personal or written off still counts for both (W2.9).
 describe("Advance left, for any command sequence across two Funds", () => {
   // ponytail: a seeded generator instead of a property-testing dependency, as in core.test.ts; same seed, same runs.
-  let seed = 0xad7a;
+  let seed = 0xad7d;
   const next = () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -445,7 +455,8 @@ describe("Advance left, for any command sequence across two Funds", () => {
         /** An entry without a bill: its corrected Payment carries its No bill, and the Payment is what the Advance counts. */
         entry: boolean;
         closed: CloseReason | null;
-        refunds: { id: string; paise: number; received: boolean }[];
+        /** paise: expected; back: what actually came back, once received. */
+        refunds: { id: string; paise: number; received: boolean; back?: number }[];
       }[] = [];
       for (let step = 0; step < 30; step++) {
         const expense = model.length ? pick(model) : undefined;
@@ -488,9 +499,11 @@ describe("Advance left, for any command sequence across two Funds", () => {
           if (made?.type === "RefundExpected") order.refunds.push({ id: made.refundId, paise, received: false });
           kinds.add(`ExpectRefund:${result.ok}`);
         } else if (roll === 6 && refund) {
-          result = await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund.id, refundedOn: "2026-11-27" });
-          if (result.ok) refund.received = true;
-          kinds.add(`MarkRefundReceived:${result.ok}`);
+          // Half the time what came back differs from what was expected (A3): a fee taken, or a little extra.
+          const back = pick([undefined, Math.max(1, refund.paise - 1 - (next() % 2000)), refund.paise + 1 + (next() % 2000)]);
+          result = await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund.id, refundedOn: "2026-11-27", ...(back && { amount: rupees(back) }) });
+          if (result.ok) Object.assign(refund, { received: true, back: back ?? refund.paise });
+          kinds.add(`MarkRefundReceived${back ? " differs" : ""}:${result.ok}`);
         } else if (roll === 7) {
           // Every expected Refund stays expected, so a later MarkRefundReceived may still reach it.
           // Half the time one with a Refund, so a duplicate's Refund is received before or after it closes.
@@ -518,14 +531,14 @@ describe("Advance left, for any command sequence across two Funds", () => {
           const received = mine
             .filter((e) => e.closed !== "duplicate")
             .flatMap((e) => e.refunds)
-            .reduce((s, r) => s + (r.received ? r.paise : 0), 0);
+            .reduce((s, r) => s + (r.received ? r.back! : 0), 0);
           const expected = t === null ? null : rupees(t - payments + received);
           expect(read.find((b) => b.fundId === fundId)?.left, `run ${run}, step ${step}`).toEqual(expected);
         }
       }
     }
     // The sequences reach every money path, accepted: a Refund received, a move, an amount corrected, Not claiming.
-    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "MarkRefundReceived:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
+    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
       expect([...kinds], k).toContain(k);
   }, 120_000);
 });

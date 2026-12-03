@@ -271,7 +271,7 @@ describe("Derivation on read", () => {
       expense: { status: "open", openAmount: rupees(-30000), reason: { code: "refund_owed" }, bills: [{ status: "expected" }] },
     });
 
-    await db.update(refunds).set({ refundedOn: "2026-11-21" }).where(eq(refunds.id, refund!.id));
+    await db.update(refunds).set({ refundedOn: "2026-11-21", receivedPaise: 30000 }).where(eq(refunds.id, refund!.id));
     expect(await books.expense(mickey, id)).toMatchObject({ ok: true, expense: { reason: { code: "bill_missing" } } });
   });
 
@@ -485,6 +485,65 @@ describe("Order flow", () => {
     ok(await books.execute(mickey, mark));
     expect(await books.execute(mickey, { ...mark, refundedOn: "2026-11-25" })).toEqual({ ok: false, reason: "invalid_transition" });
     expect((await read(mickey, expenseId)).refunds).toMatchObject([{ refundedOn: "2026-11-24", status: "received" }]);
+  });
+
+  // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
+  it("Refund received with no amount: the ₹800.00 expected is what came back, and the cancelled Order settles", async () => {
+    const mickey = claimant();
+    const { expenseId, expectedBillId } = await order(mickey, 80000);
+    ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
+    const [refund] = (await read(mickey, expenseId)).refunds;
+    expect(ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" })).events).toEqual([
+      { type: "RefundReceived", refundId: refund!.id, expenseId, refundedOn: "2026-11-24", amount: rupees(80000) },
+    ]);
+    expect(await read(mickey, expenseId)).toMatchObject({
+      status: "settled",
+      openAmount: rupees(0),
+      refunds: [{ amount: rupees(80000), receivedAmount: rupees(80000), status: "received" }],
+    });
+  });
+
+  it("Refund received for less: ₹800.00 expected, ₹780.00 back after a bank fee → Open amount ₹20.00, \"mismatch ₹20.00\", on both pages", async () => {
+    const mickey = claimant();
+    const { expenseId, expectedBillId } = await order(mickey, 80000);
+    ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
+    const [refund] = (await read(mickey, expenseId)).refunds;
+    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(78000) }));
+    expect(await read(mickey, expenseId)).toMatchObject({
+      status: "open",
+      openAmount: rupees(2000),
+      reason: { code: "mismatch", amount: rupees(2000) },
+      refunds: [{ amount: rupees(80000), receivedAmount: rupees(78000), status: "received", refundedOn: "2026-11-24" }],
+    });
+    const page = await books.order(mickey, expenseId);
+    expect(page).toMatchObject({ ok: true, order: { openAmount: rupees(2000), refunds: [{ amount: rupees(80000), receivedAmount: rupees(78000), status: "received" }] } });
+    const last = (await auditRowsOf(mickey)).at(-1)!;
+    expect([last.command, last.event, last.fromState, last.toState]).toEqual(["MarkRefundReceived", "RefundReceived", "expected", "received"]);
+  });
+
+  it("Refund received for more: ₹800.00 expected, ₹820.00 back → Open amount −₹20.00, \"mismatch −₹20.00\"", async () => {
+    const mickey = claimant();
+    const { expenseId, expectedBillId } = await order(mickey, 80000);
+    ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
+    const [refund] = (await read(mickey, expenseId)).refunds;
+    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(82000) }));
+    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(-2000), reason: { code: "mismatch", amount: rupees(-2000) } });
+  });
+
+  it("refuses a received amount of ₹0.00 or below, and changes nothing", async () => {
+    const mickey = claimant();
+    const { expenseId, expectedBillId } = await order(mickey, 80000);
+    ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
+    const [refund] = (await read(mickey, expenseId)).refunds;
+    const before = await auditRowsOf(mickey);
+    for (const paise of [0, -100])
+      expect(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(paise) })).toEqual({
+        ok: false,
+        reason: "validation",
+        field: "amount",
+      });
+    expect((await read(mickey, expenseId)).refunds).toMatchObject([{ status: "expected", refundedOn: null, receivedAmount: null }]);
+    expect(await auditRowsOf(mickey)).toEqual(before);
   });
 });
 
