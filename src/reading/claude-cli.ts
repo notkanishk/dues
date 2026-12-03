@@ -81,7 +81,7 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
       const args = [
         "-p", prompt(pages, input.textLayer !== undefined),
         "--output-format", "json",
-        "--json-schema", JSON.stringify(z.toJSONSchema(input.schema)),
+        "--json-schema", JSON.stringify(z.toJSONSchema(input.schema, { target: "draft-7" })), // the CLI rejects 2020-12
         "--model", MODEL,
         "--tools", "Read",
         "--allowedTools", "Read(./**)",
