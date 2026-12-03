@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { ExtractResult } from "../src/reading/extractor";
+import type { ExtractResult, RawExtraction } from "../src/reading/extractor";
 import { judge, scrub, summarize } from "./reader-canary";
 
 // The reader canary's verdicts (tasks.md 3.2-canary). Fictional values only.
 
-const invoice = {
-  kind: "tax_invoice" as const,
+const invoice: RawExtraction["invoices"][number] = {
+  kind: "tax_invoice",
   vendor_name: "Gumball Electronics",
   vendor_gstin: "29ABCDE1234F1Z5",
   bill_number: "GE/26-27/0117",

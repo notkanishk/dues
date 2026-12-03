@@ -5,9 +5,11 @@
 // Run on a host, as root in /opt/dues (it is not in the image; the bundle goes in on stdin):
 //   bun build scripts/reader-canary.ts --target=bun --outfile=canary.js
 //   docker compose --env-file .image.env exec -T worker bun run - [--record <dir>] [bill...] < canary.js
-// --record <dir> also writes each run's CLI output, scrubbed (scrub below), to <dir>/<bill>.json for fixtures.
+// --record <dir> also prints each run's CLI output, scrubbed (scrub below), as `fixture <bill> <json>`. <dir> must
+// be an empty dir that allows exec, which the worker has none of (its tmpfs mounts are noexec), so recording
+// runs in a throwaway container of the image with an exec tmpfs for <dir>.
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeCli, RUN_BASE } from "../src/reading/claude-cli";
 import { type ExtractResult, RawExtraction } from "../src/reading/extractor";
@@ -158,17 +160,14 @@ async function measured<T>(work: Promise<T>) {
 
 async function main(argv: string[]) {
   const at = argv.indexOf("--record");
-  const recordDir = at >= 0 ? argv.splice(at, 2)[1] : undefined;
+  const bin = at >= 0 ? argv.splice(at, 2)[1] : undefined;
   const bills = argv.length ? BILLS.filter((b) => argv.includes(b.name)) : BILLS;
 
   // ponytail: to record, `claude` on PATH is a wrapper that tees the real CLI's stdout to one file; the
   // Adapter, its flags and its isolation are unchanged. The raw file is scrubbed and removed after each bill.
-  const bin = join(RUN_BASE, "canary-bin");
-  const raw = join(bin, "raw.json");
+  const raw = bin && join(bin, "raw.json");
   let env = process.env;
-  if (recordDir) {
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(recordDir, { recursive: true });
+  if (bin) {
     writeFileSync(join(bin, "claude"), `#!/bin/bash\n/usr/local/bin/claude "$@" | tee ${raw}\nexit \${PIPESTATUS[0]}\n`);
     chmodSync(join(bin, "claude"), 0o755);
     env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
@@ -194,7 +193,7 @@ async function main(argv: string[]) {
       const { pass, note } = judge(bill.expect, result);
       if (!pass) failed++;
       console.log(`${bill.name}: ${pass ? "pass" : "FAIL"} (${note}) · ${summarize(result)} · ${ms} ms · peak ${peakMemMiB} MiB, run dir ${peakRunKiB} KiB`);
-      if (recordDir && existsSync(raw)) {
+      if (raw && existsSync(raw)) {
         const out = readFileSync(raw, "utf8");
         rmSync(raw);
         let parsed: unknown;
@@ -204,11 +203,11 @@ async function main(argv: string[]) {
           console.log(`${bill.name}: CLI output was not JSON; not recorded`);
           continue;
         }
-        writeFileSync(join(recordDir, `${bill.name}.json`), `${JSON.stringify(scrub(parsed), null, 2)}\n`);
+        console.log(`fixture ${bill.name} ${JSON.stringify(scrub(parsed))}`);
       }
     }
   } finally {
-    rmSync(bin, { recursive: true, force: true });
+    if (bin) rmSync(join(bin, "claude"), { force: true });
   }
   process.exitCode = failed ? 1 : 0;
 }
