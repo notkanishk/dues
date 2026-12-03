@@ -70,7 +70,7 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 - **THEN** the Open amount is exactly 1 paise
 
 ### Requirement: Why an Expense is open
-The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), ready to file (the Expense is open, every Bill is ready, the Open amount is ₹0.00 and nothing is on a Claim), in claim (everything is covered and the Expense waits for Reimbursement). Ready to file and in claim never both apply: ready to file needs nothing on a Claim, and in claim needs at least one Bill on one.
+The system SHALL show, wherever an open Expense appears, exactly one reason it is open, chosen in this order: awaiting goods (a Bill is expected and not Fulfilled), refund owed (a Refund is expected), bill missing (a Bill is Fulfilled but has no document, except a no-bill Bill), mismatch (nothing is expected but Bills plus Refunds plus the amount written off differ from the Payment, with the amount), ready to file (the Expense is open; nothing is expected or missing its document; no Refund is expected; the Open amount is ₹0.00; nothing is claimed and not yet reimbursed; and at least one Bill is ready), in claim (everything is covered and at least one Bill is claimed and not yet reimbursed, waiting for Reimbursement). Reimbursed and cancelled Bills never block ready to file. Ready to file and in claim never both apply: ready to file needs nothing claimed and unreimbursed, and in claim needs at least one Bill so.
 
 #### Scenario: Awaiting goods
 - **WHEN** an online Expense has an expected Bill
@@ -95,6 +95,10 @@ The system SHALL show, wherever an open Expense appears, exactly one reason it i
 
 #### Scenario: Ready to file
 - **WHEN** an open Expense of ₹1,180.00 has one ready Bill of ₹1,180.00, an Open amount of ₹0.00 and nothing on a Claim
+- **THEN** its reason is ready to file
+
+#### Scenario: One reimbursed and one ready
+- **WHEN** an open Expense of ₹2,000.00 has a reimbursed Bill of ₹1,200.00 and a ready Bill of ₹800.00 on no Claim, with an Open amount of ₹0.00
 - **THEN** its reason is ready to file
 
 #### Scenario: Ready to file gives way to in claim
