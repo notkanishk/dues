@@ -599,7 +599,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!Object.keys(changes).length) return ok([]);
       const { from, to } = changes.amount ?? {};
       const entry = entryBill(expense);
-      if (entry && to && to.paise < refundedOf(expense, entry.id)) return rejectField("amount"); // never below what came back
+      if (entry && to && to.paise <= refundedOf(expense, entry.id)) return rejectField("amount"); // some of it is always left
       // An entry's No bill carries its Payment's amount and date (Fulfilled on the day paid).
       const carried = { ...(changes.amount && { amount: changes.amount }), ...(changes.paidOn && { fulfilledOn: changes.paidOn }) };
       const moved: Event[] | Rejected = entry
@@ -621,7 +621,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       // any other Bill (an Order's expected remainder, a Bill still waiting for its document) is refused.
       if (bill.paperlessId === null && bill.kind !== "no_bill") return reject("invalid_transition");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
-      if (command.amount !== undefined && command.amount.paise < refundedOf(expense, bill.id)) return rejectField("amount"); // never below what came back
+      if (command.amount !== undefined && command.amount.paise <= refundedOf(expense, bill.id)) return rejectField("amount"); // some of it is always left
       if (command.billNo != null && bill.kind !== "invoice") return rejectField("billNo"); // only an Invoice has one
       if (command.billDate != null && !isDate(command.billDate)) return rejectField("billDate");
       if (command.remarks !== undefined && bill.kind === "no_bill" && !command.remarks?.trim()) return rejectField("remarks");
@@ -875,7 +875,7 @@ const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim ===
 const onSubmittedClaim = (expense: ExpenseState) => expense.bills.some(locked);
 
 /**
- * Money back on a delivered Bill (owner decision O4), at most what is left of it, claimed as the Claimant chooses. On
+ * Money back on a delivered Bill (owner decision O4), less than what is left of it, claimed as the Claimant chooses. On
  * a submitted or reimbursed Claim it is locked, as findBill locks every command there.
  */
 // ponytail: on a submitted Claim the money back becomes Owed to university (O4); refused as locked until Claims store
@@ -887,7 +887,8 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // delivered Bills only
   if (bill.fromRefundId) return reject("invalid_transition"); // a shortfall's No bill: its gap is already a Refund's
   if (command.claimAs !== undefined && !CLAIM_AS.includes(command.claimAs)) return rejectField("claimAs");
-  if (!isPayment(command.amount) || command.amount.paise > bill.amount.paise - refundedOf(expense, bill.id)) return rejectField("amount");
+  // Less than what is left: all of it back is a Return (ReturnBill), not a partial Refund.
+  if (!isPayment(command.amount) || command.amount.paise >= bill.amount.paise - refundedOf(expense, bill.id)) return rejectField("amount");
   const [refundId] = slice.newIds as [string];
   return ok([{ type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? "net" }]);
 }
