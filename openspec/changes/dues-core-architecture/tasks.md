@@ -124,7 +124,7 @@ Commands (ADR 0007: Next.js 16 on Bun):
 - [ ] 3.10 Check confirm / move commands
 - [ ] 3.11 test: write-back job — tags, document type, correspondent, custom fields (References) set after Books commits; retried when paperless is down
 - [ ] 3.12 Reactions: paperless write-back
-- [ ] 3.13 paperless configuration (Phase 0 findings): OIDC, default upload group, webhook workflow, service account — one change at a time with the maintainer's OK
+- [ ] 3.13 paperless configuration (Phase 0 findings): OIDC, default upload group, webhook workflow, service account — one change at a time with the maintainer's OK. Service account: object-level view and change on every Claimant's documents, and view on tags, document types, correspondents and custom fields (besides 3.4's global permissions). paperless scopes documents by owner, so a missing grant does not show as `refused`: `getDocument`, `download` and `annotate` answer `not_found`, and `findByChecksum` answers null, so the same file is uploaded again as a duplicate. Two ways to grant it: make the account a superuser, or add a paperless workflow that grants Dues view and change on every document it consumes.
 
 ## 4. Phase 3: Claims, form and PDF
 
