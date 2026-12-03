@@ -5,11 +5,20 @@
 
 # Claude Code CLI, pinned (the model claude-opus-5-5 needs >= 2.1.280). npm needs Node >= 22 to install it;
 # its postinstall copies this platform's native binary over bin/claude.exe, and only that binary is kept.
+# The binary must match Anthropic's release manifest for this version
+# (https://downloads.claude.ai/claude-code-releases/2.1.332/manifest.json, platforms.linux-*.checksum),
+# whose GPG signature was checked against the key fingerprint in the Claude Code setup docs before pinning.
+# A new version needs both checksums from its own signed manifest.
 FROM node:26.13.0-trixie-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072 AS claude
 ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CLAUDE_SHA256_AMD64=a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026
+ARG CLAUDE_SHA256_ARM64=50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0
+ARG TARGETARCH
 ENV DISABLE_UPDATES=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 RUN npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && cp "$(npm root --global)/@anthropic-ai/claude-code/bin/claude.exe" /claude \
+ && case "${TARGETARCH}" in amd64) sum="${CLAUDE_SHA256_AMD64}" ;; arm64) sum="${CLAUDE_SHA256_ARM64}" ;; *) exit 1 ;; esac \
+ && echo "${sum}  /claude" | sha256sum -c - \
  && [ "$(HOME=/tmp /claude --version | cut -d' ' -f1)" = "${CLAUDE_CODE_VERSION}" ]
 
 FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS build
@@ -21,8 +30,9 @@ COPY . .
 RUN bun run build
 
 FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643
+# Pinned: a Debian security update retires this version from the mirror and fails the build; raise it then.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends poppler-utils \
+ && apt-get install -y --no-install-recommends poppler-utils=25.03.0-5+deb13u4 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=claude /claude /usr/local/bin/claude
 WORKDIR /app
