@@ -403,7 +403,7 @@ The system SHALL reduce the expected remainder by a cancelled amount and create 
 ### Requirement: Partial Refund on a delivered Bill
 The system SHALL let a Claimant record a partial Refund on a delivered Bill, of less than what is left of the Bill after its earlier partial Refunds (all of it back is a Return), and SHALL keep the Bill at its printed amount. Each partial Refund SHALL record how the Bill is claimed: net (the default), when the Bill's claimable amount and its Claim line are its amount less the partial Refunds claimed net, with the remark "₹200.00 refunded", and the Refund is expected until received, blocks settling while expected, and counts at the amount actually received in Advance left; or in full, when the Bill is claimed at its printed amount and the money back is handled outside Dues (owner, 4 Dec 2026), so the Refund is recorded for history only: it is outside the Open amount, never blocks settling, is never marked received, never raises Advance left, is never written off, and its difference cannot be claimed. On a Bill on a submitted Claim the refunded amount becomes Owed to university (see "Return after submission creates Owed to university"); until Claims store that record, the system MUST refuse it as locked. The system MUST refuse a partial Refund on an expected or cancelled Bill (invalid transition), on a shortfall's no-bill Bill from "Claim the difference" (invalid transition), on a Bill on a reimbursed Claim (locked), or of what is left of the Bill or more (validation: return the Bill instead).
 
-Once a Bill has a partial Refund, the system MUST refuse to return, move or detach it, MUST refuse either undo ("No more invoices" or "Claim the difference") that would take back a no-bill Bill with one, and MUST refuse to correct the Bill's amount, or an entry's Payment, below the total of its partial Refunds.
+Once a Bill has a partial Refund, the system MUST refuse to return, move or detach it, MUST refuse either undo ("No more invoices" or "Claim the difference") that would take back a no-bill Bill with one, and MUST refuse to correct the Bill's amount, or an entry's Payment, to or below the total of its partial Refunds: some of the Bill is always left.
 
 #### Scenario: Claimed net by default
 - **WHEN** a partial Refund of ₹200.00 is recorded on a delivered Invoice of ₹1,000.00
@@ -440,7 +440,7 @@ Once a Bill has a partial Refund, the system MUST refuse to return, move or deta
 - **THEN** the system refuses
 
 #### Scenario: A Bill with money back stays put
-- **WHEN** a Bill has a partial Refund and the Claimant returns, moves or detaches it, or corrects its amount below the ₹200.00 back
+- **WHEN** a Bill has a partial Refund and the Claimant returns, moves or detaches it, or corrects its amount to or below the ₹200.00 back
 - **THEN** the system refuses
 
 #### Scenario: Undo keeps a No bill with money back
