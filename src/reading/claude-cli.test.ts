@@ -12,7 +12,7 @@ const FAKE = join(import.meta.dirname, "../../test/fake-claude/claude");
 
 type Scenario = {
   stdout?: string; stderr?: string; exit?: number; signal?: string;
-  hang?: boolean; linger?: boolean; orphan?: boolean; ignoreTerm?: boolean;
+  hang?: boolean; linger?: boolean; orphan?: boolean; ignoreTerm?: boolean; flood?: boolean;
 };
 type Timing = { timeoutMs?: number; killGraceMs?: number; resultGraceMs?: number };
 
@@ -340,6 +340,18 @@ describe("claude-cli Adapter", () => {
       expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [nowhereHardware] } });
       expect(Date.now() - started).toBeLessThan(3000);
       await gone(record().pid, record().childPid);
+    });
+
+    it("stdout past 1 MiB: the process group is killed at once, unavailable (transient), directories removed", async () => {
+      const { reader, record } = fake({ flood: true }, {}, { timeoutMs: 4000 });
+      const started = Date.now();
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "transient" });
+      expect(Date.now() - started).toBeLessThan(3000); // the cap stopped it, not the timeout
+
+      const { pid, childPid, cwd, env } = record();
+      await gone(pid, childPid);
+      expect(existsSync(cwd)).toBe(false);
+      expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
     });
 
     it("nothing the CLI started outlives the read", async () => {
