@@ -135,7 +135,7 @@ describe("decide LogNoBillEntry", () => {
       ],
     });
     // Straight into Ready to file; never bill missing, so never in Waiting for invoice.
-    expect(deriveExpense(slice.expenses["e-1"]!)).toEqual({ status: "open", openAmount: rupees(0), reason: null, bills: ["ready"] });
+    expect(deriveExpense(slice.expenses["e-1"]!)).toEqual({ status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: ["ready"] });
   });
 
   it("takes the Vendor/payee, the Payback flag and its own remarks, trimmed; a blank remark is refused, none starts as \"No bill (cash)\"", () => {
@@ -191,7 +191,7 @@ describe("decide LogNoBillEntry", () => {
           { type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { amount: { from: rupees(6000), to: rupees(7000) } }, differs: false },
         ],
       });
-      expect(deriveExpense(after.expenses["e-1"]!)).toMatchObject({ openAmount: rupees(0), reason: claim ? { code: "in_claim" } : null });
+      expect(deriveExpense(after.expenses["e-1"]!)).toMatchObject({ openAmount: rupees(0), reason: claim ? { code: "in_claim" } : { code: "ready_to_file" } });
     }
   });
 
@@ -476,17 +476,41 @@ describe("why an Expense is open", () => {
     expect(reasonOf(facts(100000, [{ paise: 100000, claim: "draft" }]))).toEqual({ code: "in_claim" });
   });
 
-  // Open question for the owner: these open Expenses wait on nothing in the spec's five reasons. Pinned as null until decided.
-  it("no reason yet: every Bill covered and ready, nothing claimed → open with reason null", () => {
+  it("Ready to file: open, its one Bill ready, Open amount ₹0.00 and nothing on a Claim", () => {
     expect(deriveExpense(facts(100000, [{ paise: 100000 }]))).toEqual({
       status: "open",
       openAmount: rupees(0),
-      reason: null,
+      reason: { code: "ready_to_file" },
       bills: ["ready"],
     });
   });
 
-  it("no reason yet: a blank Bill amount with nothing expected → open with no Open amount and reason null", () => {
+  it("Ready to file: a cancelled remainder whose Refund is in does not hold it back", () => {
+    const e = facts(100000, [{ paise: 70000 }, { paise: 30000, cancelled: true, fulfilledOn: null, paperlessId: null }], {
+      refunds: [{ id: "r", billId: null, amount: rupees(30000), reason: "cancelled", received: true, writtenOff: false }],
+    });
+    expect(reasonOf(e)).toEqual({ code: "ready_to_file" });
+  });
+
+  it("Ready to file: one Bill reimbursed and one ready, Open amount ₹0.00 → a reimbursed Bill does not hold it back", () => {
+    expect(deriveExpense(facts(100000, [{ paise: 60000, claim: "reimbursed" }, { paise: 40000 }]))).toEqual({
+      status: "open",
+      openAmount: rupees(0),
+      reason: { code: "ready_to_file" },
+      bills: ["reimbursed", "ready"],
+    });
+  });
+
+  it("mismatch comes before ready to file: its one Bill ready but ₹50.00 short", () => {
+    expect(reasonOf(facts(100000, [{ paise: 95000 }]))).toEqual({ code: "mismatch", amount: rupees(5000) });
+  });
+
+  it("in claim comes before ready to file: one Bill ready and one on a draft Claim → in claim", () => {
+    expect(reasonOf(facts(100000, [{ paise: 60000 }, { paise: 40000, claim: "draft" }]))).toEqual({ code: "in_claim" });
+  });
+
+  // The one case still without a reason: none of the six applies. Named in the report for the owner.
+  it("no reason: a blank Bill amount with nothing expected → open with no Open amount and reason null", () => {
     const e = facts(100000, [{ paise: 0 }]);
     e.bills[0]!.amount = null;
     expect(deriveExpense(e)).toEqual({ status: "open", openAmount: null, reason: null, bills: ["ready"] });

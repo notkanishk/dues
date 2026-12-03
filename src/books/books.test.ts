@@ -274,6 +274,18 @@ describe("Derivation on read", () => {
     await db.update(refunds).set({ refundedOn: "2026-11-21" }).where(eq(refunds.id, refund!.id));
     expect(await books.expense(mickey, id)).toMatchObject({ ok: true, expense: { reason: { code: "bill_missing" } } });
   });
+
+  it("Ready to file: a ₹1,000.00 shop Expense whose one Bill has its document, Open amount ₹0.00, on no Claim", async () => {
+    const mickey = claimant();
+    const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
+    expect(await books.expense(mickey, id)).toMatchObject({ ok: true, expense: { reason: { code: "bill_missing" } } });
+    // No command attaches a document yet (LogDocument, Phase 2): the link goes in directly.
+    await db.update(bills).set({ paperlessId: 7 }).where(eq(bills.expenseId, id));
+    expect(await books.expense(mickey, id)).toMatchObject({
+      ok: true,
+      expense: { status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: [{ status: "ready" }] },
+    });
+  });
 });
 
 const ok = (result: Result): Extract<Result, { ok: true }> => {

@@ -54,7 +54,7 @@ describe("Entry without a bill", () => {
       status: "open",
       amount: rupees(6000),
       openAmount: rupees(0),
-      reason: null, // never "bill missing"
+      reason: { code: "ready_to_file" }, // never "bill missing"
       kind: "service",
       whatFor: "Auto to hardware market",
       fundId: MAKERSPACE,
@@ -89,7 +89,7 @@ describe("Entry without a bill", () => {
     const mickey = claimant();
     const { expenseId } = await added(mickey);
     const expense = await read(mickey, expenseId);
-    expect(expense.reason).toBeNull();
+    expect(expense.reason).toEqual({ code: "ready_to_file" });
     expect(expense.bills.map((b) => b.status)).toEqual(["ready"]);
   });
 
