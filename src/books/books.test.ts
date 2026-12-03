@@ -564,8 +564,8 @@ describe("Order flow", () => {
       expect(afterOrder.slice(0, before.length)).toEqual(before);
     });
 
-    // The core records it (core.test.ts); the loader fills Claim membership, the record and its attention item with Claims.
-    it.todo("on a Bill on a submitted Claim: the ₹200.00 becomes an open Owed to university record with an attention item");
+    // Refused as locked until then (core.test.ts); the loader fills Claim membership, the record and its attention item with Claims.
+    it.todo("with Claims: a partial Refund on a submitted Claim records Owed to university");
   });
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.

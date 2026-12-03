@@ -743,7 +743,6 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       receivedDiffers: 0,
       net: 0,
       full: 0,
-      owed: 0,
       shortfall: 0,
       shortfallUndone: 0,
     };
@@ -826,16 +825,9 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         expect(decide(ids, command, minnie, now)).toEqual(decision);
         if (decision.ok) for (const e of decision.events) if (e.type === "ExpenseLogged") expect(e.claimantId).toBe(mickey.claimantId);
         const named = "billId" in command ? command.billId : "expenseId" in command ? command.expenseId : null;
-        // A partial Refund opens a Bill on a submitted Claim (O4): claimed in full as filed, and the money back owed to the university.
-        const partial = command.type === "ExpectRefund" && command.reason === "partial";
-        const locks = (command.type === "CorrectExpense" || command.type === "CloseExpense") && named === "e-1" ? claimed > 0 : !!named?.startsWith("b-claimed-") && !partial;
+        // A partial Refund on a submitted Claim too, until Claims record Owed to university (P1-4).
+        const locks = (command.type === "CorrectExpense" || command.type === "CloseExpense") && named === "e-1" ? claimed > 0 : !!named?.startsWith("b-claimed-");
         if (locks && !expense.closedReason) expect(decision).toEqual({ ok: false, reason: "locked" });
-        if (partial && decision.ok && named?.startsWith("b-claimed-")) {
-          expect(decision.events.map((e) => e.type)).toEqual(["RefundExpected", "OwedToUniversityRecorded"]);
-          expect(decision.events[0]).toMatchObject({ claimAs: "full" });
-          expect(decision.events[1]).toMatchObject({ amount: command.amount, billId: named, claimantId: mickey.claimantId });
-          seen.owed++;
-        }
         if (!decision.ok) {
           expect(["not_found", "invalid_transition", "validation", "locked"]).toContain(decision.reason);
           seen.refused.add(`${command.type}:${decision.reason}`);
@@ -969,7 +961,6 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.receivedDiffers).toBeGreaterThan(20);
     expect(seen.net).toBeGreaterThan(20);
     expect(seen.full).toBeGreaterThan(20);
-    expect(seen.owed).toBeGreaterThan(10);
     expect(seen.shortfall).toBeGreaterThan(10);
     expect(seen.shortfallUndone).toBeGreaterThan(3);
   });
@@ -1187,22 +1178,11 @@ describe("Order commands", () => {
       expect(line(after)).toEqual({ amount: rupees(80000), remark: "₹200.00 refunded" });
     });
 
-    it("on a Bill on a submitted Claim: claimed in full as filed, and the ₹200.00 becomes Owed to university", () => {
+    // Reviewer P1-4: Owed to university has no store before Claims, so the shell threw. Refused as locked until then.
+    it.each([undefined, "net", "full"] as const)("on a Bill on a submitted Claim: refused as locked until Claims record Owed to university (claimAs %s)", (claimAs) => {
       const slice = invoiced();
       slice.expenses["e-1"]!.bills[0]!.claim = "submitted";
-      const { decision, slice: after } = run(slice, partial(20000), ["r-1", "o-1"]);
-      expect(decision).toEqual({
-        ok: true,
-        jobs: [],
-        events: [
-          { type: "RefundExpected", refundId: "r-1", expenseId: "e-1", billId: "b-1", amount: rupees(20000), reason: "partial", claimAs: "full" },
-          { type: "OwedToUniversityRecorded", owedId: "o-1", claimantId: mickey.claimantId, expenseId: "e-1", billId: "b-1", amount: rupees(20000) },
-        ],
-      });
-      expect(line(after)).toEqual({ amount: rupees(100000), remark: null });
-      expect(derived(after).openAmount).toEqual(rupees(0));
-      // The Claim is filed: it cannot be claimed net any more.
-      expect(run(slice, partial(20000, "net"), ["r-1", "o-1"]).decision).toEqual({ ok: false, reason: "validation", field: "claimAs" });
+      expect(run(slice, partial(20000, claimAs), ["r-1"]).decision).toEqual({ ok: false, reason: "locked" });
     });
 
     it.each([
