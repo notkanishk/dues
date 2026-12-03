@@ -899,6 +899,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           // Never more back on a Bill than it was, and every partial Refund names a Bill still in its Expense.
           for (const b of live) expect(claimableOf(after, b)).toBeGreaterThanOrEqual(0);
           for (const r of after.refunds) if (r.reason === "partial") expect(after.bills.some((b) => b.id === r.billId)).toBe(true);
+          // A shortfall's No bill stays with its Refund, so the difference is claimed once (P1-1, bills_from_refund_id_unique).
+          for (const b of after.bills) if (b.fromRefundId) expect(after.refunds.some((r) => r.id === b.fromRefundId)).toBe(true);
           if (status === "settled") seen.settled++;
           if (!was) continue;
           for (const b of was.bills) {
@@ -1228,14 +1230,11 @@ describe("Order commands", () => {
       expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(7000) }).decision).toMatchObject({ ok: true });
     });
 
-    // Found by the sequence property: the Refund names the No bill, so neither undo may take it away.
-    it("a No bill with a partial Refund on it is not taken back by either undo", () => {
+    // Found by the sequence property: the Refund names the No bill, so the undo may not take it away. A shortfall's No
+    // bill takes no partial Refund at all (P2), so its undo never meets one.
+    it("a leftover's No bill with a partial Refund on it is not taken back by its undo", () => {
       const closed = run(order(80000), { type: "CloseOrder", billId: "b-1", choice: "claim_without_bill" }, ["b-2"]).slice;
       expect(run(run(closed, partial(10000, undefined, "b-2"), ["r-1"]).slice, { type: "UndoCloseOrder", billId: "b-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
-      let short = run(order(80000), { type: "CancelBill", billId: "b-1" }, ["r-1"]).slice;
-      short = run(short, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25", amount: rupees(78000) }).slice;
-      short = run(run(short, { type: "ClaimRefundShortfall", refundId: "r-1" }, ["b-2"]).slice, partial(500, undefined, "b-2"), ["r-2"]).slice;
-      expect(run(short, { type: "UndoClaimRefundShortfall", refundId: "r-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
     });
   });
 
@@ -1862,6 +1861,18 @@ describe("ClaimRefundShortfall (Claim the difference) and UndoClaimRefundShortfa
 
   it("refuses a Refund outside the Actor's slice", () => {
     expect(run(short(), claim("r-9"), ["b-2"]).decision).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  // Reviewer P1-1: its No bill names the Refund, so it stays with it; nor does it take a partial Refund of its own.
+  it.each([
+    ["returned", { type: "ReturnBill", billId: "b-2" }],
+    ["detached", { type: "DetachBill", billId: "b-2" }],
+    ["moved", { type: "MoveBill", billId: "b-2", toExpenseId: "e-2" }],
+    ["partly refunded", { type: "ExpectRefund", billId: "b-2", amount: rupees(500), reason: "partial" }],
+  ] as const)("its No bill is not %s", (_, command) => {
+    const claimed = run(short(), claim(), ["b-2"]).slice;
+    const withTarget = run(claimed, logExpense("online", 50000), ["e-2", "b-3"]).slice;
+    expect(run(withTarget, command, ["x", "y"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
   it("Undo takes the No bill back: the mismatch ₹20.00 returns, and the difference can be claimed again", () => {

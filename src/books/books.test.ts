@@ -641,6 +641,46 @@ describe("Order flow", () => {
     expect((await read(mickey, expenseId)).bills).toHaveLength(2);
   });
 
+  // Reviewer P1-1: moved or detached, the No bill left the Refund's Expense, Claim the difference was offered again, and
+  // the second claim hit bills_from_refund_id_unique (a 500). The shortfall's No bill stays with its Refund.
+  describe("a shortfall's No bill stays with its Refund", () => {
+    const shortfallBill = async (actor: Actor) => {
+      const { expenseId, expectedBillId } = await order(actor, 80000);
+      ok(await books.execute(actor, { type: "CancelBill", billId: expectedBillId }));
+      const [refund] = (await read(actor, expenseId)).refunds;
+      ok(await books.execute(actor, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(78000) }));
+      const made = ok(await books.execute(actor, { type: "ClaimRefundShortfall", refundId: refund!.id }));
+      if (made.events[0]?.type !== "BillAdded") throw new Error("expected BillAdded");
+      return { expenseId, refundId: refund!.id, billId: made.events[0].billId };
+    };
+    const refusedAndUnchanged = async (actor: Actor, command: Command, at: Awaited<ReturnType<typeof shortfallBill>>) => {
+      const before = await auditRowsOf(actor);
+      expect(await books.execute(actor, command)).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(await auditRowsOf(actor)).toEqual(before);
+      expect((await read(actor, at.expenseId)).bills.at(-1)).toMatchObject({ id: at.billId, status: "ready" });
+      expect(await books.execute(actor, { type: "ClaimRefundShortfall", refundId: at.refundId })).toEqual({ ok: false, reason: "invalid_transition" });
+    };
+
+    it("is not moved to another Order", async () => {
+      const mickey = claimant();
+      const at = await shortfallBill(mickey);
+      const other = await order(mickey, 50000);
+      await refusedAndUnchanged(mickey, { type: "MoveBill", billId: at.billId, toExpenseId: other.expenseId }, at);
+    });
+
+    it("is not detached", async () => {
+      const mickey = claimant();
+      const at = await shortfallBill(mickey);
+      await refusedAndUnchanged(mickey, { type: "DetachBill", billId: at.billId }, at);
+    });
+
+    it("is not returned", async () => {
+      const mickey = claimant();
+      const at = await shortfallBill(mickey);
+      await refusedAndUnchanged(mickey, { type: "ReturnBill", billId: at.billId }, at);
+    });
+  });
+
   it("refuses a received amount of ₹0.00 or below, and changes nothing", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 80000);
