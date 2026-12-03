@@ -578,7 +578,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const { expense, bill } = found;
       if (bill.cancelled) return reject("invalid_transition"); // cancelled is for good, even after a recall
       if (!bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // goods never came: cancel instead
-      if (refundedOf(expense, bill.id)) return reject("invalid_transition"); // money back on it: undecided (O4)
+      if (stays(expense, bill)) return reject("invalid_transition");
       const [refundId] = slice.newIds as [string];
       return ok([
         ...(bill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: bill.id, expenseId: expense.id } as const] : []),
@@ -760,8 +760,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const { expense, bill } = found;
       // Only a delivered Bill moves: the expected remainder is the Order's own, and cancelled is for good.
       if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition");
-      // Its partial Refunds stay with its Expense: a Bill with money back on it stays too (undecided, O4).
-      if (refundedOf(expense, bill.id)) return reject("invalid_transition");
+      if (stays(expense, bill)) return reject("invalid_transition");
       const out = moveExpected(expense, bill.amount.paise);
       if (!Array.isArray(out)) return out;
       if (command.type === "DetachBill") {
@@ -894,6 +893,7 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   if (!found.ok) return found;
   const { expense, bill } = found;
   if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // delivered Bills only
+  if (bill.fromRefundId) return reject("invalid_transition"); // a shortfall's No bill: its gap is already a Refund's
   const filed = bill.claim === "submitted";
   if (command.claimAs !== undefined && (!CLAIM_AS.includes(command.claimAs) || (filed && command.claimAs !== "full"))) return rejectField("claimAs");
   if (!isPayment(command.amount) || command.amount.paise > bill.amount.paise - refundedOf(expense, bill.id)) return rejectField("amount");
@@ -905,6 +905,11 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   ]);
 }
 
+/**
+ * A Bill that is not returned, moved or detached: one with money back on it, whose partial Refunds stay with its Expense
+ * (undecided, O4), or a shortfall's No bill, which stays with its Refund so the difference is claimed once (A3b).
+ */
+const stays = (expense: ExpenseState, bill: BillState) => !!bill.fromRefundId || refundedOf(expense, bill.id) > 0;
 /** The partial Refunds on a Bill (O4), however it is claimed. */
 const partialsOn = (expense: ExpenseState, billId: string) => expense.refunds.filter((r) => r.reason === "partial" && r.billId === billId);
 /** Σ partial Refunds on a Bill, in paise: what has come back on it, expected or received. */
