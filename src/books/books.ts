@@ -115,6 +115,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         cancelled: b.cancelledAt !== null,
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
         fromBillId: b.fromBillId,
+        fromRefundId: b.fromRefundId,
         claim: null, // ponytail: no Claims table yet; filled from Claim membership when Claims land
       }));
     const ownRefunds = refundRows
@@ -338,6 +339,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         description: event.description,
         remarks: event.remarks,
         fromBillId: event.fromBillId,
+        fromRefundId: event.fromRefundId ?? null,
         createdAt: at,
       });
       return;

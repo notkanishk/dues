@@ -105,6 +105,8 @@ export const bills = pgTable(
     closedAs: text("closed_as"),
     // A leftover's No bill (Claim without a bill) names the expected Bill it came from, so undo finds it.
     fromBillId: uuid("from_bill_id").references((): AnyPgColumn => bills.id),
+    // A shortfall's No bill (Claim the difference, owner decision A3b) names the Refund received short; one per Refund.
+    fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
     createdAt: createdAt(),
   },
   (t) => [
@@ -113,6 +115,7 @@ export const bills = pgTable(
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
+    unique("bills_from_refund_id_unique").on(t.fromRefundId),
   ],
 );
 
