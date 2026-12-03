@@ -679,7 +679,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
   // into a Refund, a No bill or Σ written off. What moves an Open amount: a corrected Payment (+ the change), a corrected
   // Bill (− the change), closing an Expense (+ each live Bill it cancels, with no Refund), a Bill moved or detached
   // (+ its amount where it left, − where it landed), and undoing a close (+ what it took back − the remainder expected
-  // again, which differ only when a No bill was corrected). While goods are expected, an Expense's expected Bill takes
+  // again, which differ only when a No bill was corrected), a partial Refund on a delivered Bill (− its amount, O4), and a
+  // Refund received for more or less than expected (+ expected − received, A3). While goods are expected, an Expense's expected Bill takes
   // a correction's or a moved Bill's amount instead. So from logged Expenses (Open amount zero) each Open amount follows
   // that running total, and still equals Payment − Σ live Bills − Σ Refunds not written off − Σ written off, where Σ
   // written off is counted independently from the written-off Refunds and the remainders closed as Not claiming. A
@@ -703,7 +704,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       "SplitExpectedBill",
       "UndoCloseOrder",
     ];
-    const seen = { accepted: new Set<string>(), refused: new Set<string>(), settled: 0, locked: 0, closed: 0, writtenOff: 0, movedExpected: 0, moved: 0, movedEqual: 0, undone: 0, entries: 0, entryCarried: 0, receivedDiffers: 0 };
+    const seen = { accepted: new Set<string>(), refused: new Set<string>(), settled: 0, locked: 0, closed: 0, writtenOff: 0, movedExpected: 0, moved: 0, movedEqual: 0, undone: 0, entries: 0, entryCarried: 0, receivedDiffers: 0, partial: 0 };
     for (let n = 0; n < 2000; n++) {
       const first = paise() + 1;
       const entry = next() % 4 === 0;
@@ -743,6 +744,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         const command: Command = pick([
           { type: "SplitExpectedBill", billId, amount, fulfilledOn: pick(["2026-11-21", "2026-02-30"]) },
           { type: "ExpectRefund", billId, amount },
+          { type: "ExpectRefund", billId, amount, reason: "partial" },
           { type: "CancelBill", billId },
           { type: "ReturnBill", billId },
           {
@@ -791,6 +793,12 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           }
           if (event.type === "RefundWithdrawn" || event.type === "BillWithdrawn" || event.type === "RemainderWriteOffWithdrawn") open[event.expenseId]! += event.amount.paise;
           if (event.type === "ExpectedBillReopened") open[event.expenseId]! -= billBefore(event.billId).amount!.paise;
+          // A partial Refund on a delivered Bill counts against the Open amount and moves nothing else (O4).
+          if (event.type === "RefundExpected" && event.reason === "partial") {
+            open[event.expenseId]! -= event.amount.paise;
+            expect(decision.events).toHaveLength(1);
+            seen.partial++;
+          }
           // A Refund counts at what came back once received (A3): the gap from what was expected reopens the Open amount.
           if (event.type === "RefundReceived") {
             const expected = before.expenses[event.expenseId]!.refunds.find((r) => r.id === event.refundId)!.amount.paise;
@@ -877,6 +885,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.entries).toBeGreaterThan(300);
     expect(seen.entryCarried).toBeGreaterThan(10);
     expect(seen.receivedDiffers).toBeGreaterThan(20);
+    expect(seen.partial).toBeGreaterThan(20);
   });
 });
 
@@ -1003,6 +1012,50 @@ describe("Order commands", () => {
         ok: false,
         reason: "invalid_transition",
       });
+    });
+  });
+
+  // Owner decision O4: a partial Refund on a delivered Bill counts against the Open amount only; the Bill stays as invoiced.
+  describe("ExpectRefund with reason partial (on a delivered Bill)", () => {
+    const partial = (billId: string, paise: number) => ({ type: "ExpectRefund", billId, amount: rupees(paise), reason: "partial" }) as const;
+
+    it("₹200.00 back on the delivered ₹1,200.00 Bill: one expected Refund, both Bills unchanged, Open amount −₹200.00", () => {
+      const { decision, slice } = run(delivered(), partial("b-2", 20000), ["r-1"]);
+      expect(decision).toEqual({
+        ok: true,
+        jobs: [],
+        events: [{ type: "RefundExpected", refundId: "r-1", expenseId: "e-1", billId: "b-2", amount: rupees(20000), reason: "partial" }],
+      });
+      expect(amounts(slice)).toEqual([180000, 120000]);
+      expect(derived(slice)).toMatchObject({ openAmount: rupees(-20000), reason: { code: "awaiting_goods" }, bills: ["expected", "expected"] });
+    });
+
+    it("the whole Bill's amount is the most it takes: ₹1,200.00 on the ₹1,200.00 Bill is accepted, ₹1,200.01 refused", () => {
+      expect(run(delivered(), partial("b-2", 120000), ["r-1"]).decision).toMatchObject({ ok: true });
+      expect(run(delivered(), partial("b-2", 120001), ["r-1"]).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
+    });
+
+    it("on a Bill on a draft Claim: accepted, and the Bill stays on the Claim as invoiced", () => {
+      const slice = delivered();
+      slice.expenses["e-1"]!.bills[1]!.claim = "draft";
+      const after = run(slice, partial("b-2", 20000), ["r-1"]).slice;
+      expect(after.expenses["e-1"]!.bills[1]).toMatchObject({ amount: rupees(120000), claim: "draft" });
+    });
+
+    it.each(["submitted", "reimbursed"] as const)("on a Bill on a %s Claim is locked", (claim) => {
+      const slice = delivered();
+      slice.expenses["e-1"]!.bills[1]!.claim = claim;
+      expect(run(slice, partial("b-2", 20000), ["r-1"]).decision).toEqual({ ok: false, reason: "locked" });
+    });
+
+    it.each([
+      ["the expected Bill: goods not yet come are cancelled, not partly refunded", () => delivered(), partial("b-1", 100), { ok: false, reason: "invalid_transition" }],
+      ["a returned Bill", () => run(delivered(), { type: "ReturnBill", billId: "b-2" }, ["r-0"]).slice, partial("b-2", 100), { ok: false, reason: "invalid_transition" }],
+      ["a zero amount", () => delivered(), partial("b-2", 0), { ok: false, reason: "validation", field: "amount" }],
+      ["an unknown reason", () => delivered(), { ...partial("b-2", 100), reason: "returned" } as never, { ok: false, reason: "validation", field: "reason" }],
+      ["a Bill outside the Actor's slice", () => delivered(), partial("b-9", 100), { ok: false, reason: "not_found" }],
+    ])("refuses %s", (_, slice, command, rejection) => {
+      expect(run(slice(), command, ["r-1"]).decision).toEqual(rejection);
     });
   });
 

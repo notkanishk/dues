@@ -498,6 +498,15 @@ describe("Advance left, for any command sequence across two Funds", () => {
           const made = result.ok ? result.events.find((e) => e.type === "RefundExpected") : undefined;
           if (made?.type === "RefundExpected") order.refunds.push({ id: made.refundId, paise, received: false });
           kinds.add(`ExpectRefund:${result.ok}`);
+        } else if (roll === 8 && next() % 2) {
+          // A partial Refund on a delivered Bill (O4): a shop Expense's or an entry's Bill was delivered when paid.
+          const delivered = model.filter((e) => !e.awaiting && !e.closed);
+          const on = delivered.length ? pick(delivered) : expense;
+          const paise = 1 + (next() % Math.max(1, Math.floor(on.paise / 2)));
+          result = await books.execute(mickey, { type: "ExpectRefund", billId: on.billId, amount: rupees(paise), reason: "partial" });
+          const made = result.ok ? result.events.find((e) => e.type === "RefundExpected") : undefined;
+          if (made?.type === "RefundExpected") on.refunds.push({ id: made.refundId, paise, received: false });
+          kinds.add(`ExpectRefund partial:${result.ok}`);
         } else if (roll === 6 && refund) {
           // Half the time what came back differs from what was expected (A3): a fee taken, or a little extra.
           const back = pick([undefined, Math.max(1, refund.paise - 1 - (next() % 2000)), refund.paise + 1 + (next() % 2000)]);
@@ -538,7 +547,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
       }
     }
     // The sequences reach every money path, accepted: a Refund received, a move, an amount corrected, Not claiming.
-    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
+    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "ExpectRefund partial:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
       expect([...kinds], k).toContain(k);
   }, 120_000);
 });
