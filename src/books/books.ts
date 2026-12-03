@@ -125,6 +125,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         amount: money(r.amountPaise, r.currency)!,
         reason: r.reason as RefundReason,
         received: r.refundedOn !== null,
+        receivedAmount: money(r.receivedPaise, r.currency), // null until received
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
     const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
@@ -356,7 +357,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       });
       return;
     case "RefundReceived":
-      await tx.update(refunds).set({ refundedOn: event.refundedOn }).where(eq(refunds.id, event.refundId));
+      await tx.update(refunds).set({ refundedOn: event.refundedOn, receivedPaise: event.amount.paise }).where(eq(refunds.id, event.refundId));
       return;
     case "BillCorrected": {
       const { amount, billNo, billDate, remarks, fulfilledOn } = event.changes;
@@ -685,6 +686,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             id: r.id,
             reference: r.reference,
             amount: r.amount,
+            receivedAmount: r.receivedAmount, // what actually came back; null until received
             reason: r.reason,
             billId: r.billId,
             refundedOn: r.refundedOn,
@@ -746,7 +748,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           }),
           refunds: page.refunds.map(({ id: refundId, status, commands }) => {
             const r = refundOf(refundId);
-            return { id: r.id, reference: r.reference, amount: r.amount, reason: r.reason, refundedOn: r.refundedOn, status, commands };
+            return { id: r.id, reference: r.reference, amount: r.amount, receivedAmount: r.receivedAmount, reason: r.reason, refundedOn: r.refundedOn, status, commands };
           }),
           // Every id goes with its Reference (ADR 0005).
           stillExpected: page.stillExpected && { ...page.stillExpected, reference: billOf(page.stillExpected.billId).reference },

@@ -130,10 +130,13 @@ export const refunds = pgTable(
     currency: currency(),
     reason: text("reason").notNull(),
     refundedOn: date("refunded_on"),
+    // What actually came back (owner decision A3); set with refunded_on, and amount_paise stays what was expected.
+    receivedPaise: bigint("received_paise", { mode: "number" }),
     createdAt: createdAt(),
   },
   (t) => [
     check("refunds_reference_format", referenceFormat("R")),
+    check("refunds_received", sql`(${t.refundedOn} is null) = (${t.receivedPaise} is null) and ${t.receivedPaise} > 0`),
     check("refunds_reason", sql`${t.reason} in ('cancelled', 'returned', 'partial')`),
     unique("refunds_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (refund_id, expense_id) key
   ],
