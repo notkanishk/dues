@@ -443,8 +443,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           .from(expenses)
           // A duplicate is the same payment logged twice (FUNCTIONAL §7), so it is no Payment; personal and written off
           // stay spent (W2.9).
-          // ponytail: drafts are held out too; the spec is silent. Owner question: does an unconfirmed draft Expense
-          // lower Advance left? If yes, drop the draft condition.
+          // Drafts are held out too: "draft Expenses MUST NOT lower it" (expense-tracking, Advance balance; decision A1).
           .where(
             and(
               mine,
@@ -455,10 +454,12 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           )
           .groupBy(expenses.fundId),
         q
-          .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${refunds.amountPaise})` })
+          // What actually came back (owner decision A3), not what was expected.
+          .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${refunds.receivedPaise})` })
           .from(refunds)
           .innerJoin(expenses, eq(expenses.id, refunds.expenseId))
-          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`))
+          // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).
+          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`))
           .groupBy(expenses.fundId),
       ]).then(([p, r]) => [paise(p), paise(r)])
     : [new Map<string, Money>(), new Map<string, Money>()];

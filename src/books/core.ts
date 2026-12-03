@@ -77,8 +77,11 @@ export type ExpectRefund = { readonly type: "ExpectRefund"; readonly billId: str
 export type CancelBill = { readonly type: "CancelBill"; readonly billId: string };
 /** A delivered Bill sent back before it is on a submitted Claim (W2.5): off any draft Claim, cancelled for good, its amount an expected Refund. */
 export type ReturnBill = { readonly type: "ReturnBill"; readonly billId: string };
-/** The money is back (W2.4): the expected Refund is received on its refunded-on date. */
-export type MarkRefundReceived = { readonly type: "MarkRefundReceived"; readonly refundId: string; readonly refundedOn: string };
+/**
+ * The money is back (W2.4): the expected Refund is received on its refunded-on date. amount is what actually came back
+ * (owner decision A3); omitted, the expected amount. It may differ, after a bank fee say: the difference is then a mismatch.
+ */
+export type MarkRefundReceived = { readonly type: "MarkRefundReceived"; readonly refundId: string; readonly refundedOn: string; readonly amount?: Money };
 /**
  * Corrects an Expense's amount, payee, paid-on date, Payment method, Fund, Purpose or What for (expense-tracking,
  * Expense corrections): only the fields given change.
@@ -229,7 +232,8 @@ export type Event =
       readonly amount: Money;
       readonly reason: RefundReason;
     }
-  | { readonly type: "RefundReceived"; readonly refundId: string; readonly expenseId: string; readonly refundedOn: string }
+  /** amount: what actually came back. */
+  | { readonly type: "RefundReceived"; readonly refundId: string; readonly expenseId: string; readonly refundedOn: string; readonly amount: Money }
   | {
       readonly type: "ExpenseCorrected";
       readonly expenseId: string;
@@ -313,9 +317,12 @@ export type RefundState = {
   id: string;
   /** The Bill it came from. */
   billId: string | null;
+  /** The amount expected. */
   amount: Money;
   reason: RefundReason;
   received: boolean;
+  /** What actually came back, once received (owner decision A3); absent or null: the amount expected. */
+  receivedAmount?: Money | null;
   writtenOff: boolean;
 };
 export type ExpenseState = {
@@ -754,7 +761,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!expense || !refund) return reject("not_found");
       if (deriveRefund(refund) !== "expected") return reject("invalid_transition");
       if (!isDate(command.refundedOn)) return rejectField("refundedOn");
-      return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn }]);
+      if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
+      return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn, amount: command.amount ?? refund.amount }]);
     }
   }
 }
@@ -893,7 +901,7 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "RefundReceived": {
       const expense = slice.expenses[event.expenseId]!;
-      const refunds = expense.refunds.map((r) => (r.id === event.refundId ? { ...r, received: true } : r));
+      const refunds = expense.refunds.map((r) => (r.id === event.refundId ? { ...r, received: true, receivedAmount: event.amount } : r));
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, refunds } } };
     }
     case "BillCorrected":
@@ -964,11 +972,11 @@ function updateBill(slice: Slice, expenseId: string, billId: string, change: Par
 export type BillStatus = "expected" | "ready" | "claimed" | "reimbursed" | "cancelled";
 export type ExpenseStatus = "draft" | "open" | "settled" | "closed";
 /**
- * The first of the spec's five reasons an open Expense is open, in the spec's order; null for any other status,
- * and null for an open Expense that waits on none of them (see whyOpen).
+ * The first of the six reasons an open Expense is open, in this order; null for any other status, and null for an open
+ * Expense none of them fits (see whyOpen).
  */
 export type OpenReason =
-  | { readonly code: "awaiting_goods" | "refund_owed" | "bill_missing" | "in_claim" }
+  | { readonly code: "awaiting_goods" | "refund_owed" | "bill_missing" | "in_claim" | "ready_to_file" }
   | { readonly code: "mismatch"; readonly amount: Money };
 
 export function deriveBill(bill: BillState): BillStatus {
@@ -985,12 +993,12 @@ export const deriveRefund = (refund: RefundState): RefundStatus =>
 
 /**
  * Open amount = Payment − Σ Bills (not cancelled) − Σ Refunds (not written off) − Σ written off; null while any of those
- * amounts is blank. A written-off Refund counts once, in written off.
+ * amounts is blank. A written-off Refund counts once, in written off; a received one at what came back (A3).
  */
 function openAmount(expense: ExpenseState): Money | null {
   const covering = [
     ...expense.bills.filter((b) => !b.cancelled).map((b) => b.amount),
-    ...expense.refunds.filter((r) => !r.writtenOff).map((r) => r.amount),
+    ...expense.refunds.filter((r) => !r.writtenOff).map((r) => (r.received && r.receivedAmount) || r.amount),
     expense.writtenOff,
   ];
   if (!expense.amount || covering.some((m) => m === null)) return null;
@@ -1005,8 +1013,9 @@ function whyOpen(expense: ExpenseState, open: Money | null): OpenReason | null {
   // The signed Open amount: positive when Bills, Refunds and written off fall short of the Payment.
   if (open && open.paise !== 0) return { code: "mismatch", amount: open };
   if (live.some((b) => deriveBill(b) === "claimed")) return { code: "in_claim" };
-  // ponytail: open question for the owner. An open Expense with nothing left to wait for (every Bill covered and
-  // nothing claimed, or a blank amount with nothing expected) has none of the five reasons; null until the spec names one.
+  // Owner decision S1 (27 Nov 2026): nothing left to wait for and at least one Bill to put on a Claim. Reimbursed and
+  // cancelled Bills do not hold it back. A blank amount (no Open amount) fits none of the six: null.
+  if (open?.paise === 0 && live.some((b) => deriveBill(b) === "ready")) return { code: "ready_to_file" };
   return null;
 }
 

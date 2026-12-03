@@ -135,7 +135,7 @@ describe("decide LogNoBillEntry", () => {
       ],
     });
     // Straight into Ready to file; never bill missing, so never in Waiting for invoice.
-    expect(deriveExpense(slice.expenses["e-1"]!)).toEqual({ status: "open", openAmount: rupees(0), reason: null, bills: ["ready"] });
+    expect(deriveExpense(slice.expenses["e-1"]!)).toEqual({ status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: ["ready"] });
   });
 
   it("takes the Vendor/payee, the Payback flag and its own remarks, trimmed; a blank remark is refused, none starts as \"No bill (cash)\"", () => {
@@ -191,7 +191,7 @@ describe("decide LogNoBillEntry", () => {
           { type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { amount: { from: rupees(6000), to: rupees(7000) } }, differs: false },
         ],
       });
-      expect(deriveExpense(after.expenses["e-1"]!)).toMatchObject({ openAmount: rupees(0), reason: claim ? { code: "in_claim" } : null });
+      expect(deriveExpense(after.expenses["e-1"]!)).toMatchObject({ openAmount: rupees(0), reason: claim ? { code: "in_claim" } : { code: "ready_to_file" } });
     }
   });
 
@@ -476,17 +476,41 @@ describe("why an Expense is open", () => {
     expect(reasonOf(facts(100000, [{ paise: 100000, claim: "draft" }]))).toEqual({ code: "in_claim" });
   });
 
-  // Open question for the owner: these open Expenses wait on nothing in the spec's five reasons. Pinned as null until decided.
-  it("no reason yet: every Bill covered and ready, nothing claimed → open with reason null", () => {
+  it("Ready to file: open, its one Bill ready, Open amount ₹0.00 and nothing on a Claim", () => {
     expect(deriveExpense(facts(100000, [{ paise: 100000 }]))).toEqual({
       status: "open",
       openAmount: rupees(0),
-      reason: null,
+      reason: { code: "ready_to_file" },
       bills: ["ready"],
     });
   });
 
-  it("no reason yet: a blank Bill amount with nothing expected → open with no Open amount and reason null", () => {
+  it("Ready to file: a cancelled remainder whose Refund is in does not hold it back", () => {
+    const e = facts(100000, [{ paise: 70000 }, { paise: 30000, cancelled: true, fulfilledOn: null, paperlessId: null }], {
+      refunds: [{ id: "r", billId: null, amount: rupees(30000), reason: "cancelled", received: true, writtenOff: false }],
+    });
+    expect(reasonOf(e)).toEqual({ code: "ready_to_file" });
+  });
+
+  it("Ready to file: one Bill reimbursed and one ready, Open amount ₹0.00 → a reimbursed Bill does not hold it back", () => {
+    expect(deriveExpense(facts(100000, [{ paise: 60000, claim: "reimbursed" }, { paise: 40000 }]))).toEqual({
+      status: "open",
+      openAmount: rupees(0),
+      reason: { code: "ready_to_file" },
+      bills: ["reimbursed", "ready"],
+    });
+  });
+
+  it("mismatch comes before ready to file: its one Bill ready but ₹50.00 short", () => {
+    expect(reasonOf(facts(100000, [{ paise: 95000 }]))).toEqual({ code: "mismatch", amount: rupees(5000) });
+  });
+
+  it("in claim comes before ready to file: one Bill ready and one on a draft Claim → in claim", () => {
+    expect(reasonOf(facts(100000, [{ paise: 60000 }, { paise: 40000, claim: "draft" }]))).toEqual({ code: "in_claim" });
+  });
+
+  // The one case still without a reason: none of the six applies. Named in the report for the owner.
+  it("no reason: a blank Bill amount with nothing expected → open with no Open amount and reason null", () => {
     const e = facts(100000, [{ paise: 0 }]);
     e.bills[0]!.amount = null;
     expect(deriveExpense(e)).toEqual({ status: "open", openAmount: null, reason: null, bills: ["ready"] });
@@ -574,7 +598,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
   const maybeBlank = (p: number) => (next() % 10 === 0 ? null : rupees(p)); // one amount in ten left blank
 
   it("hold in integer paise for 2,000 slices, blank amounts included", () => {
-    const seen = { settled: 0, openAtZero: 0, blank: 0 };
+    const seen = { settled: 0, openAtZero: 0, blank: 0, receivedDiffers: 0 };
     for (let n = 0; n < 2000; n++) {
       const bills = many(
         (): BillState => ({
@@ -593,13 +617,20 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           claim: pick([null, "draft", "submitted", "reimbursed", "reimbursed"] as const),
         }),
       );
-      const refunds = many(() => ({ id: "r", billId: null, amount: rupees(paise()), reason: "cancelled" as const, received: pick([true, true, false]), writtenOff: pick([false, false, false, true]) }));
+      // A received Refund has what actually came back: half the time the expected amount, else more or less (A3).
+      const refunds = many(() => {
+        const expected = paise();
+        const received = pick([true, true, false]);
+        const back = received ? rupees(pick([expected, expected, Math.max(1, expected - (next() % 5000)), expected + (next() % 5000)])) : undefined;
+        return { id: "r", billId: null, amount: rupees(expected), reason: "cancelled" as const, received, ...(back && { receivedAmount: back }), writtenOff: received ? false : pick([false, false, false, true]) };
+      });
+      const counted = (r: (typeof refunds)[number]) => (r.receivedAmount ?? r.amount).paise;
       const amount = maybeBlank(paise() + 1);
       // Half the time written off takes up whatever is left, so Open amount zero is common, not a fluke.
       const live = bills.filter((b) => !b.cancelled);
       // A written-off Refund counts once, in written off, never also in Σ Refunds.
       const owed = refunds.filter((r) => !r.writtenOff);
-      const left = (amount?.paise ?? 0) - live.reduce((t, b) => t + (b.amount?.paise ?? 0), 0) - owed.reduce((t, r) => t + r.amount.paise, 0);
+      const left = (amount?.paise ?? 0) - live.reduce((t, b) => t + (b.amount?.paise ?? 0), 0) - owed.reduce((t, r) => t + counted(r), 0);
       const expense: ExpenseState = {
         id: "e-1",
         claimantId: mickey.claimantId,
@@ -621,7 +652,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       const blank = !amount || live.some((b) => !b.amount);
       let expected = amount?.paise ?? 0;
       for (const b of live) expected -= b.amount?.paise ?? 0;
-      for (const r of owed) expected -= r.amount.paise;
+      for (const r of owed) expected -= counted(r);
       expected -= expense.writtenOff.paise;
 
       const { openAmount, status } = deriveExpense(expense);
@@ -634,11 +665,13 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       if (settles) seen.settled++;
       else if (openAmount?.paise === 0) seen.openAtZero++;
       if (blank) seen.blank++;
+      if (refunds.some((r) => r.receivedAmount && r.receivedAmount.paise !== r.amount.paise)) seen.receivedDiffers++;
     }
     // Both sides of the equivalence, and blank amounts, are actually exercised.
     expect(seen.settled).toBeGreaterThan(20);
     expect(seen.openAtZero).toBeGreaterThan(20);
     expect(seen.blank).toBeGreaterThan(20);
+    expect(seen.receivedDiffers).toBeGreaterThan(20);
   });
 
   // Every Order command moves money between the expected Bill, new Bills and Refunds and never creates or loses any;
@@ -670,7 +703,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       "SplitExpectedBill",
       "UndoCloseOrder",
     ];
-    const seen = { accepted: new Set<string>(), refused: new Set<string>(), settled: 0, locked: 0, closed: 0, writtenOff: 0, movedExpected: 0, moved: 0, movedEqual: 0, undone: 0, entries: 0, entryCarried: 0 };
+    const seen = { accepted: new Set<string>(), refused: new Set<string>(), settled: 0, locked: 0, closed: 0, writtenOff: 0, movedExpected: 0, moved: 0, movedEqual: 0, undone: 0, entries: 0, entryCarried: 0, receivedDiffers: 0 };
     for (let n = 0; n < 2000; n++) {
       const first = paise() + 1;
       const entry = next() % 4 === 0;
@@ -712,7 +745,13 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           { type: "ExpectRefund", billId, amount },
           { type: "CancelBill", billId },
           { type: "ReturnBill", billId },
-          { type: "MarkRefundReceived", refundId, refundedOn: pick(["2026-11-25", "25/11/2026"]) },
+          {
+            type: "MarkRefundReceived",
+            refundId,
+            refundedOn: pick(["2026-11-25", "25/11/2026"]),
+            // The expected amount (omitted), or what came back after a fee or with a little extra, or nothing (refused).
+            ...pick([{}, {}, { amount: rupees(Math.max(1, (expense.refunds.find((r) => r.id === refundId)?.amount.paise ?? 100) - 1 - (next() % 2000))) }, { amount: rupees(next() % 2000 + 1) }, { amount: rupees(0) }]),
+          },
           { type: "CorrectExpense", expenseId: pick(["e-1", "e-1", "e-unknown"]), amount: rupees(pick([0, paise() + 1, expense.amount!.paise])) },
           { type: "CorrectBill", billId, amount },
           { type: "ConfirmDiffers", billId },
@@ -752,6 +791,12 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           }
           if (event.type === "RefundWithdrawn" || event.type === "BillWithdrawn" || event.type === "RemainderWriteOffWithdrawn") open[event.expenseId]! += event.amount.paise;
           if (event.type === "ExpectedBillReopened") open[event.expenseId]! -= billBefore(event.billId).amount!.paise;
+          // A Refund counts at what came back once received (A3): the gap from what was expected reopens the Open amount.
+          if (event.type === "RefundReceived") {
+            const expected = before.expenses[event.expenseId]!.refunds.find((r) => r.id === event.refundId)!.amount.paise;
+            open[event.expenseId]! += expected - event.amount.paise;
+            if (expected !== event.amount.paise) seen.receivedDiffers++;
+          }
         }
         slice = decision.events.reduce(apply, ids);
 
@@ -764,7 +809,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
             after.refunds.filter((r) => r.writtenOff).reduce((t, r) => t + r.amount.paise, 0) +
             after.bills.filter((b) => b.closedAs === "not_claiming").reduce((t, b) => t + b.amount!.paise, 0);
           const formula =
-            after.amount!.paise - live.reduce((t, b) => t + b.amount!.paise, 0) - owed.reduce((t, r) => t + r.amount.paise, 0) - writtenOff;
+            after.amount!.paise - live.reduce((t, b) => t + b.amount!.paise, 0) - owed.reduce((t, r) => t + (r.received ? r.receivedAmount! : r.amount).paise, 0) - writtenOff;
           const { openAmount, status } = deriveExpense(after);
           expect(after.writtenOff).toEqual(rupees(writtenOff));
           expect(openAmount).toEqual(rupees(formula));
@@ -831,6 +876,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.movedEqual).toBeGreaterThan(10);
     expect(seen.entries).toBeGreaterThan(300);
     expect(seen.entryCarried).toBeGreaterThan(10);
+    expect(seen.receivedDiffers).toBeGreaterThan(20);
   });
 });
 
@@ -1092,9 +1138,24 @@ describe("Order commands", () => {
       expect(decision).toEqual({
         ok: true,
         jobs: [],
-        events: [{ type: "RefundReceived", refundId: "r-1", expenseId: "e-1", refundedOn: "2026-11-25" }],
+        events: [{ type: "RefundReceived", refundId: "r-1", expenseId: "e-1", refundedOn: "2026-11-25", amount: rupees(80000) }],
       });
-      expect(refunds(slice)).toEqual([{ id: "r-1", billId: "b-1", amount: rupees(80000), reason: "cancelled", received: true, writtenOff: false }]);
+      expect(refunds(slice)).toEqual([
+        { id: "r-1", billId: "b-1", amount: rupees(80000), reason: "cancelled", received: true, receivedAmount: rupees(80000), writtenOff: false },
+      ]);
+    });
+
+    // Owner decision A3: the amount actually received, the expected amount unless given.
+    it("Refund received for less: ₹800.00 expected, ₹780.00 back after a bank fee → Open amount ₹20.00, mismatch ₹20.00", () => {
+      const { decision, slice } = run(cancelled(), { ...received(), amount: rupees(78000) });
+      expect(decision).toMatchObject({ ok: true, events: [{ type: "RefundReceived", refundId: "r-1", amount: rupees(78000) }] });
+      expect(refunds(slice)[0]).toMatchObject({ amount: rupees(80000), receivedAmount: rupees(78000) });
+      expect(derived(slice)).toEqual({ status: "open", openAmount: rupees(2000), reason: { code: "mismatch", amount: rupees(2000) }, bills: ["cancelled"] });
+    });
+
+    it("Refund received for more: ₹800.00 expected, ₹820.00 back → Open amount −₹20.00, mismatch −₹20.00", () => {
+      const { slice } = run(cancelled(), { ...received(), amount: rupees(82000) });
+      expect(derived(slice)).toMatchObject({ status: "open", openAmount: rupees(-2000), reason: { code: "mismatch", amount: rupees(-2000) } });
     });
 
     it("Expected Refund blocks settled; received, the fully cancelled Order settles", () => {
@@ -1127,6 +1188,9 @@ describe("Order commands", () => {
       ["receiving it twice", () => run(cancelled(), received()).slice, received(), { ok: false, reason: "invalid_transition" }],
       ["a date that does not exist", cancelled, received("r-1", "2026-11-31"), { ok: false, reason: "validation", field: "refundedOn" }],
       ["a Refund outside the Actor's slice", cancelled, received("r-9"), { ok: false, reason: "not_found" }],
+      ["a received amount of ₹0.00", cancelled, { ...received(), amount: rupees(0) }, { ok: false, reason: "validation", field: "amount" }],
+      ["a negative received amount", cancelled, { ...received(), amount: rupees(-100) }, { ok: false, reason: "validation", field: "amount" }],
+      ["a received amount in paise fractions", cancelled, { ...received(), amount: rupees(0.5) }, { ok: false, reason: "validation", field: "amount" }],
     ])("refuses %s", (_, slice, command, rejection) => {
       expect(run(slice(), command).decision).toEqual(rejection);
     });
