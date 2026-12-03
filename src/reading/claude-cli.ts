@@ -34,7 +34,7 @@ For each, copy values EXACTLY as printed (same digits, separators, paise), and g
 Use null for anything not visible or unreadable. Never guess.`;
 
 // Set on every run. Nothing else of the worker's environment reaches the CLI (no DATABASE_URL, no
-// ANTHROPIC_AUTH_TOKEN); only PATH and exactly one credential do.
+// ANTHROPIC_AUTH_TOKEN, no competing key): only PATH, the run's own dirs and exactly one credential.
 const ISOLATION = {
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   DISABLE_UPDATES: "1",
@@ -85,7 +85,7 @@ export function claudeCli(opts: { env?: NodeJS.ProcessEnv } & Partial<Timing> = 
       try {
         await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
         if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
-        const childEnv = { PATH: env.PATH, HOME: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
+        const childEnv = { PATH: env.PATH, HOME: config, TMPDIR: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
         const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
         return classify(run, input.schema);
       } finally {
