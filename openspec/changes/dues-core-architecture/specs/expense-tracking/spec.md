@@ -204,12 +204,16 @@ The system SHALL create the Bill of a shop or service Expense (other than an ent
 - **THEN** a Payment proof Bill of ₹250.00 is ready
 
 ### Requirement: Entry without a bill
-The system SHALL offer "+ Add without a bill" on Home, one sheet that creates an open Expense and one Bill of kind no bill of the same amount, Fulfilled and ready, so it goes straight into Ready to file. The entry SHALL carry What for, Amount, Date of the transaction (default today, any past date allowed), Fund (Makerspace first and preselected), an optional Purpose, an optional free-text Vendor/payee, Kind (shop, service or online), Ordered by, Payment method (preselecting the Claimant's own active Payment method labelled "Cash", case-insensitive and trimmed, and none if they have none, see identity-access; UPI or card allowed when there is no screenshot), Payback, and Remarks (the form's remarks column, starting as "No bill (cash)", editable). It MUST NOT have a bill number, GSTIN, order reference, UPI reference, document, matching or review. It SHALL be editable from Ready to file until it is on a submitted Claim, SHALL count against the Advance like any other spending on its Fund, MUST NOT appear in Waiting for invoice or raise an invoice reminder, and MUST NOT offer a recents list or quick re-add; any number of entries can be made for the same day or trip. "Add a bill" on the entry SHALL attach a document and turn it into a normal Bill, which goes through review like any other.
+The system SHALL offer "+ Add without a bill" on Home, one sheet that creates an open Expense and one Bill of kind no bill of the same amount, Fulfilled and ready, so it goes straight into Ready to file. The entry SHALL carry What for, Amount, Date of the transaction (default today, any past date allowed), Fund (the first in the Claimant's own order, preselected; Makerspace is first until they reorder), an optional Purpose, an optional free-text Vendor/payee, Kind (shop, service or online), Ordered by, Payment method (preselecting the Claimant's own active Payment method labelled "Cash", case-insensitive and trimmed, and none if they have none, see identity-access; UPI or card allowed when there is no screenshot), Payback, and Remarks (the form's remarks column, starting as "No bill (cash)", editable). It MUST NOT have a bill number, GSTIN, order reference, UPI reference, document, matching or review. It SHALL be editable from Ready to file until it is on a submitted Claim, SHALL count against the Advance like any other spending on its Fund, MUST NOT appear in Waiting for invoice or raise an invoice reminder, and MUST NOT offer a recents list or quick re-add; any number of entries can be made for the same day or trip. "Add a bill" on the entry SHALL attach a document and turn it into a normal Bill, which goes through review like any other.
 
 #### Scenario: Cash ride
 - **WHEN** a Claimant who has a Payment method "Cash" adds ₹60.00 "Auto to hardware market" in Makerspace with the preselected Payment method
 - **THEN** an open Expense of ₹60.00 with Payment method Cash exists, kind service
 - **AND** one no-bill Bill of ₹60.00 with remarks "No bill (cash)" is ready in Ready to file
+
+#### Scenario: Entry follows the Claimant's Fund order
+- **WHEN** a Claimant who has moved "Travel grant" above Makerspace opens the sheet
+- **THEN** "Travel grant" is the first Fund and is preselected
 
 #### Scenario: No Cash method
 - **WHEN** a Claimant with no Payment method labelled "Cash" opens the sheet
@@ -477,7 +481,7 @@ The system SHALL let a Claimant keep named Purposes, each with a name, its Fund 
 
 #### Scenario: Active Purposes in different Funds
 - **WHEN** two or more Purposes are active in different Funds
-- **THEN** Makerspace is preselected, or the shared Fund when all are in one
+- **THEN** the first Fund in the Claimant's own order is preselected (Makerspace until they reorder), or the shared Fund when all are in one
 
 #### Scenario: No active Purpose
 - **WHEN** no Purpose is active

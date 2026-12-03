@@ -407,7 +407,7 @@ Owner: "rest im okay with the recommendations." and "keep no cap, go ahead". Eac
 
 **Funds and Purposes**
 - F1 (build): the upload prompt preselects the first Fund in the Claimant's own order. "Funds on the upload prompt".
-- F2 (built): with two or more active Purposes in different Funds, Makerspace is preselected, or the shared Fund when all are in one. "Purpose".
+- F2 (built): with two or more active Purposes in different Funds, Makerspace is preselected, or the shared Fund when all are in one. "Purpose". Reconciled by R1 below.
 - F3: a new Purpose starts on the Fund currently preselected on the prompt; resolves Open Question 16. "Purpose".
 - F4 (build): the Fund's creator or an admin can unarchive a Fund. "Funds define how a Claim is made" (claims).
 - F5 (built): "Keep mine" acknowledges "Team version updated". "Personal versions and the snapshot" (claims).
