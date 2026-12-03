@@ -31,6 +31,9 @@ const expenseIdOf = (result: Awaited<ReturnType<typeof books.execute>>) => {
 const expensesOf = async (actor: Actor) =>
   (await db.select({ n: count() }).from(expenses).where(eq(expenses.claimantId, actor.claimantId)))[0]!.n;
 const auditRowsOf = (actor: Actor) => db.select().from(auditLog).where(eq(auditLog.actorId, actor.claimantId)).orderBy(auditLog.id);
+/** Read entries (decision X2) the Actor wrote: an admin opening another Claimant's Expense or Order. */
+const readsBy = async (actor: Actor) =>
+  (await db.select({ n: count() }).from(auditLog).where(and(eq(auditLog.actorId, actor.claimantId), eq(auditLog.event, "Read"))))[0]!.n;
 const settle = <T>(p: Promise<T>, ms = 300) => Promise.race([p.then(() => "done"), new Promise((r) => setTimeout(() => r("waiting"), ms))]);
 
 beforeAll(() => {
@@ -1109,11 +1112,74 @@ describe("Authorization at the Actor Seam", () => {
     ok(await books.execute(minnie, { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000) }));
     expect(await read(mickey, t.expenseId)).toMatchObject({ amount: rupees(310000) });
     expect(await auditRowsOf(minnie)).toMatchObject([
+      // Her two reads first (decision X2), then her change.
+      { command: "expense", event: "Read", entityId: t.expenseId, actorId: minnie.claimantId, ownerId: mickey.claimantId },
+      { command: "order", event: "Read", entityId: t.expenseId, actorId: minnie.claimantId, ownerId: mickey.claimantId },
       { command: "CorrectExpense", event: "ExpenseCorrected", entityId: t.expenseId, actorId: minnie.claimantId, ownerId: mickey.claimantId },
       { command: "CorrectExpense", event: "ExpectedBillIncreased", entityId: t.expectedBillId, actorId: minnie.claimantId, ownerId: mickey.claimantId },
     ]);
     // The Claimant's own changes name the Claimant as both.
     expect((await auditRowsOf(mickey)).every((r) => r.ownerId === mickey.claimantId)).toBe(true);
+  });
+
+  it("Admin read audited (X2): an admin opening another Claimant's Expense or Order writes one read entry each, actor the admin and owner the Claimant, listed among that Expense's change entries", async () => {
+    const [mickey, minnie] = [claimant(), admin()];
+    const t = await books3000(mickey);
+    const before = await db.select().from(auditLog).where(eq(auditLog.entityId, t.expenseId)).orderBy(auditLog.id);
+    expect(before.length).toBeGreaterThan(0);
+    expect((await books.expense(minnie, t.expenseId)).ok).toBe(true);
+    expect((await books.order(minnie, t.expenseId)).ok).toBe(true);
+    const after = await db.select().from(auditLog).where(eq(auditLog.entityId, t.expenseId)).orderBy(auditLog.id);
+    expect(after.slice(0, before.length)).toEqual(before); // nothing earlier is touched
+    expect(after.slice(before.length)).toEqual([
+      { id: expect.any(String), at: NOW, actorId: minnie.claimantId, ownerId: mickey.claimantId, command: "expense", event: "Read", entity: "expense", entityId: t.expenseId, fromState: null, toState: null, payload: null, idempotencyKey: null },
+      { id: expect.any(String), at: NOW, actorId: minnie.claimantId, ownerId: mickey.claimantId, command: "order", event: "Read", entity: "expense", entityId: t.expenseId, fromState: null, toState: null, payload: null, idempotencyKey: null },
+    ]);
+    // Each opening is its own entry.
+    await books.expense(minnie, t.expenseId);
+    expect(await readsBy(minnie)).toBe(3);
+  });
+
+  it("Own reads not logged (X2): a Claimant opening their own Expense or Order, and an admin opening their own, write nothing", async () => {
+    const [mickey, minnie] = [claimant(), admin()];
+    const [his, hers] = [await order(mickey, 300000), await order(minnie, 300000)];
+    const rows = [(await auditRowsOf(mickey)).length, (await auditRowsOf(minnie)).length];
+    for (const [who, id] of [[mickey, his.expenseId], [minnie, hers.expenseId]] as const) {
+      expect((await books.expense(who, id)).ok).toBe(true);
+      expect((await books.order(who, id)).ok).toBe(true);
+    }
+    expect([(await auditRowsOf(mickey)).length, (await auditRowsOf(minnie)).length]).toEqual(rows);
+  });
+
+  it("a read that finds nothing writes nothing (X2): another Claimant, an admin over MCP, an id that does not exist, and an admin's Order page of an Expense that is not an Order", async () => {
+    const [mickey, dexter, minnie] = [claimant(), claimant(), admin()];
+    const t = await books3000(mickey);
+    const shop = expenseIdOf(await books.execute(mickey, logExpense("shop", 45000)));
+    const mcp: Actor = { ...admin(), via: "mcp" };
+    expect(await books.expense(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.order(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.expense(mcp, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.order(mcp, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.expense(minnie, randomUUID())).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.order(minnie, randomUUID())).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.order(minnie, shop)).toEqual({ ok: false, reason: "not_found" });
+    expect([await readsBy(dexter), await readsBy(mcp), await readsBy(minnie)]).toEqual([0, 0, 0]);
+  });
+
+  it("an admin's list reads write nothing (X2 covers opening an Expense, Order or Claim only): Funds, Purposes, Payment methods, the prompt, the Advance, templates", async () => {
+    const [mickey, minnie] = [claimant(), admin()];
+    await books3000(mickey);
+    ok(await books.execute(mickey, { type: "CreatePaymentMethod", label: "Cash" }));
+    for (const r of [
+      await books.funds(minnie),
+      await books.purposes(minnie),
+      await books.paymentMethods(minnie),
+      await books.prompt(minnie),
+      await books.advances(minnie),
+      await books.fundTemplates(minnie, MAKERSPACE),
+    ])
+      expect(r.ok).toBe(true);
+    expect(await auditRowsOf(minnie)).toEqual([]);
   });
 
   // Another writer holds these Claimants' locks mid-command until release() (design D5).
@@ -1319,12 +1385,17 @@ describe("Authorization at the Actor Seam", () => {
           if ((name !== "LogExpense" && name !== "LogNoBillEntry") || who === roleless) expect(tried, `${name} by ${refused === "forbidden" ? "a role-less Actor" : "another Claimant"}`).toEqual({ ok: false, reason: refused });
           expect([read, page]).toEqual([{ ok: false, reason: refused }, { ok: false, reason: refused }]);
           expect(await ownerRows(mickey)).toBe(rows);
+          expect(await readsBy(who)).toBe(0);
 
           const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(w.actor, everyCommand(w.t, w.other)[name])));
           expect(same(byAdmin), `${name}, step ${k} from ${names[start]}`).toBe(same(byOwner));
           outcomes.add(`${name}:${byOwner!.ok ? "ok" : byOwner!.reason}`);
+          const [ownReads, adminReads] = [await readsBy(mickey), await readsBy(minnie)];
           const [mine, theirs] = await Promise.all([view(mickey, own), view(minnie, admins)]);
           expect(same(theirs)).toBe(same(mine));
+          // X2: the owner's own reads write none; the admin's reads of Dexter's write exactly one each that found it.
+          expect(await readsBy(mickey)).toBe(ownReads);
+          expect(await readsBy(minnie)).toBe(adminReads + theirs.filter((r) => r.ok).length);
         }
         expect(await view(dexter, admins)).toEqual(await view(minnie, admins));
         // Every entry the admin wrote names the admin as actor and Dexter as owner, but the admin's own LogExpense and Purpose.
