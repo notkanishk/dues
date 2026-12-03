@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -27,7 +27,8 @@ function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, 
     timeoutMs,
   });
   const record = () => JSON.parse(readFileSync(join(dir, "record.json"), "utf8"));
-  return { reader, record };
+  const ran = () => existsSync(join(dir, "record.json"));
+  return { reader, record, ran };
 }
 
 const nowhereHardware = {
@@ -83,5 +84,52 @@ describe("claude-cli Adapter", () => {
     expect(item.properties.kind.enum).toEqual([
       "tax_invoice", "ecommerce_invoice", "receipt", "handwritten_bill", "payment_confirmation", "other",
     ]);
+  });
+
+  describe("sign-in and isolation", () => {
+    const isolation = {
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+      DISABLE_UPDATES: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+    };
+
+    it("with a subscription token: passes only the token, isolated, without --bare", async () => {
+      const { reader, record } = fake(
+        { stdout: success({ invoices: [nowhereHardware] }) },
+        { ANTHROPIC_API_KEY: "fake-api-key", ANTHROPIC_AUTH_TOKEN: "fake-auth-token" },
+      );
+      await reader.extract(bill);
+
+      const { argv, env, cwd } = record();
+      expect(argv).not.toContain("--bare");
+      expect(env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token", ...isolation });
+      expect(env).not.toHaveProperty("ANTHROPIC_API_KEY"); // it would take precedence over the token
+      expect(env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+      expect(env).not.toHaveProperty("DATABASE_URL"); // nothing of the worker's own environment
+      expect(env.CLAUDE_CONFIG_DIR).toBeTruthy();
+      expect(env.CLAUDE_CONFIG_DIR).not.toBe(cwd);
+    });
+
+    it("with a Console API key: passes only the key and adds --bare", async () => {
+      const { reader, record } = fake(
+        { stdout: success({ invoices: [nowhereHardware] }) },
+        { CLAUDE_CODE_OAUTH_TOKEN: undefined, ANTHROPIC_API_KEY: "fake-api-key", ANTHROPIC_AUTH_TOKEN: "fake-auth-token" },
+      );
+      await reader.extract(bill);
+
+      const { argv, env } = record();
+      expect(argv).toContain("--bare");
+      expect(env).toMatchObject({ ANTHROPIC_API_KEY: "fake-api-key", ...isolation });
+      expect(env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+      expect(env).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+    });
+
+    it("with no credential: refused, and the CLI never runs", async () => {
+      const { reader, ran } = fake({ stdout: success({ invoices: [nowhereHardware] }) }, { CLAUDE_CODE_OAUTH_TOKEN: "" });
+      expect(await reader.extract(bill)).toEqual({ status: "refused" });
+      expect(ran()).toBe(false);
+    });
   });
 });
