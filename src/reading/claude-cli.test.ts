@@ -120,6 +120,18 @@ describe("claude-cli Adapter", () => {
       expect(env.CLAUDE_CONFIG_DIR).not.toBe(cwd);
     });
 
+    it("builds the environment from an allow-list: PATH, the per-run dirs, isolation and one credential", async () => {
+      const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) }, { HOME: "/home/dexter", TMPDIR: "/tmp/lab" });
+      await reader.extract(bill);
+
+      const { env } = record();
+      expect(Object.keys(env).sort()).toEqual(
+        ["PATH", "HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", ...Object.keys(isolation)].sort(),
+      );
+      expect(env.HOME).toBe(env.CLAUDE_CONFIG_DIR);
+      expect(env.TMPDIR).toBe(env.CLAUDE_CONFIG_DIR);
+    });
+
     it("with a Console API key: passes only the key and adds --bare", async () => {
       const { reader, record } = fake(
         { stdout: success({ invoices: [nowhereHardware] }) },
