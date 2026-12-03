@@ -261,18 +261,6 @@ export type Event =
       /** A partial Refund's only (O4). */
       readonly claimAs?: ClaimAs;
     }
-  /**
-   * A partial Refund on a Bill on a submitted Claim (O4), as a return after submission: the money back is owed to the
-   * university. Not kept in the slice; the Claims tasks store and show the record.
-   */
-  | {
-      readonly type: "OwedToUniversityRecorded";
-      readonly owedId: string;
-      readonly claimantId: string;
-      readonly expenseId: string;
-      readonly billId: string;
-      readonly amount: Money;
-    }
   /** amount: what actually came back. */
   | { readonly type: "RefundReceived"; readonly refundId: string; readonly expenseId: string; readonly refundedOn: string; readonly amount: Money }
   | {
@@ -887,25 +875,21 @@ const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim ===
 const onSubmittedClaim = (expense: ExpenseState) => expense.bills.some(locked);
 
 /**
- * Money back on a delivered Bill (owner decision O4), at most what is left of it. On a draft Claim or none, claimed as
- * the Claimant chooses; on a submitted Claim, claimed in full as filed and owed to the university, as a return after
- * submission is. A Bill on a reimbursed Claim stays locked (undecided).
+ * Money back on a delivered Bill (owner decision O4), at most what is left of it, claimed as the Claimant chooses. On
+ * a submitted or reimbursed Claim it is locked, as findBill locks every command there.
  */
+// ponytail: on a submitted Claim the money back becomes Owed to university (O4); refused as locked until Claims store
+// that record (tasks 2.15c-owed, 2.15d-owed).
 function partialRefund(slice: Slice, command: ExpectRefund): Decision {
-  const found = findBill(slice, command.billId, "submitted");
+  const found = findBill(slice, command.billId);
   if (!found.ok) return found;
   const { expense, bill } = found;
   if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // delivered Bills only
   if (bill.fromRefundId) return reject("invalid_transition"); // a shortfall's No bill: its gap is already a Refund's
-  const filed = bill.claim === "submitted";
-  if (command.claimAs !== undefined && (!CLAIM_AS.includes(command.claimAs) || (filed && command.claimAs !== "full"))) return rejectField("claimAs");
+  if (command.claimAs !== undefined && !CLAIM_AS.includes(command.claimAs)) return rejectField("claimAs");
   if (!isPayment(command.amount) || command.amount.paise > bill.amount.paise - refundedOf(expense, bill.id)) return rejectField("amount");
-  const [refundId, owedId] = slice.newIds as [string, string];
-  const at = { expenseId: expense.id, billId: bill.id, amount: command.amount };
-  return ok([
-    { type: "RefundExpected", refundId, ...at, reason: "partial", claimAs: filed ? "full" : (command.claimAs ?? "net") },
-    ...(filed ? [{ type: "OwedToUniversityRecorded", owedId, claimantId: expense.claimantId, ...at } as const] : []),
-  ]);
+  const [refundId] = slice.newIds as [string];
+  return ok([{ type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? "net" }]);
 }
 
 /**
@@ -948,14 +932,14 @@ export const reject = (reason: Rejected["reason"]): Rejected => ({ ok: false, re
 
 /**
  * The Bill and its open Expense (not draft, not closed), or not_found when it is not in the Actor's slice (the loader
- * scoped it). A Bill on a submitted Claim is locked for every command (design §1) but the one that names it open.
+ * scoped it). A Bill on a submitted Claim is locked for every command (design §1).
  */
-function findBill(slice: Slice, billId: string, open?: "submitted") {
+function findBill(slice: Slice, billId: string) {
   for (const expense of Object.values(slice.expenses)) {
     const bill = expense.bills.find((b) => b.id === billId);
     if (!bill) continue;
     if (expense.draft || expense.closedReason) return reject("invalid_transition");
-    if (locked(bill) && bill.claim !== open) return reject("locked");
+    if (locked(bill)) return reject("locked");
     return { ok: true as const, expense, bill };
   }
   return reject("not_found");
@@ -1121,8 +1105,6 @@ export function apply(slice: Slice, event: Event): Slice {
       const bills = expense.bills.filter((b) => b.id !== event.billId);
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, bills } } };
     }
-    case "OwedToUniversityRecorded":
-      return slice; // ponytail: no Owed to university in the slice until Claims read it
   }
 }
 

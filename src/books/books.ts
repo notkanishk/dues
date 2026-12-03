@@ -165,7 +165,6 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[]]> {
       // two Claimants; the core refuses that move, but only after loading both, so both are locked.
       return [0, [...(await expenseOf(tx, bills, command.billId)), command.toExpenseId]];
     case "ExpectRefund":
-      return [2, await expenseOf(tx, bills, command.billId)]; // a partial Refund on a submitted Claim makes an Owed to university too
     case "DetachBill":
     case "SplitExpectedBill":
     case "CloseOrder":
@@ -277,7 +276,6 @@ function entityOf(event: Event): [Entity, string] {
     case "RemainderWrittenOff":
     case "RemainderWriteOffWithdrawn":
     case "BillWithdrawn":
-    case "OwedToUniversityRecorded": // ponytail: its own entity once Claims store the record
       return ["bill", event.billId];
     case "RefundExpected":
     case "RefundReceived":
@@ -425,10 +423,6 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "ExpenseClosed":
       await tx.update(expenses).set({ closedReason: event.reason }).where(eq(expenses.id, event.expenseId));
       return;
-    case "OwedToUniversityRecorded":
-      // ponytail: unreachable until the loader fills Claim membership; the Claims tasks write the record and its
-      // attention item. Refused loudly meanwhile: money owed is never dropped in silence.
-      throw new Error("Owed to university arrives with Claims");
     case "ExpenseCorrected": {
       const { amount, payee, paidOn, fundId, purposeId, paymentMethodId, whatFor } = event.changes;
       await tx
