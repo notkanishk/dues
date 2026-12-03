@@ -146,6 +146,17 @@ describe("Entry without a bill", () => {
     expect(await read(mickey, (await added(mickey, { fundId: MAKERSPACE })).expenseId)).toMatchObject({ fundId: MAKERSPACE, purposeId: null });
   });
 
+  it("Entry follows the Claimant's Fund order: with \"Travel grant\" moved above Makerspace, an entry naming no Fund goes into Travel grant (R1)", async () => {
+    const mickey = claimant();
+    const travel = ok(await books.execute(mickey, { type: "CreateFund", name: "Travel grant" })).events[0];
+    if (travel?.type !== "FundCreated") throw new Error("expected FundCreated");
+    expect(await read(mickey, (await added(mickey)).expenseId)).toMatchObject({ fundId: MAKERSPACE });
+    ok(await books.execute(mickey, { type: "OrderFunds", fundIds: [travel.fundId, MAKERSPACE] }));
+    const sheet = await books.prompt(mickey);
+    expect(sheet.ok && sheet.preselectedFundId).toBe(travel.fundId);
+    expect(await read(mickey, (await added(mickey)).expenseId)).toMatchObject({ fundId: travel.fundId, purposeId: null });
+  });
+
   it("refuses blank remarks as validation, and another Claimant's Fund, Purpose or Payment method as not_found, writing nothing", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const theirs = await cash(dexter);
