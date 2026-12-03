@@ -99,6 +99,13 @@ export type ReturnBill = { readonly type: "ReturnBill"; readonly billId: string 
  */
 export type MarkRefundReceived = { readonly type: "MarkRefundReceived"; readonly refundId: string; readonly refundedOn: string; readonly amount?: Money };
 /**
+ * "Claim the difference" (owner decision A3b): a Refund received for less than expected is reimbursed. A ready No bill
+ * for the shortfall, remarked "Refund short by ₹20.00", so the Expense can settle once it is reimbursed. Once per Refund.
+ */
+export type ClaimRefundShortfall = { readonly type: "ClaimRefundShortfall"; readonly refundId: string };
+/** Undoes ClaimRefundShortfall: its No bill is taken back and the shortfall is a mismatch again. */
+export type UndoClaimRefundShortfall = { readonly type: "UndoClaimRefundShortfall"; readonly refundId: string };
+/**
  * Corrects an Expense's amount, payee, paid-on date, Payment method, Fund, Purpose or What for (expense-tracking,
  * Expense corrections): only the fields given change.
  */
@@ -190,6 +197,8 @@ export type Command =
   | CancelBill
   | ReturnBill
   | MarkRefundReceived
+  | ClaimRefundShortfall
+  | UndoClaimRefundShortfall
   | CorrectExpense
   | CorrectBill
   | ConfirmDiffers
@@ -233,6 +242,8 @@ export type Event =
       readonly description: string | null;
       readonly remarks: string | null;
       readonly fromBillId: string | null;
+      /** A shortfall's No bill (A3b): the Refund received short. */
+      readonly fromRefundId?: string;
     }
   | { readonly type: "BillMoved"; readonly billId: string; readonly fromExpenseId: string; readonly toExpenseId: string }
   | { readonly type: "ExpectedBillReduced"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
@@ -340,6 +351,8 @@ export type BillState = {
   closedAs: CloseChoice | null;
   /** The expected Bill a leftover's No bill came from. */
   fromBillId: string | null;
+  /** The Refund received short a shortfall's No bill came from (A3b); absent or null otherwise. */
+  fromRefundId?: string | null;
   /** The state of the Claim it is on; a Bill is claimed from the moment it is added, draft included. Null until Claims exist (the loader fills it then). */
   claim: "draft" | "submitted" | "reimbursed" | null;
 };
@@ -797,15 +810,68 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
     }
     case "MarkRefundReceived": {
       // Not refused on a closed Expense: closing may leave a Refund still expected (FUNCTIONAL §3.1).
-      const expense = Object.values(slice.expenses).find((e) => e.refunds.some((r) => r.id === command.refundId));
-      const refund = expense?.refunds.find((r) => r.id === command.refundId);
-      if (!expense || !refund) return reject("not_found");
+      const found = findRefund(slice, command.refundId);
+      if (!found.ok) return found;
+      const { expense, refund } = found;
       if (deriveRefund(refund) !== "expected") return reject("invalid_transition");
       if (!isDate(command.refundedOn)) return rejectField("refundedOn");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
       return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn, amount: command.amount ?? refund.amount }]);
     }
+    case "ClaimRefundShortfall":
+    case "UndoClaimRefundShortfall": {
+      const found = findRefund(slice, command.refundId);
+      if (!found.ok) return found;
+      const { expense, refund } = found;
+      if (expense.draft || expense.closedReason) return reject("invalid_transition");
+      const noBill = expense.bills.find((b) => b.fromRefundId === refund.id);
+      if (command.type === "UndoClaimRefundShortfall") {
+        if (!noBill || noBill.cancelled || !noBill.amount) return reject("invalid_transition");
+        if (locked(noBill)) return reject("locked");
+        return ok([
+          ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
+          { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
+        ]);
+      }
+      const short = shortfall(refund);
+      if (!short || noBill) return reject("invalid_transition"); // once per Refund, while its No bill stands
+      const [billId] = slice.newIds as [string];
+      return ok([
+        {
+          type: "BillAdded",
+          billId,
+          expenseId: expense.id,
+          kind: "no_bill",
+          amount: short,
+          // ponytail: the Payment's date, as a leftover's No bill takes; the decision names none.
+          fulfilledOn: expense.paidOn,
+          description: expense.whatFor,
+          remarks: `Refund short by ${formatRupees(short)}`,
+          fromBillId: null,
+          fromRefundId: refund.id,
+        },
+      ]);
+    }
   }
+}
+
+/** The Refund and its Expense, or not_found when it is not in the Actor's slice (the loader scoped it). */
+function findRefund(slice: Slice, refundId: string) {
+  for (const expense of Object.values(slice.expenses)) {
+    const refund = expense.refunds.find((r) => r.id === refundId);
+    if (refund) return { ok: true as const, expense, refund };
+  }
+  return reject("not_found");
+}
+
+/**
+ * How much less came back than was expected (A3b), when that gap is in the Open amount: none for a Refund not yet
+ * received, received in full or more, or handled outside Dues (O4).
+ */
+function shortfall(refund: RefundState): Money | null {
+  if (!refund.received || !refund.receivedAmount || outsideDues(refund)) return null;
+  const short = minus(refund.amount, refund.receivedAmount);
+  return short.paise > 0 ? short : null;
 }
 
 const ok = (events: Event[], jobs: Job[] = []): Decision => ({ ok: true, events, jobs });
@@ -960,6 +1026,7 @@ export function apply(slice: Slice, event: Event): Slice {
         closedAs: null,
         fromBillId: event.fromBillId,
         claim: null,
+        ...(event.fromRefundId && { fromRefundId: event.fromRefundId }),
       };
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, bills: [...expense.bills, bill] } } };
     }
@@ -1152,7 +1219,11 @@ export function orderPage(slice: Slice, expenseId: string, actor: Actor, now: Da
     refunds: expense.refunds.map((r) => ({
       id: r.id,
       status: deriveRefund(r),
-      commands: offered([["MarkRefundReceived", { type: "MarkRefundReceived", refundId: r.id, refundedOn: today }]]),
+      commands: offered([
+        ["MarkRefundReceived", { type: "MarkRefundReceived", refundId: r.id, refundedOn: today }],
+        ["ClaimRefundShortfall", { type: "ClaimRefundShortfall", refundId: r.id }],
+        ["UndoClaimRefundShortfall", { type: "UndoClaimRefundShortfall", refundId: r.id }],
+      ]),
     })),
     stillExpected: expected
       ? {

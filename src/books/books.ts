@@ -175,7 +175,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[]]> {
     case "ConfirmDiffers":
     case "UndoCloseOrder":
       return [0, await expenseOf(tx, bills, command.billId)];
+    case "ClaimRefundShortfall":
+      return [1, await expenseOf(tx, refunds, command.refundId)];
     case "MarkRefundReceived":
+    case "UndoClaimRefundShortfall":
       return [0, await expenseOf(tx, refunds, command.refundId)];
     case "CorrectExpense":
     case "CloseExpense":
