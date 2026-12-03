@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ExtractInput, ExtractResult, Extractor, RawExtraction } from "./extractor";
@@ -17,6 +16,17 @@ export const KILL_GRACE_MS = 5_000;
 export const RESULT_GRACE_MS = 2_000;
 
 const TEXT_LAYER = "text-layer.txt";
+
+/**
+ * Each run's two dirs live here (a tmpfs in the worker, deploy/compose.yaml), not in /tmp: a deny rule
+ * beats every allow rule, so /tmp can be denied only if the bill's own dir is elsewhere.
+ */
+export const RUN_BASE = "/run/dues-reader";
+
+// The CLI runs as the worker's uid, so `Read` alone would approve any path it can open, /proc/<pid>/environ
+// included. Three layers keep it in the bill's dir: the allow rule, these deny rules, and the setting below.
+// `//` is an absolute path in permission rules; `./` is relative to the run's cwd.
+const DENIED_READS = ["proc", "app", "etc", "root", "home", "var", "tmp"].map((dir) => `Read(//${dir}/**)`);
 
 // Field rules as in the extraction experiment (design §3); only the file paragraph is new.
 // The bill's content never goes into argv: it stays in files in the bill's directory.
@@ -54,8 +64,9 @@ function credential(env: Env) {
 type Env = Record<string, string | undefined>;
 type Timing = { timeoutMs: number; killGraceMs: number; resultGraceMs: number };
 
-export function claudeCli(opts: { env?: Env } & Partial<Timing> = {}): Extractor {
+export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing> = {}): Extractor {
   const env = opts.env ?? process.env;
+  const runBase = opts.runBase ?? RUN_BASE;
   const timing: Timing = {
     timeoutMs: opts.timeoutMs ?? READ_TIMEOUT_MS,
     killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
@@ -72,8 +83,8 @@ export function claudeCli(opts: { env?: Env } & Partial<Timing> = {}): Extractor
         "--json-schema", JSON.stringify(z.toJSONSchema(input.schema)),
         "--model", MODEL,
         "--tools", "Read",
-        "--allowedTools", "Read",
-        "--disallowedTools", "mcp__*",
+        "--allowedTools", "Read(./**)",
+        "--disallowedTools", ...DENIED_READS, "mcp__*",
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--permission-mode", "dontAsk",
@@ -81,8 +92,8 @@ export function claudeCli(opts: { env?: Env } & Partial<Timing> = {}): Extractor
         "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
         ...signIn.bare,
       ];
-      const config = await mkdtemp(join(tmpdir(), "dues-claude-config-"));
-      const billDir = await mkdtemp(join(tmpdir(), "dues-bill-"));
+      const config = await mkdtemp(join(runBase, "config-"));
+      const billDir = await mkdtemp(join(runBase, "bill-"));
       try {
         await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
         if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
