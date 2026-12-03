@@ -334,7 +334,7 @@ Web process and worker process from the same image; Postgres holds data and queu
 7. Do paperless archive PDFs exist for every Bill file type, including HEIC?
 8. ~~IDs~~ **Resolved (maintainer, 2026-11-20), ADR 0005:** UUIDv7 keys inside; References `E-213`, `B-431`, `R-12`, `O-1` from one global sequence per type, unpadded. Was: Tracker IDs (`E-…`, `B-…`): one global sequence or per Claimant?
 9. ~~Admin scope~~ **Resolved (maintainer, 2026-11-20):** `admin` may see and do everything across all Claimants. The Actor carries the role; the single authorization Seam lets an admin Actor signed in by session pass the ownership filter (over MCP or Intake an admin has only their own Claimant's scope), and every admin change on another Claimant's data is audited with the admin as actor.
-   - **The Advance is outside admin scope. Decision pending the owner's confirmation (2026-11-27).** An admin by session never sees, sets or sums another Claimant's Advance: identity-access says the Advance "MUST NOT share it with any other Claimant", and that narrower rule applies over "Admin sees everything" ("read and act on every Claimant's data"). Built so: `SetAdvance` reaches only Funds the Actor has, and the `advances` query sums only the Actor's own Expenses through Books' one Claimant filter, never the admin-wide scope.
+   - **The Advance is outside admin scope. Confirmed by the owner, 2026-11-27 (A2).** An admin by session never sees, sets or sums another Claimant's Advance: identity-access says the Advance "MUST NOT share it with any other Claimant", and that narrower rule applies over "Admin sees everything" ("read and act on every Claimant's data"). Built so: `SetAdvance` reaches only Funds the Actor has, and the `advances` query sums only the Actor's own Expenses through Books' one Claimant filter, never the admin-wide scope.
    - **Advance audit payloads hold the total.** `AdvanceTurnedOn` and `AdvanceTotalChanged` entries carry the amount, owned by the Claimant. No audit reader exists yet; a future admin audit reader must redact these totals, or it shares the Advance the rule above keeps private.
 10. ~~Stored status~~ **Resolved:** no spec scenario requires a stored status column; derive-on-read stands. Was: is derive-on-read acceptable for the specs' wording of "status", or do any scenarios require a stored status?
 11. ~~Ledger table~~ **Resolved:** `duplicate-guard` spec now imports history as Ledger lines (D9). Was: Ledger as its own table (D9) vs the functional spec's "Bills without an Expense": confirm with the `duplicate-guard` spec.
@@ -342,7 +342,7 @@ Web process and worker process from the same image; Postgres holds data and queu
 13. Gmail compose scope: does the university Workspace allow it (being checked)? Without it the zip and `.eml` paths carry the mail step.
 14. Attachment size: shrinking (about 18 MB raw target, largest images first, then scanned PDFs, never text PDFs) and splitting into two mails are decided. Open: confirm Gmail's 25 MB limit on the encoded mail with one real draft of about 22 MB.
 15. ~~Leftover threshold~~ **Resolved (owner, 2026-11-22), decisions 55 and 56:** a leftover under ₹10 skips the question and offers "₹1 left. Close the order?" (yes = Not claiming). "No more invoices" asks one three-way question: Refund coming (expected Refund), Claim without a bill (a `no_bill` Bill, `ready`), Not claiming (remainder written off, counted in the Open amount, Advance unchanged). Each can be undone from the Order page.
-16. Which Fund a new Purpose starts on.
+16. ~~Which Fund a new Purpose starts on~~ **Resolved (owner, 2026-11-27), decision F3:** a new Purpose starts on the Fund currently preselected on the prompt (expense-tracking, Purpose).
 17. Registering Dues with Google for Gmail drafts (OAuth client, verification): parked, owner: later.
 18. ~~Approvers list in the profile~~ **Resolved (owner, 2026-11-22), decision 54:** removed. Each Fund keeps its own To and CC; a personal version of a Fund can change them.
 
@@ -383,3 +383,48 @@ What will be verified, whatever the stack:
 - `admin` sees and does everything, audited (identity-access).
 - UUIDv7 keys plus global unpadded References (ADR 0005, platform-foundations).
 - Pluggable extraction (ADR 0006): one OpenAI-compatible provider Adapter configured by rows; Claimant's Claude Code pushes Readings over MCP; append-only Readings folded into one proposal; external providers only with the Claimant's opt-in; rules extractor dropped.
+
+## Decisions recorded 2026-11-27 (owner)
+
+Owner: "rest im okay with the recommendations." and "keep no cap, go ahead". Each line points to the spec requirement it changes or confirms; "built" means the code already does it.
+
+**Matching (bill-matching)**
+- M1: an invoice that could split an Order but exactly matches another candidate raises a Check and never splits. "A smaller invoice splits the Order"; "Auto-attach only on a strong match".
+- M2: a still-open online Order from the bill's shop takes the bill outside ±10 days, up to its Open amount, with a Check; no day cap; Reminders keep nudging the old Order until "No more invoices". "Candidate Expenses for a bill".
+- M3: a Payback is neutral on vendor; with several candidates it raises a Check; alone it auto-attaches only for its exact amount. "Bill for a Payback matches on amount and date".
+- M4: two equally fitting invoice-only Expenses for one payment confirmation give a new Expense, never a guess. "Late payment confirmation attaches to the Expense".
+- M5: Check ranking: order number, exact amount within the window, vendor, nearest date, lowest ID. "Anything else raises a Check".
+- M6: a Bill on a submitted or reimbursed Claim never moves; a late-found reimbursed invoice closes the old Order as "Not claiming". "A Bill on a submitted or reimbursed Claim never moves".
+
+**Payment methods (identity-access, expense-tracking)**
+- P1 (build): "Default Cash" preselects the Claimant's own active Payment method labelled "Cash", none if absent; nothing seeded. "Claimant-defined Payment methods"; "Entry without a bill".
+
+**Advance**
+- A1 (built): draft Expenses do not lower Advance left. "Advance balance".
+- A2 (built): the Advance is never shown to another Claimant, an admin included; this settles the pending line in Open Question 9. "Advance is a personal amount on a Fund"; "Role gate"; "Admin sees everything".
+- A3 (build): "Refund received" records the amount actually received. "Order cancellation and Refunds"; "Open amount invariant"; "Advance balance".
+- A4 (build): an Expense closed as duplicate counts for neither its Payment nor its Refunds in Advance left. "Advance balance".
+
+**Funds and Purposes**
+- F1 (build): the upload prompt preselects the first Fund in the Claimant's own order. "Funds on the upload prompt".
+- F2 (built): with two or more active Purposes in different Funds, Makerspace is preselected, or the shared Fund when all are in one. "Purpose".
+- F3: a new Purpose starts on the Fund currently preselected on the prompt; resolves Open Question 16. "Purpose".
+- F4 (build): the Fund's creator or an admin can unarchive a Fund. "Funds define how a Claim is made" (claims).
+- F5 (built): "Keep mine" acknowledges "Team version updated". "Personal versions and the snapshot" (claims).
+
+**Access and audit**
+- X1 (built): no one, an admin included, moves a Bill between two Claimants' Expenses. "The Order page" (Move).
+- X2 (build): an admin opening another Claimant's Expense, Order or Claim is audited as a read entry; own reads are not logged. "Admin sees everything".
+- X3 (built): access needs the `claimant` role; there are no admin-only accounts. "Role gate".
+
+**Orders, Refunds, closing**
+- O1 (built): moving a Bill larger than the target's remainder is refused with a hint. "The Order page".
+- O2 (built): a detached Expense keeps the Order's kind. "The Order page".
+- O3 (build with Claims): closing an Expense takes its Bills off a draft Claim and cancels them. "Closing an Expense".
+- O4 (build): a partial Refund on a delivered Bill counts against the Open amount only. "Order cancellation and Refunds".
+
+**Status and display**
+- S1 (build): a sixth open reason, ready to file; it cannot coexist with in claim. "Why an Expense is open".
+- S2: "Differs from the document" shows until the Claimant confirms the document says so; FUNCTIONAL §3.2 corrected to match. "Bill corrections after a document is attached".
+- S3 (build with sign-in, task 2.7): a Payment dated after today in the Claimant's time zone is refused. "Expense ownership and fields".
+- S4 (built): negative amounts show as "-₹1.50". "Money stored as integer paise" (platform-foundations).
