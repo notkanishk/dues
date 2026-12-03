@@ -108,20 +108,24 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
   };
 }
 
-type Run = { stdout: string; notFound?: boolean; timedOut?: boolean };
+/** The JSON result is a few KiB; past this the run is killed and the read is `unavailable`. */
+export const MAX_STDOUT_BYTES = 1024 * 1024;
 
-const isResult = (stdout: string) => {
+/** `result` is stdout parsed once (the CLI's JSON, checked field by field), or undefined when it is not JSON. */
+type Run = { result?: any; notFound?: boolean; timedOut?: boolean; overflow?: boolean };
+
+const parse = (chunks: Buffer[]) => {
   try {
-    return JSON.parse(stdout)?.type === "result";
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    return false;
+    return undefined;
   }
 };
 
 /**
  * Spawns the CLI (argument array, no shell) as the leader of its own process group, so a stop reaches
  * everything it started: SIGTERM, then SIGKILL after the grace period. Stopped on timeout, shortly
- * after its result is printed, and at once (leftovers) when it exits.
+ * after its result is printed, at once past MAX_STDOUT_BYTES, and at once (leftovers) when it exits.
  */
 function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): Promise<Run> {
   return new Promise((resolve) => {
@@ -145,20 +149,30 @@ function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): 
       signal("SIGTERM");
       timers.push(setTimeout(() => signal("SIGKILL"), t.killGraceMs));
     };
-    let stdout = "";
-    let answered = false;
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let result: Run["result"];
     let timedOut = false;
-    timers.push(setTimeout(() => ((timedOut = !answered), stop()), t.timeoutMs));
+    let overflow = false;
+    timers.push(setTimeout(() => ((timedOut = result === undefined), stop()), t.timeoutMs));
     child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk;
-      if (!answered && isResult(stdout)) {
-        answered = true;
-        timers.push(setTimeout(stop, t.resultGraceMs));
+      if (overflow || result !== undefined) return; // nothing after the result counts
+      size += chunk.length;
+      if (size > MAX_STDOUT_BYTES) {
+        overflow = true;
+        return signal("SIGKILL");
       }
+      chunks.push(chunk);
+      // The CLI ends its one JSON line with a newline: parse only then, not on every chunk.
+      if (chunk.at(-1) !== 0x0a) return;
+      const parsed = parse(chunks);
+      if (parsed?.type !== "result") return;
+      result = parsed;
+      timers.push(setTimeout(stop, t.resultGraceMs));
     });
     child.on("exit", () => signal("SIGKILL"));
-    child.on("error", (err: NodeJS.ErrnoException) => done({ stdout, notFound: err.code === "ENOENT" }));
-    child.on("close", () => done({ stdout, timedOut }));
+    child.on("error", (err: NodeJS.ErrnoException) => done({ notFound: err.code === "ENOENT" }));
+    child.on("close", () => done(overflow ? { overflow } : { result: result ?? parse(chunks), timedOut }));
   });
 }
 
@@ -169,13 +183,9 @@ function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): 
 function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
   if (run.notFound) return { status: "unavailable", reason: "version" };
   if (run.timedOut) return { status: "unavailable", reason: "timeout" };
-  let r;
-  try {
-    r = JSON.parse(run.stdout);
-  } catch {
-    return { status: "unavailable", reason: "transient" }; // a crash, a kill, or no result at all
-  }
-  if (r?.type !== "result") return { status: "unavailable", reason: "transient" };
+  if (run.overflow) return { status: "unavailable", reason: "transient" };
+  const r = run.result;
+  if (r?.type !== "result") return { status: "unavailable", reason: "transient" }; // a crash, a kill, or no result
   // dontAsk with --tools Read leaves nothing to deny unless the bill asked for more than reading.
   if (Array.isArray(r.permission_denials) && r.permission_denials.length > 0) return { status: "contract_mismatch", reason: "suspicious" };
   const api = r.api_error_status;
