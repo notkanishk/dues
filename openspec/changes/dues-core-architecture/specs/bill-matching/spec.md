@@ -118,8 +118,8 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 
 #### Scenario: Order number leads the ranking
 - **WHEN** a ₹1,200.00 Invoice carries the order number of a ₹3,000.00 online Expense, and another Expense has an Open amount of exactly ₹1,200.00 within the window
-- **THEN** it does not split automatically and a Check is raised
-- **AND** the Expense matching on order number is ranked the better fit, and the Check names the other
+- **THEN** it is attached to the Expense matching on order number, as the better fit, with a Check naming the other: the expected Bill is split now (₹1,200.00 Fulfilled, ₹1,800.00 still expected), and the new Bill cannot go on a Claim until the Check is confirmed
+- **AND** "Move" to the other Expense undoes the split and leaves ₹3,000.00 expected again
 
 #### Scenario: Ranking ends at the lowest ID
 - **WHEN** two Expenses tie on order number, amount, vendor and date distance
