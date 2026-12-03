@@ -60,7 +60,7 @@ const list = (...names: string[]) => ({ query }: Seen): Reply => {
   const results = names.flatMap((n) => fixture(n).results).filter(
     (r: { id: number; name: string }) => (!byName || r.name.toLowerCase() === byName) && (!ids || ids.includes(r.id)),
   );
-  return { json: { count: results.length, next: null, previous: null, all: results.map((r: { id: number }) => r.id), results } };
+  return { json: { count: results.length, next: null, previous: null, results } };
 };
 
 const library: Record<string, Route> = {
@@ -125,6 +125,13 @@ describe("every call", () => {
     expect(await adapter(url).getDocument(101)).toEqual({ status: "unavailable", reason: "network" });
   });
 
+  it("never follows a redirect, so the token never reaches another port", async () => {
+    const other = fixtureServer(library);
+    const { url } = fixtureServer({ "GET /api/documents/101/": { status: 302, body: "", headers: { location: `${other.url}/api/documents/101/` } } });
+    expect(await adapter(url).getDocument(101)).toMatchObject({ status: "contract_mismatch" });
+    expect(other.seen).toEqual([]);
+  });
+
   it("never puts the token in a result or a log line", async () => {
     const logs = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
     const results: unknown[] = [];
@@ -185,6 +192,14 @@ describe("getDocument", () => {
     });
     expect(seen.every((s) => s.method === "GET")).toBe(true);
     expect(seen.find((s) => s.path === "/api/tags/")?.query.get("id__in")).toBe("1,9");
+  });
+
+  it("returns the root version's checksum, the one findByChecksum searches, not the newest version's", async () => {
+    const { url } = fixtureServer({ ...library, "GET /api/documents/101/": { fixture: "document-101-versioned" } });
+    expect(await adapter(url).getDocument(101)).toMatchObject({
+      status: "ok",
+      value: { checksum: "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321" },
+    });
   });
 
   it("has no owner, type or tags to look up when paperless has none", async () => {
@@ -273,16 +288,21 @@ describe("findByChecksum", () => {
 });
 
 describe("listInbox", () => {
-  it("walks every page of inbox documents added before the cut-off", async () => {
-    const { url, seen } = fixtureServer({
-      "GET /api/documents/": ({ query }) => ({ fixture: query.get("page") === "2" ? "inbox-page-2" : "inbox-page-1" }),
-    });
+  it("asks once, at paperless's largest page, for inbox document ids added before the cut-off", async () => {
+    const { url, seen } = fixtureServer({ "GET /api/documents/": { fixture: "inbox" } });
     expect(await adapter(url).listInbox(new Date("2026-03-04T00:00:00Z"))).toEqual({ status: "ok", value: [101, 102, 104] });
-    expect(seen).toHaveLength(2);
-    for (const s of seen) {
-      expect(s.query.get("tags__name__iexact")).toBe("inbox");
-      expect(s.query.get("added__lt")).toBe("2026-03-04T00:00:00.000Z");
-    }
+    expect(seen).toHaveLength(1);
+    expect(Object.fromEntries(seen[0].query)).toEqual({
+      tags__name__iexact: "inbox",
+      added__lt: "2026-03-04T00:00:00.000Z",
+      fields: "id",
+      page_size: "100000",
+    });
+  });
+
+  it("never answers a 404 as not_found: the list exists, so paperless misread the request", async () => {
+    const { url } = fixtureServer({ "GET /api/documents/": { status: 404, json: { detail: "Invalid page." } } });
+    expect(await adapter(url).listInbox(new Date("2026-03-04T00:00:00Z"))).toMatchObject({ status: "contract_mismatch" });
   });
 });
 
@@ -309,6 +329,30 @@ describe("annotate", () => {
         { field: 4, value: "INR2500.00" },
       ],
     });
+  });
+
+  it("resolves every name first, then reads the document and writes it straight away", async () => {
+    const { url, seen } = fixtureServer(library);
+    await adapter(url).annotate(101, {
+      type: "Payment proof",
+      correspondent: "Sample Electronics",
+      addTags: ["reimb:ready"],
+      removeTags: ["inbox"],
+      fields: { Amount: "INR2500.00" },
+    });
+    expect(seen.slice(-2).map((s) => `${s.method} ${s.path}`)).toEqual(["GET /api/documents/101/", "PATCH /api/documents/101/"]);
+    expect(seen.filter((s) => s.path === "/api/documents/101/")).toHaveLength(2);
+  });
+
+  it("takes the tag a racing create made, when its own create is refused", async () => {
+    const made = fixture("tag-created");
+    const { url, seen } = fixtureServer({
+      ...library,
+      "GET /api/tags/": [{ fixture: "empty-list" }, { json: { count: 1, next: null, previous: null, results: [made] } }],
+      "POST /api/tags/": { status: 400, json: { error: "Object violates owner / name unique constraint" } },
+    });
+    expect(await adapter(url).annotate(101, { addTags: ["reimb:ready"] })).toEqual({ status: "ok", value: undefined });
+    expect(seen.find((s) => s.method === "PATCH")?.json).toEqual({ tags: [1, 9, 12] });
   });
 
   it("sends only what it was given", async () => {
@@ -365,6 +409,32 @@ describe("upload", () => {
       status: "rejected",
       detail: "claim-form.pdf: Unsupported mime type application/x-msdownload",
     });
+  });
+
+  it("is rejected with the document it duplicates", async () => {
+    const { url } = fixtureServer({
+      "POST /api/documents/post_document/": { fixture: "post-document" },
+      "GET /api/tasks/": { fixture: "task-duplicate" },
+    });
+    expect(await adapter(url, { pollMs: 5 }).upload(form, meta)).toMatchObject({ status: "rejected", duplicateOf: 101 });
+  });
+
+  it("clips paperless's reason to 200 characters", async () => {
+    const failed = fixture("task-failure");
+    failed.results[0].result_data.error_message = "x".repeat(5_000);
+    const { url } = fixtureServer({
+      "POST /api/documents/post_document/": { fixture: "post-document" },
+      "GET /api/tasks/": { json: failed },
+    });
+    expect(await adapter(url, { pollMs: 5 }).upload(form, meta)).toEqual({ status: "rejected", detail: "x".repeat(200) });
+  });
+
+  it("keeps polling through an unavailable poll: the file is already posted", async () => {
+    const { url } = fixtureServer({
+      "POST /api/documents/post_document/": { fixture: "post-document" },
+      "GET /api/tasks/": [{ status: 503, json: { detail: "busy" } }, { fixture: "task-success" }],
+    });
+    expect(await adapter(url, { pollMs: 5 }).upload(form, meta)).toEqual({ status: "ok", value: 118 });
   });
 
   it("is unavailable: timeout when consumption never finishes", async () => {

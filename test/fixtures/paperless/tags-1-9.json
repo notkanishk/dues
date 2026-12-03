@@ -2,7 +2,6 @@
   "count": 2,
   "next": null,
   "previous": null,
-  "all": [1, 9],
   "results": [
     { "id": 1, "slug": "inbox", "name": "inbox", "color": "#a6cee3", "text_color": "#000000", "match": "", "matching_algorithm": 0, "is_insensitive": true, "is_inbox_tag": true, "document_count": 4, "owner": null, "user_can_change": true, "parent": null, "children": [] },
     { "id": 9, "slug": "phone", "name": "phone", "color": "#b2df8a", "text_color": "#000000", "match": "", "matching_algorithm": 0, "is_insensitive": true, "is_inbox_tag": false, "document_count": 11, "owner": 7, "user_can_change": true, "parent": null, "children": [] }
