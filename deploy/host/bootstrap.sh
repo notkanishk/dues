@@ -162,6 +162,21 @@ umask 077
 cd /opt/dues
 [[ -f .image.env && -f .env ]] || { echo "no Dues stack in /opt/dues yet: deploy first" >&2; exit 1; }
 image="$(cut -d= -f2 .image.env)"
+bare=()
+# A pasted token can arrive wrapped over several lines, and read stops at the first line break: read lines
+# until an empty one and join them, dropping whitespace. Nothing is echoed.
+read_secret() {
+  local line s=""
+  echo "$1"
+  echo "(Paste it, then press Enter on an empty line. Nothing is shown.)"
+  while IFS= read -r -s line; do
+    line="${line//[[:space:]]/}"
+    if [[ -z "$line" ]]; then [[ -n "$s" ]] && break || continue; fi
+    s+="$line"
+  done
+  echo
+  secret="$s"
+}
 
 echo "How should the bill reader sign in to Claude?"
 echo "  a) a Claude account (subscription token from claude setup-token)"
@@ -179,23 +194,35 @@ case "$choice" in
     docker run --rm -it --log-driver none --network bridge --user 65532:65532 \
       -e HOME=/tmp -e DISABLE_UPDATES=1 -e DISABLE_TELEMETRY=1 -e DISABLE_ERROR_REPORTING=1 \
       --entrypoint claude "$image" setup-token || { echo "claude setup-token did not finish; nothing changed" >&2; exit 1; }
-    read -r -s -p "Paste the token it printed (hidden): " secret; echo
+    read_secret "Paste the token it printed (all of it; it may wrap over several lines)."
     printf '\033[3J\033[H\033[2J' # clear the screen and scrollback, which held the printed token
     ;;
   b)
-    var=ANTHROPIC_API_KEY
-    read -r -s -p "Paste the Console API key (hidden): " secret; echo
+    var=ANTHROPIC_API_KEY; bare=(--bare)
+    read_secret "Paste the Console API key."
     ;;
   *) echo "nothing changed" >&2; exit 1 ;;
 esac
 [[ "$secret" =~ ^[A-Za-z0-9_-]{20,}$ ]] || { unset secret; echo "that does not look like a token or key; nothing changed" >&2; exit 1; }
 
+# Test the new credential in a throwaway reader container before saving it; on failure the old one stays.
 tmp="$(mktemp /opt/dues/.reader.env.XXXXXX)"
 trap 'rm -f "$tmp" "${tmpenv:-}"' EXIT
 printf '%s=%s\n' "$var" "$secret" > "$tmp"
 unset secret
 chown root:root "$tmp"
 chmod 0600 "$tmp"
+echo "Testing it with one tiny call to Claude..."
+out="$(docker run --rm --log-driver none --user 65532:65532 --env-file "$tmp" \
+  -e HOME=/tmp/c -e TMPDIR=/tmp/c -e CLAUDE_CONFIG_DIR=/tmp/c -e DISABLE_UPDATES=1 \
+  -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_TELEMETRY=1 -e DISABLE_ERROR_REPORTING=1 \
+  --entrypoint sh "$image" -c 'mkdir -p /tmp/c && exec claude "$@"' sh \
+  -p "Reply with OK" --output-format json --model claude-opus-5-5 --tools "" --max-turns 1 "${bare[@]}" 2>/dev/null)" || true
+if ! jq -e '.is_error == false and (.result | test("OK"))' >/dev/null 2>&1 <<<"$out"; then
+  echo "test call failed ($(jq -r '"subtype=\(.subtype // "none") api_status=\(.api_error_status // "none")"' 2>/dev/null <<<"$out" || echo "no result")); nothing changed, the previous credential stays" >&2
+  exit 1
+fi
+echo "test call: pass"
 mv "$tmp" reader.env
 if grep -q -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env; then
   tmpenv="$(mktemp /opt/dues/.env.XXXXXX)"
