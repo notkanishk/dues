@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import type { ExtractInput, ExtractResult, Extractor } from "./extractor";
 
@@ -10,10 +13,30 @@ const MAX_TURNS = 8;
 const PROMPT = `You read Indian bills: GST tax invoices, e-commerce invoices, thermal receipts, handwritten shop bills and UPI payment confirmation screenshots.
 Never guess.`;
 
+// Set on every run. Nothing else of the worker's environment reaches the CLI (no DATABASE_URL, no
+// ANTHROPIC_AUTH_TOKEN); only PATH and exactly one credential do.
+const ISOLATION = {
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+  DISABLE_UPDATES: "1",
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  DISABLE_TELEMETRY: "1",
+  DISABLE_ERROR_REPORTING: "1",
+};
+
+/** The subscription token wins when both are set; `dues-claude-login` writes only one. */
+function credential(env: NodeJS.ProcessEnv) {
+  if (env.CLAUDE_CODE_OAUTH_TOKEN) return { vars: { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN }, bare: [] };
+  // --bare ignores CLAUDE_CODE_OAUTH_TOKEN, so it is only for an API key.
+  if (env.ANTHROPIC_API_KEY) return { vars: { ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY }, bare: ["--bare"] };
+  return undefined;
+}
+
 export function claudeCli(opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Extractor {
   const env = opts.env ?? process.env;
   return {
     async extract(input: ExtractInput): Promise<ExtractResult> {
+      const signIn = credential(env);
+      if (!signIn) return { status: "refused" };
       const args = [
         "-p", PROMPT,
         "--output-format", "json",
@@ -27,12 +50,19 @@ export function claudeCli(opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } 
         "--permission-mode", "dontAsk",
         "--max-turns", String(MAX_TURNS),
         "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
+        ...signIn.bare,
       ];
-      const child = spawn("claude", args, { env, stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      child.stdout.on("data", (c) => (stdout += c));
-      await new Promise((resolve) => child.on("close", resolve));
-      return { status: "read", extraction: JSON.parse(stdout).structured_output };
+      const config = await mkdtemp(join(tmpdir(), "dues-claude-config-"));
+      try {
+        const childEnv = { PATH: env.PATH, HOME: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
+        const child = spawn("claude", args, { env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+        let stdout = "";
+        child.stdout.on("data", (c) => (stdout += c));
+        await new Promise((resolve) => child.on("close", resolve));
+        return { status: "read", extraction: JSON.parse(stdout).structured_output };
+      } finally {
+        await rm(config, { recursive: true, force: true });
+      }
     },
   };
 }
