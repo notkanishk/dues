@@ -2,8 +2,7 @@
 #   docker compose --env-file .image.env up -d --remove-orphans --wait
 # .image.env holds DUES_IMAGE=dues:<12-char commit>, built on the host; secrets come from /opt/dues/.env.
 # The bill reader's credential (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, written by dues-claude-login)
-# is in .env too, but only the worker, which reads bills, may hold it: every other service that loads .env
-# blanks both (`environment` overrides `env_file`). A new service that loads .env must do the same.
+# lives apart, in /opt/dues/reader.env, which only the worker loads. Never put it in .env.
 # Every service has a healthcheck so `--wait` means "healthy", not just "started".
 name: dues
 
@@ -15,8 +14,6 @@ services:
     environment:
       TZ: UTC
       PGTZ: UTC
-      CLAUDE_CODE_OAUTH_TOKEN: "" # the bill reader's; worker only
-      ANTHROPIC_API_KEY: ""
     volumes:
       - pgdata:/var/lib/postgresql
     networks: [internal]
@@ -46,8 +43,6 @@ services:
     env_file: .env # DATABASE_URL
     environment:
       GOTENBERG_URL: http://gotenberg:3000
-      CLAUDE_CODE_OAUTH_TOKEN: "" # the bill reader's; worker only
-      ANTHROPIC_API_KEY: ""
     ports:
       - "3000:3000" # the only published port; the host firewall limits who may reach it
     networks: [internal, edge]
@@ -65,13 +60,30 @@ services:
     image: ${DUES_IMAGE:?DUES_IMAGE is set by dues-deploy in .image.env}
     command: ["worker.js"]
     restart: unless-stopped
-    # DATABASE_URL; and exactly one of CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, which the bill reader
-    # (src/reading/claude-cli.ts) hands to the Claude Code CLI and to nothing else. edge: it reaches
-    # api.anthropic.com, claude.ai and platform.claude.com.
-    env_file: .env
+    # .env: DATABASE_URL. reader.env: exactly one of CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, which the
+    # bill reader (src/reading/claude-cli.ts) hands to the Claude Code CLI and to nothing else; absent until
+    # dues-claude-login first runs. edge: it reaches api.anthropic.com, claude.ai and platform.claude.com.
+    env_file:
+      - .env
+      - path: reader.env
+        required: false
     environment:
       GOTENBERG_URL: http://gotenberg:3000
     networks: [internal, edge]
+    # It runs the Claude Code CLI on untrusted bills, so it gets no more than that needs.
+    init: true # reaps whatever the CLI leaves behind
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Sized from dev: the idle worker is ~25 MiB and 8 tasks; one read adds the CLI (~400 MiB binary, mapped)
+    # and pdftoppm. 1 GiB and 256 tasks leave room for one read at a time on a 4 GiB host and stop a runaway.
+    mem_limit: 1g
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,nosuid,nodev,noexec # heartbeat file (worker/heartbeat.ts), dues-claude-status
+      # Each read's bill dir and CLI config dir (RUN_BASE in claude-cli.ts). Not noexec: the CLI may load
+      # native code from its TMPDIR, which is its config dir here.
+      - /run/dues-reader:size=64m,uid=65532,gid=65532,mode=0700,nosuid,nodev
     depends_on:
       web: { condition: service_healthy } # web has applied the migrations
     healthcheck:

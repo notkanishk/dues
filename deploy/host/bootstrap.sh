@@ -153,8 +153,9 @@ log "dues-claude-login and dues-claude-status: the bill reader's sign-in"
 cat > /usr/local/sbin/dues-claude-login <<'EOF'
 #!/usr/bin/env bash
 # Usage: dues-claude-login   Sign the bill reader in to Claude, or switch to another account or key.
-# Writes CLAUDE_CODE_OAUTH_TOKEN (a subscription token) or ANTHROPIC_API_KEY (a Console API key) to
-# /opt/dues/.env, removes the other, recreates the worker (the process that reads bills), then tests it.
+# Writes CLAUDE_CODE_OAUTH_TOKEN (a subscription token) or ANTHROPIC_API_KEY (a Console API key) as the one
+# line of /opt/dues/reader.env, which only the worker loads (compose.yaml), and removes both from .env if an
+# older setup left them there. Then recreates the worker (the process that reads bills) and tests it.
 set -euo pipefail
 umask 077
 [[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
@@ -189,16 +190,22 @@ case "$choice" in
 esac
 [[ "$secret" =~ ^[A-Za-z0-9_-]{20,}$ ]] || { unset secret; echo "that does not look like a token or key; nothing changed" >&2; exit 1; }
 
-tmp="$(mktemp /opt/dues/.env.XXXXXX)"
-trap 'rm -f "$tmp"' EXIT
-grep -v -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env > "$tmp" || true
-printf '%s=%s\n' "$var" "$secret" >> "$tmp"
+tmp="$(mktemp /opt/dues/.reader.env.XXXXXX)"
+trap 'rm -f "$tmp" "${tmpenv:-}"' EXIT
+printf '%s=%s\n' "$var" "$secret" > "$tmp"
 unset secret
 chown root:root "$tmp"
 chmod 0600 "$tmp"
-mv "$tmp" .env
+mv "$tmp" reader.env
+if grep -q -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env; then
+  tmpenv="$(mktemp /opt/dues/.env.XXXXXX)"
+  grep -v -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=' .env > "$tmpenv" || true
+  chown root:root "$tmpenv"; chmod 0600 "$tmpenv"
+  mv "$tmpenv" .env
+  echo "Removed an old reader credential from /opt/dues/.env; web needs recreating (next deploy does it)."
+fi
 logger -t dues-claude-login "bill reader credential set: ${var}"
-echo "Saved ${var} in /opt/dues/.env (the other one removed)."
+echo "Saved ${var} in /opt/dues/reader.env (any other one removed)."
 
 echo "Restarting the worker, which reads bills."
 docker compose --env-file .image.env up -d --no-deps --force-recreate --wait worker
@@ -215,16 +222,18 @@ set -euo pipefail
 cd /opt/dues
 dc() { docker compose --env-file .image.env "$@"; }
 bare=()
-if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' .env; then kind="subscription token (CLAUDE_CODE_OAUTH_TOKEN)"
-elif grep -q '^ANTHROPIC_API_KEY=.' .env; then kind="Console API key (ANTHROPIC_API_KEY)"; bare=(--bare)
+if grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' reader.env 2>/dev/null; then kind="subscription token (CLAUDE_CODE_OAUTH_TOKEN)"
+elif grep -q '^ANTHROPIC_API_KEY=.' reader.env 2>/dev/null; then kind="Console API key (ANTHROPIC_API_KEY)"; bare=(--bare)
 else echo "credential: none. Run dues-claude-login."; exit 1; fi
 echo "credential: ${kind}"
 echo "CLI:        $(dc exec -T worker claude --version)"
 
-# The worker's own environment, its credential included; a throwaway config dir; no tools.
-out="$(dc exec -T -e HOME=/tmp/dues-claude-status -e CLAUDE_CONFIG_DIR=/tmp/dues-claude-status \
+# The worker's own environment, its credential included; a throwaway config dir where the reader keeps
+# its own (the worker's /tmp is noexec); no tools.
+d=/run/dues-reader/status
+out="$(dc exec -T -e HOME=$d -e TMPDIR=$d -e CLAUDE_CONFIG_DIR=$d \
   -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_TELEMETRY=1 -e DISABLE_ERROR_REPORTING=1 worker \
-  sh -c 'claude "$@"; s=$?; rm -rf /tmp/dues-claude-status; exit $s' sh \
+  sh -c 'mkdir -p "$HOME"; claude "$@"; s=$?; rm -rf "$HOME"; exit $s' sh \
   -p "Reply with OK" --output-format json --model claude-opus-5-5 --tools "" --max-turns 1 "${bare[@]}" 2>/dev/null)" || true
 if jq -e '.is_error == false and (.result | test("OK"))' >/dev/null 2>&1 <<<"$out"; then
   echo "test call: pass"
