@@ -458,13 +458,14 @@ describe("Advance left, for any command sequence across two Funds", () => {
         /** An entry without a bill: its corrected Payment carries its No bill, and the Payment is what the Advance counts. */
         entry: boolean;
         closed: CloseReason | null;
-        /** paise: expected; back: what actually came back, once received. */
-        refunds: { id: string; paise: number; received: boolean; back?: number }[];
+        /** paise: expected; back: what actually came back, once received; full: a partial Refund claimed in full, history only. */
+        refunds: { id: string; paise: number; received: boolean; back?: number; full?: boolean }[];
       }[] = [];
       for (let step = 0; step < 30; step++) {
         const expense = model.length ? pick(model) : undefined;
         // Any Refund still expected, on any Expense: picking an Expense first rarely lands on one.
         const expected = model.flatMap((e) => e.refunds.filter((r) => !r.received));
+        // Claimed in full is never received (owner, 4 Dec): refused, so Advance left never rises by it.
         const refund = expected.length ? pick(expected) : undefined;
         const roll = next() % 10;
         let result: Result;
@@ -505,7 +506,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
           const claimAs = pick(["net", "full"] as const);
           result = await books.execute(mickey, { type: "ExpectRefund", billId: on.billId, amount: rupees(paise), reason: "partial", claimAs });
           const made = result.ok ? result.events.find((e) => e.type === "RefundExpected") : undefined;
-          if (made?.type === "RefundExpected") on.refunds.push({ id: made.refundId, paise, received: false });
+          if (made?.type === "RefundExpected") on.refunds.push({ id: made.refundId, paise, received: false, full: claimAs === "full" });
           kinds.add(`ExpectRefund partial ${claimAs}:${result.ok}`);
         } else if (roll === 5 || roll === 9) {
           // An open Order when there is one: closing would otherwise leave few Bills a Refund can come from.
@@ -520,15 +521,17 @@ describe("Advance left, for any command sequence across two Funds", () => {
           // Half the time what came back differs from what was expected (A3): a fee taken, or a little extra.
           const back = pick([undefined, Math.max(1, refund.paise - 1 - (next() % 2000)), refund.paise + 1 + (next() % 2000)]);
           result = await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund.id, refundedOn: "2026-11-27", ...(back && { amount: rupees(back) }) });
+          if (refund.full) expect(result).toEqual({ ok: false, reason: "invalid_transition" });
           if (result.ok) Object.assign(refund, { received: true, back: back ?? refund.paise });
-          kinds.add(`MarkRefundReceived${back ? " differs" : ""}:${result.ok}`);
+          kinds.add(`MarkRefundReceived${refund.full ? " in full" : back ? " differs" : ""}:${result.ok}`);
         } else if (roll === 7) {
           // Every expected Refund stays expected, so a later MarkRefundReceived may still reach it.
           // Half the time one with a Refund, so a duplicate's Refund is received before or after it closes.
           const withRefunds = model.filter((e) => e.refunds.length && !e.closed);
           const closing = withRefunds.length && next() % 2 ? pick(withRefunds) : expense;
           const reason = pick(["duplicate", "personal", "written_off"] as const);
-          const refunds = Object.fromEntries(closing.refunds.filter((r) => !r.received).map((r) => [r.id, "expected" as const]));
+          // Claimed in full is not asked about (owner, 4 Dec).
+          const refunds = Object.fromEntries(closing.refunds.filter((r) => !r.received && !r.full).map((r) => [r.id, "expected" as const]));
           result = await books.execute(mickey, { type: "CloseExpense", expenseId: closing.expenseId, reason, refunds });
           if (result.ok) closing.closed = reason;
           kinds.add(`CloseExpense ${reason}:${result.ok}`);
@@ -556,7 +559,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
       }
     }
     // The sequences reach every money path, accepted: a Refund received, a move, an amount corrected, Not claiming.
-    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "ExpectRefund partial net:true", "ExpectRefund partial full:true", "ClaimRefundShortfall:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
+    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "ExpectRefund partial net:true", "ExpectRefund partial full:true", "MarkRefundReceived in full:false", "ClaimRefundShortfall:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
       expect([...kinds], k).toContain(k);
   }, 120_000);
 });

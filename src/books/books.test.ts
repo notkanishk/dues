@@ -523,13 +523,16 @@ describe("Order flow", () => {
       ]);
     });
 
-    it("filed in full: the ₹1,000.00 is claimable with no remark, the ₹200.00 handled outside Dues, ready to file once the money is in", async () => {
+    // Owner, 4 Dec 2026: "will manage the difference outside of Dues". Claimed in full, the Refund is history only.
+    it("filed in full: the ₹1,000.00 is claimable with no remark, the ₹200.00 recorded for history only, ready to file at once; never marked received", async () => {
       const mickey = claimant();
       const { expenseId, billId } = await invoiced(mickey);
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial", claimAs: "full" }));
       const [refund] = (await read(mickey, expenseId)).refunds;
-      expect(refund).toMatchObject({ reason: "partial", claimAs: "full", status: "expected" });
-      ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" }));
+      expect(refund).toMatchObject({ reason: "partial", claimAs: "full" });
+      const before = await auditRowsOf(mickey);
+      expect(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" })).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(await auditRowsOf(mickey)).toEqual(before);
       expect(await read(mickey, expenseId)).toMatchObject({
         openAmount: rupees(0),
         reason: { code: "ready_to_file" },
