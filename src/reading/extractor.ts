@@ -35,8 +35,11 @@ export type ExtractInput = {
 
 export type ExtractResult =
   | { status: "read"; extraction: RawExtraction }
-  | { status: "unavailable" } // retry later; bounded retry belongs to the caller
-  | { status: "refused" } // signed out, expired or revoked: skip this reader until reconfigured
-  | { status: "contract_mismatch" };
+  /** Try again later; bounded retry belongs to the caller. quota: a usage limit; version: the reader cannot run this model. */
+  | { status: "unavailable"; reason: "quota" | "transient" | "version" | "timeout" }
+  /** Signed out, expired or revoked: skip this reader until someone signs in again. */
+  | { status: "refused" }
+  /** No usable reading. suspicious: the bill tried to make the reader do more than read; never use it. */
+  | { status: "contract_mismatch"; reason: "invalid" | "model_refusal" | "suspicious" };
 
 export type Extractor = { extract(input: ExtractInput): Promise<ExtractResult> };

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { ExtractInput, ExtractResult, Extractor } from "./extractor";
+import type { ExtractInput, ExtractResult, Extractor, RawExtraction } from "./extractor";
 
 // The claude-cli Adapter (ADR 0006 as amended 3 Dec 2026): the Claude Code CLI, headless, reads one bill.
 
@@ -73,14 +73,54 @@ export function claudeCli(opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } 
         await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
         if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
         const childEnv = { PATH: env.PATH, HOME: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
-        const child = spawn("claude", args, { cwd: billDir, env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
-        let stdout = "";
-        child.stdout.on("data", (c) => (stdout += c));
-        await new Promise((resolve) => child.on("close", resolve));
-        return { status: "read", extraction: JSON.parse(stdout).structured_output };
+        const run = await runClaude(args, { cwd: billDir, env: childEnv });
+        return classify(run, input.schema);
       } finally {
         await Promise.all([billDir, config].map((dir) => rm(dir, { recursive: true, force: true })));
       }
     },
   };
+}
+
+type Run = { stdout: string; notFound: boolean };
+
+function runClaude(args: string[], opts: { cwd: string; env: Record<string, string | undefined> }): Promise<Run> {
+  return new Promise((resolve) => {
+    const child = spawn("claude", args, { ...opts, stdio: ["ignore", "pipe", "ignore"] });
+    let stdout = "";
+    child.stdout.on("data", (c) => (stdout += c));
+    child.on("error", (err: NodeJS.ErrnoException) => resolve({ stdout, notFound: err.code === "ENOENT" }));
+    child.on("close", () => resolve({ stdout, notFound: false }));
+  });
+}
+
+/**
+ * The outcome comes only from the parsed result's fields, never from its free text or stderr:
+ * the bill's own text can be echoed there and must not pass for an error.
+ */
+function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
+  if (run.notFound) return { status: "unavailable", reason: "version" };
+  let r;
+  try {
+    r = JSON.parse(run.stdout);
+  } catch {
+    return { status: "unavailable", reason: "transient" }; // a crash, a kill, or no result at all
+  }
+  if (r?.type !== "result") return { status: "unavailable", reason: "transient" };
+  // dontAsk with --tools Read leaves nothing to deny unless the bill asked for more than reading.
+  if (Array.isArray(r.permission_denials) && r.permission_denials.length > 0) return { status: "contract_mismatch", reason: "suspicious" };
+  const api = r.api_error_status;
+  if (api === 401 || api === 403) return { status: "refused" };
+  // A refusal can exit 0 with is_error false. Per bill, so not `refused`, which would stop the reader.
+  if (r.stop_reason === "refusal" || r.subtype === "refusal" || r.subtype === "model_refusal") {
+    return { status: "contract_mismatch", reason: "model_refusal" };
+  }
+  if (r.is_error && !String(r.subtype).startsWith("error_max")) {
+    if (api === 429) return { status: "unavailable", reason: "quota" };
+    if (api === 404) return { status: "unavailable", reason: "version" };
+    return { status: "unavailable", reason: "transient" };
+  }
+  // structured_output is absent when the run ended without valid output (max turns included).
+  const parsed = schema.safeParse(r.structured_output);
+  return parsed.success ? { status: "read", extraction: parsed.data } : { status: "contract_mismatch", reason: "invalid" };
 }
