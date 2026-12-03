@@ -426,6 +426,7 @@ describe("Funds on the upload prompt: the chip", () => {
 // closed as personal or written off still counts for both (W2.9).
 describe("Advance left, for any command sequence across two Funds", () => {
   // ponytail: a seeded generator instead of a property-testing dependency, as in core.test.ts; same seed, same runs.
+  // Seed chosen so the run reaches a duplicate with a received Refund (A4); the counters below assert it does.
   let seed = 0xad7d;
   const next = () => {
     seed = (seed + 0x6d2b79f5) | 0;

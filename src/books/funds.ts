@@ -443,8 +443,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           .from(expenses)
           // A duplicate is the same payment logged twice (FUNCTIONAL §7), so it is no Payment; personal and written off
           // stay spent (W2.9).
-          // ponytail: drafts are held out too; the spec is silent. Owner question: does an unconfirmed draft Expense
-          // lower Advance left? If yes, drop the draft condition.
+          // Drafts are held out too: "draft Expenses MUST NOT lower it" (expense-tracking, Advance balance; decision A1).
           .where(
             and(
               mine,
