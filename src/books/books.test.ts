@@ -549,12 +549,13 @@ describe("Order flow", () => {
       expect((await read(mickey, placed.expenseId)).refunds).toMatchObject([{ reason: "cancelled", claimAs: null }]);
     });
 
-    it("refuses more than is left of the Bill, the expected Bill, and an unknown choice, and changes nothing", async () => {
+    it("refuses all that is left of the Bill or more, the expected Bill, and an unknown choice, and changes nothing", async () => {
       const mickey = claimant();
       const { expenseId, billId } = await invoiced(mickey);
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
       const before = await auditRowsOf(mickey);
-      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80001), reason: "partial", claimAs: "full" })).toEqual({ ok: false, reason: "validation", field: "amount" });
+      // All that is left (₹800.00) is a Return, not a partial Refund.
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80000), reason: "partial", claimAs: "full" })).toEqual({ ok: false, reason: "validation", field: "amount" });
       expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(100), reason: "partial", claimAs: "half" as never })).toEqual({ ok: false, reason: "validation", field: "claimAs" });
       const placed = await order(mickey, 80000);
       const afterOrder = await auditRowsOf(mickey);

@@ -893,6 +893,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           expect(openAmount).toEqual(rupees(open[id]!));
           for (const b of after.bills) expect(b.amount!.paise).toBeGreaterThan(0);
           // Never more back on a Bill than it was, and every partial Refund names a Bill still in its Expense.
+          // Some of it is always left: all of it back is a Return (P2).
+          for (const b of live) if (after.refunds.some((r) => r.reason === "partial" && r.billId === b.id)) expect(b.amount!.paise - after.refunds.filter((r) => r.reason === "partial" && r.billId === b.id).reduce((t, r) => t + r.amount.paise, 0)).toBeGreaterThan(0);
           for (const b of live) expect(claimableOf(after, b)).toBeGreaterThanOrEqual(0);
           for (const r of after.refunds) if (r.reason === "partial") expect(after.bills.some((b) => b.id === r.billId)).toBe(true);
           // A shortfall's No bill stays with its Refund, so the difference is claimed once (P1-1, bills_from_refund_id_unique).
@@ -1162,11 +1164,12 @@ describe("Order commands", () => {
       expect(line(invoiced())).toEqual({ amount: rupees(100000), remark: null });
     });
 
-    it("what is left of the Bill is the most it takes: after ₹200.00 back (net or full), ₹800.00 is accepted and ₹800.01 refused", () => {
+    // All that is left back is a Return, not a partial Refund (P2).
+    it("less than what is left of the Bill: after ₹200.00 back (net or full), ₹799.99 is accepted and ₹800.00 refused", () => {
       for (const claimAs of ["net", "full"] as const) {
         const once = run(invoiced(), partial(20000, claimAs), ["r-1"]).slice;
-        expect(run(once, partial(80000), ["r-2"]).decision).toMatchObject({ ok: true });
-        expect(run(once, partial(80001), ["r-2"]).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
+        expect(run(once, partial(79999), ["r-2"]).decision).toMatchObject({ ok: true });
+        expect(run(once, partial(80000), ["r-2"]).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
       }
     });
 
@@ -1191,6 +1194,7 @@ describe("Order commands", () => {
       ["a Bill on a reimbursed Claim (locked)", () => reimbursed(invoiced()), partial(100), { ok: false, reason: "locked" }],
       ["a zero amount", () => invoiced(), partial(0), { ok: false, reason: "validation", field: "amount" }],
       ["more than the Bill", () => invoiced(), partial(100001), { ok: false, reason: "validation", field: "amount" }],
+      ["the whole Bill: that is a Return", () => invoiced(), partial(100000), { ok: false, reason: "validation", field: "amount" }],
       ["an unknown choice", () => invoiced(), { ...partial(100), claimAs: "half" } as never, { ok: false, reason: "validation", field: "claimAs" }],
       ["a choice on Item cancelled", () => delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(100), claimAs: "full" } as never, { ok: false, reason: "validation", field: "claimAs" }],
       ["an unknown reason", () => invoiced(), { ...partial(100), reason: "returned" } as never, { ok: false, reason: "validation", field: "reason" }],
