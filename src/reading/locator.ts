@@ -1,3 +1,4 @@
+import { parseRupees } from "../money/money";
 import type { RawExtraction } from "./extractor";
 import type { Page, Quad, Source, Word } from "./page-text";
 
@@ -7,8 +8,9 @@ import type { Page, Quad, Source, Word } from "./page-text";
 
 type Invoice = RawExtraction["invoices"][number];
 export type Field = "grand_total" | "bill_date" | "bill_number" | "vendor_gstin";
+/** exact: the printed value is the read value; false when it is a few characters away (bill number, GSTIN). */
 export type Located =
-  | { status: "located"; boxes: [{ page: number; quad: Quad }]; source: Source }
+  | { status: "located"; exact: boolean; boxes: [{ page: number; quad: Quad }]; source: Source }
   | { status: "not_located" };
 
 /** Each field's value, as printed in the invoice, located on the pages (page index from 0). */
@@ -21,70 +23,125 @@ export function locate(invoice: Invoice, pages: readonly Page[]): Record<Field, 
   };
 }
 
-/** Digit look-alikes O/0, l/1, S/5, B/8, Z/2, folded the same way on both sides; then upper case. */
-const fold = (s: string) => s.replaceAll("l", "1").toUpperCase().replace(/[OSBZ]/g, (c) => ({ O: "0", S: "5", B: "8", Z: "2" })[c]!);
+/**
+ * Digit look-alikes O/0, l/1, S/5, B/8, Z/2, folded the same way on both sides, only inside a word that already holds
+ * a digit (`Sl.` stays letters); then upper case.
+ */
+const fold = (text: string) =>
+  text.split(/(\s+)/).map((w) => (/\d/.test(w) ? w.replaceAll("l", "1").toUpperCase().replace(/[OSBZ]/g, (c) => ({ O: "0", S: "5", B: "8", Z: "2" })[c]!) : w.toUpperCase())).join("");
 
 /**
- * How a kind of value compares. key: a word's or value's comparable text, null if it cannot be part of this kind of
- * value (a run of words joins their keys); edits: how far a run may be from the value.
+ * How a kind of value compares. key: a word's comparable text, null if it cannot be part of this kind of value.
+ * match: the read value's test over a run of keys, giving the substitutions it took (0 exact), or null for no match;
+ * length: the value's letters and digits, for the sliver check.
  */
-type Kind = { key(text: string): string | null; edits(length: number): number };
+type Match = { length: number; test(keys: readonly string[]): number | null };
+type Kind = { key(text: string): string | null; match(value: string): Match | null };
 
-/** Amounts compare on digits only, so `4` `331` `00`, `4,331.00` and `4331-00` are one value; no edits. */
+/** Handwritten `4331-00` is ₹4,331.00. */
+const dashPaise = (text: string) => text.replace(/-(\d{2})$/, ".$1");
+
+/**
+ * Amounts compare as integer paise. A printed number without a decimal point is whole rupees. Words join as one
+ * number (`4,331` `.00`), with a decimal point only at the start of the last word (a paise column); words with no
+ * decimal point also join by their digits as rupees and paise (handwritten `4` `331` `00`).
+ */
 const amount: Kind = {
   key(text) {
     const bare = fold(text.trim().replace(/^(₹|rs\.?|inr)\s*/i, "").replace(/(\/-|:)$/, ""));
-    return /^[\d,.\-\s]*$/.test(bare) ? bare.replace(/\D/g, "") : null;
+    return /^[\d,.-]*$/.test(bare) ? bare : null;
   },
-  edits: () => 0,
+  match(value) {
+    const read = parseRupees(dashPaise(amount.key(value.replace(/\s/g, "")) ?? ""));
+    if (!read) return null;
+    const digits = `${Math.floor(read.paise / 100)}${String(read.paise % 100).padStart(2, "0")}`;
+    return {
+      length: digits.length,
+      test(keys) {
+        const words = keys.filter(Boolean), text = words.join("");
+        if (words.length > 1 && words.some((k, i) => k.includes(".") && (i < words.length - 1 || !k.startsWith(".")))) return null;
+        if (parseRupees(dashPaise(text))?.paise === read.paise) return 0;
+        return words.length > 1 && !text.includes(".") && text.replace(/\D/g, "") === digits ? 0 : null;
+      },
+    };
+  },
 };
-// ponytail: digits only means 43.31 would match a printed 4331; compare the decimal point too if the gate ever shows it.
 
-/** Dates keep their separators but not their spacing or kind: `12 / 11 / 2026` is `12-11-2026`; no edits. */
-const date: Kind = { key: (text) => fold(text.replace(/[\s,]/g, "")).replace(/[-./]/g, "/"), edits: () => 0 };
+/** Dates keep their separators but not their spacing or kind: `12 / 11 / 2026` is `12-11-2026`; never fuzzy. */
+const date: Kind = {
+  key: (text) => fold(text).replace(/[\s,]/g, "").replace(/[-./]/g, "/"),
+  match(value) {
+    const read = date.key(value)!;
+    return { length: read.replace(/[^0-9A-Z]/g, "").length, test: (keys) => (keys.join("") === read ? 0 : null) };
+  },
+};
 
-/** Bill numbers and GSTINs compare on letters and digits only: 1 edit at 8+ characters, 2 at 14+. */
+/**
+ * Bill numbers and GSTINs compare on letters and digits only, as many as the read value: up to 1 substitution at
+ * 8+ characters, 2 at 14+. Never a character more or less: that is part of a value, which is no match.
+ */
+const maxEdits = (length: number) => (length >= 14 ? 2 : length >= 8 ? 1 : 0);
 const id: Kind = {
   key: (text) => fold(text).replace(/[^0-9A-Z]/g, ""),
-  edits: (length) => (length >= 14 ? 2 : length >= 8 ? 1 : 0),
+  match(value) {
+    const read = id.key(value)!;
+    return {
+      length: read.length,
+      test(keys) {
+        const text = keys.join("");
+        if (text.length !== read.length) return null;
+        let subs = 0;
+        for (let i = 0; i < text.length; i++) if (text[i] !== read[i]) subs++;
+        return subs <= maxEdits(read.length) ? subs : null;
+      },
+    };
+  },
 };
 
 // A box narrower than this share of its height per character of the value is a sliver, not the value.
 // ponytail: one constant; tune on the gold set (task 3.2k).
 const SLIVER = 0.2;
+// Words of one value sit closer than this many line heights apart.
+const GAP = 3;
+// ponytail: a value is never longer than this many words; a cap on the run scan, not a rule.
+const MAX_WORDS = 12;
 
-type Candidate = { page: number; start: number; quad: Quad; distance: number; label: number };
+type Candidate = { page: number; line: number; start: number; end: number; quad: Quad; edits: number; label: number };
 
 function find(value: string | null, label: string | null, kind: Kind, pages: readonly Page[]): Located {
-  const target = value === null ? null : kind.key(value.replace(/\s/g, " "));
-  const length = target?.replace(/[^0-9A-Z]/g, "").length ?? 0;
-  if (!target || length === 0) return { status: "not_located" };
-  const allowed = kind.edits(length);
+  const match = value === null ? null : kind.match(value.replace(/\s/g, " "));
+  if (!match || match.length === 0) return { status: "not_located" };
   const candidates: Candidate[] = [];
 
   pages.forEach((page, p) => {
-    const keys = page.words.map((w) => kind.key(w.text));
-    for (let i = 0; i < page.words.length; i++) {
-      if (!keys[i]) continue; // a run starts and ends on a word that holds part of the value
-      let joined = "";
-      for (let j = i; j < page.words.length && keys[j] !== null && sameLine(page.words[i], page.words[j]); j++) {
-        joined += keys[j];
-        if (joined.length > target.length + allowed) break;
-        if (!keys[j]) continue;
-        const distance = allowed === 0 ? (joined === target ? 0 : 1) : edits(joined, target);
-        if (distance > allowed) continue;
-        const quad = union(page.words.slice(i, j + 1));
-        const [w, h] = [quad[1][0] - quad[0][0], quad[3][1] - quad[0][1]];
-        if (w <= 0 || h <= 0 || w < length * h * SLIVER) continue;
-        candidates.push({ page: p, start: i, quad, distance, label: labelFit(label, page.words, i) });
+    const words = page.words.flatMap(unglue);
+    const lines = linesOf(words);
+    lines.forEach((line, l) => {
+      const keys = line.map((w) => kind.key(w.text));
+      for (let i = 0; i < line.length; i++) {
+        if (!keys[i]) continue; // a run starts and ends on a word that holds part of the value
+        for (let j = i; j < line.length && j < i + MAX_WORDS && keys[j] !== null; j++) {
+          if (j > i && apart(line[j - 1], line[j])) break;
+          if (!keys[j]) continue;
+          const edits = match.test(keys.slice(i, j + 1) as string[]);
+          if (edits === null) continue;
+          const run = line.slice(i, j + 1);
+          const quad = union(run);
+          const box = bounds(quad), [w, h] = [box.x1 - box.x0, box.y1 - box.y0];
+          if (w <= 0 || h <= 0 || w < match.length * h * SLIVER) continue;
+          if (words.some((other) => !run.includes(other) && covered(other, box))) continue;
+          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, label: labelFit(label, lines, l, i) });
+        }
       }
-    }
+    });
   });
 
-  // pick: the closest match; among equals, the one whose preceding text best fits the printed label; then the first.
-  const best = candidates.sort((a, b) => a.distance - b.distance || b.label - a.label || a.page - b.page || a.start - b.start)[0];
+  // pick: the closest match; among equals, the one whose preceding text best fits the printed label; then the first,
+  // and of runs from one word the longest (`4` `331` is ₹4,331 too, but `4` `331` `00` is the whole printed value).
+  const best = candidates.sort((a, b) =>
+    a.edits - b.edits || b.label - a.label || a.page - b.page || a.line - b.line || a.start - b.start || b.end - a.end)[0];
   return best
-    ? { status: "located", boxes: [{ page: best.page, quad: best.quad }], source: pages[best.page].source }
+    ? { status: "located", exact: best.edits === 0, boxes: [{ page: best.page, quad: best.quad }], source: pages[best.page].source }
     : { status: "not_located" };
 }
 
@@ -92,6 +149,19 @@ const bounds = (q: Quad) => {
   const xs = q.map((pt) => pt[0]), ys = q.map((pt) => pt[1]);
   return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 };
+const rect = (x0: number, y0: number, x1: number, y1: number): Quad => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+
+/**
+ * A label glued to its value (`GSTIN:29ABCDE1234F1ZW`, `Date:12/11/2026`) splits at the colon into two words.
+ * ponytail: the split is proportional to character count inside one word box; per-character boxes from PageText if
+ * the gold set (3.2k) shows glued values boxed short.
+ */
+function unglue(word: Word): Word[] {
+  const m = /^([A-Za-z][A-Za-z .]*:)(\S*\d\S*)$/.exec(word.text);
+  if (!m) return [word];
+  const b = bounds(word.quad), cut = b.x0 + ((b.x1 - b.x0) * m[1].length) / word.text.length;
+  return [{ ...word, text: m[1], quad: rect(b.x0, b.y0, cut, b.y1) }, { ...word, text: m[2], quad: rect(cut, b.y0, b.x1, b.y1) }];
+}
 
 /** Two words share a line when they overlap by at least half the shorter one's height. */
 function sameLine(a: Word, b: Word) {
@@ -99,30 +169,51 @@ function sameLine(a: Word, b: Word) {
   return Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) >= Math.min(p.y1 - p.y0, q.y1 - q.y0) / 2;
 }
 
+/** Words in lines, top to bottom, each line left to right (content-stream order is not reading order). */
+function linesOf(words: readonly Word[]): Word[][] {
+  const lines: Word[][] = [];
+  for (const w of [...words].sort((a, b) => bounds(a.quad).y0 - bounds(b.quad).y0)) {
+    const line = lines.find((l) => sameLine(l[0], w));
+    if (line) line.push(w); else lines.push([w]);
+  }
+  for (const line of lines) line.sort((a, b) => bounds(a.quad).x0 - bounds(b.quad).x0);
+  return lines;
+}
+
+/** Too far apart on a line to be one value or a label and its value. */
+function apart(left: Word, right: Word) {
+  const [a, b] = [bounds(left.quad), bounds(right.quad)];
+  return b.x0 - a.x1 >= GAP * Math.max(a.y1 - a.y0, b.y1 - b.y0);
+}
+
+/** More than half of the word's area lies inside the box. */
+function covered(word: Word, box: ReturnType<typeof bounds>) {
+  const w = bounds(word.quad);
+  const overlap = Math.max(0, Math.min(w.x1, box.x1) - Math.max(w.x0, box.x0)) * Math.max(0, Math.min(w.y1, box.y1) - Math.max(w.y0, box.y0));
+  return overlap > ((w.x1 - w.x0) * (w.y1 - w.y0)) / 2;
+}
+
 function union(words: readonly Word[]): Quad {
   const b = words.map((w) => bounds(w.quad));
-  const [x0, y0, x1, y1] = [Math.min(...b.map((r) => r.x0)), Math.min(...b.map((r) => r.y0)), Math.max(...b.map((r) => r.x1)), Math.max(...b.map((r) => r.y1))];
-  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  return rect(Math.min(...b.map((r) => r.x0)), Math.min(...b.map((r) => r.y0)), Math.max(...b.map((r) => r.x1)), Math.max(...b.map((r) => r.y1)));
 }
 
-/** How many of the label's words appear before the match: on its line, or on the line above when it starts a line. */
-function labelFit(label: string | null, words: readonly Word[], start: number) {
+/**
+ * How well the label fits the words just before the match: on its line, or ending the line above when the match
+ * starts a line. Read back from the match to a number or a wide gap; each label word found counts 1 and each other
+ * word costs 1, so `Total 500` beats `Sub Total 500` for the label Total.
+ */
+function labelFit(label: string | null, lines: readonly Word[][], l: number, start: number) {
   const wanted = label?.toLowerCase().match(/[a-z]+/g);
-  if (!wanted || start === 0) return 0;
-  const lineBefore = (end: number) => words.slice(0, end).filter((w) => sameLine(w, words[end]));
-  const onLine = lineBefore(start);
-  const before = onLine.length > 0 ? onLine : [...lineBefore(start - 1), words[start - 1]];
-  const seen = new Set(before.flatMap((w) => w.text.toLowerCase().match(/[a-z]+/g) ?? []));
-  return wanted.filter((w) => seen.has(w)).length;
-}
-
-/** Levenshtein distance. */
-function edits(a: string, b: string) {
-  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    const next = [i];
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    row = next;
+  if (!wanted) return 0;
+  const [before, value] = start > 0 ? [lines[l].slice(0, start), lines[l][start]] : [lines[l - 1] ?? [], undefined];
+  const seen: string[] = [];
+  let next = value;
+  for (const w of [...before].reverse()) {
+    if (/\d/.test(w.text) || (next && apart(w, next))) break;
+    seen.push(...(w.text.toLowerCase().match(/[a-z]+/g) ?? []));
+    next = w;
   }
-  return row[b.length];
+  const hits = seen.filter((t) => wanted.includes(t)).length;
+  return hits - (seen.length - hits);
 }
