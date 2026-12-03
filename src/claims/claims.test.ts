@@ -162,6 +162,14 @@ describe("Claim naming", () => {
     expect(claimName(build({ pattern: "{Month}-{Day}{n}" }))).toEqual({ ok: false, unknown: ["Day"] });
   });
 
+  it("A pattern without {n} whose name is already taken is refused, not looped on or doubled", () => {
+    expect(claimName(build({ pattern: "{Month}", others: [named("2026/November", "2026-11")] }))).toEqual({ ok: false, clash: "2026/November" });
+  });
+
+  it("A pattern without {n} names the month's first Claim", () => {
+    expect(claimName(build({ pattern: "{Month}" }))).toMatchObject({ name: "2026/November" });
+  });
+
   it("Draft unnamed: a Claim whose package was never built shows only \"Draft\"", () => {
     expect(claimLabel(null)).toBe("Draft");
     expect(claimLabel("2026/November1")).toBe("2026/November1");
