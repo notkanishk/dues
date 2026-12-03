@@ -44,16 +44,17 @@ const ISOLATION = {
 };
 
 /** The subscription token wins when both are set; `dues-claude-login` writes only one. */
-function credential(env: NodeJS.ProcessEnv) {
+function credential(env: Env) {
   if (env.CLAUDE_CODE_OAUTH_TOKEN) return { vars: { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN }, bare: [] };
   // --bare ignores CLAUDE_CODE_OAUTH_TOKEN, so it is only for an API key.
   if (env.ANTHROPIC_API_KEY) return { vars: { ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY }, bare: ["--bare"] };
   return undefined;
 }
 
+type Env = Record<string, string | undefined>;
 type Timing = { timeoutMs: number; killGraceMs: number; resultGraceMs: number };
 
-export function claudeCli(opts: { env?: NodeJS.ProcessEnv } & Partial<Timing> = {}): Extractor {
+export function claudeCli(opts: { env?: Env } & Partial<Timing> = {}): Extractor {
   const env = opts.env ?? process.env;
   const timing: Timing = {
     timeoutMs: opts.timeoutMs ?? READ_TIMEOUT_MS,
@@ -110,9 +111,14 @@ const isResult = (stdout: string) => {
  * everything it started: SIGTERM, then SIGKILL after the grace period. Stopped on timeout, shortly
  * after its result is printed, and at once (leftovers) when it exits.
  */
-function runClaude(args: string[], opts: { cwd: string; env: Record<string, string | undefined> }, t: Timing): Promise<Run> {
+function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): Promise<Run> {
   return new Promise((resolve) => {
-    const child = spawn("claude", args, { ...opts, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("claude", args, {
+      cwd: opts.cwd,
+      env: opts.env as NodeJS.ProcessEnv, // exactly these variables, nothing inherited
+      detached: true, // its own process group
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     const timers: NodeJS.Timeout[] = [];
     const done = (run: Run) => {
       timers.forEach(clearTimeout);
@@ -131,7 +137,7 @@ function runClaude(args: string[], opts: { cwd: string; env: Record<string, stri
     let answered = false;
     let timedOut = false;
     timers.push(setTimeout(() => ((timedOut = !answered), stop()), t.timeoutMs));
-    child.stdout.on("data", (chunk) => {
+    child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk;
       if (!answered && isResult(stdout)) {
         answered = true;
