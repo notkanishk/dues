@@ -608,6 +608,39 @@ describe("Order flow", () => {
     expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(-2000), reason: { code: "mismatch", amount: rupees(-2000) } });
   });
 
+  // Owner decision A3b: the shortfall is reimbursed.
+  it("Claim the difference: ₹800.00 expected, ₹780.00 received → a ₹20.00 No bill \"Refund short by ₹20.00\", ready to file; twice is refused; undo takes it back", async () => {
+    const mickey = claimant();
+    const { expenseId, expectedBillId } = await order(mickey, 80000);
+    ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
+    const [refund] = (await read(mickey, expenseId)).refunds;
+    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(78000) }));
+
+    const made = ok(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id }));
+    expect(made.events).toMatchObject([{ type: "BillAdded", expenseId, kind: "no_bill", amount: rupees(2000), remarks: "Refund short by ₹20.00", fromRefundId: refund!.id }]);
+    // Settled once the ₹20.00 is reimbursed: pinned on the pure core until Claims.
+    expect(await read(mickey, expenseId)).toMatchObject({
+      status: "open",
+      openAmount: rupees(0),
+      reason: { code: "ready_to_file" },
+      bills: [{ status: "cancelled" }, { kind: "no_bill", amount: rupees(2000), claimable: rupees(2000), remarks: "Refund short by ₹20.00", fulfilledOn: "2026-11-19", status: "ready" }],
+    });
+    expect((await auditRowsOf(mickey)).at(-1)).toMatchObject({ command: "ClaimRefundShortfall", event: "BillAdded", entity: "bill", fromState: null, toState: "ready" });
+    const page = await books.order(mickey, expenseId);
+    expect(page).toMatchObject({ ok: true, order: { refunds: [{ id: refund!.id, commands: ["UndoClaimRefundShortfall"] }] } });
+
+    const before = await auditRowsOf(mickey);
+    expect(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await books.execute(claimant(), { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "not_found" });
+    expect(await auditRowsOf(mickey)).toEqual(before);
+
+    ok(await books.execute(mickey, { type: "UndoClaimRefundShortfall", refundId: refund!.id }));
+    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(2000), reason: { code: "mismatch", amount: rupees(2000) }, bills: [{ status: "cancelled" }] });
+    expect((await auditRowsOf(mickey)).at(-1)).toMatchObject({ command: "UndoClaimRefundShortfall", event: "BillWithdrawn", fromState: "ready", toState: null });
+    ok(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id }));
+    expect((await read(mickey, expenseId)).bills).toHaveLength(2);
+  });
+
   it("refuses a received amount of ₹0.00 or below, and changes nothing", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 80000);
@@ -1109,7 +1142,10 @@ describe("Authorization at the Actor Seam", () => {
     ExpectRefund: { type: "ExpectRefund", billId: t.expectedBillId, amount: rupees(100) },
     CancelBill: { type: "CancelBill", billId: t.expectedBillId },
     ReturnBill: { type: "ReturnBill", billId: t.deliveredBillId },
-    MarkRefundReceived: { type: "MarkRefundReceived", refundId: t.refundId, refundedOn: "2026-11-25" },
+    // ₹490.00 of the ₹500.00 expected, so Claim the difference has a shortfall to claim (A3b).
+    MarkRefundReceived: { type: "MarkRefundReceived", refundId: t.refundId, refundedOn: "2026-11-25", amount: rupees(49000) },
+    ClaimRefundShortfall: { type: "ClaimRefundShortfall", refundId: t.refundId },
+    UndoClaimRefundShortfall: { type: "UndoClaimRefundShortfall", refundId: t.refundId },
     CorrectExpense: { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000), purposeId: t.purposeId, whatFor: "PLA filament" },
     CorrectBill: { type: "CorrectBill", billId: t.deliveredBillId, remarks: "Edited" },
     ConfirmDiffers: { type: "ConfirmDiffers", billId: t.deliveredBillId },

@@ -198,6 +198,14 @@ describe("Amounts", () => {
     expect((await insert("partial", "full"))[0]!.claimAs).toBe("full");
     expect((await insert("returned", null))[0]!.claimAs).toBeNull();
   });
+
+  it("names the Refund a shortfall's No bill came from (A3b), once: a second Bill for the same Refund is refused", async () => {
+    const expense = await logExpense(dexter);
+    const [refund] = await db.insert(refunds).values({ expenseId: expense.id, amountPaise: 80000, reason: "cancelled", refundedOn: "2026-11-24", receivedPaise: 78000 }).returning();
+    const noBill = () => db.insert(bills).values({ expenseId: expense.id, kind: "no_bill", amountPaise: 2000, fulfilledOn: "2026-11-19", fromRefundId: refund!.id }).returning();
+    expect((await noBill())[0]!.fromRefundId).toBe(refund!.id);
+    await refusedWith("23505", noBill()); // unique_violation
+  });
 });
 
 describe("Write-offs", () => {
