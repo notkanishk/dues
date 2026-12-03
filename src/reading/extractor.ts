@@ -35,8 +35,11 @@ export type ExtractInput = {
 
 export type ExtractResult =
   | { status: "read"; extraction: RawExtraction }
-  /** Try again later; bounded retry belongs to the caller. quota: a usage limit; version: the reader cannot run this model. */
-  | { status: "unavailable"; reason: "quota" | "transient" | "version" | "timeout" }
+  /**
+   * Try again later; bounded retry belongs to the caller. quota: a usage limit; version: the reader cannot
+   * run this model; not_installed: the reader's program is missing from this deployment, a deploy fault.
+   */
+  | { status: "unavailable"; reason: "quota" | "transient" | "version" | "timeout" | "not_installed" }
   /** Signed out, expired or revoked: skip this reader until someone signs in again. */
   | { status: "refused" }
   /** No usable reading. suspicious: the bill tried to make the reader do more than read; never use it. */

@@ -179,12 +179,14 @@ function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): 
   });
 }
 
+const SIGNED_OUT = /not logged in|please run \/login|invalid api key/i;
+
 /**
- * The outcome comes only from the parsed result's fields, never from its free text or stderr:
- * the bill's own text can be echoed there and must not pass for an error.
+ * The outcome comes only from the parsed result's fields, never from stderr, and from the free text
+ * only of an error result (SIGNED_OUT): the bill's own text can be echoed and must not pass for an error.
  */
 function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
-  if (run.notFound) return { status: "unavailable", reason: "version" };
+  if (run.notFound) return { status: "unavailable", reason: "not_installed" };
   if (run.timedOut) return { status: "unavailable", reason: "timeout" };
   if (run.overflow) return { status: "unavailable", reason: "transient" };
   const r = run.result;
@@ -200,6 +202,11 @@ function classify(run: Run, schema: typeof RawExtraction): ExtractResult {
   if (r.is_error && !String(r.subtype).startsWith("error_max")) {
     if (api === 429) return { status: "unavailable", reason: "quota" };
     if (api === 404) return { status: "unavailable", reason: "version" };
+    // ponytail: the documented fields do not mark a missing or rejected login without an API status, so
+    // the CLI's own error text decides, read only on an error result (a bill's text can't make one) and
+    // failing closed: `refused` stops the reader until someone signs in. Record real 401, 429 and
+    // not-logged-in outputs on dev (with the canary, tasks.md) and match their fields instead.
+    if (api == null && SIGNED_OUT.test(String(r.result))) return { status: "refused" };
     return { status: "unavailable", reason: "transient" };
   }
   // structured_output is absent when the run ended without valid output (max turns included).
