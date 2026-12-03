@@ -92,11 +92,11 @@ describe("canned PageText", () => {
 
 describe("PageText routing", () => {
   it("uses the text layer where a page has one, and the next source for the other pages", async () => {
-    const pdf = fictionalPdf(text(20, 150, "Dexter's Lab Supplies"), ""); // page 2 is blank: a scan, as far as text goes
+    const pdf = fictionalPdf(text(20, 150, "Dexter Lab Supplies"), ""); // page 2 is blank: a scan, as far as text goes
     const pages = await pageText([pdfiumTextLayer(), cannedPageText(ocr, [ocrPage("ignored"), ocrPage("Scanned")])]).read(doc(pdf));
     if (!Array.isArray(pages)) throw new Error("unavailable");
     expect(pages.map((p) => p.source.name)).toEqual(["pdfium-text-layer", "fake-ocr"]);
-    expect(pages.map((p) => p.words.map((w) => w.text).join(" "))).toEqual(["Dexter's Lab Supplies", "Scanned"]);
+    expect(pages.map((p) => p.words.map((w) => w.text).join(" "))).toEqual(["Dexter Lab Supplies", "Scanned"]);
   });
 
   it("does not call the next source when the text layer covers every page", async () => {
