@@ -1361,6 +1361,7 @@ describe("Authorization at the Actor Seam", () => {
         { type: "EditFund" as const, fundId: id, name: "Travel grant" },
         { type: "ShareFund" as const, fundId: id },
         { type: "ArchiveFund" as const, fundId: id },
+        { type: "UnarchiveFund" as const, fundId: id },
         { type: "HideFund" as const, fundId: id, hidden: true },
         { type: "OrderFunds" as const, fundIds: [id] },
         { type: "CreatePurpose" as const, name: "Robotics trip", fundId: id },
