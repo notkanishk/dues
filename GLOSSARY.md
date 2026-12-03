@@ -43,7 +43,7 @@ A Claimant's Payment to a colleague who already paid a vendor for the lab. The P
 _Avoid_: Reimbursing someone, refund to colleague
 
 **Refund**:
-Money a vendor returns for an Expense after a cancellation or return. An Expense can have several Refunds.
+Money a vendor returns for an Expense after a cancellation or return. An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected.
 _Avoid_: Reversal, cashback
 
 **Open amount**:
