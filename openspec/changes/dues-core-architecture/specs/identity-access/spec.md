@@ -126,10 +126,6 @@ The system SHALL let a user with the `admin` role read and act on every Claimant
 - **WHEN** a Claimant opens their own Expense, Order or Claim
 - **THEN** no read entry is written
 
-#### Scenario: Admin does not see the Advance
-- **WHEN** an admin opens another Claimant's Fund that has an Advance on
-- **THEN** the Advance is not shown to the admin
-
 #### Scenario: Admin change audited
 - **WHEN** an admin corrects another Claimant's Expense amount
 - **THEN** the audit log records the admin as actor and the Claimant as owner
