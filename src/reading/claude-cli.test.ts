@@ -1,7 +1,7 @@
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudeCli } from "./claude-cli";
 import { RawExtraction } from "./extractor";
 
@@ -16,8 +16,14 @@ type Scenario = {
 };
 type Timing = { timeoutMs?: number; killGraceMs?: number; resultGraceMs?: number };
 
+const fakeDirs: string[] = [];
+afterEach(() => {
+  for (const dir of fakeDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
 function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, timing: Timing = {}) {
   const dir = mkdtempSync(join(tmpdir(), "dues-fake-claude-"));
+  fakeDirs.push(dir);
   copyFileSync(FAKE, join(dir, "claude"));
   chmodSync(join(dir, "claude"), 0o755);
   writeFileSync(join(dir, "scenario.json"), JSON.stringify(scenario));
