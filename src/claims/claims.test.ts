@@ -1,4 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { amountInWords, claimTotal, formatRupees, parseRupees } from "@/src/money/money";
 import type { Mail } from "@/src/books/funds";
@@ -99,8 +101,8 @@ describe("Claim naming", () => {
     expect(claimName(build({ pattern: "Travel {Month}{n}", others: [named("2026/November1", "2026-11")] }))).toMatchObject({ name: "2026/Travel November2" });
   });
 
-  it("A name left free by a rename is not reused while a later one stands", () => {
-    // November1 was renamed into December; November2 still stands, so the next November Claim is not November2 again.
+  it("The next number is the month's count plus one, stepping past a standing name: a freed number may be reused, a standing one never", () => {
+    // November1 was renamed into December; November2 still stands. Count 1 + 1 = 2 is taken, so November3.
     expect(claimName(build({ others: [named("2026/November2", "2026-11")] }))).toMatchObject({ name: "2026/November3" });
   });
 
@@ -164,14 +166,25 @@ describe("No send path", () => {
     expect(Object.keys(claims).filter((name) => /send|smtp|transport|deliver|dispatch/i.test(name))).toEqual([]);
   });
 
+  // ponytail: a text scan, not a module graph. Every Claims source (recursively, tests aside) may import only the module's
+  // own files, @/src/money/money and type-only @/src/books/funds, and names no dynamic import, runtime or network API.
+  // 4.8d's Gmail draft path will need its own guard: a recording fake of the Gmail client asserting only drafts.create is called.
   it("no Claims source reaches a network, a mailer or a child process", () => {
-    const dir = new URL(".", import.meta.url);
-    const sources = readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const sources = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
     expect(sources.length).toBeGreaterThan(0);
+    const forbidden = /\bimport\s*\(|\brequire\s*\(|\bBun\.|\bfetch\b|\bWebSocket\b|\bXMLHttpRequest\b|["']node:|["'](net|http|https|child_process|dgram|tls)["']|\.send\s*\(/;
+    const findings: string[] = [];
     for (const file of sources) {
-      const text = readFileSync(new URL(file, dir), "utf8");
-      expect(text, file).not.toMatch(/\bfetch\s*\(|node:(net|http|https|tls|dgram|child_process)|nodemailer|smtp|googleapis|\.send\s*\(/i);
+      const text = readFileSync(join(dir, file), "utf8");
+      const hit = forbidden.exec(text);
+      if (hit) findings.push(`${file}: ${hit[0]}`);
+      for (const [, typeOnly, from] of text.matchAll(/^\s*(?:import|export)\s+(type\s+)?(?:[^'"]*?\sfrom\s+)?["']([^"']+)["']/gm)) {
+        const allowed = (from.startsWith("./") && !from.includes("..")) || from === "@/src/money/money" || (from === "@/src/books/funds" && typeOnly);
+        if (!allowed) findings.push(`${file}: imports ${from}`);
+      }
     }
+    expect(findings).toEqual([]);
   });
 
   it.todo("Gmail draft: with the compose scope granted, a Gmail draft exists with the form PDF and Bill files attached and the body from the Fund's mail template, and nothing is sent");
