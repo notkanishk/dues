@@ -113,6 +113,7 @@ describe("claude-cli Adapter", () => {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       DISABLE_TELEMETRY: "1",
       DISABLE_ERROR_REPORTING: "1",
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", // no CLAUDE.md from above the run dir
     };
 
     it("with a subscription token: passes only the token, isolated, without --bare", async () => {
