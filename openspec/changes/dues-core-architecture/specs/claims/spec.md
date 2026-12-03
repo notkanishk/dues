@@ -109,7 +109,7 @@ The system SHALL compute a Claim's total as the sum of its Claim lines rounded u
 - **THEN** its total is ₹411.00
 
 ### Requirement: Funds define how a Claim is made
-The system SHALL give each Fund a name; a mail builder (To, CC, subject, body), where each Fund keeps its own To and CC and a Claimant's personal version of the Fund can change them, with the variables {claimant}, {claim_name}, {total}, {total_in_words}, {bill_count}, {date_range}, {purpose} and {breakdown}; notes shown only to Dues users and MUST NOT be put in the mail or the form; a form template (a Word file with placeholders, from which the PDF is made); a file-name pattern; a claim-name pattern such as {Month}{n}; a "What for?" hint shown as grey example text on the upload prompt; and an Archive that hides the Fund from the prompt while its history is kept. Makerspace SHALL be a Fund like any other, first by default, with its template starting as today's Contingency Reimbursement Form. No budget or cap exists for a Fund for now.
+The system SHALL give each Fund a name; a mail builder (To, CC, subject, body), where each Fund keeps its own To and CC and a Claimant's personal version of the Fund can change them, with the variables {claimant}, {claim_name}, {total}, {total_in_words}, {bill_count}, {date_range}, {purpose} and {breakdown}; notes shown only to Dues users and MUST NOT be put in the mail or the form; a form template (a Word file with placeholders, from which the PDF is made); a file-name pattern; a claim-name pattern such as {Month}{n}; a "What for?" hint shown as grey example text on the upload prompt; and an Archive that hides the Fund from the prompt while its history is kept and that the Fund's creator or an admin can undo (unarchive), with the same rights as archiving. Makerspace SHALL be a Fund like any other, first by default, with its template starting as today's Contingency Reimbursement Form. No budget or cap exists for a Fund for now.
 
 #### Scenario: Own recipients
 - **WHEN** two Funds have different To and CC
@@ -130,6 +130,14 @@ The system SHALL give each Fund a name; a mail builder (To, CC, subject, body), 
 #### Scenario: Archive
 - **WHEN** a Fund is archived
 - **THEN** it is no longer offered on the upload prompt and its filed Claims stay
+
+#### Scenario: Unarchive
+- **WHEN** the Fund's creator or an admin unarchives an archived Fund
+- **THEN** it is offered on the upload prompt again
+
+#### Scenario: Unarchive refused
+- **WHEN** a Claimant who is neither the Fund's creator nor an admin tries to unarchive a team Fund
+- **THEN** the system refuses
 
 #### Scenario: Claim name from the Fund's pattern
 - **WHEN** a Claim of a Fund whose claim-name pattern is {Month}{n} is built in September as that Claimant's first Claim that month
@@ -170,7 +178,7 @@ The system SHALL show on the Funds page the form and the mail side by side, fill
 - **THEN** the preview is filled from their last Claim of that Fund
 
 ### Requirement: Personal versions and the snapshot
-The system SHALL let any Claimant make "my version" of a Fund's mail, form, file-name pattern or "What for?" hint, which overrides the team version only for them and can be undone with "Reset to team version"; SHALL show one line, "Team version updated. Compare", when the team version changes under a personal version; and SHALL keep with each filed Claim a snapshot of the template version it used, which later edits MUST NOT change. Who edits the team version is in identity-access.
+The system SHALL let any Claimant make "my version" of a Fund's mail, form, file-name pattern or "What for?" hint, which overrides the team version only for them and can be undone with "Reset to team version"; SHALL show one line, "Team version updated. Compare", when the team version changes under a personal version, which "Keep mine" acknowledges; and SHALL keep with each filed Claim a snapshot of the template version it used, which later edits MUST NOT change. Who edits the team version is in identity-access.
 
 #### Scenario: My version
 - **WHEN** a Claimant edits the mail of a team Fund as "my version"
@@ -183,6 +191,10 @@ The system SHALL let any Claimant make "my version" of a Fund's mail, form, file
 #### Scenario: Team version changed
 - **WHEN** an admin edits the team mail while a Claimant has a personal version
 - **THEN** that Claimant sees "Team version updated. Compare"
+
+#### Scenario: Keep mine
+- **WHEN** a Claimant who sees "Team version updated. Compare" chooses "Keep mine"
+- **THEN** the line is acknowledged and their personal version stays
 
 #### Scenario: Snapshot keeps past Claims
 - **WHEN** a Fund's mail template is edited after a Claim was filed

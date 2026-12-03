@@ -22,7 +22,7 @@ The system SHALL treat a payment as a Payback only when the Claimant answered "P
 The system SHALL file a Bill in a colleague's name as it is, with no note needed.
 
 #### Scenario: Colleague's name on the Bill
-- **WHEN** a Bill on a Payback Expense is in Priya's name
+- **WHEN** a Bill on a Payback Expense is in Daisy's name
 - **THEN** it is claimed as it is with no note
 
 ### Requirement: Offer to link the colleague's Expense
