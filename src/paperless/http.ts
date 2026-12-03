@@ -17,7 +17,8 @@ export const TIMEOUT_MS = 30_000;
 /** How long `upload` waits for paperless to consume a file (OCR of a photo runs to tens of seconds). */
 export const CONSUME_TIMEOUT_MS = 300_000;
 export const POLL_MS = 2_000;
-const PAGE_SIZE = 100; // StandardPagination allows up to 100000 per page
+const MAX_PAGE = 100_000; // views.py StandardPagination.max_page_size
+const DETAIL_MAX = 200; // paperless's words are untrusted: clipped before they travel
 const INBOX = "inbox"; // the tag phone shares arrive with (document-intake spec)
 
 export type PaperlessHttpConfig = {
@@ -45,9 +46,10 @@ const Doc = z.object({
   mime_type: z.string(),
   created: z.string(), // a date since API version 9
   // Newest first, root included (serialisers.py get_versions); the newest is the file download and content serve.
-  versions: z.array(z.object({ checksum: z.string() })).min(1),
+  versions: z.array(z.object({ checksum: z.string(), is_root: z.boolean() })),
 });
 const Named = z.object({ id: z.number(), name: z.string() });
+// No `all` key: StandardPagination adds it only below API version 10.
 const page = <T extends z.ZodType>(item: T) => z.object({ next: z.string().nullable(), results: z.array(item) });
 const Ids = page(z.object({ id: z.number() }));
 const Tasks = page(
@@ -130,7 +132,11 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
     if (!create) return ok(null);
     // MATCH_NONE (models.py MatchingModel): paperless never puts Dues' tags or types on a document by itself.
     const made = await call("POST", `api/${kind}/`, Named, { json: { name, matching_algorithm: 0 } });
-    return made.status === "ok" ? ok(made.value.id) : made;
+    if (made.status === "ok") return ok(made.value.id);
+    if (made.status !== "contract_mismatch") return made;
+    // A 400 here is the owner/name unique check (serialisers.py validate_unique_together): a racing create won. Look once more.
+    const again = await idFor(kind, name, false);
+    return again.status === "ok" && again.value !== null ? again : made;
   }
 
   const created = async (kind: Kind, name: string): Promise<Result<number>> => {
@@ -153,10 +159,13 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       if (type.status !== "ok") return type;
       if (tags.status !== "ok") return tags;
       if (fields.status !== "ok") return fields;
+      // The root's checksum, as findByChecksum searches root documents only (views.py DocumentViewSet.get_queryset).
+      const root = d.versions.find((v) => v.is_root);
+      if (!root) return mismatch(`document ${id} has no root version`);
       const document: PaperlessDocument = {
         id: d.id,
         ownerUsername: owner.value?.username ?? null,
-        checksum: d.versions[0].checksum,
+        checksum: root.checksum,
         mime: d.mime_type,
         text: d.content,
         type: (d.document_type !== null && type.value.get(d.document_type)) || null,
@@ -198,36 +207,31 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
     },
 
     async annotate(id, a: Annotation) {
-      const got = await call("GET", `api/documents/${id}/`, Doc);
-      if (got.status !== "ok") return got;
-      const d = got.value;
-      const patch: Record<string, unknown> = {};
+      // Every name is resolved (and created) first; the document is read only then, so its tag and field lists are as
+      // fresh as one round trip allows.
+      // ponytail: a write landing between our GET and PATCH is still lost; bulk_edit modify_tags/modify_custom_fields
+      // (views.py BulkEditView) changes only the named ids, if that window ever matters.
+      const fields = new Map<number, string | number | null>();
       // Fields first: a missing one stops the write before any tag or type is created.
-      if (a.fields) {
-        // A PATCH replaces the document's whole custom-field list (drf-writable-nested), so the others go back too.
-        const merged = new Map(d.custom_fields.map((f) => [f.field, f.value]));
-        for (const [name, value] of Object.entries(a.fields)) {
-          const field = await idFor("custom_fields", name, false);
-          if (field.status !== "ok") return field;
-          if (field.value === null) return mismatch(`paperless has no custom field "${name}"`);
-          merged.set(field.value, value);
-        }
-        patch.custom_fields = [...merged].map(([field, value]) => ({ field, value }));
+      for (const [name, value] of Object.entries(a.fields ?? {})) {
+        const field = await idFor("custom_fields", name, false);
+        if (field.status !== "ok") return field;
+        if (field.value === null) return mismatch(`paperless has no custom field "${name}"`);
+        fields.set(field.value, value);
       }
-      if (a.addTags || a.removeTags) {
-        const tags = new Set(d.tags);
-        for (const name of a.removeTags ?? []) {
-          const tag = await idFor("tags", name, false);
-          if (tag.status !== "ok") return tag;
-          if (tag.value !== null) tags.delete(tag.value);
-        }
-        for (const name of a.addTags ?? []) {
-          const tag = await created("tags", name);
-          if (tag.status !== "ok") return tag;
-          tags.add(tag.value);
-        }
-        patch.tags = [...tags];
+      const removed: number[] = [];
+      for (const name of a.removeTags ?? []) {
+        const tag = await idFor("tags", name, false);
+        if (tag.status !== "ok") return tag;
+        if (tag.value !== null) removed.push(tag.value);
       }
+      const added: number[] = [];
+      for (const name of a.addTags ?? []) {
+        const tag = await created("tags", name);
+        if (tag.status !== "ok") return tag;
+        added.push(tag.value);
+      }
+      const patch: Record<string, unknown> = {};
       if (a.type !== undefined) {
         const type = await created("document_types", a.type);
         if (type.status !== "ok") return type;
@@ -237,6 +241,21 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
         const who = await created("correspondents", a.correspondent);
         if (who.status !== "ok") return who;
         patch.correspondent = who.value;
+      }
+      const got = await call("GET", `api/documents/${id}/`, Doc);
+      if (got.status !== "ok") return got;
+      const d = got.value;
+      if (a.addTags || a.removeTags) {
+        const tags = new Set(d.tags);
+        for (const t of removed) tags.delete(t);
+        for (const t of added) tags.add(t);
+        patch.tags = [...tags];
+      }
+      if (a.fields) {
+        // A PATCH replaces the document's whole custom-field list (drf-writable-nested), so the others go back too.
+        const merged = new Map<number, unknown>(d.custom_fields.map((f) => [f.field, f.value]));
+        for (const [field, value] of fields) merged.set(field, value);
+        patch.custom_fields = [...merged].map(([field, value]) => ({ field, value }));
       }
       if (Object.keys(patch).length === 0) return ok(undefined);
       const written = await call("PATCH", `api/documents/${id}/`, z.object({ id: z.number() }), { json: patch });
@@ -254,14 +273,19 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       for (;;) {
         // `/api/tasks/?task_id=`: paginated in API 10 (views.py TasksViewSet.get_queryset); empty until the task is recorded.
         const polled = await call("GET", "api/tasks/", Tasks, { query: { task_id: task.value } });
-        if (polled.status !== "ok") return polled;
-        const t = polled.value.results[0];
+        // The file is posted: a blip in polling is not the end of the upload, so it waits out the deadline.
+        if (polled.status !== "ok" && polled.status !== "unavailable") return polled;
+        const t = polled.status === "ok" ? polled.value.results[0] : undefined;
         if (t?.status === "success") {
           const doc = t.related_document_ids[0]; // result_data.document_id (models.py related_document_ids)
           return doc === undefined ? mismatch("upload succeeded with no document id") : ok(doc as DocumentId);
         }
         if (t?.status === "failure" || t?.status === "revoked") {
-          return { status: "rejected", detail: String(t.result_data?.error_message ?? t.status) };
+          // A refused duplicate fails with result_data.duplicate_of (signals/handlers.py task_postrun_handler).
+          const dup = t.result_data?.duplicate_of;
+          const duplicateOf = typeof dup === "number" ? dup : t.related_document_ids[0];
+          const detail = String(t.result_data?.error_message ?? t.status).slice(0, DETAIL_MAX);
+          return duplicateOf === undefined ? { status: "rejected", detail } : { status: "rejected", detail, duplicateOf };
         }
         if (Date.now() + pollMs > deadline) return { status: "unavailable", reason: "timeout" };
         await sleep(pollMs);
@@ -275,15 +299,13 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
     },
 
     async listInbox(olderThan) {
-      const ids: DocumentId[] = [];
-      for (let n = 1; ; n++) {
-        // Pages by number, not by `next`: paperless builds `next` from its own idea of its host and scheme.
-        const query = { tags__name__iexact: INBOX, added__lt: olderThan.toISOString(), fields: "id", page_size: PAGE_SIZE, page: n };
-        const got = await call("GET", "api/documents/", Ids, { query });
-        if (got.status !== "ok") return got;
-        ids.push(...got.value.results.map((r) => r.id));
-        if (!got.value.next) return ok(ids);
-      }
+      // One request at paperless's largest page; no `page`, so there is no page to be missing.
+      const query = { tags__name__iexact: INBOX, added__lt: olderThan.toISOString(), fields: "id", page_size: MAX_PAGE };
+      const got = await call("GET", "api/documents/", Ids, { query });
+      if (got.status === "not_found") return mismatch("GET api/documents/: HTTP 404");
+      if (got.status !== "ok") return got;
+      if (got.value.next) return mismatch(`over ${MAX_PAGE} inbox documents`);
+      return ok(got.value.results.map((r) => r.id));
     },
   };
 }

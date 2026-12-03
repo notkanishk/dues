@@ -52,10 +52,15 @@ export type Paperless = {
   download(id: DocumentId, kind: "archive" | "original"): Promise<Result<Uint8Array>>;
   annotate(id: DocumentId, annotation: Annotation): Promise<Result<void>>;
   /**
-   * Resolves only once paperless has consumed the file. rejected: paperless's consumer refused it (bad type,
-   * a duplicate where duplicates are refused). A timeout may still end in a document: check findByChecksum first.
+   * Resolves only once paperless has consumed the file. rejected: paperless's consumer refused it (bad type, or a
+   * duplicate where duplicates are refused: then `duplicateOf` names the document already holding it); `detail` is
+   * paperless's words, clipped. Any `unavailable` after the POST may still end in a document: check findByChecksum
+   * before retrying.
    */
-  upload(bytes: Uint8Array, meta: UploadMeta): Promise<Result<DocumentId> | { status: "rejected"; detail: string }>;
+  upload(
+    bytes: Uint8Array,
+    meta: UploadMeta,
+  ): Promise<Result<DocumentId> | { status: "rejected"; detail: string; duplicateOf?: DocumentId }>;
   findByChecksum(sha256: string): Promise<Result<DocumentId | null>>;
   /** Documents still tagged `inbox` that were added before `olderThan`. */
   listInbox(olderThan: Date): Promise<Result<DocumentId[]>>;
