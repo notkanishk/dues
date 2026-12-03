@@ -15,14 +15,18 @@ function line(y: number, ...texts: string[]): Word[] {
   return texts.map((text) => { const w = { text, quad: rect(x, y, x + 6 * text.length, y + 12) }; x += 6 * text.length + 6; return w; });
 }
 const page = (...lines: Word[][]): Page => ({ width: 300, height: 400, source, words: lines.flat() });
+/** One word at a chosen x, for layouts the even spacing of `line` cannot give. */
+const word = (x: number, y: number, text: string): Word => ({ text, quad: rect(x, y, x + 6 * text.length, y + 12) });
 
 type Invoice = RawExtraction["invoices"][number];
 const invoice = (fields: Partial<Invoice>): Invoice => ({
   kind: "tax_invoice", vendor_name: "Courage Hardware", vendor_gstin: null, bill_number: null, bill_number_label: null,
   bill_date: null, bill_date_label: null, grand_total: null, grand_total_label: null, ...fields,
 });
-const at = (x0: number, y0: number, x1: number, y1: number, pageIndex = 0): Located =>
-  ({ status: "located", boxes: [{ page: pageIndex, quad: rect(x0, y0, x1, y1) }], source });
+const at = (x0: number, y0: number, x1: number, y1: number, pageIndex = 0, exact = true): Located =>
+  ({ status: "located", exact, boxes: [{ page: pageIndex, quad: rect(x0, y0, x1, y1) }], source });
+/** Located on a printed value a few characters away from the read one (bill number, GSTIN). */
+const fuzzy = (x0: number, y0: number, x1: number, y1: number): Located => at(x0, y0, x1, y1, 0, false);
 const no: Located = { status: "not_located" };
 
 describe("locate: amounts", () => {
@@ -54,6 +58,33 @@ describe("locate: amounts", () => {
       { grand_total: "123.00" }, [page(line(100, "Total", "456.00"))], no],
     ["never a box without a match: no value", { grand_total: null }, [page(line(100, "Total", "456.00"))], no],
     ["no pages, nothing located", { grand_total: "456.00" }, [], no],
+    // Compared as paise (review of 4 Dec 2026): a printed number without a decimal point is whole rupees.
+    ["rupees and paise are not a whole number with the same digits",
+      { grand_total: "43.31" }, [page(line(100, "Qty", "4331"))], no],
+    ["a total is not a PIN code with the same digits",
+      { grand_total: "5,600.01" }, [page(line(100, "Townsville", "560001"))], no],
+    ["a whole-rupee total is not a quantity with the same digits; it is the amount printed with paise",
+      { grand_total: "500" }, [page(line(100, "Qty", "5.00"), line(130, "Total", "500.00"))], at(46, 130, 82, 142)],
+    ["a whole-rupee total locates on the same amount printed with paise",
+      { grand_total: "1,000" }, [page(line(100, "Total", "1,000.00"))], at(46, 100, 94, 112)],
+    ["words join across a decimal point only at a paise column: Qty 2 and 5.50 are not 25.50",
+      { grand_total: "25.50" }, [page(line(100, "Qty", "2", "5.50"))], no],
+    // Runs read left to right on a line, with small gaps only (review of 4 Dec 2026).
+    ["two numbers far apart on a line are not one value",
+      { grand_total: "2,550.00" }, [page([word(10, 100, "Widget"), word(100, 100, "2"), word(400, 100, "550.00")])], no],
+    ["words out of reading order in the content stream are read left to right",
+      { grand_total: "4331" }, [page([word(58, 100, "331"), word(46, 100, "4"), word(10, 100, "Total")])], at(46, 100, 76, 112)],
+    ["words that only follow each other in the content stream are not one value",
+      { grand_total: "4331" }, [page([word(300, 100, "43"), word(10, 100, "31"), word(150, 100, "Other")])], no],
+    ["a box never covers a word outside the value",
+      { grand_total: "4331" }, [{ width: 300, height: 400, source, words: [
+        { text: "4", quad: rect(10, 100, 16, 112) }, { text: "331", quad: rect(30, 106, 48, 118) },
+        { text: "Qty", quad: rect(18, 110, 28, 122) }, // a line of its own, but inside the box "4" "331" would draw
+      ] }], no],
+    ["look-alikes fold only inside a word that holds a digit: Sl. is not 51",
+      { grand_total: "51" }, [page(line(100, "Sl.", "Item"))], no],
+    ["pick weighs the label words nearest the value: Total, not Sub Total, on one line",
+      { grand_total: "500", grand_total_label: "Total" }, [page(line(100, "Sub", "Total", "500", "|", "Total", "500"))], at(142, 100, 160, 112)],
   ])("%s", (_, fields, pages, expected) => {
     expect(locate(invoice(fields), pages).grand_total).toEqual(expected);
   });
@@ -89,21 +120,24 @@ describe("locate: dates", () => {
     ["a month name", { bill_date: "3 Dec 2026" }, [page(line(100, "Date", "3", "Dec", "2026"))], at(40, 100, 100, 112)],
     ["a different date is not a match", { bill_date: "12/11/2026" }, [page(line(100, "Date", "11/12/2026"))], no],
     ["a date is not fuzzy", { bill_date: "12/11/2026" }, [page(line(100, "Date", "12/11/2025"))], no],
+    ["a date glued to its label: the box is on the date", { bill_date: "12/11/2026" }, [page(line(100, "Date:12/11/2026"))], at(40, 100, 100, 112)],
   ])("%s", (_, fields, pages, expected) => {
     expect(locate(invoice(fields), pages).bill_date).toEqual(expected);
   });
 });
 
 describe("locate: bill number and GSTIN", () => {
-  // Compared on letters and digits only, look-alikes folded; 1 edit allowed at 8+ characters, 2 at 14+.
+  // Compared on letters and digits only, look-alikes folded; 1 substitution allowed at 8+ characters, 2 at 14+.
+  // Never a character more or less: part of a value is no match (review of 4 Dec 2026). A fuzzy match says so.
   it.each<[string, Partial<Invoice>, Page[], Located]>([
     ["letters and digits only", { bill_number: "CRG/2026/42" }, [page(line(100, "Bill", "No", "CRG-2026-42"))], at(58, 100, 124, 112)],
     ["spaced", { bill_number: "CRG-2026-42" }, [page(line(100, "No.", "CRG", "-", "2026", "-", "42"))], at(34, 100, 124, 112)],
     ["look-alikes folded", { bill_number: "CRG-2026-0042" }, [page(line(100, "No", "CRG-2O26-OO42"))], at(28, 100, 106, 112)],
-    ["1 edit at 8 characters", { bill_number: "DL-123456" }, [page(line(100, "No", "DL-123457"))], at(28, 100, 82, 112)],
+    ["1 edit at 8 characters, located as fuzzy", { bill_number: "DL-123456" }, [page(line(100, "No", "DL-123457"))], fuzzy(28, 100, 82, 112)],
+    ["a character missing is part of the value, not a match", { bill_number: "DL-123456" }, [page(line(100, "No", "DL-12345"))], no],
     ["no edit below 8 characters", { bill_number: "DL-12345" }, [page(line(100, "No", "DL-12346"))], no],
     ["not 2 edits below 14 characters", { bill_number: "CRG-2026-0042" }, [page(line(100, "No", "CRG-2026-0099"))], no],
-    ["2 edits at 14 characters", { bill_number: "CRG-2026-0000042" }, [page(line(100, "No", "CRG-2026-0000099"))], at(28, 100, 124, 112)],
+    ["2 edits at 14 characters", { bill_number: "CRG-2026-0000042" }, [page(line(100, "No", "CRG-2026-0000099"))], fuzzy(28, 100, 124, 112)],
     ["pick by label", { bill_number: "DL-123456", bill_number_label: "Invoice No" },
       [page(line(100, "Order", "No", "DL-123456"), line(130, "Invoice", "No", "DL-123456"))], at(76, 130, 130, 142)],
     ["an exact match beats a fuzzy one", { bill_number: "DL-123456" },
@@ -115,7 +149,10 @@ describe("locate: bill number and GSTIN", () => {
 
   it.each<[string, Partial<Invoice>, Page[], Located]>([
     ["exact", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN:", "29ABCDE1234F1ZW"))], at(52, 100, 142, 112)],
-    ["2 edits at 15 characters", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE1284F1ZV"))], at(46, 100, 136, 112)],
+    ["2 edits at 15 characters", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE1284F1ZV"))], fuzzy(46, 100, 136, 112)],
+    ["2 characters missing is part of the value, not a match", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE1234F1"))], no],
+    ["a character more is not a match", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE1234F1ZWX"))], no],
+    ["glued to its label: the box is on the GSTIN", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN:29ABCDE1234F1ZW"))], at(46, 100, 136, 112)],
     ["3 edits is not a match", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE9284F1ZV"))], no],
     ["look-alikes folded", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "Z9A8CDEl234FlZW"))], at(46, 100, 136, 112)],
   ])("GSTIN: %s", (_, fields, pages, expected) => {
@@ -124,31 +161,58 @@ describe("locate: bill number and GSTIN", () => {
 });
 
 describe("locate: property", () => {
-  // Never a box unless every one of the value's digits is covered by the words inside it.
+  // Oracle in paise: a total is located exactly when all of it is printed together on one line, and its box is the
+  // union of exactly its words. Pages mix decimal and handwritten forms, look-alikes, gaps, missing parts, noise
+  // numbers and content-stream order. Paise never 00 here, so no part of a value is itself the value (tabled above).
   function rng(seed: number) {
     return () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
   }
-  const digits = (s: string) => s.replace(/\D/g, "");
-  const inside = (q: Quad, box: Quad) => q.every(([x, y]) => x >= box[0][0] && x <= box[2][0] && y >= box[0][1] && y <= box[2][1]);
+  const looks: Record<string, string> = { "0": "O", "1": "l", "5": "S", "8": "B", "2": "Z" };
 
-  it("over 500 random pages, a located total's box holds exactly the value's digits", () => {
+  it("over 1000 random pages, a total is located exactly when it is wholly printed, over exactly its words", () => {
     const random = rng(20261204);
     const int = (n: number) => Math.floor(random() * n);
-    let located = 0;
-    for (let run = 0; run < 500; run++) {
-      const value = `${1 + int(99999)}.${String(int(100)).padStart(2, "0")}`;
+    const counts = { located: 0, not: 0 };
+    for (let run = 0; run < 1000; run++) {
+      const paise = (1 + int(99999)) * 100 + 1 + int(99);
+      const rupees = String(Math.floor(paise / 100)), cents = String(paise % 100).padStart(2, "0");
+      const value = random() < 0.5 ? `${rupees}.${cents}` : `${rupees}-${cents}`;
+      const decimal = random() < 0.5; // printed 4331.25, or handwritten 4 331 25
+      const digits = decimal ? rupees : rupees + cents;
       const chunks: string[] = [];
-      for (let s = value.replace(".", ""), i = 0; i < s.length; ) { const n = 1 + int(3); chunks.push(s.slice(i, i + n)); i += n; }
-      if (random() < 0.3) chunks.splice(int(chunks.length), 1); // sometimes part of the value is missing
-      const noise = Array.from({ length: int(4) }, () => String(int(1000)));
-      const words = [...noise.slice(0, 2), ...chunks, ...noise.slice(2)];
-      const p = page(line(100, "Total", ...words));
-      const found = locate(invoice({ grand_total: value }), [p]).grand_total;
-      if (found.status !== "located") continue;
-      located++;
-      const within = p.words.filter((w) => inside(w.quad, found.boxes[0].quad)).map((w) => w.text).join("");
-      expect(digits(within)).toBe(digits(value));
+      for (let i = 0; i < digits.length; ) { const n = 1 + int(3); chunks.push(digits.slice(i, i + n)); i += n; }
+      // the paise as their own column, or on the rupees when those are one word (4 331.25 is two numbers)
+      if (decimal) { if (chunks.length > 1 || random() < 0.5) chunks.push(`.${cents}`); else chunks[0] += `.${cents}`; }
+      const printed = chunks.map((c) => {
+        const at = [...c].findIndex((ch) => looks[ch]);
+        return random() < 0.3 && at >= 0 && c.replace(/\D/g, "").length > 1 ? c.slice(0, at) + looks[c[at]] + c.slice(at + 1) : c;
+      });
+      const missing = random() < 0.2 && printed.length > 1;
+      if (missing) printed.splice(int(printed.length), 1);
+      const gapAt = random() < 0.2 && printed.length > 1 ? 1 + int(printed.length - 1) : -1;
+
+      const valueWords: Word[] = [];
+      let x = 46;
+      printed.forEach((text, i) => { if (i === gapAt) x += 60; valueWords.push(word(x, 100, text)); x += 6 * text.length + 6; });
+      const noise: Word[] = [word(x + 100, 100, String(int(1000)))];
+      for (let k = 0; k < int(4); k++) {
+        const n = int(10_000_000);
+        noise.push(word(10, 200 + 30 * k, "Qty"), word(46, 200 + 30 * k, n === paise ? "7" : `${Math.floor(n / 100)}.${String(n % 100).padStart(2, "0")}`));
+      }
+      const words = [word(10, 100, "Total"), ...valueWords, ...noise];
+      for (let i = words.length - 1; i > 0; i--) { const j = int(i + 1); [words[i], words[j]] = [words[j], words[i]]; }
+
+      const found = locate(invoice({ grand_total: value }), [{ width: 1000, height: 400, source, words }]).grand_total;
+      if (!missing && gapAt < 0) {
+        const xs = valueWords.map((w) => w.quad), right = xs[xs.length - 1][1][0];
+        expect(found, `${value} printed ${printed.join(" ")}`).toEqual(at(xs[0][0][0], 100, right, 112));
+        counts.located++;
+      } else {
+        expect(found, `${value} printed ${printed.join(" ")}${gapAt >= 0 ? ` gap before ${gapAt}` : ""}`).toEqual(no);
+        counts.not++;
+      }
     }
-    expect(located).toBeGreaterThan(100); // the property was exercised, not skipped
+    expect(counts.located).toBeGreaterThan(400); // both sides of the property were exercised
+    expect(counts.not).toBeGreaterThan(200);
   });
 });
