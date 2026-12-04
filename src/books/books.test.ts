@@ -1313,6 +1313,27 @@ describe("Authorization at the Actor Seam", () => {
     expect(await readsBy(minnie)).toBe(3);
   });
 
+  it("no unaudited admin read (X2): when the read entry cannot be written, an admin's Expense or Order read fails and returns nothing; own reads still work", async () => {
+    const [mickey, minnie] = [claimant(), admin()];
+    const t = await books3000(mickey);
+    // The same database, except that writing an audit row fails.
+    const failing = new Proxy(db, {
+      get: (target, p, receiver) =>
+        p === "insert"
+          ? (table: unknown) => {
+              if (table === auditLog) throw new Error("audit log unavailable");
+              return target.insert(table as never);
+            }
+          : Reflect.get(target, p, receiver),
+    });
+    const unaudited = createBooks({ db: failing, now: () => NOW, enqueue: async () => {} });
+    await expect(unaudited.expense(minnie, t.expenseId)).rejects.toThrow("audit log unavailable");
+    await expect(unaudited.order(minnie, t.expenseId)).rejects.toThrow("audit log unavailable");
+    expect(await readsBy(minnie)).toBe(0);
+    expect((await unaudited.expense(mickey, t.expenseId)).ok).toBe(true);
+    expect((await unaudited.order(mickey, t.expenseId)).ok).toBe(true);
+  });
+
   it("Own reads not logged (X2): a Claimant opening their own Expense or Order, and an admin opening their own, write nothing", async () => {
     const [mickey, minnie] = [claimant(), admin()];
     const [his, hers] = [await order(mickey, 300000), await order(minnie, 300000)];
