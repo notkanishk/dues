@@ -796,6 +796,11 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!awaited(refund)) return reject("invalid_transition");
       if (!isDate(command.refundedOn)) return rejectField("refundedOn");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
+      // A partial Refund is received for less than what is left of its Bill too: all of it back is a Return (O4). A
+      // cancelled or returned amount may come back for more (A3).
+      const bill = refund.reason === "partial" ? expense.bills.find((b) => b.id === refund.billId) : undefined;
+      const others = bill && minus(refundedOf(expense, bill.id), refund.amount);
+      if (bill?.amount && others && command.amount && !leaves(bill.amount, sum([others, command.amount]))) return rejectField("amount");
       return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn, amount: command.amount ?? refund.amount }]);
     }
     case "ClaimRefundShortfall":
@@ -957,7 +962,7 @@ function findBill(slice: Slice, billId: string) {
 function entryBill(expense: ExpenseState) {
   const live = expense.bills.filter((b) => !b.cancelled);
   const bill = live[0];
-  if (live.length !== 1 || bill?.kind !== "no_bill" || bill.fromBillId !== null) return undefined;
+  if (live.length !== 1 || bill?.kind !== "no_bill" || bill.fromBillId !== null || bill.fromRefundId) return undefined;
   return bill.amount && expense.amount && bill.amount.paise === expense.amount.paise ? bill : undefined;
 }
 
@@ -1218,7 +1223,8 @@ export function orderPage(slice: Slice, expenseId: string, actor: Actor, now: Da
       })),
     refunds: expense.refunds.map((r) => ({
       id: r.id,
-      status: deriveRefund(r),
+      // Claimed in full, the money back is handled outside Dues: never expected (O4).
+      status: outsideDues(r) ? ("handled_outside" as const) : deriveRefund(r),
       commands: offered([
         ["MarkRefundReceived", { type: "MarkRefundReceived", refundId: r.id, refundedOn: today }],
         ["ClaimRefundShortfall", { type: "ClaimRefundShortfall", refundId: r.id }],

@@ -776,7 +776,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           }),
           refunds: page.refunds.map(({ id: refundId, status, commands }) => {
             const r = refundOf(refundId);
-            return { id: r.id, reference: r.reference, amount: r.amount, receivedAmount: r.receivedAmount, reason: r.reason, refundedOn: r.refundedOn, status, commands };
+            return { id: r.id, reference: r.reference, amount: r.amount, receivedAmount: r.receivedAmount, reason: r.reason, claimAs: r.claimAs, refundedOn: r.refundedOn, status, commands };
           }),
           // Every id goes with its Reference (ADR 0005).
           stillExpected: page.stillExpected && { ...page.stillExpected, reference: billOf(page.stillExpected.billId).reference },
