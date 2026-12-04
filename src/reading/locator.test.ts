@@ -24,10 +24,12 @@ const invoice = (fields: Partial<Invoice>): Invoice => ({
   bill_date: null, bill_date_label: null, grand_total: null, grand_total_label: null, ...fields,
 });
 const at = (x0: number, y0: number, x1: number, y1: number, pageIndex = 0, exact = true): Located =>
-  ({ status: "located", exact, boxes: [{ page: pageIndex, quad: rect(x0, y0, x1, y1) }], source });
+  ({ status: "located", exact, boxes: [{ page: pageIndex, quad: rect(x0, y0, x1, y1) }], source }) as Located; // the box alone: see unlab
 /** Located on a printed value a few characters away from the read one (bill number, GSTIN). */
 const fuzzy = (x0: number, y0: number, x1: number, y1: number): Located => at(x0, y0, x1, y1, 0, false);
 const no: Located = { status: "not_located" };
+/** The box alone: whether it is labelled is tabled in "locate: labelled". */
+const unlab = (l: Located) => ({ ...l, labelled: undefined });
 
 describe("locate: amounts", () => {
   it.each<[string, Partial<Invoice>, Page[], Located]>([
@@ -106,7 +108,7 @@ describe("locate: amounts", () => {
     // A printed negative amount is a deduction or a credit, never the total paid: it does not ground a total.
     ["a negative printed amount is not the total", { grand_total: "1366" }, [page(line(100, "Total", "-1,366.00"))], no],
   ])("%s", (_, fields, pages, expected) => {
-    expect(locate(invoice(fields), pages).grand_total).toEqual(expected);
+    expect(unlab(locate(invoice(fields), pages).grand_total)).toEqual(expected);
   });
 
   it("a degenerate sliver box, far narrower than the value needs at that line height, is not located and draws no box", () => {
@@ -114,7 +116,7 @@ describe("locate: amounts", () => {
       { text: "Total", quad: rect(10, 100, 70, 130) },
       { text: "4331.00", quad: rect(80, 100, 86, 130) }, // 7 characters in 6 pt at a 30 pt line height
     ] };
-    expect(locate(invoice({ grand_total: "4331.00" }), [sliver]).grand_total).toEqual(no);
+    expect(unlab(locate(invoice({ grand_total: "4331.00" }), [sliver]).grand_total)).toEqual(no);
   });
 
   it("a sliver does not hide a full box of the same value elsewhere", () => {
@@ -122,7 +124,7 @@ describe("locate: amounts", () => {
       { text: "4331.00", quad: rect(80, 100, 86, 130) },
       ...line(200, "Total", "4331.00"),
     ] }];
-    expect(locate(invoice({ grand_total: "4331.00" }), pages).grand_total).toEqual(at(46, 200, 88, 212));
+    expect(unlab(locate(invoice({ grand_total: "4331.00" }), pages).grand_total)).toEqual(at(46, 200, 88, 212));
   });
 });
 
@@ -142,7 +144,7 @@ describe("locate: dates", () => {
     ["a date is not fuzzy", { bill_date: "12/11/2026" }, [page(line(100, "Date", "12/11/2025"))], no],
     ["a date glued to its label: the box is on the date", { bill_date: "12/11/2026" }, [page(line(100, "Date:12/11/2026"))], at(40, 100, 100, 112)],
   ])("%s", (_, fields, pages, expected) => {
-    expect(locate(invoice(fields), pages).bill_date).toEqual(expected);
+    expect(unlab(locate(invoice(fields), pages).bill_date)).toEqual(expected);
   });
 });
 
@@ -167,7 +169,7 @@ describe("locate: bill number and GSTIN", () => {
       [page(line(100, "No", "DL-123457"), line(130, "No", "DL-123456"))], at(28, 130, 82, 142)],
     ["not printed", { bill_number: "DL-12345" }, [page(line(100, "No", "MK-99999"))], no],
   ])("bill number: %s", (_, fields, pages, expected) => {
-    expect(locate(invoice(fields), pages).bill_number).toEqual(expected);
+    expect(unlab(locate(invoice(fields), pages).bill_number)).toEqual(expected);
   });
 
   it.each<[string, Partial<Invoice>, Page[], Located]>([
@@ -179,7 +181,38 @@ describe("locate: bill number and GSTIN", () => {
     ["3 edits is not a match", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "29ABCDE9284F1ZV"))], no],
     ["look-alikes folded, not exact", { vendor_gstin: "29ABCDE1234F1ZW" }, [page(line(100, "GSTIN", "Z9A8CDEl234FlZW"))], fuzzy(46, 100, 136, 112)],
   ])("GSTIN: %s", (_, fields, pages, expected) => {
-    expect(locate(invoice(fields), pages).vendor_gstin).toEqual(expected);
+    expect(unlab(locate(invoice(fields), pages).vendor_gstin)).toEqual(expected);
+  });
+});
+
+describe("locate: labelled", () => {
+  // labelled: the reader's label words, and only they, sit just before the picked box on its line (a currency word
+  // aside, any distance), or end the line directly above a box that starts its line; no other number in between.
+  const labelled = (fields: Partial<Invoice>, pages: Page[]) => {
+    const found = locate(invoice(fields), pages);
+    return Object.fromEntries(Object.entries(found).map(([k, l]) => [k, l.status === "located" ? l.labelled : null]));
+  };
+  it.each<[string, Partial<Invoice>, Page[], boolean | null]>([
+    ["the reader's label just before the total", { grand_total: "₹4,720.00", grand_total_label: "Grand Total" }, [page(line(100, "Grand", "Total", "₹4,720.00"))], true],
+    ["a currency word between label and value", { grand_total: "4,720.00", grand_total_label: "Total" }, [page(line(100, "Total", "Rs.", "4,720.00"))], true],
+    ["a right-aligned total far from its label", { grand_total: "4,720.00", grand_total_label: "Grand Total" },
+      [page([word(10, 100, "Grand"), word(46, 100, "Total"), word(250, 100, "4,720.00")])], true],
+    ["Sub Total is not Grand Total", { grand_total: "₹4,000.00", grand_total_label: "Grand Total" }, [page(line(100, "Sub", "Total", "₹4,000.00"))], false],
+    ["Sub Total under its own label is labelled (the fold judges the label)", { grand_total: "₹4,000.00", grand_total_label: "Sub Total" }, [page(line(100, "Sub", "Total", "₹4,000.00"))], true],
+    ["a number between label and value: GST 18%", { grand_total: "₹720.00", grand_total_label: "GST" }, [page(line(100, "GST", "18%", "₹720.00"))], false],
+    ["a tax amount read as Total", { grand_total: "₹720.00", grand_total_label: "Total" }, [page(line(100, "GST", "18%", "₹720.00"))], false],
+    ["a quantity and a rate read as a total", { grand_total: "4,331", grand_total_label: "Total" }, [page(line(100, "Qty", "4", "331"))], false],
+    ["no label read", { grand_total: "₹4,720.00", grand_total_label: null }, [page(line(100, "Grand", "Total", "₹4,720.00"))], false],
+    ["the label directly above a value that starts its line", { grand_total: "4,720.00", grand_total_label: "Total" },
+      [page([word(100, 100, "Total")], [word(100, 130, "4,720.00")])], true],
+    ["a label above but not over the value", { grand_total: "4,720.00", grand_total_label: "Total" },
+      [page([word(10, 100, "Total")], [word(200, 130, "4,720.00")])], false],
+    ["a date under Due Date is not under Date", { bill_date: "3 May 2026", bill_date_label: "Date" },
+      [page(line(80, "Date:", "03/04/2026"), line(100, "Due", "Date:", "3", "May", "2026"))], false],
+    ["an Order No. is not under Invoice No.", { bill_number: "ORD-7781", bill_number_label: "Invoice No." }, [page(line(60, "Order", "No.", "ORD-7781"))], false],
+  ])("%s", (_, fields, pages, expected) => {
+    const field = Object.keys(fields).find((k) => !k.endsWith("_label"))!;
+    expect(labelled(fields, pages)[field]).toBe(expected);
   });
 });
 
@@ -235,10 +268,10 @@ describe("locate: property", () => {
       const found = locate(invoice({ grand_total: value }), [{ width: 1000, height: 400, source, words }]).grand_total;
       if (!missing && gapAt < 0) {
         const xs = valueWords.map((w) => w.quad), right = xs[xs.length - 1][1][0];
-        expect(found, `${value} printed ${printed.join(" ")}`).toEqual(at(xs[0][0][0], 100, right, 112, 0, !folded)); // exact only unfolded
+        expect(unlab(found), `${value} printed ${printed.join(" ")}`).toEqual(at(xs[0][0][0], 100, right, 112, 0, !folded)); // exact only unfolded
         counts.located++;
       } else {
-        expect(found, `${value} printed ${printed.join(" ")}${gapAt >= 0 ? ` gap before ${gapAt}` : ""}`).toEqual(no);
+        expect(unlab(found), `${value} printed ${printed.join(" ")}${gapAt >= 0 ? ` gap before ${gapAt}` : ""}`).toEqual(no);
         counts.not++;
       }
     }

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
-import { fold, printedDate, type Confirmed, type FieldProposal, type Reading } from "./fold";
-import { printedRupees } from "./locator";
+import { fold, type Confirmed, type FieldProposal, type Reading } from "./fold";
+import { printedRupees } from "./printed";
+import type { Located } from "./locator";
 import type { Page, Word } from "./page-text";
 import { defaultValidatorConfig, validatorsFrom } from "./validators";
 
@@ -12,6 +13,7 @@ import { defaultValidatorConfig, validatorsFrom } from "./validators";
 type Invoice = RawExtraction["invoices"][number];
 const rupees = (paise: number): Money => ({ paise, currency: "INR" });
 const all = validatorsFrom(defaultValidatorConfig);
+const today = "2026-12-04";
 
 /** One line of words at height y, laid left to right, 6 points a character. */
 function line(y: number, ...texts: string[]): Word[] {
@@ -41,52 +43,13 @@ const invoice = (fields: Partial<Invoice> = {}): Invoice => ({
 const reading = (id: string, family: string, ...invoices: Invoice[]): Reading => ({ id, family, extraction: { invoices } });
 
 const one = (readings: Reading[], pages: Page[] = [printed], confirmed?: Confirmed[]) => {
-  const [proposal] = fold({ readings, pages, validators: all, confirmed });
+  const [proposal] = fold({ readings, pages, validators: all, confirmed, today });
   return proposal;
 };
 function open<F extends FieldProposal<any>>(f: F): Exclude<F, { status: "confirmed" }> {
   if (f.status === "confirmed") throw new Error("expected an unconfirmed field");
   return f as Exclude<F, { status: "confirmed" }>;
 }
-
-describe("conversion of printed values", () => {
-  it.each<[string, number | null]>([
-    ["2270-00", 227000], // handwritten: ₹2,270.00 (design §3; intake "Printed values converted by Dues")
-    ["₹2,270.00", 227000],
-    ["₹1,23,456.70", 12345670],
-    ["Rs. 4,331.00/-", 433100],
-    ["INR 500", 50000],
-    ["₹ 1180.25", 118025],
-    ["-500.00", null], // a deduction or a credit, never the total
-    ["4,3310", null], // short or mixed groups are not an amount
-    ["1O0.00", null], // no look-alike folding when converting: that would be a guess
-    ["", null],
-  ])("%s → %s paise", (text, paise) => {
-    expect(printedRupees(text)?.paise ?? null).toBe(paise);
-  });
-
-  it.each<[string, { iso: string; monthFirst: boolean }[]]>([
-    ["14-Nov-2026", [{ iso: "2026-11-14", monthFirst: false }]],
-    ["17 November 2026", [{ iso: "2026-11-17", monthFirst: false }]],
-    ["14th Nov 2026", [{ iso: "2026-11-14", monthFirst: false }]],
-    ["Nov 14, 2026", [{ iso: "2026-11-14", monthFirst: false }]],
-    ["14-Nov-26", [{ iso: "2026-11-14", monthFirst: false }]],
-    ["2026-11-14", [{ iso: "2026-11-14", monthFirst: false }]],
-    ["13/11/26", [{ iso: "2026-11-13", monthFirst: false }]],
-    ["13 / 04 / 2026", [{ iso: "2026-04-13", monthFirst: false }]],
-    ["04.04.2026", [{ iso: "2026-04-04", monthFirst: false }]],
-    // day-first is the Indian reading; month-first is listed, never chosen
-    ["03/04/2026", [{ iso: "2026-04-03", monthFirst: false }, { iso: "2026-03-04", monthFirst: true }]],
-    ["12/11/2026 10:32 AM", [{ iso: "2026-11-12", monthFirst: false }, { iso: "2026-12-11", monthFirst: true }]],
-    // a month-first receipt: only the month-first reading is a date
-    ["12/25/2026", [{ iso: "2026-12-25", monthFirst: true }]],
-    ["31/02/2026", []],
-    ["Nov 2026", []],
-    ["yesterday", []],
-  ])("%s", (text, dates) => {
-    expect(printedDate(text)).toEqual(dates);
-  });
-});
 
 describe("one Reading of a printed bill", () => {
   it("every value found on the page and passing its validators is clean, with its box", () => {
@@ -203,7 +166,7 @@ describe("several Readings", () => {
   });
 
   it("compared after conversion: 2270-00 and ₹2,270.00 agree; SI 0042 and si0042 agree", () => {
-    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "SI", "0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Total", "₹2,270.00"))];
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "SI", "0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Grand", "Total", "₹2,270.00"))];
     const p = one([
       reading("r1", "anthropic", invoice({ grand_total: "2270-00", bill_number: "SI 0042", vendor_gstin: null })),
       reading("r2", "google", invoice({ grand_total: "₹2,270.00", bill_number: "si0042", vendor_gstin: null })),
@@ -254,23 +217,23 @@ describe("several Readings", () => {
       reading("r2", "google", invoice({ bill_date: "03/04/2026", vendor_name: "Courage Hardwares" })),
       reading("r3", "meta", invoice({ grand_total: null, bill_number: "CRG 0042" })),
     ];
-    const base = fold({ readings: rs, pages: [printed], validators: all });
-    for (const order of [[1, 0, 2], [2, 1, 0], [0, 2, 1]]) expect(fold({ readings: order.map((i) => rs[i]), pages: [printed], validators: all })).toEqual(base);
+    const base = fold({ readings: rs, pages: [printed], validators: all, today });
+    for (const order of [[1, 0, 2], [2, 1, 0], [0, 2, 1]]) expect(fold({ readings: order.map((i) => rs[i]), pages: [printed], validators: all, today })).toEqual(base);
   });
 
   it("Readings that hold a different number of invoices stop every field", () => {
-    const [first, second] = fold({ readings: [reading("r1", "anthropic", invoice(), invoice()), reading("r2", "google", invoice())], pages: [printed], validators: all });
+    const [first, second] = fold({ readings: [reading("r1", "anthropic", invoice(), invoice()), reading("r2", "google", invoice())], pages: [printed], validators: all, today });
     for (const p of [first, second]) for (const f of Object.values(p.fields)) expect(open(f).reasons).toContain("invoice_count_differs");
   });
 
   it("no Readings, no proposal", () => {
-    expect(fold({ readings: [], pages: [printed], validators: all })).toEqual([]);
+    expect(fold({ readings: [], pages: [printed], validators: all, today })).toEqual([]);
   });
 });
 
 describe("configured validators", () => {
   it("only the configured ones run; a value not on the page still stops without them", () => {
-    const p = fold({ readings: [reading("r1", "anthropic", invoice({ grand_total: "₹5,000.00" }))], pages: [printed], validators: [] })[0];
+    const p = fold({ readings: [reading("r1", "anthropic", invoice({ grand_total: "₹5,000.00" }))], pages: [printed], validators: [], today })[0];
     expect(open(p.fields.grand_total).signals).toEqual({});
     expect(open(p.fields.grand_total).status).toBe("stop");
   });
@@ -298,14 +261,189 @@ describe("confirmed fields", () => {
     for (let run = 0; run < 500; run++) {
       const readings = Array.from({ length: 1 + Math.floor(random() * 4) }, (_, i) => reading(`r${i}`, pick(["anthropic", "google", "meta"]),
         invoice({ kind: pick(kinds), grand_total: pick(totals), bill_date: pick(dates), bill_number: pick(numbers) })));
-      const [p] = fold({ readings, pages: [printed], validators: all, confirmed: [confirmed] });
+      const [p] = fold({ readings, pages: [printed], validators: all, confirmed: [confirmed], today });
       expect(p.fields.grand_total).toEqual({ status: "confirmed", value: confirmed.grand_total });
       expect(p.fields.bill_date).toEqual({ status: "confirmed", value: confirmed.bill_date });
       expect(p.fields.bill_number).toEqual({ status: "confirmed", value: confirmed.bill_number });
-      const [free] = fold({ readings, pages: [printed], validators: all });
+      const [free] = fold({ readings, pages: [printed], validators: all, today });
       for (const m of moneyIn(free.fields.grand_total)) if (m) expect(Number.isSafeInteger(m.paise) && m.paise > 0).toBe(true);
       if (free.fields.grand_total.status !== "confirmed" && free.fields.grand_total.value === null) expect(free.fields.grand_total.status).toBe("stop");
     }
+  });
+});
+
+describe("labels on the page (review of 4 Dec 2026)", () => {
+  const head = [line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "12", "Nov", "2026")];
+  const bill = page(...head, line(100, "Sub", "Total", "₹4,000.00"), line(120, "GST", "18%", "₹720.00"), line(140, "Grand", "Total", "₹4,720.00"));
+  const total = (rs: Reading[], pages = [bill]) => open(one(rs, pages).fields.grand_total);
+
+  it("the Grand Total under its label is clean", () => {
+    expect(total([reading("r1", "anthropic", invoice({ grand_total: "₹4,720.00", vendor_gstin: null }))])).toMatchObject({ status: "clean", value: rupees(472000) });
+  });
+
+  it.each<[string, Partial<Invoice>]>([
+    ["a sub-total read as the Grand Total", { grand_total: "₹4,000.00" }],
+    ["a sub-total under its own label", { grand_total: "₹4,000.00", grand_total_label: "Sub Total" }],
+    ["the tax read as Total", { grand_total: "₹720.00", grand_total_label: "Total" }],
+    ["the tax under its own label", { grand_total: "₹720.00", grand_total_label: "GST 18%" }],
+  ])("%s stops (label risk)", (_, fields) => {
+    const t = total([reading("r1", "anthropic", invoice({ vendor_gstin: null, ...fields }))]);
+    expect(t.status).toBe("stop");
+    expect(t.reasons).toContain("label_risk");
+  });
+
+  it("two families agreeing on the sub-total still stop", () => {
+    const t = total([reading("r1", "anthropic", invoice({ grand_total: "₹4,000.00", vendor_gstin: null })), reading("r2", "google", invoice({ grand_total: "4000.00", vendor_gstin: null }))]);
+    expect(t.status).toBe("stop");
+    expect(t.reasons).toContain("label_risk");
+  });
+
+  it("a quantity and a rate are not a total: Qty 4 331 is not ₹4,331", () => {
+    const pages = [page(...head, line(100, "Qty", "4", "331"), line(140, "Total", "₹9,999.00"))];
+    const t = total([reading("r1", "anthropic", invoice({ grand_total: "4,331", grand_total_label: "Total", vendor_gstin: null }))], pages);
+    expect(t.status).toBe("stop");
+    expect(t.reasons).toContain("label_risk");
+  });
+
+  const due = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "03/04/2026"), line(90, "Due", "Date:", "3", "May", "2026"), line(140, "Grand", "Total", "₹4,331.00"))];
+  it.each([["Date"], ["Due Date"], [null]])("a bill date read off the Due Date line stops, the reader's label %s", (label) => {
+    const d = open(one([reading("r1", "anthropic", invoice({ bill_date: "3 May 2026", bill_date_label: label, vendor_gstin: null }))], due).fields.bill_date);
+    expect(d.status).toBe("stop");
+    expect(d.reasons).toContain("label_risk");
+  });
+
+  it("an Order No. read as the Invoice No. stops", () => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Order", "No.", "ORD-7781"), line(80, "Date:", "12", "Nov", "2026"), line(140, "Grand", "Total", "₹4,331.00"))];
+    const n = open(one([reading("r1", "anthropic", invoice({ bill_number: "ORD-7781", bill_number_label: "Invoice No.", vendor_gstin: null }))], pages).fields.bill_number);
+    expect(n.status).toBe("stop");
+    expect(n.reasons).toContain("label_risk");
+  });
+
+  it("an E-Way Bill No. is not the bill number", () => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "E-Way", "Bill", "No.", "381009876543"), line(80, "Date:", "12", "Nov", "2026"), line(140, "Grand", "Total", "₹4,331.00"))];
+    const n = open(one([reading("r1", "anthropic", invoice({ bill_number: "381009876543", bill_number_label: "E-Way Bill No.", vendor_gstin: null }))], pages).fields.bill_number);
+    expect(n.status).toBe("stop");
+    expect(n.reasons).toContain("label_risk");
+  });
+});
+
+describe("the fold's own plausibility, whatever validators are configured", () => {
+  const dated = (printed: string) => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", ...printed.split(" ")), line(100, "Grand", "Total", "₹4,331.00"))];
+    return open(fold({ readings: [reading("r1", "anthropic", invoice({ bill_date: printed, vendor_gstin: null }))], pages, validators: [], today })[0].fields.bill_date);
+  };
+  it.each<[string, string | null, string | null]>([
+    ["4 Dec 2026", "2026-12-04", null], // today
+    ["5 Dec 2026", "2026-12-05", "implausible_date"], // after today
+    ["13 Nov 2031", "2031-11-13", "implausible_date"],
+    ["4 Jun 2025", "2025-06-04", null], // 18 months before today, not older
+    ["3 Jun 2025", "2025-06-03", "implausible_date"],
+    ["26/11/14", "2014-11-26", "implausible_date"],
+    ["13/11/99", null, "unconverted"], // a two-digit year after this one: no date
+  ])("%s", (printed, value, reason) => {
+    const d = dated(printed);
+    expect(d.value).toBe(value);
+    if (reason) expect(d).toMatchObject({ status: "stop" }), expect(d.reasons).toContain(reason);
+    else expect(d).toMatchObject({ status: "clean", reasons: [] });
+  });
+
+  it.each<[string, string | null]>([
+    ["₹0.00", "implausible_total"],
+    ["₹10,00,00,000.00", null],
+    ["₹10,00,00,000.01", "implausible_total"],
+  ])("a total of %s", (printed, reason) => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Grand", "Total", printed))];
+    const t = open(fold({ readings: [reading("r1", "anthropic", invoice({ grand_total: printed, vendor_gstin: null }))], pages, validators: [], today })[0].fields.grand_total);
+    if (reason) expect(t.status).toBe("stop"), expect(t.reasons).toContain(reason);
+    else expect(t).toMatchObject({ status: "clean", reasons: [] });
+  });
+
+  it.each([["-"], ["Hard"], ["Co"]])("a vendor %s is not found on the page: whole words, at least 3 letters", (name) => {
+    const v = open(one([reading("r1", "anthropic", invoice({ vendor_name: name }))]).fields.vendor_name);
+    expect(v.status).toBe("stop");
+    expect(v.reasons).toContain("not_located");
+  });
+});
+
+describe("Readings as data", () => {
+  it("duplicate Reading ids stop every field, whatever the order", () => {
+    const a = reading("x", "anthropic", invoice({ bill_number: "crg-0042" })), b = reading("x", "google", invoice());
+    const ab = fold({ readings: [a, b], pages: [printed], validators: all, today });
+    expect(fold({ readings: [b, a], pages: [printed], validators: all, today })).toEqual(ab);
+    for (const f of Object.values(ab[0].fields)) expect(open(f).reasons).toContain("duplicate_reading");
+    expect(ab[0].twoReadingsAgree).toBe(false);
+  });
+
+  it("[] means nothing read: no Readings, or Readings with no invoices", () => {
+    expect(fold({ readings: [reading("r1", "anthropic"), reading("r2", "google")], pages: [printed], validators: all, today })).toEqual([]);
+  });
+
+  it("a field confirmed as none stays none; a later Reading never proposes a value for it", () => {
+    const p = one([reading("r1", "anthropic", invoice())], [printed], [{ vendor_gstin: null, bill_number: null }]);
+    expect(p.fields.vendor_gstin).toEqual({ status: "confirmed", value: null });
+    expect(p.fields.bill_number).toEqual({ status: "confirmed", value: null });
+  });
+});
+
+describe("property: decoys on the page", () => {
+  it("over 500 random bills with decoy labels and look-alikes, a clean field is one the page backs, and order never matters", () => {
+    let seed = 20261205;
+    const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
+    const pick = <T,>(xs: readonly T[]) => xs[Math.floor(random() * xs.length)];
+    const shuffle = <T,>(xs: readonly T[]) => xs.map((x) => [random(), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+    const kinds = ["tax_invoice", "tax_invoice", "tax_invoice", "tax_invoice", "receipt", "handwritten_bill", "payment_confirmation", "other"] as const;
+    const seen = { total: 0, date: 0, number: 0 };
+    const yOf = (l: Located) => (l.status === "located" ? l.boxes[0].quad[0][1] : null);
+
+    for (let run = 0; run < 500; run++) {
+      const grand = pick(["₹4,720.00", "₹4,720.00", "₹4,72O.00"]), dated = pick(["12 Nov 2026", "12 Nov 2026", "03/04/2026", "26/11/14", "13 Nov 2031", "15/10/2026"]);
+      const pages = [page(
+        line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(70, "Order", "No.", "ORD-7781"),
+        line(80, "Date:", ...dated.split(" ")), line(90, "Due", "Date:", "3", "May", "2026"),
+        line(100, "Sub", "Total", "₹4,000.00"), line(110, "Qty", "4", "331"), line(120, "GST", "18%", "₹720.00"), line(140, "Grand", "Total", grand),
+      )];
+      const readings = Array.from({ length: pick([1, 1, 2, 3, 4]) }, (_, r) => reading(`r${r}`, pick(["anthropic", "google", "meta"]),
+        ...Array.from({ length: pick([1, 1, 1, 1, 1, 1, 2, 0]) }, () => invoice({
+          kind: pick(kinds), vendor_gstin: null,
+          grand_total: pick(["₹4,720.00", "₹4,720.00", "₹4,720.00", "4720", "₹4,000.00", "₹720.00", "4,331", "4,33l.OO", null]),
+          grand_total_label: pick(["Grand Total", "Grand Total", "Grand Total", "Total", "Sub Total", "GST", null]),
+          bill_date: pick([dated, dated, dated, "3 May 2026", "12 Nov 2026", null]), bill_date_label: pick(["Date", "Date", "Date", "Due Date", null]),
+          bill_number: pick(["CRG-0042", "CRG-0042", "ORD-7781", null]), bill_number_label: pick(["Invoice No.", "Invoice No.", "Order No.", null]),
+        }))));
+      const input = { readings, pages, validators: all, today };
+      const out = fold(input);
+      expect(fold({ ...input, readings: shuffle(readings) })).toEqual(out);
+      const counts = new Set(readings.map((r) => r.extraction.invoices.length));
+
+      out.forEach((p, i) => {
+        const t = open(p.fields.grand_total), d = open(p.fields.bill_date), n = open(p.fields.bill_number);
+        if (t.status === "clean") {
+          seen.total++;
+          expect(p.kind).not.toBe("handwritten_bill");
+          expect(counts.size).toBe(1);
+          expect(t.value).not.toBeNull();
+          for (const r of readings) {
+            const printedTotal = r.extraction.invoices[i]?.grand_total;
+            if (printedTotal != null) expect(printedRupees(printedTotal)?.paise).toBe(t.value!.paise);
+          }
+          expect(t.located).toMatchObject({ status: "located", exact: true, labelled: true });
+          expect(yOf(t.located)).toBe(140); // the Grand Total line, the only one under a total label
+        }
+        if (d.status === "clean" && d.value !== null) {
+          seen.date++;
+          expect(d.located).toMatchObject({ status: "located", labelled: true });
+          expect(yOf(d.located)).toBe(80);
+          expect(d.value >= "2025-06-04" && d.value <= today).toBe(true);
+        }
+        if (n.status === "clean" && n.value !== null && p.kind !== "payment_confirmation") {
+          seen.number++;
+          expect(yOf(n.located)).toBe(60);
+        }
+      });
+    }
+    expect(seen.total).toBeGreaterThan(10); // the clean side of each property was exercised
+    expect(seen.date).toBeGreaterThan(10);
+    expect(seen.number).toBeGreaterThan(10);
   });
 });
 
@@ -316,5 +454,6 @@ describe("Readings store and wiring (3.2b)", () => {
   it.todo('Books ReviseExtraction: "Books accepts a revised extraction for a document and updates only unconfirmed fields" (ADR 0006)');
   it.todo('"a value the Claimant confirmed, or a Bill on a submitted Claim, MUST NOT change" (document-intake): a Bill on a submitted Claim passes all its fields as confirmed');
   it.todo('Intake wiring: the claude-cli Reading is stored with family "anthropic"; a Claude Code Reading\'s family comes from its self-declared model ("Model name is self-declared": one Claimant, one family, one vote)');
+  it.todo('Payment comparison layered on the fold by the caller: "conflict" when the total differs from the Payment, or the date is more than 10 days from the Payment (Bill review UX §2.2); the fold has no Payment input');
   it.todo('"Reading arrives while the Bill is open": "the values on screen stay as they are" and "that field becomes a stop before the Bill can be confirmed" (review UI over this fold)');
 });
