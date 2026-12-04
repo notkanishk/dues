@@ -1,4 +1,5 @@
 import { parseRupees } from "../money/money";
+import { amountText, dashPaise, printedRupees, upper, type Fold } from "./printed";
 import type { RawExtraction } from "./extractor";
 import type { Page, Quad, Source, Word } from "./page-text";
 
@@ -10,10 +11,11 @@ type Invoice = RawExtraction["invoices"][number];
 export type Field = "grand_total" | "bill_date" | "bill_number" | "vendor_gstin";
 /**
  * exact: the printed value is the read value before look-alikes are folded; false when it matches only folded, or is a
- * few characters away (bill number, GSTIN).
+ * few characters away (bill number, GSTIN). labelled: the reader's label words, and only they, sit just before the box
+ * (see `labelBefore`); the fold judges whether that label is the field's own.
  */
 export type Located =
-  | { status: "located"; exact: boolean; boxes: [{ page: number; quad: Quad }]; source: Source }
+  | { status: "located"; exact: boolean; labelled: boolean; boxes: [{ page: number; quad: Quad }]; source: Source }
   | { status: "not_located" };
 
 /** Each field's value, as printed in the invoice, located on the pages (page index from 0). */
@@ -39,13 +41,7 @@ const fold = (text: string) =>
  * length: the value's letters and digits, for the sliver check.
  */
 type Match = { length: number; test(keys: readonly string[]): number | null };
-type Fold = (text: string) => string;
 type Kind = { key(text: string, f?: Fold): string | null; match(value: string, f?: Fold): Match | null };
-/** No look-alike folding: what a match must also pass to be exact. */
-const upper: Fold = (text) => text.toUpperCase();
-
-/** Handwritten `4331-00` is ₹4,331.00. */
-const dashPaise = (text: string) => text.replace(/-(\d{2})$/, ".$1");
 
 /**
  * Amounts compare as integer paise. A printed number without a decimal point is whole rupees. Words join as one
@@ -55,12 +51,7 @@ const dashPaise = (text: string) => text.replace(/-(\d{2})$/, ".$1");
  * (handwritten `4` `331` `00`). A printed negative amount is a deduction or a credit, never the total: no key.
  */
 const amount: Kind = {
-  key(text, f = fold) {
-    const t = text.trim();
-    if (t.startsWith("-")) return null;
-    const bare = f(t.replace(/^(₹|rs\.?|inr)\s*/i, "").replace(/(\/-|[-:.]|inr)$/i, ""));
-    return /^[\d,.-]*$/.test(bare) ? bare : null;
-  },
+  key: (text, f = fold) => amountText(text, f),
   match(value, f = fold) {
     const read = printedRupees(value, f);
     if (!read) return null;
@@ -82,12 +73,6 @@ const amount: Kind = {
     };
   },
 };
-
-/**
- * Printed rupees as Money, as the fold converts them (design §3): `₹2,270.00`, `Rs. 500/-`, handwritten `2270-00`.
- * No look-alike folding by default: folding is for finding a value on the page, never for converting one.
- */
-export const printedRupees = (text: string, f: Fold = upper) => parseRupees(dashPaise(amount.key(text.replace(/\s/g, ""), f) ?? ""));
 
 /** Dates keep their separators but not their spacing or kind: `12 / 11 / 2026` is `12-11-2026`; never fuzzy. */
 const date: Kind = {
@@ -128,13 +113,14 @@ const GAP = 3;
 // ponytail: a value is never longer than this many words; a cap on the run scan, not a rule.
 const MAX_WORDS = 12;
 
-type Candidate = { page: number; line: number; start: number; end: number; quad: Quad; edits: number; exact: boolean; label: number };
+type Candidate = { page: number; line: number; start: number; end: number; quad: Quad; edits: number; exact: boolean; label: number; labelled: boolean };
 
 function find(value: string | null, label: string | null, kind: Kind, pages: readonly Page[]): Located {
   const match = value === null ? null : kind.match(value.replace(/\s/g, " "));
   const plain = value === null ? null : kind.match(value.replace(/\s/g, " "), upper);
   if (!match || match.length === 0) return { status: "not_located" };
   const candidates: Candidate[] = [];
+  const wanted = label?.toLowerCase().match(/[a-z]+/g) ?? null;
 
   pages.forEach((page, p) => {
     const words = page.words.flatMap(unglue);
@@ -156,7 +142,8 @@ function find(value: string | null, label: string | null, kind: Kind, pages: rea
           if (words.some((other) => !run.includes(other) && covered(other, box))) continue;
           const unfolded = plainKeys.slice(i, j + 1);
           const exact = edits === 0 && !!plain && !unfolded.includes(null) && plain.test(unfolded as string[]) === 0;
-          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, exact, label: labelFit(label, lines, l, i) });
+          const before = labelBefore(lines, l, i, box);
+          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, exact, label: labelFit(wanted, before), labelled: !!wanted && before.join(" ") === wanted.join(" ") });
         }
       }
     });
@@ -167,7 +154,7 @@ function find(value: string | null, label: string | null, kind: Kind, pages: rea
   const best = candidates.sort((a, b) =>
     a.edits - b.edits || +b.exact - +a.exact || b.label - a.label || a.page - b.page || a.line - b.line || a.start - b.start || b.end - a.end)[0];
   return best
-    ? { status: "located", exact: best.exact, boxes: [{ page: best.page, quad: best.quad }], source: pages[best.page].source }
+    ? { status: "located", exact: best.exact, labelled: best.labelled, boxes: [{ page: best.page, quad: best.quad }], source: pages[best.page].source }
     : { status: "not_located" };
 }
 
@@ -225,22 +212,29 @@ function union(words: readonly Word[]): Quad {
 }
 
 /**
- * How well the label fits the words just before the match: on its line, or ending the line above when the match
- * starts a line. Read back from the match to a number or a wide gap; each label word found counts 1 and each other
- * word but a currency word (`Rs.`, `INR`, `₹`) costs 1, so `Total 500` beats `Sub Total 500` for the label Total.
+ * The label words just before a match, lower case: back along its line from the match to a number, a currency word
+ * (`Rs.`, `INR`, `₹`) skipped, the nearest word at any distance (a right-aligned total) and the words of the label close
+ * together; or, when the match starts its line, the end of the line above, read the same way, when it lies over the match.
  */
-function labelFit(label: string | null, lines: readonly Word[][], l: number, start: number) {
-  const wanted = label?.toLowerCase().match(/[a-z]+/g);
-  if (!wanted) return 0;
-  const [before, value] = start > 0 ? [lines[l].slice(0, start), lines[l][start]] : [lines[l - 1] ?? [], undefined];
-  const seen: string[] = [];
-  let next = value;
+function labelBefore(lines: readonly Word[][], l: number, start: number, box: ReturnType<typeof bounds>): string[] {
+  const before = start > 0 ? lines[l].slice(0, start) : (lines[l - 1] ?? []);
+  const label: Word[] = [];
   for (const w of [...before].reverse()) {
-    if (/\d/.test(w.text) || (next && apart(w, next))) break;
-    if (/^(₹|rs\.?|inr|\(inr\))$/i.test(w.text)) { next = w; continue; } // a currency word is neither label nor other
-    seen.push(...(w.text.toLowerCase().match(/[a-z]+/g) ?? []));
-    next = w;
+    if (/\d/.test(w.text)) break;
+    if (/^(₹|rs\.?|inr|\(inr\))$/i.test(w.text)) continue; // a currency word is neither label nor other
+    if (label.length && apart(w, label[label.length - 1])) break;
+    label.push(w);
   }
+  if (start === 0 && label.length) {
+    const above = bounds(union(label));
+    if (above.x1 <= box.x0 || above.x0 >= box.x1) return [];
+  }
+  return label.reverse().flatMap((w) => w.text.toLowerCase().match(/[a-z]+/g) ?? []);
+}
+
+/** How well the label fits the words before the match: each label word found counts 1, each other word costs 1, so `Total 500` beats `Sub Total 500` for the label Total. */
+function labelFit(wanted: readonly string[] | null, seen: readonly string[]) {
+  if (!wanted) return 0;
   const hits = seen.filter((t) => wanted.includes(t)).length;
   return hits - (seen.length - hits);
 }

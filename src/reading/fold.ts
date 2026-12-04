@@ -1,14 +1,16 @@
 import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
-import { locate, printedRupees, type Field, type Located } from "./locator";
+import { locate, type Field, type Located } from "./locator";
 import type { Page } from "./page-text";
-import { validate, validDate, type ReadingView, type Validator, type ValidatorName } from "./validators";
+import { printedDate, printedRupees } from "./printed";
+import { validate, type ReadingView, type Validator, type ValidatorName } from "./validators";
 
 // The Readings fold (design §3 "Readings", ADR 0006): every Reading of a document so far, its PageText pages, the
 // configured validators and what the Claimant confirmed, in; per invoice, per field, the proposal out. Pure and
 // order-independent. Invariants: a confirmed field is returned as confirmed, whatever the Readings say; conversion never
 // guesses (an ambiguous date has no value, only candidates); a field is clean only when nothing doubts it; handwritten
-// bills, null totals and Readings that differ always stop; agreement adds a signal, never removes a stop.
+// bills, null totals and Readings that differ always stop; agreement adds a signal, never removes a stop; a value is
+// clean only under its own label on the page.
 
 type Invoice = RawExtraction["invoices"][number];
 type Kind = Invoice["kind"];
@@ -21,16 +23,17 @@ type Kind = Invoice["kind"];
 export type Reading = { id: string; family: string; extraction: RawExtraction };
 export type FoldField = Field | "vendor_name";
 type Values = { grand_total: Money; bill_date: string; bill_number: string; vendor_gstin: string; vendor_name: string };
-/** The values the Claimant confirmed on one invoice's Bill: Money, ISO date, strings as confirmed. */
-export type Confirmed = Partial<Values>;
+/** The values the Claimant confirmed on one invoice's Bill: Money, ISO date, strings as confirmed; null is "none". */
+export type Confirmed = { [F in keyof Values]?: Values[F] | null };
 /** Why a field stops: the fold's own reasons, or a configured validator that failed it. */
 export type Reason =
   | "missing" | "unconverted" | "not_located" | "not_exact" | "readings_differ" | "ambiguous_date" | "month_first"
-  | "label_risk" | "handwritten" | "invoice_count_differs" | ValidatorName;
+  | "label_risk" | "handwritten" | "invoice_count_differs" | "implausible_date" | "implausible_total" | "duplicate_reading"
+  | ValidatorName;
 /** One value the Readings give, with the printed form that best locates it and the Readings (by id) that gave it. */
 export type Candidate<T> = { value: T; printed: string; located: Located; readings: string[] };
 export type FieldProposal<T> =
-  | { status: "confirmed"; value: T }
+  | { status: "confirmed"; value: T | null }
   | {
       status: "clean" | "stop";
       /** The one value the Readings give; null when none, or when they give more than one (see candidates). */
@@ -52,48 +55,27 @@ export type FoldInput = {
   validators: readonly [ValidatorName, Validator][];
   /** Per invoice, in Reading order: what the Claimant confirmed. */
   confirmed?: readonly Confirmed[];
+  /** Today's date (ISO yyyy-mm-dd), for the bill date's plausibility. */
+  today: string;
 };
 
-const MONTHS = "january february march april may june july august september october november december".split(" ");
-const pad = (n: number) => String(n).padStart(2, "0");
-const isoOf = (y: number, m: number, d: number) => {
-  const iso = `${y}-${pad(m)}-${pad(d)}`;
-  return y >= 1000 && validDate(iso) ? iso : null;
+/** A bill date older than this many months before today stops. ponytail: the owner may move it. */
+export const OLDEST_BILL_MONTHS = 18;
+/** A total above ₹10,00,00,000.00 stops, as one of ₹0.00 or less does. */
+export const MAX_TOTAL_PAISE = 10_00_00_000_00;
+const oldest = (today: string) => {
+  const [y, m, d] = today.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1 - OLDEST_BILL_MONTHS, d)).toISOString().slice(0, 10);
 };
-const year = (y: string) => (y.length === 2 ? 2000 + Number(y) : Number(y));
-const month = (word: string) => {
-  const w = word.toLowerCase();
-  return w.length >= 3 ? MONTHS.findIndex((m) => m.startsWith(w) || (w === "sept" && m === "september")) + 1 : 0;
-};
-
-/**
- * A printed date's real readings, Indian day-first first. Month in words, a four-digit year first, or a day over 12
- * gives one; `03/04/2026` gives both, and the fold chooses neither; `12/25/2026` (a month-first receipt) gives only its
- * month-first reading, marked so. A time after the date is ignored. Never fuzzy: anything else is no date.
- */
-export function printedDate(printed: string): { iso: string; monthFirst: boolean }[] {
-  const t = printed.trim().replace(/[\s,]+\d{1,2}:\d{2}(:\d{2})?\s*([ap]\.?m\.?)?$/i, "");
-  const dates = (...found: [string | null, boolean][]) =>
-    found.flatMap(([iso, monthFirst]) => (iso ? [{ iso, monthFirst }] : [])).filter((d, i, all) => all.findIndex((o) => o.iso === d.iso) === i);
-  let m: RegExpExecArray | null;
-  if ((m = /^(\d{4})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{1,2})$/.exec(t))) return dates([isoOf(+m[1], +m[3], +m[4]), false]);
-  if ((m = /^(\d{1,2})\s*([-./])\s*(\d{1,2})\s*\2\s*(\d{2}|\d{4})$/.exec(t))) {
-    const y = year(m[4]);
-    return dates([isoOf(y, +m[3], +m[1]), false], [isoOf(y, +m[1], +m[3]), true]);
-  }
-  if ((m = /^(\d{1,2})(?:st|nd|rd|th)?[\s\-./,]*([a-z]+)\.?[\s\-./,']*(\d{2}|\d{4})$/i.exec(t))) return dates([month(m[2]) ? isoOf(year(m[3]), month(m[2]), +m[1]) : null, false]);
-  if ((m = /^([a-z]+)\.?[\s\-./]*(\d{1,2})(?:st|nd|rd|th)?[\s,]+(\d{2}|\d{4})$/i.exec(t))) return dates([month(m[1]) ? isoOf(year(m[3]), month(m[1]), +m[2]) : null, false]);
-  return [];
-}
 
 type Read<T> = { value: T; key: string; monthFirst: boolean };
 /** Each field's printed value converted, with the key it is compared by (after conversion, design §3). */
-const convert: { [F in FoldField]: (printed: string) => Read<Values[F]>[] } = {
+const convert: { [F in FoldField]: (printed: string, today: string) => Read<Values[F]>[] } = {
   grand_total: (p) => {
     const money = printedRupees(p);
     return money ? [{ value: money, key: String(money.paise).padStart(20, "0"), monthFirst: false }] : [];
   },
-  bill_date: (p) => printedDate(p).map(({ iso, monthFirst }) => ({ value: iso, key: iso, monthFirst })),
+  bill_date: (p, today) => printedDate(p, today).map(({ iso, monthFirst }) => ({ value: iso, key: iso, monthFirst })),
   // bill numbers and GSTINs compare ignoring spaces and case (decisions round 3.3)
   bill_number: (p) => (p.trim() ? [{ value: p.trim(), key: p.replace(/\s/g, "").toUpperCase(), monthFirst: false }] : []),
   vendor_gstin: (p) => (p.trim() ? [{ value: p.trim(), key: p.replace(/\s/g, "").toUpperCase(), monthFirst: false }] : []),
@@ -108,26 +90,43 @@ const required = (field: FoldField, kind: Kind) =>
 /**
  * design (Bill review UX §2.2): a bill number is clean only under an invoice label ("Invoice No", "Bill No", "Inv #",
  * "Tax Invoice No"); a Payment proof's is the UPI reference, the `upi-reference` validator's.
- * ponytail: judged on the label the reader printed; "no other identifier on the page has a better label" needs a page
- * scan of labels, not built (owner question).
+ * The reader's label must also be the one on the page before the box (the Locator's `labelled`); not e-way, ack,
+ * order, PO or reference. ponytail: "no other identifier on the page has a better label" needs a page scan of labels,
+ * not built (owner question).
  */
-const invoiceLabel = (label: string | null) => !!label && /\b(invoice|inv|bill)\b/i.test(label);
+const invoiceLabel = (label: string | null) => !!label && /\b(invoice|inv|bill)\b/i.test(label) && !/e-?way|ack|order|\bpo\b|reference|ref/i.test(label);
+/** A total label: never a sub-total, a tax, a discount, a quantity or a rate (review of 4 Dec 2026). */
+const totalLabel = (label: string | null) => !!label &&
+  /\b(grand\s+)?total\b|amount\s+(payable|due|paid)|net\s+(amount|payable)|total\s+amount/i.test(label) &&
+  !/\bsub\b|tax|gst|cgst|sgst|igst|discount|qty|quantity|rate/i.test(label);
+/** A bill date's label: not a due, delivery, acknowledgement, order, dispatch or e-way date. */
+const dateLabel = (label: string | null) => !!label && !/due|delivery|ack|order|dispatch|e-?way/i.test(label);
+/** Whether a field's label is its own; the Locator says whether the box sits under the reader's label. */
+const ownLabel: Partial<Record<FoldField, (label: string | null) => boolean>> = { grand_total: totalLabel, bill_date: dateLabel, bill_number: invoiceLabel };
+const labelled = (l: Located) => l.status === "located" && l.labelled;
+/** Upper-case words of letters and digits, one space apart, padded: a vendor matches the page only on whole words. */
+const wordsOf = (text: string) => ` ${text.toUpperCase().replace(/[^0-9A-Z]+/g, " ").trim()} `;
 
 const rank = (l: Located) => (l.status !== "located" ? 2 : l.exact ? 0 : 1);
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** The proposal, one per invoice (Readings align by invoice position). No Readings, no proposal. */
-export function fold({ readings, pages, validators, confirmed = [] }: FoldInput): InvoiceProposal[] {
+/**
+ * The proposal, one per invoice (Readings align by invoice position). `[]` means nothing read: no Readings, or Readings
+ * with no invoices; the caller tells that apart from a document it has not read. Reading ids are unique; duplicates
+ * stop every field (`duplicate_reading`). The Payment comparison (`conflict`) is the caller's, layered on top (3.2b).
+ */
+export function fold({ readings, pages, validators, confirmed = [], today }: FoldInput): InvoiceProposal[] {
   const counts = readings.map((r) => r.extraction.invoices.length);
   const countsDiffer = new Set(counts).size > 1;
-  const pageText = pages.map((p) => letters(p.words.map((w) => w.text).join(""))); // ponytail: content-stream order; a vendor split across lines out of order is "not found", a safe stop
+  const duplicate = new Set(readings.map((r) => r.id)).size < readings.length;
+  const pageText = pages.map((p) => wordsOf(p.words.map((w) => w.text).join(" "))); // ponytail: content-stream order; a vendor split across lines out of order is "not found", a safe stop
   return Array.from({ length: Math.max(0, ...counts) }, (_, i) => {
     const held = readings
       .flatMap((r) => (r.extraction.invoices[i] ? [{ id: r.id, family: r.family, invoice: r.extraction.invoices[i], located: locate(r.extraction.invoices[i], pages) }] : []))
-      .sort((a, b) => byText(a.id, b.id));
+      .sort((a, b) => byText(a.id, b.id) || byText(JSON.stringify([a.family, a.invoice]), JSON.stringify([b.family, b.invoice])));
     const kinds = new Set(held.map((h) => h.invoice.kind));
     const kind: Kind = kinds.has("handwritten_bill") ? "handwritten_bill" : kinds.size === 1 ? [...kinds][0] : "other";
-    const onPage = (vendor: string) => pageText.some((t) => t.includes(letters(vendor)));
+    const onPage = (vendor: string) => (vendor.match(/[a-z]/gi)?.length ?? 0) >= 3 && pageText.some((t) => t.includes(wordsOf(vendor)));
 
     function gather<F extends FoldField>(field: F) {
       const byKey = new Map<string, { value: Values[F]; monthFirst: boolean; readings: Set<string>; forms: { printed: string; label: string; located: Located }[] }>();
@@ -136,7 +135,7 @@ export function fold({ readings, pages, validators, confirmed = [] }: FoldInput)
       for (const h of held) {
         const printed = h.invoice[field];
         if (printed === null) continue;
-        const reads = convert[field](printed);
+        const reads = convert[field](printed, today);
         if (!reads.length) { unconverted = true; continue; }
         ambiguous ||= reads.length > 1;
         monthFirst ||= reads.length === 1 && reads[0].monthFirst;
@@ -151,7 +150,8 @@ export function fold({ readings, pages, validators, confirmed = [] }: FoldInput)
         }
       }
       const candidates = [...byKey].map(([key, c]) => {
-        const best = c.forms.sort((a, b) => rank(a.located) - rank(b.located) || byText(a.printed, b.printed) || byText(a.label, b.label))[0];
+        const best = c.forms.sort((a, b) =>
+          rank(a.located) - rank(b.located) || +labelled(b.located) - +labelled(a.located) || byText(a.printed, b.printed) || byText(a.label, b.label))[0];
         return { key, monthFirst: c.monthFirst, label: best.label, found: field === "vendor_name" ? onPage(best.printed) : false,
           candidate: { value: c.value, printed: best.printed, located: best.located, readings: [...c.readings].sort(byText) } as Candidate<Values[F]> };
       }).sort((a, b) =>
@@ -180,7 +180,7 @@ export function fold({ readings, pages, validators, confirmed = [] }: FoldInput)
       bill_number: g.bill_number.single?.candidate.located ?? no, vendor_gstin: g.vendor_gstin.single?.candidate.located ?? no,
     };
     const views: ReadingView[] = held.map((h) => {
-      const dates = h.invoice.bill_date === null ? [] : printedDate(h.invoice.bill_date);
+      const dates = h.invoice.bill_date === null ? [] : printedDate(h.invoice.bill_date, today);
       return { family: h.family, proposal: { invoice: h.invoice, total: h.invoice.grand_total === null ? null : printedRupees(h.invoice.grand_total), date: dates.length === 1 ? dates[0].iso : null } };
     });
     const signals = validate(validators, {
@@ -188,11 +188,12 @@ export function fold({ readings, pages, validators, confirmed = [] }: FoldInput)
     }, views, located);
 
     function field<F extends FoldField>(f: F): FieldProposal<Values[F]> {
-      const done = confirmed[i]?.[f];
-      if (done !== undefined) return { status: "confirmed", value: done as Values[F] };
+      const done = confirmed[i];
+      if (done && f in done) return { status: "confirmed", value: (done[f] ?? null) as Values[F] | null };
       const { candidates, single, unconverted, ambiguous, monthFirst, differ } = g[f] as ReturnType<typeof gather<F>>;
       const mine = Object.fromEntries(Object.entries(signals).flatMap(([name, s]) => (s?.[f as Field] ? [[name, s[f as Field]]] : [])));
       const reasons: Reason[] = [];
+      if (duplicate) reasons.push("duplicate_reading");
       if (countsDiffer) reasons.push("invoice_count_differs");
       if (kind === "handwritten_bill") reasons.push("handwritten");
       if (!candidates.length && !unconverted && required(f, kind)) reasons.push("missing");
@@ -205,7 +206,17 @@ export function fold({ readings, pages, validators, confirmed = [] }: FoldInput)
         const l = single.candidate.located;
         if (l.status !== "located") reasons.push("not_located"); else if (!l.exact) reasons.push("not_exact");
       }
-      if (single && f === "bill_number" && kind !== "payment_confirmation" && !invoiceLabel(single.label)) reasons.push("label_risk");
+      const own = ownLabel[f];
+      if (single && own && single.candidate.located.status === "located" && !(f === "bill_number" && kind === "payment_confirmation") &&
+        !(own(single.label) && labelled(single.candidate.located))) reasons.push("label_risk");
+      if (single && f === "grand_total") {
+        const paise = (single.candidate.value as Money).paise;
+        if (paise <= 0 || paise > MAX_TOTAL_PAISE) reasons.push("implausible_total");
+      }
+      if (single && f === "bill_date") {
+        const date = single.candidate.value as string;
+        if (date > today || date < oldest(today)) reasons.push("implausible_date");
+      }
       for (const [name, s] of Object.entries(mine)) if (s === "fail") reasons.push(name as ValidatorName);
       return {
         status: reasons.length ? "stop" : "clean", value: single?.candidate.value ?? null, located: single?.candidate.located ?? no,
@@ -220,7 +231,7 @@ export function fold({ readings, pages, validators, confirmed = [] }: FoldInput)
     const total = fields.grand_total;
     return {
       kind, fields,
-      twoReadingsAgree: total.status === "stop" && kind !== "handwritten_bill" && total.signals["cross-family-agreement"] === "pass",
+      twoReadingsAgree: total.status === "stop" && !duplicate && kind !== "handwritten_bill" && total.signals["cross-family-agreement"] === "pass",
     };
   });
 }

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
 import type { Field, Located } from "./locator";
+import { printedDate, validDate } from "./printed";
 
 // Validators (design §3a): named pure functions (proposal, readings, located) → Signal, run as a configured list.
 // A Signal says pass or fail per field it has a view on and is silent on the rest; confidence is the fold's (3.2b).
@@ -15,12 +16,6 @@ export type Validator = (proposal: Proposal, readings: readonly ReadingView[], l
 
 const verdict = (ok: boolean): "pass" | "fail" => (ok ? "pass" : "fail");
 
-/** dd/mm or mm/dd with both parts 12 or under and different: it could be either date. */
-const ambiguousDate = (printed: string) => {
-  const m = /^\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*\d{2,4}\s*$/.exec(printed);
-  return !!m && Number(m[1]) <= 12 && Number(m[2]) <= 12 && Number(m[1]) !== Number(m[2]);
-};
-
 const GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /** GSTIN check character: base-36 values weighted 1, 2, 1, 2 … from the left, each product's base-36 digits summed. */
 function gstinValid(gstin: string) {
@@ -32,12 +27,6 @@ function gstinValid(gstin: string) {
   }
   return GSTIN_CHARS[(36 - (sum % 36)) % 36] === gstin[14];
 }
-
-/** A yyyy-mm-dd that is a real day. */
-export const validDate = (iso: string) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
-};
 
 const all = {
   /**
@@ -52,7 +41,7 @@ const all = {
       signal[field] = verdict(found.status === "located" && found.exact);
     }
     if (signal.grand_total && total === null) signal.grand_total = "fail"; // a total that did not convert is not grounded
-    if (signal.bill_date && ambiguousDate(invoice.bill_date!)) signal.bill_date = "fail";
+    if (signal.bill_date && printedDate(invoice.bill_date!).length > 1) signal.bill_date = "fail";
     return signal;
   },
 
