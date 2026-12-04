@@ -62,7 +62,7 @@ const amount: Kind = {
     return /^[\d,.-]*$/.test(bare) ? bare : null;
   },
   match(value, f = fold) {
-    const read = parseRupees(dashPaise(amount.key(value.replace(/\s/g, ""), f) ?? ""));
+    const read = printedRupees(value, f);
     if (!read) return null;
     const digits = `${Math.floor(read.paise / 100)}${String(read.paise % 100).padStart(2, "0")}`;
     return {
@@ -82,6 +82,12 @@ const amount: Kind = {
     };
   },
 };
+
+/**
+ * Printed rupees as Money, as the fold converts them (design §3): `₹2,270.00`, `Rs. 500/-`, handwritten `2270-00`.
+ * No look-alike folding by default: folding is for finding a value on the page, never for converting one.
+ */
+export const printedRupees = (text: string, f: Fold = upper) => parseRupees(dashPaise(amount.key(text.replace(/\s/g, ""), f) ?? ""));
 
 /** Dates keep their separators but not their spacing or kind: `12 / 11 / 2026` is `12-11-2026`; never fuzzy. */
 const date: Kind = {

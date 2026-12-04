@@ -33,7 +33,8 @@ function gstinValid(gstin: string) {
   return GSTIN_CHARS[(36 - (sum % 36)) % 36] === gstin[14];
 }
 
-const validDate = (iso: string) => {
+/** A yyyy-mm-dd that is a real day. */
+export const validDate = (iso: string) => {
   const d = new Date(`${iso}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
 };
