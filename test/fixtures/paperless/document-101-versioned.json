@@ -1,0 +1,50 @@
+{
+  "id": 101,
+  "correspondent": null,
+  "document_type": 3,
+  "storage_path": null,
+  "title": "Screenshot_20260303-101455",
+  "content": "Payment successful\nPaid ₹2,500 to Sample Electronics\nUPI Ref 123456789012\n3 Mar 2026, 10:14 am",
+  "tags": [
+    1,
+    9
+  ],
+  "created": "2026-03-03",
+  "created_date": "2026-03-03",
+  "modified": "2026-03-03T10:15:02.418215+05:30",
+  "added": "2026-03-03T10:14:58.902114+05:30",
+  "deleted_at": null,
+  "archive_serial_number": null,
+  "original_file_name": "Screenshot_20260303-101455.png",
+  "archived_file_name": "2026-03-03 Screenshot_20260303-101455.pdf",
+  "duplicate_documents": [],
+  "owner": 7,
+  "user_can_change": true,
+  "is_shared_by_requester": false,
+  "notes": [],
+  "custom_fields": [
+    {
+      "value": "E-213",
+      "field": 2
+    }
+  ],
+  "page_count": 1,
+  "mime_type": "image/png",
+  "root_document": null,
+  "versions": [
+    {
+      "id": 131,
+      "added": "2026-03-09T16:02:11.204417+05:30",
+      "version_label": "cropped",
+      "checksum": "9b74c9897bac770ffc029102a200c5de4c0bdc477ea804b0cdb4ff5f60aa77e1",
+      "is_root": false
+    },
+    {
+      "id": 101,
+      "added": "2026-03-03T10:14:58.902114+05:30",
+      "version_label": null,
+      "checksum": "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321",
+      "is_root": true
+    }
+  ]
+}

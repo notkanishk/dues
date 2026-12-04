@@ -1,0 +1,8 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    { "id": 2, "name": "Expense ID", "data_type": "string", "extra_data": { "select_options": [], "default_currency": null }, "document_count": 3 }
+  ]
+}
