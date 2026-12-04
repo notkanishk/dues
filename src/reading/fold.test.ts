@@ -327,6 +327,134 @@ describe("labels on the page (review of 4 Dec 2026)", () => {
   });
 });
 
+describe("totals page-wide, dates and bill numbers by name (review round 3)", () => {
+  /** Words at chosen x, or laid on after the previous one: [x, text] or text. */
+  const at = (y: number, ...cells: ([number, string] | string)[]): Word[] => {
+    let x = 10;
+    return cells.map((c) => {
+      const [x0, text] = typeof c === "string" ? [x, c] : c;
+      x = x0 + text.length * 6 + 6;
+      return { text, quad: [[x0, y], [x0 + text.length * 6, y], [x0 + text.length * 6, y + 10], [x0, y + 10]] };
+    });
+  };
+  const head = [at(20, "Courage", "Hardware"), at(60, "Invoice", "No.", "CRG-0042"), at(80, "Date:", "12", "Nov", "2026")];
+  const total = (fields: Partial<Invoice>, ...lines: Word[][]) =>
+    open(one([reading("r1", "anthropic", invoice({ vendor_gstin: null, grand_total: "₹4,720.00", ...fields }))], [page(...head, ...lines)]).fields.grand_total);
+  const grand = at(140, "Grand", "Total", "₹4,720.00");
+
+  it.each<[string, Partial<Invoice>, Word[][], string]>([
+    ["a pre-tax Total before the Grand Total, read as the total", { grand_total: "₹4,000.00", grand_total_label: "Total" },
+      [at(100, "Total", "₹4,000.00"), at(120, "CGST", "9%", "₹360.00"), grand], "several_totals"],
+    ["Total, then Discount, then Net Amount: the Total read", { grand_total: "₹4,720.00", grand_total_label: "Total" },
+      [at(100, "Total", "₹4,720.00"), at(120, "Discount", "₹720.00"), at(140, "Net", "Amount", "₹4,000.00")], "several_totals"],
+    ["Grand Total printed twice, the smaller and last read", { grand_total: "₹4,270.00" },
+      [at(100, "Grand", "Total", "₹4,720.00"), at(500, "Grand", "Total", "₹4,270.00")], "several_totals"],
+    ["a Total header over one item, nothing to its left, with a Grand Total", { grand_total: "₹1,200.00", grand_total_label: "Total" },
+      [at(100, [10, "Item"], [300, "Total"]), at(115, [300, "₹1,200.00"]), at(130, [10, "Bolt"]), grand], "several_totals"],
+    ["two families agree on the pre-tax Total", { grand_total: "₹4,000.00", grand_total_label: "Total" },
+      [at(100, "Total", "₹4,000.00"), grand], "several_totals"],
+    ["Total Savings", { grand_total: "₹500.00", grand_total_label: "Total Savings" }, [at(100, "Total", "Savings", "₹500.00"), grand], "label_risk"],
+    ["Total MRP", { grand_total: "₹5,220.00", grand_total_label: "Total MRP" }, [at(100, "Total", "MRP", "₹5,220.00"), grand], "label_risk"],
+    ["Total Items", { grand_total: "5", grand_total_label: "Total Items" }, [at(100, "Total", "Items", "5"), grand], "label_risk"],
+    ["Total Tendered", { grand_total: "₹5,000.00", grand_total_label: "Total Tendered" },
+      [at(100, "Grand", "Total", "₹4,720.00"), at(120, "Total", "Tendered", "₹5,000.00"), at(140, "Change", "₹280.00")], "label_risk"],
+    ["Amount Paid, an advance", { grand_total: "₹1,000.00", grand_total_label: "Amount Paid" },
+      [at(100, "Grand", "Total", "₹4,720.00"), at(120, "Amount", "Paid", "₹1,000.00"), at(140, "Balance", "Due", "₹3,720.00")], "label_risk"],
+    ["Total Due, with a previous balance", { grand_total: "₹6,720.00", grand_total_label: "Total Due" },
+      [at(100, "Grand", "Total", "₹4,720.00"), at(120, "Previous", "Balance", "₹2,000.00"), at(140, "Total", "Due", "₹6,720.00")], "label_risk"],
+    ["Total Payable Amount is not on the list", { grand_total: "4,720.00", grand_total_label: "Total Payable Amount" },
+      [at(140, "Total", "Payable", "Amount", "4,720.00")], "label_risk"],
+    ["a Total far left of an unrelated amount far right", { grand_total: "₹1,200.00", grand_total_label: "Total" },
+      [at(100, [10, "Total"], [400, "₹1,200.00"])], "label_risk"],
+    ["a Total header far above", { grand_total: "₹1,200.00", grand_total_label: "Total" },
+      [at(100, [300, "Total"]), at(400, [300, "₹1,200.00"])], "label_risk"],
+    ["a Total header over a column of item amounts", { grand_total: "₹1,200.00", grand_total_label: "Total" },
+      [at(100, [10, "Item"], [300, "Total"]), at(115, [300, "₹1,200.00"]), at(130, [300, "₹3,520.00"])], "label_risk"],
+    ["a Tally total row: the count read", { grand_total: "3", grand_total_label: "Total" },
+      [at(140, [10, "Total"], [200, "3"], [230, "Nos"], [400, "₹4,720.00"])], "label_risk"],
+    ["a Tally total row, close: the count read", { grand_total: "3", grand_total_label: "Total" }, [at(140, "Total", "3", "Nos", "₹4,720.00")], "label_risk"],
+    ["a Tally total row, close: the amount read, an accepted over-stop", { grand_total: "₹4,720.00", grand_total_label: "Total" },
+      [at(140, "Total", "3", "Nos", "₹4,720.00")], "label_risk"],
+    ["a Tally HSN summary Total row: the taxable value read", { grand_total: "4,000.00", grand_total_label: "Total" },
+      [at(140, [10, "Total"], [300, "₹4,720.00"]), at(200, [10, "HSN/SAC"], [100, "Taxable"], [200, "CGST"]), at(215, [10, "7318"], [100, "4,000.00"], [200, "360.00"]),
+        at(230, [10, "Total"], [100, "4,000.00"], [200, "360.00"])], "label_risk"],
+  ])("%s stops", (_, fields, lines, reason) => {
+    const t = total(fields, ...lines);
+    expect(t.status).toBe("stop");
+    expect(t.reasons).toContain(reason);
+  });
+
+  it("two families agreeing on a pre-tax Total still stop", () => {
+    const pages = [page(...head, at(100, "Total", "₹4,000.00"), grand)];
+    const wrong = invoice({ grand_total: "₹4,000.00", grand_total_label: "Total", vendor_gstin: null });
+    const t = open(one([reading("r1", "anthropic", wrong), reading("r2", "google", wrong)], pages).fields.grand_total);
+    expect(t.status).toBe("stop");
+    expect(t.reasons).toContain("several_totals");
+  });
+
+  it("a page subtotal labelled Total on page 1 is not the Total on page 2", () => {
+    const pages = [page(...head, at(300, "Total", "₹2,000.00")), page(at(100, "Total", "₹4,720.00"))];
+    const read = (v: string) => open(one([reading("r1", "anthropic", invoice({ grand_total: v, grand_total_label: "Total", vendor_gstin: null }))], pages).fields.grand_total);
+    expect(read("₹2,000.00").reasons).toContain("several_totals");
+    expect(read("₹4,720.00")).toMatchObject({ status: "clean", value: rupees(472000) });
+  });
+
+  it.each<[string, Partial<Invoice>, Word[][]]>([
+    ["the Grand Total after a pre-tax Total, largest and last", {}, [at(100, "Total", "₹4,000.00"), at(120, "CGST", "9%", "₹360.00"), grand]],
+    ["Grand Total (₹)", { grand_total: "4,720.00", grand_total_label: "Grand Total (₹)" }, [at(140, "Grand", "Total", "(₹)", "4,720.00")]],
+    ["Total Amount (INR)", { grand_total: "4,720.00", grand_total_label: "Total Amount (INR)" }, [at(140, "Total", "Amount", "(INR)", "4,720.00")]],
+    ["TOTAL:", { grand_total: "4,720.00", grand_total_label: "TOTAL" }, [at(140, "TOTAL:", "4,720.00")]],
+    ["Net Payable", { grand_total: "4,720.00", grand_total_label: "Net Payable" }, [at(140, "Net", "Payable", "4,720.00")]],
+    ["Grand-Total read, Grand Total printed", { grand_total: "4,720.00", grand_total_label: "Grand-Total" }, [at(140, "Grand", "Total", "4,720.00")]],
+    ["a Total Savings line does not count against the Grand Total", {}, [at(100, "Total", "Savings", "₹500.00"), grand]],
+  ])("%s is clean", (_, fields, lines) => {
+    expect(total(fields, ...lines)).toMatchObject({ status: "clean", reasons: [] });
+  });
+
+  const dated = (fields: Partial<Invoice>, ...lines: Word[][]) => open(one([reading("r1", "anthropic", invoice({ vendor_gstin: null, ...fields }))],
+    [page(at(20, "Courage", "Hardware"), at(60, "Invoice", "No.", "CRG-0042"), ...lines, at(300, "Grand", "Total", "₹4,331.00"))]).fields.bill_date);
+  const invoiceDate = at(80, "Invoice", "Date:", "12", "Nov", "2026");
+  it.each<[string, Partial<Invoice>, Word[][]]>([
+    ["Date of Supply", { bill_date: "01 Oct 2026", bill_date_label: "Date of Supply" }, [invoiceDate, at(100, "Date", "of", "Supply:", "01", "Oct", "2026")]],
+    ["a Challan's Date read as Date", { bill_date: "01 Oct 2026", bill_date_label: "Date" }, [invoiceDate, at(100, "Challan", "No", "C-9", "Date:", "01", "Oct", "2026")]],
+    ["PO Date", { bill_date: "01 Oct 2026", bill_date_label: "PO Date" }, [invoiceDate, at(100, "PO", "Date:", "01", "Oct", "2026")]],
+    ["Payment Date", { bill_date: "01 Oct 2026", bill_date_label: "Payment Date" }, [invoiceDate, at(100, "Payment", "Date:", "01", "Oct", "2026")]],
+    ["the buyer's order Dated (Tally)", { bill_date: "1-Oct-26", bill_date_label: "Dated" },
+      [at(80, [10, "Invoice"], "No.", [300, "Dated"]), at(95, [300, "12-Nov-26"]), at(110, [10, "Buyer's"], "Order", "No.", [300, "Dated"]), at(125, [300, "1-Oct-26"])]],
+    ["Valid Till", { bill_date: "01 Oct 2026", bill_date_label: "Valid Till" }, [invoiceDate, at(100, "Valid", "Till:", "01", "Oct", "2026")]],
+    ["Printed On", { bill_date: "01 Oct 2026", bill_date_label: "Printed On" }, [invoiceDate, at(100, "Printed", "On:", "01", "Oct", "2026")]],
+    ["a bare Date beside an Invoice Date", { bill_date: "01 Oct 2026", bill_date_label: "Date" }, [invoiceDate, at(100, "Date:", "01", "Oct", "2026")]],
+  ])("a bill date under %s stops (label risk)", (_, fields, lines) => {
+    const d = dated(fields, ...lines);
+    expect(d.status).toBe("stop");
+    expect(d.reasons).toContain("label_risk");
+  });
+
+  it("the Invoice Date is clean beside a Due Date", () => {
+    expect(dated({ bill_date_label: "Invoice Date" }, invoiceDate, at(100, "Due", "Date:", "3", "Dec", "2026"))).toMatchObject({ status: "clean", value: "2026-11-12" });
+  });
+
+  const numbered = (fields: Partial<Invoice>, ...lines: Word[][]) => open(one([reading("r1", "anthropic", invoice({ vendor_gstin: null, ...fields }))],
+    [page(at(20, "Courage", "Hardware"), at(80, "Date:", "12", "Nov", "2026"), ...lines, at(300, "Grand", "Total", "₹4,331.00"))]).fields.bill_number);
+  it.each<[string, Partial<Invoice>, Word[][]]>([
+    ["Proforma Invoice No.", { bill_number: "PI-9", bill_number_label: "Proforma Invoice No." }, [at(60, "Proforma", "Invoice", "No.", "PI-9")]],
+    ["Against Invoice No. on a credit note", { bill_number: "CRG-0042", bill_number_label: "Against Invoice No." },
+      [at(60, "Credit", "Note", "No.", "CN-1"), at(70, "Against", "Invoice", "No.", "CRG-0042")]],
+    ["Original Invoice No.", { bill_number: "CRG-0042", bill_number_label: "Original Invoice No." }, [at(60, "Original", "Invoice", "No.", "CRG-0042")]],
+    ["Challan Bill No.", { bill_number: "CH-991", bill_number_label: "Challan Bill No." }, [at(60, "Challan", "Bill", "No.", "CH-991")]],
+    ["Debit Note against Bill No.", { bill_number: "DN-4", bill_number_label: "Debit Note Bill No." }, [at(60, "Debit", "Note", "Bill", "No.", "DN-4")]],
+  ])("a bill number under %s stops (label risk)", (_, fields, lines) => {
+    const n = numbered(fields, ...lines);
+    expect(n.status).toBe("stop");
+    expect(n.reasons).toContain("label_risk");
+  });
+
+  it("a receipt's own Bill No. stays clean (by design, owner question)", () => {
+    const n = numbered({ kind: "receipt", bill_number: "B-12345", bill_number_label: "Bill No." }, at(60, "Receipt", "No.", "R-77"), at(70, "Bill", "No.", "B-12345"));
+    expect(n).toMatchObject({ status: "clean", value: "B-12345" });
+  });
+});
+
 describe("the fold's own plausibility, whatever validators are configured", () => {
   const dated = (printed: string) => {
     const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", ...printed.split(" ")), line(100, "Grand", "Total", "₹4,331.00"))];
@@ -386,28 +514,50 @@ describe("Readings as data", () => {
 });
 
 describe("property: decoys on the page", () => {
-  it("over 500 random bills with decoy labels and look-alikes, a clean field is one the page backs, and order never matters", () => {
+  it("over 500 random bills with decoy totals, dates and labels, a clean field is one the whole page backs, and order never matters", () => {
     let seed = 20261205;
     const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32; };
     const pick = <T,>(xs: readonly T[]) => xs[Math.floor(random() * xs.length)];
+    const maybe = () => random() < 0.4;
     const shuffle = <T,>(xs: readonly T[]) => xs.map((x) => [random(), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
     const kinds = ["tax_invoice", "tax_invoice", "tax_invoice", "tax_invoice", "receipt", "handwritten_bill", "payment_confirmation", "other"] as const;
     const seen = { total: 0, date: 0, number: 0 };
     const yOf = (l: Located) => (l.status === "located" ? l.boxes[0].quad[0][1] : null);
+    // the oracle's own word for a total label (design §3 "Readings"), whole label, currency words and brackets dropped
+    const ALLOWED = ["grand total", "total amount", "net amount", "net payable", "amount payable", "invoice total", "total payable", "bill amount", "total"];
+    const words = (label: string | null) => (label ?? "").toLowerCase().match(/[a-z]+/g)?.filter((w) => w !== "inr" && w !== "rs").join(" ") ?? "";
+    const cell = (x: number, y: number, text: string): Word => ({ text, quad: [[x, y], [x + text.length * 6, y], [x + text.length * 6, y + 10], [x, y + 10]] });
 
     for (let run = 0; run < 500; run++) {
       const grand = pick(["₹4,720.00", "₹4,720.00", "₹4,72O.00"]), dated = pick(["12 Nov 2026", "12 Nov 2026", "03/04/2026", "26/11/14", "13 Nov 2031", "15/10/2026"]);
-      const pages = [page(
+      // total-labelled amounts in reading order, as the oracle sees them: [y, paise]
+      const totals: [number, number][] = [];
+      const lines: Word[][] = [
         line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(70, "Order", "No.", "ORD-7781"),
-        line(80, "Date:", ...dated.split(" ")), line(90, "Due", "Date:", "3", "May", "2026"),
-        line(100, "Sub", "Total", "₹4,000.00"), line(110, "Qty", "4", "331"), line(120, "GST", "18%", "₹720.00"), line(140, "Grand", "Total", grand),
-      )];
-      const readings = Array.from({ length: pick([1, 1, 2, 3, 4]) }, (_, r) => reading(`r${r}`, pick(["anthropic", "google", "meta"]),
+        line(80, "Invoice", "Date:", ...dated.split(" ")), line(90, "Due", "Date:", "3", "May", "2026"),
+        // a column header Total over item amounts labels none of them
+        [cell(10, 100, "Item"), cell(300, 100, "Total")], [cell(300, 115, "₹1,200.00")], [cell(300, 130, "₹2,800.00")],
+      ];
+      if (maybe()) lines.push(line(150, "Date", "of", "Supply:", "01", "Oct", "2026"));
+      if (maybe()) lines.push(line(155, "PO", "Date:", "15/10/2026"));
+      if (maybe()) lines.push(line(160, "Challan", "No", "C-9", "Date:", "1", "Oct", "2026"));
+      if (maybe()) { lines.push(line(170, "Total", "₹4,000.00")); totals.push([170, 400000]); } // pre-tax
+      if (maybe()) lines.push(line(180, "Total", "Savings", "₹500.00"));
+      if (maybe()) { lines.push(line(190, "Discount", "₹720.00"), line(195, "Net", "Amount", "₹4,000.00")); totals.push([195, 400000]); }
+      lines.push(line(200, "Grand", "Total", grand)); totals.push([200, 472000]);
+      if (random() < 0.25) { lines.push(line(220, "Grand", "Total", "₹4,270.00")); totals.push([220, 427000]); }
+      if (random() < 0.25) { lines.push(line(240, "Total", "4,000.00", "360.00")); totals.push([240, 400000]); } // a Tally HSN summary row
+      const pages = [page(...lines)];
+      const distinct = new Set(totals.map(([, v]) => v)), max = Math.max(...distinct), last = totals[totals.length - 1][1];
+      const expected = distinct.size === 1 ? [...distinct][0] : max === last ? max : null;
+
+      const readings = Array.from({ length: pick([1, 1, 1, 2, 3, 4]) }, (_, r) => reading(`r${r}`, pick(["anthropic", "google", "meta"]),
         ...Array.from({ length: pick([1, 1, 1, 1, 1, 1, 2, 0]) }, () => invoice({
           kind: pick(kinds), vendor_gstin: null,
-          grand_total: pick(["₹4,720.00", "₹4,720.00", "₹4,720.00", "4720", "₹4,000.00", "₹720.00", "4,331", "4,33l.OO", null]),
-          grand_total_label: pick(["Grand Total", "Grand Total", "Grand Total", "Total", "Sub Total", "GST", null]),
-          bill_date: pick([dated, dated, dated, "3 May 2026", "12 Nov 2026", null]), bill_date_label: pick(["Date", "Date", "Date", "Due Date", null]),
+          grand_total: pick(["₹4,720.00", "₹4,720.00", "₹4,720.00", "₹4,720.00", "₹4,720.00", "4720", "₹4,000.00", "₹720.00", "₹1,200.00", "₹500.00", "₹4,270.00", "360.00", "4,33l.OO", null]),
+          grand_total_label: pick(["Grand Total", "Grand Total", "Grand Total", "Grand Total", "Grand Total", "Total", "Net Amount", "Total Savings", "Sub Total", "Discount", "GST", null]),
+          bill_date: pick([dated, dated, dated, "3 May 2026", "01 Oct 2026", "15/10/2026", "1 Oct 2026", null]),
+          bill_date_label: pick(["Invoice Date", "Invoice Date", "Date", "Date of Supply", "PO Date", "Due Date", null]),
           bill_number: pick(["CRG-0042", "CRG-0042", "ORD-7781", null]), bill_number_label: pick(["Invoice No.", "Invoice No.", "Order No.", null]),
         }))));
       const input = { readings, pages, validators: all, today };
@@ -417,21 +567,20 @@ describe("property: decoys on the page", () => {
 
       out.forEach((p, i) => {
         const t = open(p.fields.grand_total), d = open(p.fields.bill_date), n = open(p.fields.bill_number);
+        const mine = readings.flatMap((r) => (r.extraction.invoices[i] ? [r.extraction.invoices[i]] : []));
         if (t.status === "clean") {
           seen.total++;
           expect(p.kind).not.toBe("handwritten_bill");
           expect(counts.size).toBe(1);
-          expect(t.value).not.toBeNull();
-          for (const r of readings) {
-            const printedTotal = r.extraction.invoices[i]?.grand_total;
-            if (printedTotal != null) expect(printedRupees(printedTotal)?.paise).toBe(t.value!.paise);
-          }
+          expect(t.value!.paise).toBe(expected); // the unique, or the largest and last, total-labelled amount on the page
+          for (const r of mine) if (r.grand_total != null) expect(printedRupees(r.grand_total)?.paise).toBe(t.value!.paise);
+          expect(mine.some((r) => r.grand_total != null && ALLOWED.includes(words(r.grand_total_label)))).toBe(true);
           expect(t.located).toMatchObject({ status: "located", exact: true, labelled: true });
-          expect(yOf(t.located)).toBe(140); // the Grand Total line, the only one under a total label
         }
         if (d.status === "clean" && d.value !== null) {
           seen.date++;
-          expect(d.located).toMatchObject({ status: "located", labelled: true });
+          // the page always has two date labels, so only a label naming the invoice or bill is clean
+          expect(mine.some((r) => r.bill_date != null && /\b(invoice|inv|bill) dated?\b|\bdate of (invoice|bill)\b/.test(words(r.bill_date_label)))).toBe(true);
           expect(yOf(d.located)).toBe(80);
           expect(d.value >= "2025-06-04" && d.value <= today).toBe(true);
         }

@@ -187,7 +187,7 @@ describe("locate: bill number and GSTIN", () => {
 
 describe("locate: labelled", () => {
   // labelled: the reader's label words, and only they, sit just before the picked box on its line (a currency word
-  // aside, any distance), or end the line directly above a box that starts its line; no other number in between.
+  // aside, within 3 line heights), or end the line just above a box that starts its line; no other number in between.
   const labelled = (fields: Partial<Invoice>, pages: Page[]) => {
     const found = locate(invoice(fields), pages);
     return Object.fromEntries(Object.entries(found).map(([k, l]) => [k, l.status === "located" ? l.labelled : null]));
@@ -195,8 +195,23 @@ describe("locate: labelled", () => {
   it.each<[string, Partial<Invoice>, Page[], boolean | null]>([
     ["the reader's label just before the total", { grand_total: "₹4,720.00", grand_total_label: "Grand Total" }, [page(line(100, "Grand", "Total", "₹4,720.00"))], true],
     ["a currency word between label and value", { grand_total: "4,720.00", grand_total_label: "Total" }, [page(line(100, "Total", "Rs.", "4,720.00"))], true],
-    ["a right-aligned total far from its label", { grand_total: "4,720.00", grand_total_label: "Grand Total" },
-      [page([word(10, 100, "Grand"), word(46, 100, "Total"), word(250, 100, "4,720.00")])], true],
+    // Bounded geometry (review round 3): at most 3 line heights of gap on the line; only the line just above.
+    ["a total more than 3 line heights right of its label is not under it", { grand_total: "4,720.00", grand_total_label: "Grand Total" },
+      [page([word(10, 100, "Grand"), word(46, 100, "Total"), word(250, 100, "4,720.00")])], false],
+    ["a total within 3 line heights of its label", { grand_total: "4,720.00", grand_total_label: "Grand Total" },
+      [page([word(10, 100, "Grand"), word(46, 100, "Total"), word(100, 100, "4,720.00")])], true],
+    ["a label two line heights above is not the line just above", { grand_total: "4,720.00", grand_total_label: "Total" },
+      [page([word(100, 100, "Total")], [word(100, 140, "4,720.00")])], false],
+    ["a header over a column of two numbers labels neither", { grand_total: "1,200.00", grand_total_label: "Total" },
+      [page([word(10, 100, "Item"), word(200, 100, "Total")], [word(200, 115, "1,200.00")], [word(200, 130, "3,520.00")])], false],
+    ["a count and its unit break the label: Total 3 Nos 4,720.00", { grand_total: "4,720.00", grand_total_label: "Total" },
+      [page(line(100, "Total", "3", "Nos", "4,720.00"))], false],
+    ["a count followed by its unit is not labelled: Total 12 Nos", { grand_total: "12", grand_total_label: "Total" },
+      [page(line(100, "Total", "12", "Nos", "4,720.00"))], false],
+    ["the reader's (INR) is dropped as the page's is", { grand_total: "4,720.00", grand_total_label: "Total Amount (INR)" },
+      [page(line(100, "Total", "Amount", "(INR)", "4,720.00"))], true],
+    ["the reader's Rs. is dropped as the page's is", { grand_total: "4,720.00", grand_total_label: "Total Rs." },
+      [page(line(100, "Total", "Rs.", "4,720.00"))], true],
     ["Sub Total is not Grand Total", { grand_total: "₹4,000.00", grand_total_label: "Grand Total" }, [page(line(100, "Sub", "Total", "₹4,000.00"))], false],
     ["Sub Total under its own label is labelled (the fold judges the label)", { grand_total: "₹4,000.00", grand_total_label: "Sub Total" }, [page(line(100, "Sub", "Total", "₹4,000.00"))], true],
     ["a number between label and value: GST 18%", { grand_total: "₹720.00", grand_total_label: "GST" }, [page(line(100, "GST", "18%", "₹720.00"))], false],
