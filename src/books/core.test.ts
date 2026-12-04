@@ -1230,6 +1230,28 @@ describe("Order commands", () => {
       expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(7000) }).decision).toMatchObject({ ok: true });
     });
 
+    // Reviewer: ₹5,000.00 received on a ₹900.00 partial left the Open amount at −₹4,100.00 and Advance left +₹5,000.00.
+    it("a partial Refund is received for less than what is left of its Bill: ₹5,000.00 or ₹1,000.00 back on a ₹1,000.00 Bill is refused", () => {
+      const slice = run(invoiced(), partial(90000), ["r-1"]).slice;
+      const receive = (paise: number) => run(slice, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25", amount: rupees(paise) }).decision;
+      for (const paise of [500000, 100000]) expect(receive(paise)).toEqual({ ok: false, reason: "validation", field: "amount" });
+      expect(receive(99999)).toMatchObject({ ok: true });
+      // After an earlier ₹200.00, ₹800.00 is what is left for the second.
+      const two = run(run(invoiced(), partial(20000), ["r-1"]).slice, partial(10000), ["r-2"]).slice;
+      const second = (paise: number) => run(two, { type: "MarkRefundReceived", refundId: "r-2", refundedOn: "2026-11-25", amount: rupees(paise) }).decision;
+      expect(second(80000)).toEqual({ ok: false, reason: "validation", field: "amount" });
+      expect(second(79999)).toMatchObject({ ok: true });
+    });
+
+    it("the Order page shows a Refund claimed in full as handled outside Dues, with nothing to do", () => {
+      const split = run(order(80000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(50000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;
+      const slice = run(run(split, partial(10000, "full", "b-2"), ["r-1"]).slice, partial(5000, "net", "b-2"), ["r-2"]).slice;
+      expect(orderPage(slice, "e-1", mickey, now)!.refunds).toEqual([
+        { id: "r-1", status: "handled_outside", commands: [] },
+        { id: "r-2", status: "expected", commands: ["MarkRefundReceived"] },
+      ]);
+    });
+
     // Found by the sequence property: the Refund names the No bill, so the undo may not take it away. A shortfall's No
     // bill takes no partial Refund at all (P2), so its undo never meets one.
     it("a leftover's No bill with a partial Refund on it is not taken back by its undo", () => {
@@ -1902,6 +1924,17 @@ describe("ClaimRefundShortfall (Claim the difference) and UndoClaimRefundShortfa
     expect(run(claimed, undo()).decision).toEqual({ ok: false, reason: "locked" });
     expect(run(short(), undo()).decision).toEqual({ ok: false, reason: "invalid_transition" });
     expect(run(short(), undo("r-9")).decision).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  // Reviewer: the shortfall's No bill read as an entry's own once the Payment matched it, and followed the next correction.
+  it("a corrected Payment never resizes a shortfall's No bill, even once the Payment equals it", () => {
+    let slice = run(order(100000), { type: "CancelBill", billId: "b-1" }, ["r-1"]).slice;
+    slice = run(slice, { type: "MarkRefundReceived", refundId: "r-1", refundedOn: "2026-11-25", amount: rupees(98000) }).slice;
+    slice = run(slice, claim(), ["b-2"]).slice;
+    slice = run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(2000) }).slice;
+    const { decision, slice: after } = run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(3000) });
+    expect(decision).toMatchObject({ ok: true });
+    expect(after.expenses["e-1"]!.bills[1]).toMatchObject({ id: "b-2", amount: rupees(2000) });
   });
 
   it("the Order page offers Claim the difference on a short Refund, then its Undo", () => {

@@ -540,6 +540,24 @@ describe("Order flow", () => {
       });
     });
 
+    it("the Order page carries each Refund's claimAs, and shows one claimed in full as handled outside Dues", async () => {
+      const mickey = claimant();
+      const { expenseId, expectedBillId } = await order(mickey, 80000);
+      const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(50000), fulfilledOn: "2026-11-21" }));
+      const billId = split.events.flatMap((e) => (e.type === "BillAdded" ? [e.billId] : []))[0]!;
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(10000), reason: "partial", claimAs: "full" }));
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(5000), reason: "partial" }));
+      expect(await books.order(mickey, expenseId)).toMatchObject({
+        ok: true,
+        order: {
+          refunds: [
+            { amount: rupees(10000), reason: "partial", claimAs: "full", status: "handled_outside", commands: [] },
+            { amount: rupees(5000), reason: "partial", claimAs: "net", status: "expected", commands: ["MarkRefundReceived"] },
+          ],
+        },
+      });
+    });
+
     it("a Bill with nothing back is claimable at its amount; Item cancelled has no choice", async () => {
       const mickey = claimant();
       const { expenseId } = await invoiced(mickey);
