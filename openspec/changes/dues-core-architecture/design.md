@@ -131,7 +131,7 @@ Three parts sit between a stored document and a highlighted, validated proposal.
 
 **PageText (Seam).**
 
-- **Interface**: `read({bytes, mime}) → Page[] | unavailable`. `Page = {width, height, source{name, model, version}, words: [{text, quad, conf?}]}`, in page points.
+- **Interface**: `read({bytes, mime, checksum}) → Page[] | unavailable`; `checksum` is the stored document's SHA-256, the first part of the cache key. `Page = {width, height, source{name, model, version}, words: [{text, quad, conf?}]}`, in page points.
 - **Adapters**:
   - `pdfium-text-layer`: `@embedpdf/pdfium` character boxes grouped into words; exact; about 0.01 s a page.
   - `ppocr-onnx`: PP-OCRv6 through `onnxruntime-node`. Config tier `tiny | small | medium`, default `small`; `intraOpNumThreads` 2 (the thread cap is what made it fast: 13.9 s to 2.95 s a page); one page per worker to bound memory. `small` took 2.95 s a page and 2.7 GB; `medium` 8.5 s a page and 3.4 GB for a 6-page worker, and over 38 bills located only 2 more totals and 2 more dates. So `medium` runs again only on raster pages, for fields the `small` pass left not located, as a background job. Model files with denormal weights zeroed are harmless but not the speed fix (no gain on AMD Zen 3). The ocr-node library pads each page by about 10 px before detection; word boxes subtract the pad so they sit in page coordinates. It returns **word boxes**, cut from each recognised line at the character positions the recogniser's CTC decoding gives, never by splitting a line box in proportion to its characters. A word box starts a full character width left of its first CTC position, because the recogniser places characters slightly right of where they are printed. The line-to-page transform is copied before its native buffer is freed (reading it after free collapsed every word to the line start). (Owner check, 21 Nov 2026: a proportional split put a GSTIN box beside the GSTIN, because the OCR line also held text from the next table cell.)
@@ -163,7 +163,8 @@ Three parts sit between a stored document and a highlighted, validated proposal.
 ### 4. Paperless (Adapter Module)
 
 - **Interface**: `getDocument(id) → {id, ownerUsername, checksum, mime, text, type, tags, fields, created}`; `download(id, "archive" | "original") → bytes`; `annotate(id, {type?, correspondent?, addTags?, removeTags?, fields?})` (set semantics, safe to repeat; one API call, so a state move is add one `reimb:*` and remove the other two together: `bulk_edit` `modify_tags` or a PATCH with the full tag set); `upload(bytes, meta) → id` (resolves only when paperless has finished consuming); `findByChecksum(sha256) → id?`; `listInbox(olderThan) → ids`.
-  - **Error modes**: `not_found`, `unavailable`.
+  - **Error modes**: `not_found`, `unavailable` (network, timeout, 5xx/429: retry), `refused` (401/403: token or a missing permission), `contract_mismatch` (a response that does not parse, 400/406, a download over 50 MB, a custom field paperless lacks); `upload` also `rejected` (paperless's consumer refused the file). Returned, never thrown.
+  - **API**: version 10 pinned in the `Accept` header, served by paperless-ngx 3.0.0 to 3.5.1 (`src/paperless/http.ts` cites the source).
 - **Hides**: the service-account token, tag / type / custom-field ID lookup and creation, `post_document` + task polling, `bulk_edit`, pagination, API version header.
 - **Seam**: real HTTP Adapter and an in-memory fake (used by Intake, Reactions and Claim package tests). The real Adapter has a small contract-test suite run against a live paperless in Phase 0 and before upgrades.
 

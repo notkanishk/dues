@@ -1,0 +1,195 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { amountInWords, claimTotal, formatRupees, parseRupees } from "@/src/money/money";
+import type { Mail } from "@/src/books/funds";
+import * as claims from "./claims";
+import { claimLabel, claimName, fillMail, fillTemplate, type NameInput } from "./claims";
+
+// claims spec. Figures are hand-typed fictional amounts; people are cartoon characters.
+const rs = (text: string) => parseRupees(text)!;
+
+// claims "Total rounded up" (rounding and words themselves: money.test.ts) and "Form and PDF generation": the amount in words.
+describe("Claim totals", () => {
+  it("Every Fund: lines summing to ₹410.40 total ₹411.00, in words without paise", () => {
+    const total = claimTotal([rs("200.20"), rs("210.20")]);
+    expect(formatRupees(total)).toBe("₹411.00");
+    expect(amountInWords(total)).toBe("Four Hundred Eleven Rupees Only");
+  });
+});
+
+// claims "The mail holds only what the Fund's template puts there"; FUNCTIONAL §2 Fund "mail".
+describe("Fund templates", () => {
+  const mail = (subject: string, body: string): Mail => ({ to: ["accounts@example.test"], cc: ["mickey@example.test"], subject, body });
+  const claim = { claimant: "Dexter", claimName: "2026/November1", lines: [rs("1,180.25"), rs("1,000.00"), rs("180.00")] };
+
+  it("Variables filled: name, bill count, total and the total in words", () => {
+    const filled = fillMail(mail("Claim {claim_name}", "Claim {claim_name}: {bill_count} bills, {total} ({total_in_words})"), claim);
+    expect(filled).toEqual({
+      ok: true,
+      mail: {
+        to: ["accounts@example.test"],
+        cc: ["mickey@example.test"],
+        subject: "Claim 2026/November1",
+        body: "Claim 2026/November1: 3 bills, ₹2,361.00 (Two Thousand Three Hundred Sixty-One Rupees Only)",
+      },
+    });
+  });
+
+  it("{claimant} is the Claimant", () => {
+    expect(fillMail(mail("From {claimant}", "{claimant}, {claimant}"), claim)).toMatchObject({ ok: true, mail: { subject: "From Dexter", body: "Dexter, Dexter" } });
+  });
+
+  it("Nothing extra: a subject without variables comes out exactly as written, To and CC as the Fund has them", () => {
+    expect(fillMail(mail("Contingency reimbursement", "Please find attached."), claim)).toEqual({ ok: true, mail: mail("Contingency reimbursement", "Please find attached.") });
+  });
+
+  it("An unknown variable refuses the fill and names it", () => {
+    expect(fillMail(mail("Claim {claim_name} for {approver}", "{total} {Total} {approver}"), claim)).toEqual({ ok: false, unknown: ["approver", "Total"] });
+  });
+
+  it("A hyphenated name in braces is an unknown variable, refused rather than left in the mail", () => {
+    expect(fillMail(mail("Claim {claim-name}", "Total {total}"), claim)).toEqual({ ok: false, unknown: ["claim-name"] });
+  });
+
+  it("Text in braces that is not a variable name is left alone", () => {
+    expect(fillTemplate("{ } {} {a b}", {})).toEqual({ ok: true, text: "{ } {} {a b}" });
+  });
+
+  it.todo("{date_range}: format not decided (owner question)");
+  it.todo("{purpose}: format not decided (owner question)");
+  it.todo("Breakdown: when the body contains {breakdown}, it lists the Claim's lines grouped by Purpose (format not decided)");
+  it.todo("No-bill line in the breakdown: a line from a no-bill Bill is marked \"no bill\"");
+  it.todo("Edit before it is made: the Claimant changes a word in the draft body; the draft that is made carries the change and the Fund's template is unchanged");
+  it.todo("Sample claim: a Fund's preview shows the form and the mail side by side, filled from a sample claim");
+  it.todo("Use my last claim: the preview is filled from the Claimant's last Claim of that Fund");
+  it.todo("Snapshot keeps past Claims: a Fund's mail template edited after a Claim was filed; the filed Claim still shows the version it used");
+  it.todo("My version: a Claimant's personal version of the mail is used for their Claims only; other Claimants use the team version");
+});
+
+// claims "Claim naming"; identity-access: the month is taken in the Claimant's time zone.
+describe("Claim naming", () => {
+  const build = (over: Partial<NameInput> = {}): NameInput => ({
+    pattern: "{Month}{n}",
+    zone: "Asia/Kolkata",
+    builtAt: new Date("2026-11-20T06:00:00Z"),
+    submittedOnce: false,
+    previous: null,
+    others: [],
+    ...over,
+  });
+  const named = (name: string, month: string) => ({ name, month });
+
+  it("First of the month: 2026/November1", () => {
+    expect(claimName(build())).toEqual({ ok: true, name: "2026/November1", month: "2026-11" });
+  });
+
+  it("Second of the month: 2026/November2", () => {
+    expect(claimName(build({ others: [named("2026/November1", "2026-11")] }))).toMatchObject({ name: "2026/November2" });
+  });
+
+  it("Sequence per Claimant: another Claimant's Claims are not passed in, so theirs starts at 1", () => {
+    expect(claimName(build({ others: [] }))).toMatchObject({ name: "2026/November1" });
+  });
+
+  it("Earlier months do not count", () => {
+    expect(claimName(build({ others: [named("2026/October1", "2026-10"), named("2026/October2", "2026-10")] }))).toMatchObject({ name: "2026/November1" });
+  });
+
+  it("Named Claims of other Funds count: the sequence is among the Claimant's named Claims", () => {
+    expect(claimName(build({ pattern: "Travel {Month}{n}", others: [named("2026/November1", "2026-11")] }))).toMatchObject({ name: "2026/Travel November2" });
+  });
+
+  it("The next number is the month's count plus one, stepping past a standing name: a freed number may be reused, a standing one never", () => {
+    // November1 was renamed into December; November2 still stands. Count 1 + 1 = 2 is taken, so November3.
+    expect(claimName(build({ others: [named("2026/November2", "2026-11")] }))).toMatchObject({ name: "2026/November3" });
+  });
+
+  it("Rebuilt in the same month: the name is kept", () => {
+    const previous = named("2026/November2", "2026-11");
+    expect(claimName(build({ previous, others: [named("2026/November1", "2026-11"), named("2026/November3", "2026-11")] }))).toMatchObject({ name: "2026/November2" });
+  });
+
+  it("Rebuilt in a later month: built 30 November as 2026/November2, rebuilt 2 December before submission → 2026/December1", () => {
+    const rebuilt = build({ builtAt: new Date("2026-12-02T06:00:00Z"), previous: named("2026/November2", "2026-11"), others: [named("2026/November1", "2026-11")] });
+    expect(claimName(rebuilt)).toEqual({ ok: true, name: "2026/December1", month: "2026-12" });
+  });
+
+  it("Renamed only in a later month: a time-zone change that puts the rebuild in an earlier month keeps the name", () => {
+    // Named 2026/December1 in Kolkata (30 November 20:00 UTC); the Claimant moves to Los Angeles, where the rebuild falls in November.
+    const moved = build({ builtAt: new Date("2026-12-01T02:00:00Z"), zone: "America/Los_Angeles", previous: named("2026/December1", "2026-12") });
+    expect(claimName(moved)).toEqual({ ok: true, name: "2026/December1", month: "2026-12" });
+  });
+
+  it("Name fixed at submission: a Claim named 2026/November2 marked submitted in December keeps its name", () => {
+    const submitted = build({ builtAt: new Date("2026-12-02T06:00:00Z"), submittedOnce: true, previous: named("2026/November2", "2026-11") });
+    expect(claimName(submitted)).toEqual({ ok: true, name: "2026/November2", month: "2026-11" });
+  });
+
+  it("Recalled and rebuilt in a later month: the name stays", () => {
+    const recalled = build({ builtAt: new Date("2027-01-05T06:00:00Z"), submittedOnce: true, previous: named("2026/November1", "2026-11") });
+    expect(claimName(recalled)).toMatchObject({ name: "2026/November1" });
+  });
+
+  it("The month is the Claimant's: 30 November 20:00 UTC is 1 December in Kolkata, still November in Los Angeles", () => {
+    const at = new Date("2026-11-30T20:00:00Z");
+    expect(claimName(build({ builtAt: at }))).toMatchObject({ name: "2026/December1", month: "2026-12" });
+    expect(claimName(build({ builtAt: at, zone: "America/Los_Angeles" }))).toMatchObject({ name: "2026/November1", month: "2026-11" });
+  });
+
+  it("The year is the build year in the Claimant's zone: 31 December 20:00 UTC in Kolkata is 2027/January1", () => {
+    expect(claimName(build({ builtAt: new Date("2026-12-31T20:00:00Z") }))).toMatchObject({ name: "2027/January1" });
+  });
+
+  it("A pattern naming a variable Dues does not fill is refused and the variable named", () => {
+    expect(claimName(build({ pattern: "{Month}-{Day}{n}" }))).toEqual({ ok: false, unknown: ["Day"] });
+  });
+
+  it("A pattern without {n} whose name is already taken is refused, not looped on or doubled", () => {
+    expect(claimName(build({ pattern: "{Month}", others: [named("2026/November", "2026-11")] }))).toEqual({ ok: false, clash: "2026/November" });
+  });
+
+  it("A pattern without {n} names the month's first Claim", () => {
+    expect(claimName(build({ pattern: "{Month}" }))).toMatchObject({ name: "2026/November" });
+  });
+
+  it("Draft unnamed: a Claim whose package was never built shows only \"Draft\"", () => {
+    expect(claimLabel(null)).toBe("Draft");
+    expect(claimLabel("2026/November1")).toBe("2026/November1");
+  });
+});
+
+// claims "Dues never sends mail"; FUNCTIONAL principle 8; design §6: no send call anywhere in the module.
+describe("No send path", () => {
+  it("nothing the Claims module exports sends", () => {
+    expect(Object.keys(claims).filter((name) => /send|smtp|transport|deliver|dispatch/i.test(name))).toEqual([]);
+  });
+
+  // ponytail: a text scan, not a module graph. Every Claims source (recursively, tests aside) may import only the module's
+  // own files, @/src/money/money and type-only @/src/books/funds, and names no dynamic import, runtime or network API.
+  // 4.8d's Gmail draft path will need its own guard: a recording fake of the Gmail client asserting only drafts.create is called.
+  it("no Claims source reaches a network, a mailer or a child process", () => {
+    const dir = fileURLToPath(new URL(".", import.meta.url));
+    const sources = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+    expect(sources.length).toBeGreaterThan(0);
+    const forbidden = /\bimport\s*\(|\brequire\s*\(|\bBun\.|\bfetch\b|\bWebSocket\b|\bXMLHttpRequest\b|["']node:|["'](net|http|https|child_process|dgram|tls)["']|\.send\s*\(/;
+    const findings: string[] = [];
+    for (const file of sources) {
+      const text = readFileSync(join(dir, file), "utf8");
+      const hit = forbidden.exec(text);
+      if (hit) findings.push(`${file}: ${hit[0]}`);
+      for (const [, typeOnly, from] of text.matchAll(/^\s*(?:import|export)\s+(type\s+)?(?:[^'"]*?\sfrom\s+)?["']([^"']+)["']/gm)) {
+        const allowed = (from.startsWith("./") && !from.includes("..")) || from === "@/src/money/money" || (from === "@/src/books/funds" && typeOnly);
+        if (!allowed) findings.push(`${file}: imports ${from}`);
+      }
+    }
+    expect(findings).toEqual([]);
+  });
+
+  it.todo("Gmail draft: with the compose scope granted, a Gmail draft exists with the form PDF and Bill files attached and the body from the Fund's mail template, and nothing is sent");
+  it.todo("Zip fallback: with no Gmail draft, the Claimant downloads a zip of all the files and \"copy body\" copies the body; the app sends nothing");
+  it.todo("Gmail blocked: the Claimant gets an .eml file and sends it themselves");
+  it.todo("No send path: when any step of building, drafting or downloading a Claim completes, no mail has left the system by Dues");
+  it.todo("\"Sent it?\": yes marks the Claim submitted; anything else leaves it a draft");
+});

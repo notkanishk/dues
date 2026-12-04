@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimTotal, formAmount, formatRupees, minus, money, parseRupees, sum, zero } from "./money";
+import { amountInWords, claimTotal, formAmount, formatRupees, minus, money, parseRupees, sum, zero } from "./money";
 
 // platform-foundations: "Money stored as integer paise". Expected values are the spec's own literals.
 describe("Money stored as integer paise", () => {
@@ -125,6 +125,39 @@ describe("Total rounded up", () => {
       { paise: 200020, currency: "INR" },
       { paise: 36005, currency: "INR" },
     ]);
+  });
+});
+
+// claims "Form and PDF generation": a Claim total in words, Indian system (design §6 "amount in words (lakh / crore)").
+// Order and hyphenated tens follow the university's filed forms, "<Words> Rupees Only", with no full stop (the template adds it).
+describe("amount in words", () => {
+  it.each([
+    ["0", "Zero Rupees Only"],
+    ["1", "One Rupees Only"],
+    ["19", "Nineteen Rupees Only"],
+    ["20", "Twenty Rupees Only"],
+    ["61", "Sixty-One Rupees Only"],
+    ["100", "One Hundred Rupees Only"],
+    ["105", "One Hundred Five Rupees Only"],
+    ["4,321", "Four Thousand Three Hundred Twenty-One Rupees Only"],
+    ["18,643", "Eighteen Thousand Six Hundred Forty-Three Rupees Only"],
+    ["1,00,000", "One Lakh Rupees Only"],
+    ["1,00,001", "One Lakh One Rupees Only"],
+    ["12,34,567", "Twelve Lakh Thirty-Four Thousand Five Hundred Sixty-Seven Rupees Only"],
+    ["99,99,999", "Ninety-Nine Lakh Ninety-Nine Thousand Nine Hundred Ninety-Nine Rupees Only"],
+    ["1,00,00,000", "One Crore Rupees Only"],
+    ["2,05,00,010", "Two Crore Five Lakh Ten Rupees Only"],
+    ["1,23,45,67,890", "One Hundred Twenty-Three Crore Forty-Five Lakh Sixty-Seven Thousand Eight Hundred Ninety Rupees Only"],
+  ])("₹%s reads %s", (rupees, words) => {
+    expect(amountInWords(parseRupees(rupees)!)).toBe(words);
+  });
+
+  it("refuses an amount with paise: only a rounded Claim total is put in words", () => {
+    expect(() => amountInWords(parseRupees("2,360.25")!)).toThrow(RangeError);
+  });
+
+  it("refuses an amount below zero", () => {
+    expect(() => amountInWords({ paise: -100, currency: "INR" })).toThrow(RangeError);
   });
 });
 

@@ -1,0 +1,8 @@
+{
+  "count": 1,
+  "next": null,
+  "previous": null,
+  "results": [
+    { "id": 41, "task_id": "5d2f6c3e-8a41-4b7e-9f0d-2c6a1e9b7f30", "task_type": "consume_file", "task_type_display": "Consume File", "trigger_source": "api_upload", "trigger_source_display": "API Upload", "status": "started", "status_display": "Started", "date_created": "2026-03-05T11:00:00.120000+05:30", "date_started": "2026-03-05T11:00:00.410000+05:30", "date_done": null, "duration_seconds": null, "wait_time_seconds": 0.29, "input_data": { "filename": "claim-form.pdf" }, "result_data": null, "related_document_ids": [], "acknowledged": false, "owner": 3 }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": 7,
+  "username": "mickey",
+  "email": "",
+  "password": "**********",
+  "first_name": "Mickey",
+  "last_name": "Mouse",
+  "date_joined": "2026-01-12T09:00:00+05:30",
+  "is_staff": false,
+  "is_active": true,
+  "is_superuser": false,
+  "groups": [2],
+  "user_permissions": [],
+  "inherited_permissions": ["documents.view_document", "documents.add_document"],
+  "is_mfa_enabled": false
+}
