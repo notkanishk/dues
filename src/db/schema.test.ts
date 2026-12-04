@@ -188,6 +188,24 @@ describe("Amounts", () => {
     const [received] = await db.update(refunds).set({ refundedOn: "2026-11-24", receivedPaise: 48000 }).where(at).returning();
     expect([received!.amountPaise, received!.receivedPaise]).toEqual([50000, 48000]);
   });
+
+  it("keeps how a partial Refund's Bill is claimed (O4): net or full on a partial Refund, and on no other", async () => {
+    const expense = await logExpense(dexter);
+    const insert = (reason: string, claimAs: string | null) => db.insert(refunds).values({ expenseId: expense.id, amountPaise: 20000, reason, claimAs }).returning();
+    await refusedWith(CHECK_VIOLATION, insert("partial", null));
+    await refusedWith(CHECK_VIOLATION, insert("partial", "half"));
+    await refusedWith(CHECK_VIOLATION, insert("cancelled", "net"));
+    expect((await insert("partial", "full"))[0]!.claimAs).toBe("full");
+    expect((await insert("returned", null))[0]!.claimAs).toBeNull();
+  });
+
+  it("names the Refund a shortfall's No bill came from (A3b), once: a second Bill for the same Refund is refused", async () => {
+    const expense = await logExpense(dexter);
+    const [refund] = await db.insert(refunds).values({ expenseId: expense.id, amountPaise: 80000, reason: "cancelled", refundedOn: "2026-11-24", receivedPaise: 78000 }).returning();
+    const noBill = () => db.insert(bills).values({ expenseId: expense.id, kind: "no_bill", amountPaise: 2000, fulfilledOn: "2026-11-19", fromRefundId: refund!.id }).returning();
+    expect((await noBill())[0]!.fromRefundId).toBe(refund!.id);
+    await refusedWith("23505", noBill()); // unique_violation
+  });
 });
 
 describe("Write-offs", () => {

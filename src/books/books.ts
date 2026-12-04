@@ -10,6 +10,8 @@ import {
   type BillKind,
   type BillState,
   type BillStatus,
+  type ClaimAs,
+  claimable,
   type CloseChoice,
   type CloseReason,
   type Command,
@@ -113,6 +115,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         cancelled: b.cancelledAt !== null,
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
         fromBillId: b.fromBillId,
+        fromRefundId: b.fromRefundId,
         claim: null, // ponytail: no Claims table yet; filled from Claim membership when Claims land
       }));
     const ownRefunds = refundRows
@@ -126,6 +129,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         reason: r.reason as RefundReason,
         received: r.refundedOn !== null,
         receivedAmount: money(r.receivedPaise, r.currency), // null until received
+        claimAs: r.claimAs as ClaimAs | null, // the refunds_claim_as check keeps it one of these, on a partial Refund only
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
     const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
@@ -160,10 +164,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[]]> {
       // Both Expenses load under their owners' locks (design D5): a Claimant owns both or it is not_found. An admin's may be
       // two Claimants; the core refuses that move, but only after loading both, so both are locked.
       return [0, [...(await expenseOf(tx, bills, command.billId)), command.toExpenseId]];
+    case "ExpectRefund":
     case "DetachBill":
     case "SplitExpectedBill":
     case "CloseOrder":
-    case "ExpectRefund":
     case "CancelBill":
     case "ReturnBill":
       return [1, await expenseOf(tx, bills, command.billId)];
@@ -171,7 +175,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[]]> {
     case "ConfirmDiffers":
     case "UndoCloseOrder":
       return [0, await expenseOf(tx, bills, command.billId)];
+    case "ClaimRefundShortfall":
+      return [1, await expenseOf(tx, refunds, command.refundId)];
     case "MarkRefundReceived":
+    case "UndoClaimRefundShortfall":
       return [0, await expenseOf(tx, refunds, command.refundId)];
     case "CorrectExpense":
     case "CloseExpense":
@@ -330,6 +337,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         description: event.description,
         remarks: event.remarks,
         fromBillId: event.fromBillId,
+        fromRefundId: event.fromRefundId ?? null,
         createdAt: at,
       });
       return;
@@ -353,6 +361,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         amountPaise: event.amount.paise,
         currency: event.amount.currency,
         reason: event.reason,
+        claimAs: event.claimAs ?? null,
         createdAt: at,
       });
       return;
@@ -682,7 +691,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           upiRef: row.upiRef,
           notes: row.notes,
           source: row.source,
-          bills: billStates.map((b) => ({
+          bills: billStates.map((b) => ({ b, line: claimable(state, b.id) })).map(({ b, line }) => ({
             id: b.id,
             reference: b.reference,
             kind: b.kind,
@@ -695,6 +704,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
             status: deriveBill(b),
+            // What its Claim line reads (O4): the amount less partial Refunds claimed net, and its remark.
+            claimable: line.amount,
+            claimRemark: line.remark,
           })),
           refunds: refundStates.map((r) => ({
             id: r.id,
@@ -702,6 +714,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             amount: r.amount,
             receivedAmount: r.receivedAmount, // what actually came back; null until received
             reason: r.reason,
+            claimAs: r.claimAs, // a partial Refund's, else null (O4)
             billId: r.billId,
             refundedOn: r.refundedOn,
             status: deriveRefund(r),
@@ -763,7 +776,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           }),
           refunds: page.refunds.map(({ id: refundId, status, commands }) => {
             const r = refundOf(refundId);
-            return { id: r.id, reference: r.reference, amount: r.amount, receivedAmount: r.receivedAmount, reason: r.reason, refundedOn: r.refundedOn, status, commands };
+            return { id: r.id, reference: r.reference, amount: r.amount, receivedAmount: r.receivedAmount, reason: r.reason, claimAs: r.claimAs, refundedOn: r.refundedOn, status, commands };
           }),
           // Every id goes with its Reference (ADR 0005).
           stillExpected: page.stillExpected && { ...page.stillExpected, reference: billOf(page.stillExpected.billId).reference },
