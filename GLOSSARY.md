@@ -59,7 +59,7 @@ Filing the shortfall of a Refund received for less than expected (a shortfall) a
 _Avoid_: Top-up, adjustment
 
 **Ready to file**:
-The reason an open Expense shows once nothing is expected or missing, no Refund is expected, its Open amount is zero, nothing is claimed and awaiting Reimbursement, and at least one Bill is ready. Reimbursed and cancelled Bills do not block it. It gives way to in claim once a Bill is claimed.
+The reason an open Expense shows once nothing is expected or missing, no Refund is expected (one claimed in full is handled outside Dues and never waited for), its Open amount is zero, nothing is claimed and awaiting Reimbursement, and at least one Bill is ready. Reimbursed and cancelled Bills do not block it. It gives way to in claim once a Bill is claimed.
 
 **Fund**:
 Where an Expense's money comes from and how it is claimed: a name, a mail and form template, and optionally the Claimant's own Advance. Each Fund files as its own Claim. Each Claimant orders their Funds, and the first in their order is the default Fund; Makerspace is first until they reorder.
