@@ -296,6 +296,29 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
     const read = await books.expense(mickey, entry.expenseId);
     expect(read.ok && read.expense.paymentMethodId).toBe(paidCash);
   });
+
+  // The preselection is the prompt's (read outside any lock); a command takes only the method it names, checked under the lock.
+  it("a payment or entry naming no method records none (\"not recorded\"), even with an active Cash", async () => {
+    const mickey = claimant();
+    await method(mickey, "Cash");
+    for (const type of ["LogExpense", "LogNoBillEntry"] as const) {
+      const logged = ok(await books.execute(mickey, { type, kind: "service", amount: { paise: 6000, currency: "INR" }, paidOn: "2026-11-27", whatFor: "Auto to hardware market" })).events[0];
+      if (logged?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+      const read = await books.expense(mickey, logged.expenseId);
+      expect(read.ok && read.expense.paymentMethodId, type).toBeNull();
+    }
+  });
+
+  it("Cash archived after the prompt preselected it: the entry sent with it is refused and nothing is written", async () => {
+    const mickey = claimant();
+    const paidCash = await method(mickey, "Cash");
+    const chosen = await preselected(mickey);
+    expect(chosen).toBe(paidCash);
+    ok(await books.execute(mickey, { type: "ArchivePaymentMethod", paymentMethodId: paidCash }));
+    const entry = { type: "LogNoBillEntry" as const, kind: "service" as const, amount: { paise: 6000, currency: "INR" as const }, paidOn: "2026-11-27", whatFor: "Auto to hardware market", paymentMethodId: chosen! };
+    expect(await books.execute(mickey, entry)).toEqual({ ok: false, reason: "validation", field: "paymentMethodId" });
+    expect(await db.select().from(auditLog).where(eq(auditLog.actorId, mickey.claimantId))).toHaveLength(2); // the method's create and archive only
+  });
 });
 
 describe("The Payment method link's storage", () => {
