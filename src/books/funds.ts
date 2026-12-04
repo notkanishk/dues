@@ -137,7 +137,21 @@ export type FundEvent =
   | { readonly type: "AdvanceTurnedOn"; readonly fundId: string; readonly claimantId: string; readonly total: Money }
   | { readonly type: "AdvanceTotalChanged"; readonly fundId: string; readonly claimantId: string; readonly from: Money; readonly to: Money }
   | { readonly type: "AdvanceTurnedOff"; readonly fundId: string; readonly claimantId: string };
-const ADVANCE_EVENTS: readonly string[] = ["AdvanceTurnedOn", "AdvanceTotalChanged", "AdvanceTurnedOff"] satisfies FundEvent["type"][];
+/** Every Fund event, once, by whose it is: the Fund's own row, the Actor's settings or their Advance. `satisfies` makes a new event fail the typecheck until it is listed. */
+const EVENT_ON = {
+  FundCreated: "fund",
+  FundEdited: "fund",
+  FundShared: "fund",
+  FundArchived: "fund",
+  FundUnarchived: "fund",
+  PersonalVersionSet: "settings",
+  PersonalVersionReset: "settings",
+  FundsOrdered: "settings",
+  FundHidden: "settings",
+  AdvanceTurnedOn: "advance",
+  AdvanceTotalChanged: "advance",
+  AdvanceTurnedOff: "advance",
+} as const satisfies Record<FundEvent["type"], "fund" | "settings" | "advance">;
 
 export type FundState = {
   readonly id: string;
@@ -325,7 +339,7 @@ export function fundEntries(slice: FundSlice, events: readonly FundEvent[], acto
     if (event.type === "FundsOrdered")
       return { ownerId: actor.claimantId, event: event.type, entity: "fund_order", entityId: actor.claimantId, fromState: null, toState: null, payload: event };
     // The Advance is the Actor's own; its entry keeps every total it ever had (no top-up records).
-    if (ADVANCE_EVENTS.includes(event.type))
+    if (EVENT_ON[event.type] === "advance")
       return {
         ownerId: actor.claimantId,
         event: event.type,
@@ -338,7 +352,7 @@ export function fundEntries(slice: FundSlice, events: readonly FundEvent[], acto
     const fund = slice.funds[event.fundId];
     const before = event.type === "FundCreated" ? undefined : fund;
     const after = event.type === "FundCreated" ? { team: false, archived: false } : event.type === "FundShared" ? { ...fund!, team: true } : event.type === "FundArchived" ? { ...fund!, archived: true } : event.type === "FundUnarchived" ? { ...fund!, archived: false } : fund;
-    const onTheFund = ["FundCreated", "FundEdited", "FundShared", "FundArchived", "FundUnarchived"].includes(event.type);
+    const onTheFund = EVENT_ON[event.type] === "fund";
     return {
       ownerId: onTheFund ? (event.type === "FundCreated" ? event.creatorId : (fund!.creatorId ?? actor.claimantId)) : actor.claimantId,
       event: event.type,
