@@ -427,9 +427,8 @@ describe("Funds on the upload prompt: the chip", () => {
 // closed as personal or written off still counts for both (W2.9).
 describe("Advance left, for any command sequence across two Funds", () => {
   // ponytail: a seeded generator instead of a property-testing dependency, as in core.test.ts; same seed, same runs.
-  // Seed chosen so the run reaches a duplicate with a received Refund (A4), both partial choices and a difference claimed
-  // (O4, A3b); the counters below assert it does.
-  let seed = 0xad80;
+  // Steps aim at a rare path until it is met (see aim), so any seed reaches every counter below: SEED_ADVANCE tries another.
+  let seed = Number(process.env.SEED_ADVANCE ?? 0xad80);
   const next = () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -441,6 +440,9 @@ describe("Advance left, for any command sequence across two Funds", () => {
 
   it("equals total − Σ Payments + Σ Refunds received, per Fund, after every step of 4 runs of 30 commands", async () => {
     const kinds = new Set<string>();
+    let partials = 0; // partial Refunds alternate net and in full, so every seed meets both
+    // A rare path not yet met is aimed at when its step comes up, so any seed meets every counter below, not one chosen.
+    const aim = (k: string) => !kinds.has(k);
     for (let run = 0; run < 4; run++) {
       const mickey = claimant();
       const travel = await fund(mickey);
@@ -465,8 +467,16 @@ describe("Advance left, for any command sequence across two Funds", () => {
         const expense = model.length ? pick(model) : undefined;
         // Any Refund still expected, on any Expense: picking an Expense first rarely lands on one.
         const expected = model.flatMap((e) => e.refunds.filter((r) => !r.received));
-        // Claimed in full is never received (owner, 4 Dec): refused, so Advance left never rises by it.
-        const refund = expected.length ? pick(expected) : undefined;
+        // Claimed in full is never received (owner, 4 Dec): refused, so Advance left never rises by it. Tried now and then,
+        // not picked with the rest: as they pile up they would crowd out the Refunds that can be received.
+        const full = expected.filter((r) => r.full);
+        // Until a difference is claimed, one on an open Expense: a closed one refuses Claim the difference.
+        const onOpen = model.filter((e) => !e.closed).flatMap((e) => e.refunds.filter((r) => !r.received && !r.full));
+        const receivable = aim("ClaimRefundShortfall:true") && onOpen.length ? onOpen : expected.filter((r) => !r.full);
+        const refund =
+          full.length && (aim("MarkRefundReceived in full:false") || !receivable.length || next() % 8 === 0) ? pick(full) : receivable.length ? pick(receivable) : undefined;
+        // Refunds received short on an open Expense: a closed one refuses Claim the difference.
+        const shortOnOpen = model.filter((e) => !e.closed).flatMap((e) => e.refunds.filter((r) => r.received && r.back! < r.paise));
         const roll = next() % 10;
         let result: Result;
         if (roll === 0) {
@@ -489,21 +499,24 @@ describe("Advance left, for any command sequence across two Funds", () => {
           if (result.ok) expense.fundId = fundId;
           kinds.add(`CorrectExpense fund:${result.ok}`);
         } else if (roll === 4) {
+          // An open entry half the time: its corrected Payment carries its No bill, a path of its own.
+          const entries = model.filter((e) => e.entry && !e.closed);
+          const correcting = entries.length && next() % 2 ? pick(entries) : expense;
           const paise = amount();
-          result = await books.execute(mickey, { type: "CorrectExpense", expenseId: expense.expenseId, amount: rupees(paise) });
-          if (result.ok) expense.paise = paise;
-          kinds.add(`CorrectExpense ${expense.entry ? "entry " : ""}amount:${result.ok}`);
-        } else if (roll === 9 && model.some((e) => e.refunds.some((r) => r.received && r.back! < r.paise))) {
+          result = await books.execute(mickey, { type: "CorrectExpense", expenseId: correcting.expenseId, amount: rupees(paise) });
+          if (result.ok) correcting.paise = paise;
+          kinds.add(`CorrectExpense ${correcting.entry ? "entry " : ""}amount:${result.ok}`);
+        } else if ((roll === 9 || (roll >= 5 && aim("ClaimRefundShortfall:true"))) && shortOnOpen.length) {
           // Claim the difference (A3b): a No bill, no money moved, so Advance left stays where it was.
-          const short = pick(model.flatMap((e) => e.refunds.filter((r) => r.received && r.back! < r.paise)));
+          const short = pick(shortOnOpen);
           result = await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: short.id });
           kinds.add(`ClaimRefundShortfall:${result.ok}`);
-        } else if (roll === 8 && next() % 2) {
+        } else if (roll === 8 && (aim("ExpectRefund partial net:true") || aim("ExpectRefund partial full:true") || (!aim("CloseOrder:true") && next() % 2))) {
           // A partial Refund on a delivered Bill (O4), net or in full: a shop Expense's or an entry's Bill was delivered when paid.
           const delivered = model.filter((e) => !e.awaiting && !e.closed);
           const on = delivered.length ? pick(delivered) : expense;
           const paise = 1 + (next() % Math.max(1, Math.floor(on.paise / 2)));
-          const claimAs = pick(["net", "full"] as const);
+          const claimAs = partials++ % 2 ? ("full" as const) : ("net" as const);
           result = await books.execute(mickey, { type: "ExpectRefund", billId: on.billId, amount: rupees(paise), reason: "partial", claimAs });
           const made = result.ok ? result.events.find((e) => e.type === "RefundExpected") : undefined;
           if (made?.type === "RefundExpected") on.refunds.push({ id: made.refundId, paise, received: false, full: claimAs === "full" });
@@ -518,8 +531,9 @@ describe("Advance left, for any command sequence across two Funds", () => {
           if (made?.type === "RefundExpected") order.refunds.push({ id: made.refundId, paise, received: false });
           kinds.add(`ExpectRefund:${result.ok}`);
         } else if (roll === 6 && refund) {
-          // Half the time what came back differs from what was expected (A3): a fee taken, or a little extra.
-          const back = pick([undefined, Math.max(1, refund.paise - 1 - (next() % 2000)), refund.paise + 1 + (next() % 2000)]);
+          // What came back (A3): the expected amount, a fee taken (so a difference can be claimed), or a little extra.
+          const short = Math.max(1, refund.paise - 1 - (next() % 2000));
+          const back = aim("MarkRefundReceived:true") ? undefined : aim("ClaimRefundShortfall:true") ? short : pick([undefined, short, refund.paise + 1 + (next() % 2000)]);
           result = await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund.id, refundedOn: "2026-11-27", ...(back && { amount: rupees(back) }) });
           if (refund.full) expect(result).toEqual({ ok: false, reason: "invalid_transition" });
           if (result.ok) Object.assign(refund, { received: true, back: back ?? refund.paise });
@@ -528,17 +542,23 @@ describe("Advance left, for any command sequence across two Funds", () => {
           // Every expected Refund stays expected, so a later MarkRefundReceived may still reach it.
           // Half the time one with a Refund, so a duplicate's Refund is received before or after it closes.
           const withRefunds = model.filter((e) => e.refunds.length && !e.closed);
-          const closing = withRefunds.length && next() % 2 ? pick(withRefunds) : expense;
-          const reason = pick(["duplicate", "personal", "written_off"] as const);
+          const withReceived = withRefunds.filter((e) => e.refunds.some((r) => r.received));
+          const closing =
+            withReceived.length && aim("duplicate with a Refund received") ? pick(withReceived) : withRefunds.length && next() % 2 ? pick(withRefunds) : expense;
+          // One with a Refund received closes as a duplicate half the time, so its Refund leaves Advance left (A4).
+          const duplicate = closing.refunds.some((r) => r.received) && (aim("duplicate with a Refund received") || next() % 2);
+          const reason = duplicate ? "duplicate" : (["duplicate", "personal", "written_off"] as const).find((r) => aim(`CloseExpense ${r}:true`)) ?? pick(["duplicate", "personal", "written_off"] as const);
           // Claimed in full is not asked about (owner, 4 Dec).
           const refunds = Object.fromEntries(closing.refunds.filter((r) => !r.received && !r.full).map((r) => [r.id, "expected" as const]));
           result = await books.execute(mickey, { type: "CloseExpense", expenseId: closing.expenseId, reason, refunds });
           if (result.ok) closing.closed = reason;
           kinds.add(`CloseExpense ${reason}:${result.ok}`);
         } else {
-          // Not claiming the rest of an Order: written off, never received.
-          result = await books.execute(mickey, { type: "CloseOrder", billId: expense.billId, choice: "not_claiming" });
-          if (result.ok) expense.awaiting = false;
+          // Not claiming the rest of an Order: written off, never received. An open Order when there is one.
+          const open = model.filter((e) => e.awaiting && !e.closed);
+          const order = open.length && (aim("CloseOrder:true") || next() % 2) ? pick(open) : expense;
+          result = await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "not_claiming" });
+          if (result.ok) order.awaiting = false;
           kinds.add(`CloseOrder:${result.ok}`);
         }
         if (!result.ok && !["invalid_transition", "validation", "not_found"].includes(result.reason)) throw new Error(JSON.stringify(result));
@@ -560,6 +580,6 @@ describe("Advance left, for any command sequence across two Funds", () => {
     }
     // The sequences reach every money path, accepted: a Refund received, a move, an amount corrected, Not claiming.
     for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "ExpectRefund partial net:true", "ExpectRefund partial full:true", "MarkRefundReceived in full:false", "ClaimRefundShortfall:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
-      expect([...kinds], k).toContain(k);
+      expect.soft([...kinds], k).toContain(k);
   }, 120_000);
 });
