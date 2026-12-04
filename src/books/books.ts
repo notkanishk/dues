@@ -37,7 +37,7 @@ import {
   type Slice,
 } from "./core";
 import { advancesOf, decideFund, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
-import { decidePurpose, isPurposeCommand, listPurposes, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
+import { decidePurpose, isPurposeCommand, listPurposes, preselectedOf, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
 import {
   decidePaymentMethod,
   isPaymentMethodCommand,
@@ -212,8 +212,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // when it names neither; a corrected one stays its owner's (an admin's included).
   let links: Links | undefined;
   if (command.type === "LogExpense" || command.type === "LogNoBillEntry") {
-    const prompt = await promptOf(tx, actor);
-    links = await linksFor(tx, actor.claimantId, command, { fundId: prompt.preselectedFundId, purposeId: prompt.preselectedPurposeId });
+    links = await linksFor(tx, actor.claimantId, command, await preselectedOf(tx, actor));
   } else if (command.type === "CorrectExpense") {
     const owner = own(expenses, command.expenseId)?.claimantId;
     if (owner) links = await linksFor(tx, owner, command);
