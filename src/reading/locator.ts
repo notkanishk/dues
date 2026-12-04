@@ -56,23 +56,22 @@ const amount: Kind = {
     const read = printedRupees(value, f);
     if (!read) return null;
     const digits = `${Math.floor(read.paise / 100)}${String(read.paise % 100).padStart(2, "0")}`;
-    return {
-      length: digits.length,
-      test(keys) {
-        const words: string[] = [];
-        for (const k of keys.filter(Boolean)) if (words.at(-1)?.endsWith(",")) words[words.length - 1] += k; else words.push(k);
-        if (words.length === 1) return parseRupees(dashPaise(words[0]))?.paise === read.paise ? 0 : null;
-        // a last word of 2 digits is never a rupee group (both groupings end in 3), so it is the paise.
-        // ponytail: so `Qty 14 16` is ₹14.16; two adjacent 2-digit cells need a layout model to tell apart.
-        const last = words[words.length - 1], paise = /^(\d{2}|\.\d{1,2})$/.test(last);
-        const rupees = paise ? words.slice(0, -1) : words;
-        if (rupees.some((w) => w.includes(".")) || (rupees.length > 1 && rupees.some((w) => !/^\d+$/.test(w)))) return null;
-        const text = rupees.join(",") + (paise ? `.${last.replace(".", "")}` : "");
-        return parseRupees(text)?.paise === read.paise ? 0 : null;
-      },
-    };
+    return { length: digits.length, test: (keys) => (paiseOf(keys) === read.paise ? 0 : null) };
   },
 };
+
+/** The paise a run of amount keys prints, or null if they are not one amount. */
+function paiseOf(keys: readonly string[]): number | null {
+  const words: string[] = [];
+  for (const k of keys.filter(Boolean)) if (words.at(-1)?.endsWith(",")) words[words.length - 1] += k; else words.push(k);
+  if (words.length === 1) return parseRupees(dashPaise(words[0]))?.paise ?? null;
+  // a last word of 2 digits is never a rupee group (both groupings end in 3), so it is the paise.
+  // ponytail: so `Qty 14 16` is ₹14.16; two adjacent 2-digit cells need a layout model to tell apart.
+  const last = words[words.length - 1], paise = /^(\d{2}|\.\d{1,2})$/.test(last);
+  const rupees = paise ? words.slice(0, -1) : words;
+  if (rupees.some((w) => w.includes(".")) || (rupees.length > 1 && rupees.some((w) => !/^\d+$/.test(w)))) return null;
+  return parseRupees(rupees.join(",") + (paise ? `.${last.replace(".", "")}` : ""))?.paise ?? null;
+}
 
 /** Dates keep their separators but not their spacing or kind: `12 / 11 / 2026` is `12-11-2026`; never fuzzy. */
 const date: Kind = {
@@ -108,8 +107,10 @@ const id: Kind = {
 // A box narrower than this share of its height per character of the value is a sliver, not the value.
 // ponytail: one constant; tune on the gold set (task 3.2k).
 const SLIVER = 0.2;
-// Words of one value sit closer than this many line heights apart.
+// Words of one value, or a label and its value on one line, sit closer than this many line heights apart.
 const GAP = 3;
+// A label on the line above sits at most this many line heights above its value.
+const ABOVE = 1.5;
 // ponytail: a value is never longer than this many words; a cap on the run scan, not a rule.
 const MAX_WORDS = 12;
 
@@ -120,7 +121,7 @@ function find(value: string | null, label: string | null, kind: Kind, pages: rea
   const plain = value === null ? null : kind.match(value.replace(/\s/g, " "), upper);
   if (!match || match.length === 0) return { status: "not_located" };
   const candidates: Candidate[] = [];
-  const wanted = label?.toLowerCase().match(/[a-z]+/g) ?? null;
+  const wanted = label === null ? null : labelWords(label);
 
   pages.forEach((page, p) => {
     const words = page.words.flatMap(unglue);
@@ -142,8 +143,8 @@ function find(value: string | null, label: string | null, kind: Kind, pages: rea
           if (words.some((other) => !run.includes(other) && covered(other, box))) continue;
           const unfolded = plainKeys.slice(i, j + 1);
           const exact = edits === 0 && !!plain && !unfolded.includes(null) && plain.test(unfolded as string[]) === 0;
-          const before = labelBefore(lines, l, i, box);
-          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, exact, label: labelFit(wanted, before), labelled: !!wanted && before.join(" ") === wanted.join(" ") });
+          const before = labelBefore(lines, l, i, j, box);
+          candidates.push({ page: p, line: l, start: i, end: j, quad, edits, exact, label: labelFit(wanted, before), labelled: !!wanted?.length && before.join(" ") === wanted.join(" ") });
         }
       }
     });
@@ -211,25 +212,76 @@ function union(words: readonly Word[]): Quad {
   return rect(Math.min(...b.map((r) => r.x0)), Math.min(...b.map((r) => r.y0)), Math.max(...b.map((r) => r.x1)), Math.max(...b.map((r) => r.y1)));
 }
 
+/** A label's words, lower case, with currency words and brackets dropped: `Total Amount (INR)` is `total amount`. */
+export const labelWords = (text: string) => (text.toLowerCase().match(/[a-z]+/g) ?? []).filter((w) => w !== "inr" && w !== "rs");
+const CURRENCY = /^\(?(₹|rs\.?|inr)\)?$/i;
+/** A count's unit: `3 Nos` is a quantity, and a label across it labels nothing. */
+const UNIT = /^(nos|pcs?|qty|units?)$/;
+const hasDigit = (w: Word) => /\d/.test(w.text);
+
 /**
- * The label words just before a match, lower case: back along its line from the match to a number, a currency word
- * (`Rs.`, `INR`, `₹`) skipped, the nearest word at any distance (a right-aligned total) and the words of the label close
- * together; or, when the match starts its line, the end of the line above, read the same way, when it lies over the match.
+ * The label words just before the run line[start..end], as `labelWords`; [] when there is none. On its line: back
+ * from the run to a number, a currency word bridging, the nearest word within GAP line heights and the label's words
+ * close together. When the run starts its line: the end of the line immediately above, at most ABOVE line heights up
+ * and over the run, unless it heads a column of two or more numbers. A count and its unit (`3 Nos`) label nothing.
  */
-function labelBefore(lines: readonly Word[][], l: number, start: number, box: ReturnType<typeof bounds>): string[] {
-  const before = start > 0 ? lines[l].slice(0, start) : (lines[l - 1] ?? []);
+function labelBefore(lines: readonly Word[][], l: number, start: number, end: number, box: ReturnType<typeof bounds>): string[] {
+  const line = lines[l], next = line[end + 1];
+  if (next && !apart(line[end], next) && labelWords(next.text).some((w) => UNIT.test(w))) return [];
+  const above = start === 0;
+  const before = above ? (lines[l - 1] ?? []) : line.slice(0, start);
   const label: Word[] = [];
+  let right: Word | undefined = above ? undefined : line[start];
   for (const w of [...before].reverse()) {
-    if (/\d/.test(w.text)) break;
-    if (/^(₹|rs\.?|inr|\(inr\))$/i.test(w.text)) continue; // a currency word is neither label nor other
-    if (label.length && apart(w, label[label.length - 1])) break;
+    if (hasDigit(w)) break;
+    if (CURRENCY.test(w.text)) { right = w; continue; } // a currency word is neither label nor other
+    if (right && apart(w, right)) break;
     label.push(w);
+    right = w;
   }
-  if (start === 0 && label.length) {
-    const above = bounds(union(label));
-    if (above.x1 <= box.x0 || above.x0 >= box.x1) return [];
+  if (!label.length) return [];
+  if (above) {
+    const b = bounds(union(label));
+    if (b.x1 <= box.x0 || b.x0 >= box.x1 || box.y0 - b.y1 > ABOVE * (box.y1 - box.y0)) return [];
+    let numbers = 0; // a column header: numbers under it on following lines, each close below the last
+    for (let k = l, y = b.y1; k < lines.length; k++) {
+      const cell = lines[k].find((w) => { const c = bounds(w.quad); return c.x1 > b.x0 && c.x0 < b.x1; });
+      if (!cell || !hasDigit(cell) || bounds(cell.quad).y0 - y > ABOVE * (bounds(cell.quad).y1 - bounds(cell.quad).y0)) break;
+      numbers++;
+      y = bounds(cell.quad).y1;
+    }
+    if (numbers >= 2) return [];
   }
-  return label.reverse().flatMap((w) => w.text.toLowerCase().match(/[a-z]+/g) ?? []);
+  const words = label.reverse().flatMap((w) => labelWords(w.text));
+  return words.some((w) => UNIT.test(w)) ? [] : words;
+}
+
+/**
+ * Every amount on the pages under a label, in reading order (page, line, left to right), and each line's label words:
+ * what the fold judges a total against page-wide. An amount is the longest run from a labelled word that is one amount.
+ */
+export function pageLabels(pages: readonly Page[]): { amounts: { paise: number; label: string }[]; lines: string[] } {
+  const amounts: { paise: number; label: string }[] = [], texts: string[] = [];
+  for (const page of pages) {
+    const lines = linesOf(page.words.flatMap(unglue));
+    lines.forEach((line, l) => {
+      texts.push(line.flatMap((w) => labelWords(w.text)).join(" "));
+      const keys = line.map((w) => amount.key(w.text));
+      for (let i = 0; i < line.length; i++) {
+        if (!keys[i] || !/\d/.test(keys[i]!)) continue;
+        let found: { end: number; paise: number } | undefined;
+        for (let j = i; j < line.length && j < i + MAX_WORDS && keys[j] !== null; j++) {
+          if (j > i && apart(line[j - 1], line[j])) break;
+          const paise = keys[j] ? paiseOf(keys.slice(i, j + 1) as string[]) : null;
+          if (paise !== null) found = { end: j, paise };
+        }
+        if (!found) continue;
+        const label = labelBefore(lines, l, i, found.end, bounds(union(line.slice(i, found.end + 1))));
+        if (label.length) amounts.push({ paise: found.paise, label: label.join(" ") });
+      }
+    });
+  }
+  return { amounts, lines: texts };
 }
 
 /** How well the label fits the words before the match: each label word found counts 1, each other word costs 1, so `Total 500` beats `Sub Total 500` for the label Total. */

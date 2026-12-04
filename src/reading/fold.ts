@@ -1,6 +1,6 @@
 import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
-import { locate, type Field, type Located } from "./locator";
+import { labelWords, locate, pageLabels, type Field, type Located } from "./locator";
 import type { Page } from "./page-text";
 import { printedDate, printedRupees } from "./printed";
 import { validate, type ReadingView, type Validator, type ValidatorName } from "./validators";
@@ -28,7 +28,7 @@ export type Confirmed = { [F in keyof Values]?: Values[F] | null };
 /** Why a field stops: the fold's own reasons, or a configured validator that failed it. */
 export type Reason =
   | "missing" | "unconverted" | "not_located" | "not_exact" | "readings_differ" | "ambiguous_date" | "month_first"
-  | "label_risk" | "handwritten" | "invoice_count_differs" | "implausible_date" | "implausible_total" | "duplicate_reading"
+  | "label_risk" | "several_totals" | "handwritten" | "invoice_count_differs" | "implausible_date" | "implausible_total" | "duplicate_reading"
   | ValidatorName;
 /** One value the Readings give, with the printed form that best locates it and the Readings (by id) that gave it. */
 export type Candidate<T> = { value: T; printed: string; located: Located; readings: string[] };
@@ -87,20 +87,23 @@ const LABEL: Partial<Record<FoldField, keyof Invoice>> = { grand_total: "grand_t
 /** design (Bill review UX §2.1): total, date and vendor always; a bill number on an invoice, not on an Informal bill or Payment proof; GSTIN never. */
 const required = (field: FoldField, kind: Kind) =>
   field === "vendor_gstin" ? false : field === "bill_number" ? kind !== "payment_confirmation" && kind !== "handwritten_bill" : true;
+/** A label as the page's label words are compared: lower case, currency words and brackets dropped. */
+const said = (label: string | null) => labelWords(label ?? "").join(" ");
 /**
  * design (Bill review UX §2.2): a bill number is clean only under an invoice label ("Invoice No", "Bill No", "Inv #",
- * "Tax Invoice No"); a Payment proof's is the UPI reference, the `upi-reference` validator's.
- * The reader's label must also be the one on the page before the box (the Locator's `labelled`); not e-way, ack,
- * order, PO or reference. ponytail: "no other identifier on the page has a better label" needs a page scan of labels,
- * not built (owner question).
+ * "Tax Invoice No"); a Payment proof's is the UPI reference, the `upi-reference` validator's. The reader's label must
+ * also be the one on the page before the box (the Locator's `labelled`). A receipt's own "Bill No." is clean by design
+ * (owner question).
  */
-const invoiceLabel = (label: string | null) => !!label && /\b(invoice|inv|bill)\b/i.test(label) && !/e-?way|ack|order|\bpo\b|reference|ref/i.test(label);
-/** A total label: never a sub-total, a tax, a discount, a quantity or a rate (review of 4 Dec 2026). */
-const totalLabel = (label: string | null) => !!label &&
-  /\b(grand\s+)?total\b|amount\s+(payable|due|paid)|net\s+(amount|payable)|total\s+amount/i.test(label) &&
-  !/\bsub\b|tax|gst|cgst|sgst|igst|discount|qty|quantity|rate/i.test(label);
-/** A bill date's label: not a due, delivery, acknowledgement, order, dispatch or e-way date. */
-const dateLabel = (label: string | null) => !!label && !/due|delivery|ack|order|dispatch|e-?way/i.test(label);
+const invoiceLabel = (label: string | null) => /\b(invoice|inv|bill)\b/.test(said(label)) &&
+  !/\b(against|original|proforma|credit note|debit note|ref|reference|order|po|e ?way|ack\w*|challan)\b/.test(said(label));
+/** Total labels more specific than a bare `total` (design §3 "Readings"); a label is a total's only as a whole. */
+const TOTALS = ["grand total", "total amount", "net amount", "net payable", "amount payable", "invoice total", "total payable", "bill amount"];
+const totalLabel = (label: string | null) => [...TOTALS, "total"].includes(said(label));
+/** A bill date's label names the invoice or bill; a bare Date or Dated is judged page-wide in the fold. */
+const bareDate = (label: string | null) => /^dated?$/.test(said(label));
+const dateLabel = (label: string | null) => (bareDate(label) || /\b(invoice|inv|bill) dated?\b|\bdate of (invoice|bill)\b/.test(said(label))) &&
+  !/\b(due|deliver\w*|ack\w*|order|dispatch\w*|e ?way|supply|po|challan|payment|valid\w*|printed)\b/.test(said(label));
 /** Whether a field's label is its own; the Locator says whether the box sits under the reader's label. */
 const ownLabel: Partial<Record<FoldField, (label: string | null) => boolean>> = { grand_total: totalLabel, bill_date: dateLabel, bill_number: invoiceLabel };
 const labelled = (l: Located) => l.status === "located" && l.labelled;
@@ -120,6 +123,15 @@ export function fold({ readings, pages, validators, confirmed = [], today }: Fol
   const countsDiffer = new Set(counts).size > 1;
   const duplicate = new Set(readings.map((r) => r.id)).size < readings.length;
   const pageText = pages.map((p) => wordsOf(p.words.map((w) => w.text).join(" "))); // ponytail: content-stream order; a vendor split across lines out of order is "not found", a safe stop
+  // page-wide (design §3 "Readings"): every total-labelled amount in reading order; whether a more specific total label
+  // than a bare Total is printed anywhere; how many date labels are
+  const labels = pageLabels(pages);
+  const totals = labels.amounts.filter((a) => totalLabel(a.label)).map((a) => a.paise);
+  const specificTotal = labels.lines.some((t) => TOTALS.some((s) => ` ${t} `.includes(` ${s} `)));
+  const dateLabels = labels.lines.reduce((n, t) => n + (t.match(/\bdated?\b/g)?.length ?? 0), 0);
+  /** The one distinct total on the document, or the largest that is also the last. */
+  const theTotal = (paise: number) =>
+    (new Set(totals).size === 1 && totals[0] === paise) || (Math.max(...totals) === paise && totals.at(-1) === paise);
   return Array.from({ length: Math.max(0, ...counts) }, (_, i) => {
     const held = readings
       .flatMap((r) => (r.extraction.invoices[i] ? [{ id: r.id, family: r.family, invoice: r.extraction.invoices[i], located: locate(r.extraction.invoices[i], pages) }] : []))
@@ -207,8 +219,11 @@ export function fold({ readings, pages, validators, confirmed = [], today }: Fol
         if (l.status !== "located") reasons.push("not_located"); else if (!l.exact) reasons.push("not_exact");
       }
       const own = ownLabel[f];
-      if (single && own && single.candidate.located.status === "located" && !(f === "bill_number" && kind === "payment_confirmation") &&
-        !(own(single.label) && labelled(single.candidate.located))) reasons.push("label_risk");
+      const at = single?.candidate.located.status === "located";
+      if (single && own && at && !(f === "bill_number" && kind === "payment_confirmation") &&
+        !(own(single.label) && labelled(single.candidate.located) && !(f === "bill_date" && bareDate(single.label) && dateLabels > 1))) reasons.push("label_risk");
+      if (single && at && f === "grand_total" &&
+        ((said(single.label) === "total" && specificTotal) || !theTotal((single.candidate.value as Money).paise))) reasons.push("several_totals");
       if (single && f === "grand_total") {
         const paise = (single.candidate.value as Money).paise;
         if (paise <= 0 || paise > MAX_TOTAL_PAISE) reasons.push("implausible_total");
