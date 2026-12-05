@@ -21,6 +21,7 @@ export function authConfig(env: Readonly<Record<string, string | undefined>>): A
   if (missing.length > 0 && missing.length < OIDC_VARS.length) throw new Error(`Sign-in: OIDC settings are incomplete; missing ${missing.join(", ")}`);
   if (env.DUES_DEMO_LOGIN === "1" && appOrigin.startsWith("https:")) throw new Error("Sign-in: DUES_DEMO_LOGIN=1 runs only on an http dev origin; remove it where APP_ORIGIN is https");
   if (missing.length === 0) {
+    if (appOrigin.startsWith("https:") && !env.OIDC_ISSUER!.startsWith("https://")) throw new Error("Sign-in: OIDC_ISSUER must be https where APP_ORIGIN is https");
     return {
       appOrigin,
       secure: appOrigin.startsWith("https:"),
