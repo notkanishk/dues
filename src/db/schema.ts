@@ -314,3 +314,38 @@ export const paymentMethods = pgTable(
     index("payment_methods_claimant_id_idx").on(t.claimantId),
   ],
 );
+
+// Claimants (identity-access "Sign-in through Zitadel"): one row per person who signed in with the `claimant` role, keyed
+// on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
+// ponytail: the claimant_id columns above stay without a foreign key: every Books test makes Actors with random
+// Claimant IDs and no row behind them. Add the FKs once those tests create their Claimants here.
+export const claimants = pgTable("claimants", {
+  id: key(),
+  sub: text("sub").notNull().unique(),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+  timeZone: text("time_zone").notNull().default("Asia/Kolkata"),
+  createdAt: createdAt(),
+});
+
+// Server-side sessions (ADR 0010): the cookie holds a random token, this table only its SHA-256 (hex). Roles are read
+// once at sign-in. A session ends 7 days after last use, 30 days after sign-in, or when the Zitadel token's lifetime
+// passes (zitadel_expires_at; null for a demo session, which is refused wherever OIDC settings exist).
+export const sessions = pgTable(
+  "sessions",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    claimantId: uuid("claimant_id")
+      .notNull()
+      .references(() => claimants.id, { onDelete: "cascade" }),
+    roles: text("roles").array().notNull(),
+    source: text("source").notNull(),
+    zitadelExpiresAt: timestamp("zitadel_expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check("sessions_source", sql`(${t.source} = 'zitadel' and ${t.zitadelExpiresAt} is not null) or (${t.source} = 'demo' and ${t.zitadelExpiresAt} is null)`),
+    index("sessions_claimant_id_idx").on(t.claimantId),
+  ],
+);
