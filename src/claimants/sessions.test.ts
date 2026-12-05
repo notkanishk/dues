@@ -152,6 +152,20 @@ describe("sessions", () => {
     clock = START;
   });
 
+  it("use records the last-seen time at most once an hour", async () => {
+    clock = START;
+    const { token } = await signInAs("dexter");
+    const lastSeen = async () =>
+      (await db.select({ at: sessions.lastSeenAt }).from(sessions).where(eq(sessions.tokenHash, createHash("sha256").update(token!).digest("hex"))))[0]!.at;
+    clock = new Date(START.getTime() + 59 * 60 * 1000);
+    await actorOf(token);
+    expect(await lastSeen()).toEqual(START);
+    clock = new Date(START.getTime() + 61 * 60 * 1000);
+    await actorOf(token);
+    expect(await lastSeen()).toEqual(clock);
+    clock = START;
+  });
+
   it("30 days after sign-in a session ends, however much it is used", async () => {
     clock = START;
     const { token } = await signInAs("dexter");
