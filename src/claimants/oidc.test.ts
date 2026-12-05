@@ -345,6 +345,20 @@ describe("the callback", () => {
     expect(JSON.stringify(logged.mock.calls)).not.toContain("leaked-body");
   });
 
+  it("a dependency that throws after verification: the reason is logged, the old session ends, the flow cookie clears", async () => {
+    const old = cookieValue(await signIn(tokenFor("claimant")), "__Host-dues_session")!;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(db, "insert").mockImplementationOnce(() => {
+      throw new Error("database gone");
+    });
+    const response = await signIn(tokenFor("claimant"), undefined, old);
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=session");
+    expect(JSON.stringify(logged.mock.calls)).toContain("sign-in: session: database gone");
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_oidc="))).toMatch(/Max-Age=0/);
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_session="))).toMatch(/Max-Age=0/);
+    expect(await authenticateWith(old)).toBe("unauthenticated");
+  });
+
   it("an ID token without name or email: back to the login, no Claimant made", async () => {
     for (const missing of [{ name: undefined }, { email: undefined }]) {
       const response = await signIn(tokenFor("claimant", missing));
