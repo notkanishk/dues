@@ -16,14 +16,29 @@ Host hardening: see `deploy/host/bootstrap.sh`.
    POSTGRES_PASSWORD=<long random>
    POSTGRES_DB=dues
    DATABASE_URL=postgres://dues:<same password>@postgres:5432/dues
+   APP_ORIGIN=https://dues.example.org
    ```
 
-   The two passwords must match. Compose cannot share one value between them, because `dues-deploy` passes `--env-file .image.env`, so `.env` is never used for substitution.
+   The two passwords must match. Compose cannot share one value between them, because `dues-deploy` passes `--env-file .image.env`, so `.env` is never used for substitution. `APP_ORIGIN` is where people reach this host's Dues (dev: `http://<dev host>:3000`); the sign-in redirect URI is `<APP_ORIGIN>/auth/callback`. On dev only, add `DUES_DEMO_LOGIN=1` (below).
+4a. Sign-in settings (below). web refuses to start until a host has either the Zitadel client or the demo login.
 
 5. Check: `sudo -n /usr/local/sbin/dues-deploy --check` as `runner` prints `ok: <host> <env>`.
 6. After the first deploy, sign the bill reader in to Claude (below).
 
 `compose.yaml` is not copied by hand: each deploy installs the one from the commit it deploys.
+
+## Sign-in settings
+
+- **Prod: Zitadel.** Write `/opt/dues/oidc.env` (mode 0600, root-owned). Only web loads it:
+
+  ```
+  OIDC_ISSUER=https://auth.example.org
+  OIDC_CLIENT_ID=<client id>
+  OIDC_CLIENT_SECRET=<client secret>
+  ```
+
+  In Zitadel (each change one at a time, with the maintainer's OK and a config backup first): a project "Dues" with the roles `claimant` and `admin` and "Assert Roles on Authentication" on; in it a web app (authorization code, client secret sent as Basic auth, PKCE) with the redirect URI `https://dues.example.org/auth/callback`, "User roles inside ID Token" on and "User Info inside ID Token" on. Dues reads roles and the name and email from the ID token only. Grant `claimant` (and `admin`) to people in the Zitadel console. No post-logout URI is needed: Sign out ends only the Dues session.
+- **Dev: the demo login.** No `oidc.env`, and `DUES_DEMO_LOGIN=1` in `.env`. The login then offers three fictional people: Dexter (claimant), Mickey (claimant and admin), Courage (no role, refused). Wherever OIDC settings exist the demo login is off and its sessions are refused.
 
 ## Signing the bill reader in to Claude
 
