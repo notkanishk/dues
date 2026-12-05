@@ -19,7 +19,8 @@ const DEMO = { DUES_DEMO_LOGIN: "1", APP_ORIGIN: "http://127.0.0.1:3000" };
 
 describe("login page", () => {
   it("signed out, with OIDC settings: the name and one way in, and none of the demo people", async () => {
-    const html = await render({ ...LIVE, DUES_DEMO_LOGIN: "1" });
+    // DUES_DEMO_LOGIN=1 refuses to start on https, so the flag is tried beside OIDC settings on an http origin.
+    const html = await render({ ...LIVE, APP_ORIGIN: "http://127.0.0.1:3000", DUES_DEMO_LOGIN: "1" });
     expect(html).toContain("Dues ex machina");
     expect(html).toContain("Sign in with Zitadel");
     expect(html).toContain('action="/auth/sign-in"');

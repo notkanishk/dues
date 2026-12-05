@@ -19,7 +19,12 @@ describe("authConfig", () => {
   });
 
   it("OIDC settings win over DUES_DEMO_LOGIN=1: no demo where Zitadel is set", () => {
-    expect(authConfig({ ...OIDC, ...ORIGIN, DUES_DEMO_LOGIN: "1" }).oidc).not.toBeNull();
+    expect(authConfig({ ...OIDC, APP_ORIGIN: "http://127.0.0.1:3000", DUES_DEMO_LOGIN: "1" }).oidc).not.toBeNull();
+  });
+
+  it("DUES_DEMO_LOGIN=1 on an https origin: refuses, so prod never falls back to the demo login", () => {
+    expect(() => authConfig({ ...ORIGIN, DUES_DEMO_LOGIN: "1" })).toThrow(/DUES_DEMO_LOGIN=1.*http/);
+    expect(() => authConfig({ ...OIDC, ...ORIGIN, DUES_DEMO_LOGIN: "1" })).toThrow(/DUES_DEMO_LOGIN=1.*http/);
   });
 
   it("neither OIDC settings nor DUES_DEMO_LOGIN=1: refuses", () => {
