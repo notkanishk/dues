@@ -197,15 +197,16 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       if (!code) return done("/login?error=state");
 
       // A failure is logged with a reason code and its cause; never a token, code, secret, cookie or ID-token body.
-      const fail = (reason: string, cause: unknown, path: string) => {
-        console.error(`sign-in: ${reason}: ${cause instanceof Error ? cause.message : String(cause)}`);
+      // A database error's message quotes the query's params (sub, name, email), so only its code is logged.
+      const fail = (reason: string, cause: string, path: string) => {
+        console.error(`sign-in: ${reason}: ${cause}`);
         return done(path);
       };
       let endpoints;
       try {
         endpoints = await discovery(issuer);
       } catch (error) {
-        return fail("discovery", error, "/login?error=token");
+        return fail("discovery", causeOf(error), "/login?error=token");
       }
       let idToken: unknown;
       try {
@@ -216,13 +217,13 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         });
         idToken = tokens.id_token;
       } catch (error) {
-        return fail("token", error, "/login?error=token");
+        return fail("token", causeOf(error), "/login?error=token");
       }
       let keys: unknown;
       try {
         keys = (await getJson(fetch, endpoints.jwks_uri)).keys;
       } catch (error) {
-        return fail("jwks", error, "/login?error=id_token");
+        return fail("jwks", causeOf(error), "/login?error=id_token");
       }
       if (typeof idToken !== "string") return fail("id_token", "no id_token in the token response", "/login?error=id_token");
       if (!Array.isArray(keys)) return fail("jwks", "no keys in the JWKS", "/login?error=id_token");
@@ -230,7 +231,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       try {
         claims = await verifyIdToken(idToken, { issuer, clientId, nonce: flow.nonce, now: now(), keys });
       } catch (error) {
-        return fail("id_token", error, "/login?error=id_token");
+        return fail("id_token", causeOf(error), "/login?error=id_token");
       }
       if (!claims) return fail("id_token", "signature, key or claims refused", "/login?error=id_token");
       if (typeof claims.sub !== "string") return fail("id_token", "no sub", "/login?error=id_token");
@@ -244,7 +245,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
         return await done(safeNext(flow.next, config.appOrigin), session);
       } catch (error) {
-        return fail("session", error, "/login?error=session");
+        return fail("session", databaseCause(error), "/login?error=session");
       }
     },
 
@@ -260,6 +261,13 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
 
 export type Claimants = ReturnType<typeof createClaimants>;
 
+/** What a failure logs: an Error's message, or for anything else the fixed cause a database error gets. */
+const causeOf = (error: unknown) => (error instanceof Error ? error.message : databaseCause(error));
+/** A database error's code (its own, or its cause's, as drizzle wraps pg), else a fixed cause. */
+function databaseCause(error: unknown): string {
+  const code = (error as { code?: unknown })?.code ?? (error as { cause?: { code?: unknown } })?.cause?.code;
+  return typeof code === "string" ? code : "database error";
+}
 const random = () => randomBytes(32).toString("base64url");
 const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
