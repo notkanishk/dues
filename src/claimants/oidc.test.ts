@@ -216,6 +216,16 @@ describe("the callback", () => {
     expect((await signIn(tokenFor("claimant"), "//evil.example")).headers.get("location")).toBe("https://dues.example.org/");
   });
 
+  it("a next planted in the flow cookie is checked again: Home, never another origin", async () => {
+    idToken = tokenFor("claimant");
+    nonceSent = "planted-nonce";
+    for (const next of ["@evil.example", "//evil.example", "/\\evil.example"]) {
+      const flow = b64url(JSON.stringify({ state: "planted-state", nonce: nonceSent, verifier: "v".repeat(43), next }));
+      const response = await callback("code=c&state=planted-state", flow);
+      expect(response.headers.get("location"), next).toBe("https://dues.example.org/");
+    }
+  });
+
   it("a state that does not match the flow cookie: no token exchange, no session", async () => {
     idToken = tokenFor("claimant");
     const { flowCookie } = await start();
