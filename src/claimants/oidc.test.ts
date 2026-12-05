@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { createClaimants } from "./claimants";
+import { type Claimants, createClaimants } from "./claimants";
 import type { AuthConfig } from "./config";
 
 // Sign-in through Zitadel, through Claimants' Interface against a real Postgres and a fake Zitadel (discovery, JWKS,
@@ -31,6 +31,11 @@ let tokenBody: string | null = null;
 let nonceSent = "";
 let issuedIdToken = "";
 let jwkOverrides: Record<string, unknown> = {};
+let jwksKid = "k1";
+/** Every call to Zitadel: its URL and whether it carried an abort signal. */
+let zitadelCalls: { url: string; signal: unknown }[] = [];
+/** A URL whose fetch times out, as AbortSignal.timeout does. */
+let timesOut = "";
 
 async function sign(claims: Record<string, unknown>, { key = zitadelKey.privateKey, header = { alg: "RS256", kid: "k1", typ: "JWT" } } = {}) {
   const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(claims))}`;
@@ -43,9 +48,11 @@ const tokenFor = (name: string, overrides: Record<string, unknown> = {}) => (non
 const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init);
   const url = request.url;
+  zitadelCalls.push({ url, signal: init?.signal });
+  if (url === timesOut) throw new DOMException("The operation timed out.", "TimeoutError");
   if (url === `${ISSUER}/.well-known/openid-configuration`)
     return Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/oauth/v2/authorize`, token_endpoint: `${ISSUER}/oauth/v2/token`, jwks_uri: `${ISSUER}/oauth/v2/keys` });
-  if (url === `${ISSUER}/oauth/v2/keys`) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", zitadelKey.publicKey)), kid: "k1", use: "sig", alg: "RS256", ...jwkOverrides }] });
+  if (url === `${ISSUER}/oauth/v2/keys`) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", zitadelKey.publicKey)), kid: jwksKid, use: "sig", alg: "RS256", ...jwkOverrides }] });
   if (url === `${ISSUER}/oauth/v2/token` && request.method === "POST") {
     tokenCalls.push(request.clone());
     if (tokenBody !== null) return new Response(tokenBody, { headers: { "content-type": "application/json" } });
@@ -56,7 +63,12 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return new Response("not found", { status: 404 });
 }) as typeof fetch;
 
-const live = createClaimants({ db, config: LIVE, now: () => clock, fetch: fakeFetch });
+// A fresh Claimants per test, so its 5-minute cache of discovery and JWKS does not carry over.
+let live: Claimants;
+const fresh = () => (live = createClaimants({ db, config: LIVE, now: () => clock, fetch: fakeFetch }));
+const DISCOVERY = `${ISSUER}/.well-known/openid-configuration`;
+const JWKS = `${ISSUER}/oauth/v2/keys`;
+const callsTo = (url: string) => zitadelCalls.filter((call) => call.url === url).length;
 const demo = createClaimants({ db, config: { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null, sessionKey: LIVE.sessionKey }, now: () => clock, fetch: fakeFetch });
 
 const setCookies = (response: Response) => response.headers.getSetCookie();
@@ -97,6 +109,10 @@ beforeEach(() => {
   tokenStatus = 200;
   tokenBody = null;
   jwkOverrides = {};
+  jwksKid = "k1";
+  zitadelCalls = [];
+  timesOut = "";
+  fresh();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -416,6 +432,7 @@ describe("the ID token is checked", () => {
   it("refused when the JWK is for another use or another algorithm", async () => {
     for (const overrides of [{ use: "enc" }, { alg: "RS512" }, { alg: "none" }]) {
       jwkOverrides = overrides;
+      fresh();
       const response = await signIn(tokenFor("claimant"));
       expect(response.headers.get("location"), JSON.stringify(overrides)).toBe("https://dues.example.org/login?error=id_token");
     }
@@ -428,5 +445,51 @@ describe("the ID token is checked", () => {
 
   it("a single aud equal to the client ID needs no azp", async () => {
     expect((await actorOf(await signIn(tokenFor("claimant", { aud: "<CLIENT_ID>", azp: undefined })))).roles).toEqual(["claimant"]);
+  });
+});
+
+describe("calls to Zitadel", () => {
+  it("each carries a timeout; one that times out goes to the login and is logged", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    timesOut = `${ISSUER}/oauth/v2/token`;
+    const response = await signIn(tokenFor("claimant"));
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=token");
+    expect(JSON.stringify(logged.mock.calls)).toContain("sign-in: token: The operation timed out.");
+    timesOut = DISCOVERY;
+    fresh();
+    expect((await start()).response.headers.get("location")).toBe("https://dues.example.org/login?error=zitadel");
+    timesOut = "";
+    await signIn(tokenFor("claimant"));
+    expect(new Set(zitadelCalls.map((call) => call.url))).toEqual(new Set([DISCOVERY, `${ISSUER}/oauth/v2/token`, JWKS]));
+    for (const call of zitadelCalls) expect(call.signal, call.url).toBeInstanceOf(AbortSignal);
+  });
+
+  it("discovery and the JWKS are read once per 5 minutes", async () => {
+    await actorOf(await signIn(tokenFor("claimant")));
+    expect([callsTo(DISCOVERY), callsTo(JWKS)]).toEqual([1, 1]);
+    clock = new Date(START.getTime() + 4 * 60 * 1000);
+    await actorOf(await signIn(tokenFor("claimant")));
+    expect([callsTo(DISCOVERY), callsTo(JWKS)]).toEqual([1, 1]);
+    clock = new Date(START.getTime() + 6 * 60 * 1000);
+    await actorOf(await signIn(tokenFor("claimant")));
+    expect([callsTo(DISCOVERY), callsTo(JWKS)]).toEqual([2, 2]);
+  });
+
+  it("an ID token with a kid the cached JWKS lacks: the JWKS is read again once, then the sign-in is refused", async () => {
+    await actorOf(await signIn(tokenFor("claimant")));
+    const before = callsTo(JWKS);
+    const nowS = Math.floor(clock.getTime() / 1000);
+    const response = await signIn((nonce) => sign({ ...fixture("claimant"), nonce, iat: nowS, exp: nowS + 3600 }, { header: { alg: "RS256", kid: "k2", typ: "JWT" } }));
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=id_token");
+    expect(callsTo(JWKS) - before).toBe(1);
+  });
+
+  it("Zitadel rotates its key: the new kid is found by that one read again", async () => {
+    await actorOf(await signIn(tokenFor("claimant")));
+    jwksKid = "k2";
+    const nowS = Math.floor(clock.getTime() / 1000);
+    const response = await signIn((nonce) => sign({ ...fixture("claimant"), nonce, iat: nowS, exp: nowS + 3600 }, { header: { alg: "RS256", kid: "k2", typ: "JWT" } }));
+    expect((await actorOf(response)).roles).toEqual(["claimant"]);
+    expect(callsTo(JWKS)).toBe(2);
   });
 });
