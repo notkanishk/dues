@@ -41,7 +41,13 @@ export async function verifyIdToken(
   }
   if (typeof header !== "object" || header === null || typeof claims !== "object" || claims === null) return null;
   if (header.alg !== "RS256") return null;
-  const jwk = expected.keys.find((key) => (key as { kid?: unknown }).kid === header.kid && key.kty === "RSA");
+  const jwk = expected.keys.find(
+    (key) =>
+      (key as { kid?: unknown }).kid === header.kid &&
+      key.kty === "RSA" &&
+      (key.use === undefined || key.use === "sig") &&
+      (key.alg === undefined || key.alg === "RS256"),
+  );
   if (!jwk?.n || !jwk.e) return null;
   const key = await crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk.n, e: jwk.e }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
   const signed = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, Buffer.from(encodedSignature, "base64url"), new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`));
