@@ -15,6 +15,8 @@ const OIDC_VARS = ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"] as con
 export function authConfig(env: Readonly<Record<string, string | undefined>>): AuthConfig {
   const appOrigin = originOf(env.APP_ORIGIN);
   const missing = OIDC_VARS.filter((name) => !env[name]);
+  if (missing.length > 0 && missing.length < OIDC_VARS.length) throw new Error(`Sign-in: OIDC settings are incomplete; missing ${missing.join(", ")}`);
+  if (env.DUES_DEMO_LOGIN === "1" && appOrigin.startsWith("https:")) throw new Error("Sign-in: DUES_DEMO_LOGIN=1 runs only on an http dev origin; remove it where APP_ORIGIN is https");
   if (missing.length === 0) {
     return {
       appOrigin,
@@ -22,7 +24,6 @@ export function authConfig(env: Readonly<Record<string, string | undefined>>): A
       oidc: { issuer: env.OIDC_ISSUER!, clientId: env.OIDC_CLIENT_ID!, clientSecret: env.OIDC_CLIENT_SECRET! },
     };
   }
-  if (missing.length < OIDC_VARS.length) throw new Error(`Sign-in: OIDC settings are incomplete; missing ${missing.join(", ")}`);
   if (env.DUES_DEMO_LOGIN !== "1") throw new Error("Sign-in: set OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET, or DUES_DEMO_LOGIN=1 for the dev demo login");
   return { appOrigin, secure: appOrigin.startsWith("https:"), oidc: null };
 }
