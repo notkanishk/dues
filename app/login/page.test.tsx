@@ -10,7 +10,7 @@ afterEach(() => {
 
 async function render(env: Record<string, string>, query: Record<string, string> = {}) {
   vi.resetModules();
-  process.env = { ...saved, OIDC_ISSUER: "", OIDC_CLIENT_ID: "", OIDC_CLIENT_SECRET: "", DUES_DEMO_LOGIN: "", ...env };
+  process.env = { ...saved, OIDC_ISSUER: "", OIDC_CLIENT_ID: "", OIDC_CLIENT_SECRET: "", DUES_DEMO_LOGIN: "", SESSION_KEY: "0123456789abcdef".repeat(4), ...env };
   const { default: LoginPage } = await import("./page");
   return renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve(query) }));
 }

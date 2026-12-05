@@ -1,20 +1,23 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { sessions } from "@/src/db/schema";
+import { claimants, sessions } from "@/src/db/schema";
 import { createClaimants } from "./claimants";
 import type { AuthConfig } from "./config";
 
 // Claimants through its Interface against a real Postgres (DATABASE_URL): the dev demo login, server-side sessions,
 // authenticate, sign-out (identity-access "Sign-in through Zitadel", "Role gate", "Sessions", "Demo login on dev").
 
-const DEMO: AuthConfig = { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null };
+const KEY = "0123456789abcdef".repeat(4);
+const DEMO: AuthConfig = { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null, sessionKey: KEY };
 const LIVE: AuthConfig = {
   appOrigin: "https://dues.example.org",
   secure: true,
   oidc: { issuer: "https://auth.example.org", clientId: "<CLIENT_ID>", clientSecret: "<CLIENT_SECRET>" },
+  sessionKey: KEY,
 };
+const hmac = (token: string, key = KEY) => createHmac("sha256", key).update(token).digest("hex");
 const DAY = 24 * 60 * 60 * 1000;
 const START = new Date("2026-12-01T10:00:00.000Z");
 let clock = START;
@@ -133,11 +136,23 @@ describe("sessions", () => {
     expect(await demo.authenticate(withCookie("not-a-session"))).toBe("unauthenticated");
   });
 
-  it("only the token's SHA-256 is stored", async () => {
+  it("only the token's HMAC under SESSION_KEY is stored", async () => {
     const { token } = await signInAs("dexter");
-    const hash = createHash("sha256").update(token!).digest("hex");
     expect(await db.select({ claimantId: sessions.claimantId }).from(sessions).where(eq(sessions.tokenHash, token!))).toEqual([]);
-    expect(await db.select({ claimantId: sessions.claimantId }).from(sessions).where(eq(sessions.tokenHash, hash))).toHaveLength(1);
+    expect(await db.select({ claimantId: sessions.claimantId }).from(sessions).where(eq(sessions.tokenHash, hmac(token!)))).toHaveLength(1);
+  });
+
+  it("a row planted with database access alone opens nothing: plain SHA-256 or another key does not authenticate", async () => {
+    const [claimant] = await db.insert(claimants).values({ sub: `planted-${crypto.randomUUID()}`, name: "Courage", email: "courage@example.org" }).returning({ id: claimants.id });
+    const plant = async (token: string, tokenHash: string) => {
+      await db.insert(sessions).values({ tokenHash, claimantId: claimant!.id, roles: ["claimant", "admin"], source: "demo", zitadelExpiresAt: null, createdAt: clock, lastSeenAt: clock });
+      return demo.authenticate(withCookie(token));
+    };
+    const [sha, otherKey, rightKey] = ["sha", "other-key", "right-key"].map((name) => `planted-${name}-${crypto.randomUUID()}`) as [string, string, string];
+    clock = START;
+    expect(await plant(sha, createHash("sha256").update(sha).digest("hex"))).toBe("unauthenticated");
+    expect(await plant(otherKey, hmac(otherKey, "f".repeat(64)))).toBe("unauthenticated");
+    expect(await plant(rightKey, hmac(rightKey))).toEqual({ claimantId: claimant!.id, roles: ["claimant", "admin"], via: "session" });
   });
 
   it("7 days idle ends a session; use keeps it going", async () => {
@@ -156,7 +171,7 @@ describe("sessions", () => {
     clock = START;
     const { token } = await signInAs("dexter");
     const lastSeen = async () =>
-      (await db.select({ at: sessions.lastSeenAt }).from(sessions).where(eq(sessions.tokenHash, createHash("sha256").update(token!).digest("hex"))))[0]!.at;
+      (await db.select({ at: sessions.lastSeenAt }).from(sessions).where(eq(sessions.tokenHash, hmac(token!))))[0]!.at;
     clock = new Date(START.getTime() + 59 * 60 * 1000);
     await actorOf(token);
     expect(await lastSeen()).toEqual(START);

@@ -10,7 +10,7 @@ let token = "";
 
 beforeAll(async () => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
-  Object.assign(process.env, { DUES_DEMO_LOGIN: "1", APP_ORIGIN: ORIGIN, OIDC_ISSUER: "", OIDC_CLIENT_ID: "", OIDC_CLIENT_SECRET: "" });
+  Object.assign(process.env, { DUES_DEMO_LOGIN: "1", APP_ORIGIN: ORIGIN, SESSION_KEY: "0123456789abcdef".repeat(4), OIDC_ISSUER: "", OIDC_CLIENT_ID: "", OIDC_CLIENT_SECRET: "" });
   ({ proxy } = await import("./proxy"));
   const { claimants } = await import("@/src/claimants");
   const response = await claimants().demoSignIn(new Request(`${ORIGIN}/auth/demo`, { method: "POST", body: new URLSearchParams({ who: "dexter" }), headers: { origin: ORIGIN } }));

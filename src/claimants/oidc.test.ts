@@ -10,7 +10,7 @@ import type { AuthConfig } from "./config";
 // the ID token is checked here with WebCrypto (identity-access "Sign-in through Zitadel"; facts A2, A3, A7).
 
 const ISSUER = "https://auth.example.org";
-const LIVE: AuthConfig = { appOrigin: "https://dues.example.org", secure: true, oidc: { issuer: ISSUER, clientId: "<CLIENT_ID>", clientSecret: "<CLIENT_SECRET>" } };
+const LIVE: AuthConfig = { appOrigin: "https://dues.example.org", secure: true, oidc: { issuer: ISSUER, clientId: "<CLIENT_ID>", clientSecret: "<CLIENT_SECRET>" }, sessionKey: "0123456789abcdef".repeat(4) };
 const HOUR = 60 * 60 * 1000;
 const START = new Date("2026-12-01T10:00:00.000Z");
 let clock = START;
@@ -57,7 +57,7 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 const live = createClaimants({ db, config: LIVE, now: () => clock, fetch: fakeFetch });
-const demo = createClaimants({ db, config: { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null }, now: () => clock, fetch: fakeFetch });
+const demo = createClaimants({ db, config: { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null, sessionKey: LIVE.sessionKey }, now: () => clock, fetch: fakeFetch });
 
 const setCookies = (response: Response) => response.headers.getSetCookie();
 const cookieValue = (response: Response, name: string) => setCookies(response).map((c) => new RegExp(`^${name}=([^;]*)`).exec(c)?.[1]).find((v) => v !== undefined);
