@@ -29,6 +29,7 @@ let idToken: (nonce: string) => Promise<string>;
 let tokenStatus = 200;
 let nonceSent = "";
 let issuedIdToken = "";
+let jwkOverrides: Record<string, unknown> = {};
 
 async function sign(claims: Record<string, unknown>, { key = zitadelKey.privateKey, header = { alg: "RS256", kid: "k1", typ: "JWT" } } = {}) {
   const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(claims))}`;
@@ -43,7 +44,7 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = request.url;
   if (url === `${ISSUER}/.well-known/openid-configuration`)
     return Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/oauth/v2/authorize`, token_endpoint: `${ISSUER}/oauth/v2/token`, jwks_uri: `${ISSUER}/oauth/v2/keys` });
-  if (url === `${ISSUER}/oauth/v2/keys`) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", zitadelKey.publicKey)), kid: "k1", use: "sig", alg: "RS256" }] });
+  if (url === `${ISSUER}/oauth/v2/keys`) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", zitadelKey.publicKey)), kid: "k1", use: "sig", alg: "RS256", ...jwkOverrides }] });
   if (url === `${ISSUER}/oauth/v2/token` && request.method === "POST") {
     tokenCalls.push(request.clone());
     if (tokenStatus !== 200) return Response.json({ error: "invalid_client", error_description: "invalid secret" }, { status: tokenStatus });
@@ -92,6 +93,7 @@ beforeEach(() => {
   clock = START;
   tokenCalls = [];
   tokenStatus = 200;
+  jwkOverrides = {};
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -340,6 +342,19 @@ describe("the ID token is checked", () => {
       expect(cookieValue(response, "__Host-dues_session")).toBeUndefined();
     });
   }
+
+  it("refused when the JWK is for another use or another algorithm", async () => {
+    for (const overrides of [{ use: "enc" }, { alg: "RS512" }, { alg: "none" }]) {
+      jwkOverrides = overrides;
+      const response = await signIn(tokenFor("claimant"));
+      expect(response.headers.get("location"), JSON.stringify(overrides)).toBe("https://dues.example.org/login?error=id_token");
+    }
+  });
+
+  it("a JWK without use or alg is still used", async () => {
+    jwkOverrides = { use: undefined, alg: undefined };
+    expect((await actorOf(await signIn(tokenFor("claimant")))).roles).toEqual(["claimant"]);
+  });
 
   it("a single aud equal to the client ID needs no azp", async () => {
     expect((await actorOf(await signIn(tokenFor("claimant", { aud: "<CLIENT_ID>", azp: undefined })))).roles).toEqual(["claimant"]);
