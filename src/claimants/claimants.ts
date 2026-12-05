@@ -32,6 +32,8 @@ const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
 const IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
+/** Last use is written at most this often, so a busy session is not a write per request. */
+const SEEN_EVERY_MS = 60 * 60 * 1000;
 
 /** The dev demo login's people: fictional, one per access outcome. */
 const DEMO_PEOPLE: readonly { id: string; name: string; roles: Role[] }[] = [
@@ -89,16 +91,16 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
 
   return {
     /**
-     * The Actor behind a request's session cookie, or why there is none. One statement checks the session's limits
-     * and marks it used. A demo session counts only where the demo login runs.
+     * The Actor behind a request's session cookie, or why there is none. One read checks the session's limits; its
+     * last use is written once the recorded one is over an hour old. A demo session counts only where the demo login runs.
      */
     async authenticate(request: { readonly headers: Headers }): Promise<Actor | "unauthenticated" | "forbidden"> {
       const token = cookieValue(request.headers.get("cookie"), COOKIE);
       if (!token) return "unauthenticated";
       const at = now();
       const [session] = await db
-        .update(sessions)
-        .set({ lastSeenAt: at })
+        .select({ claimantId: sessions.claimantId, roles: sessions.roles, lastSeenAt: sessions.lastSeenAt })
+        .from(sessions)
         .where(
           and(
             eq(sessions.tokenHash, hash(token)),
@@ -107,9 +109,9 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
             or(isNull(sessions.zitadelExpiresAt), gt(sessions.zitadelExpiresAt, at)),
             demoMode ? undefined : eq(sessions.source, "zitadel"),
           ),
-        )
-        .returning({ claimantId: sessions.claimantId, roles: sessions.roles });
+        );
       if (!session) return "unauthenticated";
+      if (at.getTime() - session.lastSeenAt.getTime() > SEEN_EVERY_MS) await db.update(sessions).set({ lastSeenAt: at }).where(eq(sessions.tokenHash, hash(token)));
       if (!session.roles.includes("claimant")) return "forbidden";
       return { claimantId: session.claimantId, roles: session.roles, via: "session" };
     },
