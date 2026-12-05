@@ -173,7 +173,13 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
     async callback(request: Request): Promise<Response> {
       if (!config.oidc) return new Response(null, { status: 404 });
       const { issuer, clientId, clientSecret } = config.oidc;
-      const done = (path: string, ...cookies: string[]) => redirect(path, cookie(FLOW_COOKIE, "", FLOW_PATH, 0), ...cookies);
+      // Every exit ends the session the browser came with; a successful sign-in then issues a fresh one.
+      const previous = cookieValue(request.headers.get("cookie"), COOKIE);
+      const done = async (path: string, session?: string) => {
+        if (previous) await db.delete(sessions).where(eq(sessions.tokenHash, hash(previous)));
+        const sessionCookie = session ?? (previous ? cookie(COOKIE, "", "/", 0) : undefined);
+        return redirect(path, cookie(FLOW_COOKIE, "", FLOW_PATH, 0), ...(sessionCookie ? [sessionCookie] : []));
+      };
       const query = new URL(request.url).searchParams;
       if (query.has("error")) return done("/login?error=zitadel");
       const flow = readFlow(cookieValue(request.headers.get("cookie"), FLOW_COOKIE));
