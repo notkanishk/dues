@@ -83,7 +83,7 @@ describe("demo login", () => {
   });
 
   it("a cross-site or Origin-less POST is refused", async () => {
-    for (const headers of [{ origin: "https://evil.example" }, {}]) {
+    for (const headers of [{ origin: "https://evil.example" }, {}] as Record<string, string>[]) {
       const response = await demo.demoSignIn(post("/auth/demo", { who: "dexter" }, headers));
       expect(response.status).toBe(403);
       expect(cookieOf(response)).toBeUndefined();
