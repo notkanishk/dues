@@ -353,10 +353,26 @@ describe("the callback", () => {
     });
     const response = await signIn(tokenFor("claimant"), undefined, old);
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=session");
-    expect(JSON.stringify(logged.mock.calls)).toContain("sign-in: session: database gone");
+    expect(JSON.stringify(logged.mock.calls)).toContain("sign-in: session: database error");
     expect(setCookies(response).find((c) => c.startsWith("__Host-dues_oidc="))).toMatch(/Max-Age=0/);
     expect(setCookies(response).find((c) => c.startsWith("__Host-dues_session="))).toMatch(/Max-Age=0/);
     expect(await authenticateWith(old)).toBe("unauthenticated");
+  });
+
+  it("a database error is logged by its code or a fixed cause, never its message: the query params carry sub, name and email", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const leaky = new Error('Failed query: insert into "claimants" params: sub-1,Dexter Lab,dexter@example.org');
+    const coded = Object.assign(new Error("Failed query: params: dexter@example.org"), { cause: Object.assign(new Error("terminating connection"), { code: "57P01" }) });
+    for (const [thrown, cause] of [[leaky, "database error"], [coded, "57P01"], ["dexter@example.org", "database error"]] as const) {
+      logged.mockClear();
+      vi.spyOn(db, "insert").mockImplementationOnce(() => {
+        throw thrown;
+      });
+      const response = await signIn(tokenFor("claimant"));
+      expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=session");
+      expect(JSON.stringify(logged.mock.calls)).toContain(`sign-in: session: ${cause}`);
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("dexter@example.org");
+    }
   });
 
   it("an ID token without name or email: back to the login, no Claimant made", async () => {
