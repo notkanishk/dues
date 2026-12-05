@@ -28,10 +28,7 @@ export type LoginState = {
 
 export type Profile = { readonly name: string; readonly email: string; readonly timeZone: string };
 
-const COOKIE = "dues_session";
-/** One sign-in's state, nonce, PKCE verifier and landing path, between leaving for Zitadel and coming back. */
-const FLOW_COOKIE = "dues_oidc";
-const FLOW_PATH = "/auth/callback";
+const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
 const IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -53,8 +50,12 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
     for (const cookie of cookies) headers.append("set-cookie", cookie);
     return new Response(null, { status: 303, headers });
   };
-  const cookie = (name: string, value: string, path: string, maxAgeSeconds: number) =>
-    `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${config.secure ? "; Secure" : ""}`;
+  // On https the cookies are __Host-: Secure, Path=/ and no Domain, so no subdomain can set or shadow them.
+  const COOKIE = `${config.secure ? "__Host-" : ""}dues_session`;
+  /** One sign-in's state, nonce, PKCE verifier and landing path, between leaving for Zitadel and coming back. */
+  const FLOW_COOKIE = `${config.secure ? "__Host-" : ""}dues_oidc`;
+  const cookie = (name: string, value: string, maxAgeSeconds: number) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${config.secure ? "; Secure" : ""}`;
   const sameOrigin = (request: Request) => request.headers.get("origin") === config.appOrigin;
 
   /** Creates or refreshes the Claimant for a subject and opens a session; returns its Set-Cookie. Only for a `claimant`. */
@@ -76,7 +77,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       lastSeenAt: at,
     });
     const ends = Math.min(at.getTime() + ABSOLUTE_MS, zitadelExpiresAt?.getTime() ?? Infinity);
-    return cookie(COOKIE, token, "/", Math.max(0, Math.floor((ends - at.getTime()) / 1000)));
+    return cookie(COOKIE, token, Math.max(0, Math.floor((ends - at.getTime()) / 1000)));
   }
 
   /** Zitadel's endpoints, read from discovery at each use. ponytail: no cache; sign-ins are rare. Cache if they are not. */
@@ -156,7 +157,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       authorize.search = new URLSearchParams({
         response_type: "code",
         client_id: config.oidc.clientId,
-        redirect_uri: `${config.appOrigin}${FLOW_PATH}`,
+        redirect_uri: `${config.appOrigin}${CALLBACK_PATH}`,
         scope: "openid profile email",
         state: flow.state,
         nonce: flow.nonce,
@@ -164,7 +165,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         code_challenge_method: "S256",
       }).toString();
       const headers = new Headers({ location: authorize.toString(), "cache-control": "no-store" });
-      headers.append("set-cookie", cookie(FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString("base64url"), FLOW_PATH, FLOW_SECONDS));
+      headers.append("set-cookie", cookie(FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString("base64url"), FLOW_SECONDS));
       return new Response(null, { status: 303, headers });
     },
 
@@ -179,8 +180,8 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       const previous = cookieValue(request.headers.get("cookie"), COOKIE);
       const done = async (path: string, session?: string) => {
         if (previous) await db.delete(sessions).where(eq(sessions.tokenHash, hash(previous)));
-        const sessionCookie = session ?? (previous ? cookie(COOKIE, "", "/", 0) : undefined);
-        return redirect(path, cookie(FLOW_COOKIE, "", FLOW_PATH, 0), ...(sessionCookie ? [sessionCookie] : []));
+        const sessionCookie = session ?? (previous ? cookie(COOKIE, "", 0) : undefined);
+        return redirect(path, cookie(FLOW_COOKIE, "", 0), ...(sessionCookie ? [sessionCookie] : []));
       };
       const query = new URL(request.url).searchParams;
       if (query.has("error")) return done("/login?error=zitadel");
@@ -204,7 +205,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         const tokens = await getJson(fetch, endpoints.token_endpoint, {
           method: "POST",
           headers: { authorization: `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}` },
-          body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${config.appOrigin}${FLOW_PATH}`, code_verifier: flow.verifier }),
+          body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${config.appOrigin}${CALLBACK_PATH}`, code_verifier: flow.verifier }),
         });
         idToken = tokens.id_token;
       } catch (error) {
@@ -240,7 +241,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       if (!sameOrigin(request)) return new Response(null, { status: 403 });
       const token = cookieValue(request.headers.get("cookie"), COOKIE);
       if (token) await db.delete(sessions).where(eq(sessions.tokenHash, hash(token)));
-      return redirect("/login", cookie(COOKIE, "", "/", 0));
+      return redirect("/login", cookie(COOKIE, "", 0));
     },
   };
 }
