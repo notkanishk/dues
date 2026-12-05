@@ -207,6 +207,34 @@ describe("the callback", () => {
     expect(await authenticateWith(old)).toBe("unauthenticated");
   });
 
+  it("a callback no sign-in of this browser started leaves the session alone: no forced logout", async () => {
+    const old = cookieValue(await signIn(tokenFor("claimant")), "__Host-dues_session")!;
+    const { authorize, flowCookie } = await start();
+    const state = authorize.searchParams.get("state");
+    const unverified = [
+      ["an error link from another site", "error=x", ""],
+      ["a late duplicate callback, its flow cookie already cleared", `code=c&state=${state}`, ""],
+      ["a mismatched state", "code=c&state=forged", flowCookie],
+      ["an error with a mismatched state", "error=access_denied&state=forged", flowCookie],
+    ] as const;
+    for (const [name, query, flow] of unverified) {
+      const response = await callback(query, flow, old);
+      expect(setCookies(response).find((c) => c.startsWith("__Host-dues_session=")), name).toBeUndefined();
+      expect(setCookies(response).find((c) => c.startsWith("__Host-dues_oidc=")), name).toMatch(/Max-Age=0/);
+      expect(await authenticateWith(old), name).not.toBe("unauthenticated");
+    }
+    expect(tokenCalls).toHaveLength(1);
+  });
+
+  it("a verified Zitadel error while signed in ends the old session", async () => {
+    const old = cookieValue(await signIn(tokenFor("claimant")), "__Host-dues_session")!;
+    const { authorize, flowCookie } = await start();
+    const response = await callback(`error=access_denied&state=${authorize.searchParams.get("state")}`, flowCookie, old);
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=zitadel");
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_session="))).toMatch(/Max-Age=0/);
+    expect(await authenticateWith(old)).toBe("unauthenticated");
+  });
+
   it("a repeat sign-in ends the old session and issues a fresh one", async () => {
     const old = cookieValue(await signIn(tokenFor("claimant")), "__Host-dues_session")!;
     const response = await signIn(tokenFor("claimant"), undefined, old);
