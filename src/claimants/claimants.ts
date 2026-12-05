@@ -8,12 +8,14 @@ import { claimants, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
 import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
 
+type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+
 export type Deps = {
   readonly db: NodePgDatabase;
   readonly config: AuthConfig;
   readonly now: () => Date;
   /** Reaches Zitadel (discovery, JWKS, token endpoint); a fake in tests. */
-  readonly fetch: typeof fetch;
+  readonly fetch: Fetch;
 };
 
 export type LoginState = {
@@ -223,7 +225,7 @@ export type Claimants = ReturnType<typeof createClaimants>;
 const random = () => randomBytes(32).toString("base64url");
 const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
-async function getJson(fetcher: typeof fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
+async function getJson(fetcher: Fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
   const response = await fetcher(url, { ...init, cache: "no-store" });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return (await response.json()) as Record<string, unknown>;
