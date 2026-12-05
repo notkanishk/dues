@@ -233,12 +233,17 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       if (!claims) return fail("id_token", "signature, key or claims refused", "/login?error=id_token");
       if (typeof claims.sub !== "string") return fail("id_token", "no sub", "/login?error=id_token");
 
-      const roles = rolesFromClaims(claims);
-      if (!roles.includes("claimant")) return done("/login?refused=1");
-      // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
-      if (typeof claims.name !== "string" || typeof claims.email !== "string") return fail("profile", "no name or email in the ID token", "/login?error=profile");
-      const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
-      return done(safeNext(flow.next, config.appOrigin), session);
+      // ponytail: `return await` keeps a throw from any step, done() included, inside this catch.
+      try {
+        const roles = rolesFromClaims(claims);
+        if (!roles.includes("claimant")) return await done("/login?refused=1");
+        // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
+        if (typeof claims.name !== "string" || typeof claims.email !== "string") return await fail("profile", "no name or email in the ID token", "/login?error=profile");
+        const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
+        return await done(safeNext(flow.next, config.appOrigin), session);
+      } catch (error) {
+        return fail("session", error, "/login?error=session");
+      }
     },
 
     /** POST /auth/sign-out: ends the Dues session only; the Zitadel session stays (ADR 0010). */
