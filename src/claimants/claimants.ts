@@ -1,6 +1,6 @@
 // Claimants (design §7, identity-access): who is asking. One deep Module behind `authenticate(request)`; it hides
-// Zitadel, the session table, token hashing and first-sign-in Claimant creation. Session model: ADR 0010.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+// Zitadel, the session table, token hashing (HMAC under SESSION_KEY) and first-sign-in Claimant creation. Session model: ADR 0010.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Actor } from "@/src/books/core";
@@ -44,6 +44,8 @@ const DEMO_PEOPLE: readonly { id: string; name: string; roles: Role[] }[] = [
 
 export function createClaimants({ db, config, now, fetch }: Deps) {
   const demoMode = config.oidc === null;
+  /** The stored form of a session token: keyed, so a row written with database access alone matches no cookie. */
+  const hash = (token: string) => createHmac("sha256", config.sessionKey).update(token).digest("hex");
 
   const redirect = (path: string, ...cookies: string[]) => {
     const target = new URL(path, config.appOrigin);
@@ -280,8 +282,6 @@ function readFlow(value: string | undefined): { state: string; nonce: string; ve
     return null;
   }
 }
-
-const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
 function cookieValue(header: string | null, name: string): string | undefined {
   for (const part of header?.split(";") ?? []) {
