@@ -259,7 +259,10 @@ const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").upd
 async function getJson(fetcher: Fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
   const response = await fetcher(url, { ...init, cache: "no-store" });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
-  return (await response.json()) as Record<string, unknown>;
+  // A parse error's message can quote the body, so a fixed cause is logged instead.
+  return (await response.json().catch(() => {
+    throw new Error("invalid JSON");
+  })) as Record<string, unknown>;
 }
 
 function readFlow(value: string | undefined): { state: string; nonce: string; verifier: string; next: string } | null {
