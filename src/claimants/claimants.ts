@@ -178,18 +178,21 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
     async callback(request: Request): Promise<Response> {
       if (!config.oidc) return new Response(null, { status: 404 });
       const { issuer, clientId, clientSecret } = config.oidc;
-      // Every exit ends the session the browser came with; a successful sign-in then issues a fresh one.
+      const query = new URL(request.url).searchParams;
+      const flow = readFlow(cookieValue(request.headers.get("cookie"), FLOW_COOKIE));
+      // A callback this browser's sign-in did not start (another site's link, a stale tab) leaves the session alone.
+      if (!flow || !equal(query.get("state") ?? "", flow.state))
+        return redirect(query.has("error") ? "/login?error=zitadel" : "/login?error=state", cookie(FLOW_COOKIE, "", 0));
+      // Every verified exit ends the session the browser came with; a successful sign-in then issues a fresh one.
       const previous = cookieValue(request.headers.get("cookie"), COOKIE);
       const done = async (path: string, session?: string) => {
         if (previous) await db.delete(sessions).where(eq(sessions.tokenHash, hash(previous)));
         const sessionCookie = session ?? (previous ? cookie(COOKIE, "", 0) : undefined);
         return redirect(path, cookie(FLOW_COOKIE, "", 0), ...(sessionCookie ? [sessionCookie] : []));
       };
-      const query = new URL(request.url).searchParams;
       if (query.has("error")) return done("/login?error=zitadel");
-      const flow = readFlow(cookieValue(request.headers.get("cookie"), FLOW_COOKIE));
       const code = query.get("code");
-      if (!flow || !code || !equal(query.get("state") ?? "", flow.state)) return done("/login?error=state");
+      if (!code) return done("/login?error=state");
 
       // A failure is logged with a reason code and its cause; never a token, code, secret, cookie or ID-token body.
       const fail = (reason: string, cause: unknown, path: string) => {
