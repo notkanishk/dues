@@ -207,10 +207,11 @@ The rendering half of capability `claims`.
 
 Capability `identity-access`.
 
-- **Interface**: `authenticate(request) → Actor | unauthenticated | forbidden`, where `Actor = {claimantId, roles, via: session | mcp | intake}`; OIDC `signIn` / `callback` / `signOut`; `profile(actor)`, `updateProfile`, Payment methods (add, rename, archive, hints), time zone; the MCP connection (`connection(actor)`, `disconnect` records a cut-off time; MCP tokens issued before it are refused); `claimantForPaperlessUser(username) → claimantId?`.
-  - **Invariants**: no `claimant` role → `forbidden`, no partial access; keyed on Zitadel `sub`, never email; an Actor is the only way to reach Books.
-- **Hides**: the Zitadel roles-claim shape, discovery, PKCE, the session table, token hashing, first-sign-in profile creation.
-- **Seam**: none. The claim → roles mapping is a pure function tested with token fixtures recorded in the Phase 0 spike; tests of other Modules construct an Actor directly.
+- **Interface**: `authenticate(request) → Actor | unauthenticated | forbidden`, where `Actor = {claimantId, roles, via: session | mcp | intake}`; OIDC `signIn` / `callback` / `signOut`, the dev `demoSignIn`, and `login(query)` (which login state to show); `profile(actor)`, `updateProfile`, Payment methods (add, rename, archive, hints), time zone; the MCP connection (`connection(actor)`, `disconnect` records a cut-off time; MCP tokens issued before it are refused); `claimantForPaperlessUser(username) → claimantId?`.
+  - **Invariants**: no `claimant` role → `forbidden`, no partial access; keyed on Zitadel `sub`, never email; an Actor is the only way to reach Books. Roles come only from Zitadel's project roles claim of project "Dues" (`groups` ignored) and are read at sign-in onto the session; a session ends 7 days idle, 30 days after sign-in, or when the Zitadel token's lifetime passes (ADR 0010), so a removed role takes effect at the next sign-in or then. Sign-out is local. A demo session is refused wherever OIDC settings exist.
+- **Hides**: the Zitadel roles-claim shape, discovery, PKCE, the ID token check (WebCrypto, RS256), the session table, token hashing, first-sign-in profile creation, the demo people.
+- **Seam**: none of its own. Zitadel is reached through an injected `fetch`, so tests run the whole sign-in against a fake Zitadel and a real Postgres. The claim → roles mapping is a pure function tested with token fixtures (fictional until the Phase 0 spike records real ones); tests of other Modules construct an Actor directly.
+- **Gate**: `proxy.ts` calls `authenticate` for every request except `/login`, `/auth/*` and `/api/health`.
 
 ### 8. Reminders
 
