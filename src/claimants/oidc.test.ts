@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { createClaimants } from "./claimants";
 import type { AuthConfig } from "./config";
@@ -28,6 +28,7 @@ let tokenCalls: Request[] = [];
 let idToken: (nonce: string) => Promise<string>;
 let tokenStatus = 200;
 let nonceSent = "";
+let issuedIdToken = "";
 
 async function sign(claims: Record<string, unknown>, { key = zitadelKey.privateKey, header = { alg: "RS256", kid: "k1", typ: "JWT" } } = {}) {
   const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(claims))}`;
@@ -46,7 +47,8 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url === `${ISSUER}/oauth/v2/token` && request.method === "POST") {
     tokenCalls.push(request.clone());
     if (tokenStatus !== 200) return Response.json({ error: "invalid_client", error_description: "invalid secret" }, { status: tokenStatus });
-    return Response.json({ access_token: "opaque-access-token", token_type: "Bearer", expires_in: 43199, id_token: await idToken(nonceSent) });
+    issuedIdToken = await idToken(nonceSent);
+    return Response.json({ access_token: "opaque-access-token", token_type: "Bearer", expires_in: 43199, id_token: issuedIdToken });
   }
   return new Response("not found", { status: 404 });
 }) as typeof fetch;
@@ -90,6 +92,9 @@ beforeEach(() => {
   clock = START;
   tokenCalls = [];
   tokenStatus = 200;
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 afterAll(() => pool.end());
 
@@ -257,6 +262,29 @@ describe("the callback", () => {
     const response = await signIn(tokenFor("claimant"));
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=token");
     expect(cookieValue(response, "dues_session")).toBeUndefined();
+  });
+
+  it("a failed sign-in is logged with a reason and its cause, never a secret, code, cookie or token", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const text = () => JSON.stringify(logged.mock.calls);
+    const secrets = ["<CLIENT_SECRET>", btoa("%3CCLIENT_ID%3E:%3CCLIENT_SECRET%3E"), "the-code", "opaque-access-token"];
+
+    tokenStatus = 401;
+    idToken = tokenFor("claimant");
+    const { authorize, flowCookie } = await start();
+    await callback(`code=the-code&state=${authorize.searchParams.get("state")}`, flowCookie, "a-session-token");
+    expect(text()).toMatch(/sign-in: token: .*HTTP 401/);
+    for (const secret of [...secrets, flowCookie, "a-session-token"]) expect(text()).not.toContain(secret);
+
+    logged.mockClear();
+    tokenStatus = 200;
+    await signIn((nonce) => sign({ ...fixture("claimant"), nonce, iat: 0, exp: 9999999999 }, { key: otherKey.privateKey }));
+    expect(text()).toMatch(/sign-in: id_token: /);
+    for (const secret of [...secrets, issuedIdToken, ...issuedIdToken.split(".")]) expect(text()).not.toContain(secret);
+
+    logged.mockClear();
+    await signIn(tokenFor("claimant", { email: undefined }));
+    expect(text()).toMatch(/sign-in: profile: /);
   });
 
   it("an ID token without name or email: back to the login, no Claimant made", async () => {
