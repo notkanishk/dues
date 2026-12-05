@@ -1,0 +1,272 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { db, pool } from "@/src/db/index";
+import { createClaimants } from "./claimants";
+import type { AuthConfig } from "./config";
+
+// Sign-in through Zitadel, through Claimants' Interface against a real Postgres and a fake Zitadel (discovery, JWKS,
+// token endpoint) behind the injected fetch. Authorization code + PKCE (S256) + client_secret_basic, state and nonce;
+// the ID token is checked here with WebCrypto (identity-access "Sign-in through Zitadel"; facts A2, A3, A7).
+
+const ISSUER = "https://auth.example.org";
+const LIVE: AuthConfig = { appOrigin: "https://dues.example.org", secure: true, oidc: { issuer: ISSUER, clientId: "<CLIENT_ID>", clientSecret: "<CLIENT_SECRET>" } };
+const HOUR = 60 * 60 * 1000;
+const START = new Date("2026-12-01T10:00:00.000Z");
+let clock = START;
+
+const fixture = (name: string): Record<string, unknown> =>
+  JSON.parse(readFileSync(new URL(`../../test/fixtures/zitadel/${name}.json`, import.meta.url), "utf8"));
+const b64url = (data: string | ArrayBuffer) => Buffer.from(typeof data === "string" ? data : new Uint8Array(data)).toString("base64url");
+const rsa = () =>
+  crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+
+// The fake Zitadel. Each test sets what the token endpoint's ID token says; the nonce comes from the authorize URL.
+let zitadelKey: CryptoKeyPair;
+let otherKey: CryptoKeyPair;
+let tokenCalls: Request[] = [];
+let idToken: (nonce: string) => Promise<string>;
+let tokenStatus = 200;
+let nonceSent = "";
+
+async function sign(claims: Record<string, unknown>, { key = zitadelKey.privateKey, header = { alg: "RS256", kid: "k1", typ: "JWT" } } = {}) {
+  const input = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(claims))}`;
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(input));
+  return `${input}.${b64url(signature)}`;
+}
+const tokenFor = (name: string, overrides: Record<string, unknown> = {}) => (nonce: string) =>
+  sign({ ...fixture(name), nonce, iat: Math.floor(clock.getTime() / 1000), exp: Math.floor((clock.getTime() + 12 * HOUR) / 1000), ...overrides });
+
+const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const request = new Request(input, init);
+  const url = request.url;
+  if (url === `${ISSUER}/.well-known/openid-configuration`)
+    return Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/oauth/v2/authorize`, token_endpoint: `${ISSUER}/oauth/v2/token`, jwks_uri: `${ISSUER}/oauth/v2/keys` });
+  if (url === `${ISSUER}/oauth/v2/keys`) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", zitadelKey.publicKey)), kid: "k1", use: "sig", alg: "RS256" }] });
+  if (url === `${ISSUER}/oauth/v2/token` && request.method === "POST") {
+    tokenCalls.push(request.clone());
+    if (tokenStatus !== 200) return Response.json({ error: "invalid_client", error_description: "invalid secret" }, { status: tokenStatus });
+    return Response.json({ access_token: "opaque-access-token", token_type: "Bearer", expires_in: 43199, id_token: await idToken(nonceSent) });
+  }
+  return new Response("not found", { status: 404 });
+}) as typeof fetch;
+
+const live = createClaimants({ db, config: LIVE, now: () => clock, fetch: fakeFetch });
+const demo = createClaimants({ db, config: { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null }, now: () => clock, fetch: fakeFetch });
+
+const setCookies = (response: Response) => response.headers.getSetCookie();
+const cookieValue = (response: Response, name: string) => setCookies(response).map((c) => new RegExp(`^${name}=([^;]*)`).exec(c)?.[1]).find((v) => v !== undefined);
+
+/** Starts a sign-in and returns the authorize URL and the browser's flow cookie. */
+async function start(next?: string) {
+  const response = await live.signIn(new Request(`${LIVE.appOrigin}/auth/sign-in${next === undefined ? "" : `?next=${encodeURIComponent(next)}`}`));
+  const authorize = new URL(response.headers.get("location") ?? "");
+  nonceSent = authorize.searchParams.get("nonce") ?? "";
+  return { response, authorize, flowCookie: cookieValue(response, "dues_oidc") ?? "" };
+}
+/** Zitadel sends the browser back with this code and state. */
+const callback = (query: string, flowCookie: string) =>
+  live.callback(new Request(`${LIVE.appOrigin}/auth/callback?${query}`, { headers: { cookie: `dues_oidc=${flowCookie}` } }));
+async function signIn(token: (nonce: string) => Promise<string>, next?: string) {
+  idToken = token;
+  const { authorize, flowCookie } = await start(next);
+  return callback(`code=the-code&state=${authorize.searchParams.get("state")}`, flowCookie);
+}
+const actorOf = async (response: Response) => {
+  const token = cookieValue(response, "dues_session");
+  const result = await live.authenticate({ headers: new Headers({ cookie: `dues_session=${token}` }) });
+  if (typeof result === "string") throw new Error(`expected an Actor, got ${result}`);
+  return result;
+};
+
+beforeAll(async () => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+  zitadelKey = await rsa();
+  otherKey = await rsa();
+});
+beforeEach(() => {
+  clock = START;
+  tokenCalls = [];
+  tokenStatus = 200;
+});
+afterAll(() => pool.end());
+
+describe("starting a sign-in", () => {
+  it("sends the browser to Zitadel's authorize endpoint with PKCE S256, state and nonce", async () => {
+    const { response, authorize } = await start("/claims");
+    expect(response.status).toBe(303);
+    expect(`${authorize.origin}${authorize.pathname}`).toBe(`${ISSUER}/oauth/v2/authorize`);
+    const params = Object.fromEntries(authorize.searchParams);
+    expect(params).toEqual({
+      response_type: "code",
+      client_id: "<CLIENT_ID>",
+      redirect_uri: "https://dues.example.org/auth/callback",
+      scope: "openid profile email",
+      state: expect.stringMatching(/^[\w-]{43}$/),
+      nonce: expect.stringMatching(/^[\w-]{43}$/),
+      code_challenge: expect.stringMatching(/^[\w-]{43}$/),
+      code_challenge_method: "S256",
+    });
+    expect(params.state).not.toBe(params.nonce);
+    const cookie = setCookies(response).find((c) => c.startsWith("dues_oidc="))!;
+    expect(cookie).toMatch(/Path=\/auth\/callback/);
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/SameSite=Lax/);
+    expect(cookie).toMatch(/Secure/);
+  });
+
+  it("each start has its own state, nonce and verifier", async () => {
+    const one = (await start()).authorize.searchParams;
+    const two = (await start()).authorize.searchParams;
+    for (const name of ["state", "nonce", "code_challenge"]) expect(one.get(name)).not.toBe(two.get(name));
+  });
+
+  it("there is no Zitadel sign-in where the demo login runs", async () => {
+    expect((await demo.signIn(new Request("http://127.0.0.1:3000/auth/sign-in"))).status).toBe(404);
+    expect((await demo.callback(new Request("http://127.0.0.1:3000/auth/callback?code=x&state=y"))).status).toBe(404);
+  });
+});
+
+describe("the callback", () => {
+  it("a claimant: the code is exchanged with Basic auth and the PKCE verifier, the session opens, next is kept", async () => {
+    const response = await signIn(tokenFor("claimant"), "/claims?x=1");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("https://dues.example.org/claims?x=1");
+
+    const exchange = tokenCalls[0]!;
+    expect(exchange.headers.get("authorization")).toBe(`Basic ${btoa("%3CCLIENT_ID%3E:%3CCLIENT_SECRET%3E")}`);
+    const body = new URLSearchParams(await exchange.text());
+    expect(body.get("grant_type")).toBe("authorization_code");
+    expect(body.get("code")).toBe("the-code");
+    expect(body.get("redirect_uri")).toBe("https://dues.example.org/auth/callback");
+    expect(body.get("client_secret")).toBeNull();
+    const verifier = body.get("code_verifier")!;
+    expect(verifier).toMatch(/^[\w-]{43,128}$/);
+
+    const session = setCookies(response).find((c) => c.startsWith("dues_session="))!;
+    expect(session).toMatch(/HttpOnly/);
+    expect(session).toMatch(/SameSite=Lax/);
+    expect(session).toMatch(/Secure/);
+    expect(setCookies(response).find((c) => c.startsWith("dues_oidc="))).toMatch(/Max-Age=0/);
+
+    const actor = await actorOf(response);
+    expect(actor.roles).toEqual(["claimant"]);
+    expect(await live.profile(actor)).toEqual({ name: "Dexter Lab", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
+  });
+
+  it("the verifier sent to the token endpoint is the one behind the code_challenge", async () => {
+    idToken = tokenFor("claimant");
+    const { authorize, flowCookie } = await start();
+    await callback(`code=c&state=${authorize.searchParams.get("state")}`, flowCookie);
+    const verifier = new URLSearchParams(await tokenCalls[0]!.text()).get("code_verifier")!;
+    expect(createHash("sha256").update(verifier).digest("base64url")).toBe(authorize.searchParams.get("code_challenge"));
+  });
+
+  it("claimant and admin grants: both roles on the session", async () => {
+    expect((await actorOf(await signIn(tokenFor("claimant-admin")))).roles).toEqual(["claimant", "admin"]);
+  });
+
+  it("no claimant role (admin alone, or roles only in groups): no session, the refused state", async () => {
+    for (const name of ["admin-only", "groups-only", "no-roles"]) {
+      const response = await signIn(tokenFor(name, { sub: `refused-${name}` }));
+      expect(response.headers.get("location"), name).toBe("https://dues.example.org/login?refused=1");
+      expect(cookieValue(response, "dues_session"), name).toBeUndefined();
+    }
+  });
+
+  it("a later sign-in refreshes name and email on the same Claimant", async () => {
+    const sub = `sub-${crypto.randomUUID()}`;
+    const first = await actorOf(await signIn(tokenFor("claimant", { sub })));
+    const second = await actorOf(await signIn(tokenFor("claimant", { sub, name: "Dexter Lab II", email: "dexter2@example.org" })));
+    expect(second.claimantId).toBe(first.claimantId);
+    expect(await live.profile(second)).toMatchObject({ name: "Dexter Lab II", email: "dexter2@example.org" });
+  });
+
+  it("the session needs Zitadel again once the ID token's lifetime passes", async () => {
+    const response = await signIn(tokenFor("claimant", { exp: Math.floor((START.getTime() + 2 * HOUR) / 1000) }));
+    expect(setCookies(response).find((c) => c.startsWith("dues_session="))).toMatch(/Max-Age=7200(;|$)/);
+    clock = new Date(START.getTime() + 2 * HOUR - 1000);
+    await actorOf(response);
+    clock = new Date(START.getTime() + 2 * HOUR + 1000);
+    expect(await live.authenticate({ headers: new Headers({ cookie: `dues_session=${cookieValue(response, "dues_session")}` }) })).toBe("unauthenticated");
+  });
+
+  it("an unsafe next lands on Home", async () => {
+    expect((await signIn(tokenFor("claimant"), "//evil.example")).headers.get("location")).toBe("https://dues.example.org/");
+  });
+
+  it("a state that does not match the flow cookie: no token exchange, no session", async () => {
+    idToken = tokenFor("claimant");
+    const { flowCookie } = await start();
+    const response = await callback("code=c&state=forged", flowCookie);
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=state");
+    expect(tokenCalls).toHaveLength(0);
+    expect(cookieValue(response, "dues_session")).toBeUndefined();
+  });
+
+  it("no flow cookie, or a mangled one: refused before the exchange", async () => {
+    idToken = tokenFor("claimant");
+    const { authorize } = await start();
+    for (const flowCookie of ["", "not-json"]) {
+      const response = await callback(`code=c&state=${authorize.searchParams.get("state")}`, flowCookie);
+      expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=state");
+    }
+    expect(tokenCalls).toHaveLength(0);
+  });
+
+  it("Zitadel sends an error: back to the login, flow cookie cleared", async () => {
+    const { flowCookie } = await start();
+    const response = await callback("error=access_denied&state=x", flowCookie);
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=zitadel");
+    expect(setCookies(response).find((c) => c.startsWith("dues_oidc="))).toMatch(/Max-Age=0/);
+  });
+
+  it("the token endpoint refuses: back to the login", async () => {
+    tokenStatus = 401;
+    const response = await signIn(tokenFor("claimant"));
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=token");
+    expect(cookieValue(response, "dues_session")).toBeUndefined();
+  });
+
+  it("an ID token without name or email: back to the login, no Claimant made", async () => {
+    for (const missing of [{ name: undefined }, { email: undefined }]) {
+      const response = await signIn(tokenFor("claimant", missing));
+      expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=profile");
+    }
+  });
+});
+
+describe("the ID token is checked", () => {
+  const nowS = () => Math.floor(clock.getTime() / 1000);
+  const cases: [string, (nonce: string) => Promise<string>][] = [
+    ["signed by another key", (nonce) => sign({ ...fixture("claimant"), nonce, iat: nowS(), exp: nowS() + 3600 }, { key: otherKey.privateKey })],
+    ["an unknown kid", (nonce) => sign({ ...fixture("claimant"), nonce, iat: nowS(), exp: nowS() + 3600 }, { header: { alg: "RS256", kid: "k2", typ: "JWT" } })],
+    ["alg none", async (nonce) => `${b64url(JSON.stringify({ alg: "none", kid: "k1" }))}.${b64url(JSON.stringify({ ...fixture("claimant"), nonce, iat: nowS(), exp: nowS() + 3600 }))}.`],
+    ["alg HS256", (nonce) => sign({ ...fixture("claimant"), nonce, iat: nowS(), exp: nowS() + 3600 }, { header: { alg: "HS256", kid: "k1", typ: "JWT" } })],
+    ["another issuer", tokenFor("claimant", { iss: "https://evil.example" })],
+    ["an aud without the client ID", tokenFor("claimant", { aud: ["<PROJECT_ID>"] })],
+    ["a single aud that is another client", tokenFor("claimant", { aud: "<OTHER_CLIENT_ID>", azp: undefined })],
+    ["an azp of another client", tokenFor("claimant", { azp: "<OTHER_CLIENT_ID>" })],
+    ["several audiences and no azp", tokenFor("claimant", { azp: undefined })],
+    ["expired", tokenFor("claimant", { exp: nowS() - 120 })],
+    ["no exp", tokenFor("claimant", { exp: undefined })],
+    ["issued in the future", tokenFor("claimant", { iat: nowS() + 600 })],
+    ["no iat", tokenFor("claimant", { iat: undefined })],
+    ["another nonce", tokenFor("claimant", { nonce: "replayed" })],
+    ["a tampered payload", async (nonce) => {
+      const [h, , s] = (await tokenFor("claimant")(nonce)).split(".");
+      return `${h}.${b64url(JSON.stringify({ ...fixture("claimant-admin"), nonce, iat: nowS(), exp: nowS() + 3600 }))}.${s}`;
+    }],
+  ];
+  for (const [name, token] of cases) {
+    it(`refused when ${name}`, async () => {
+      const response = await signIn(token);
+      expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=id_token");
+      expect(cookieValue(response, "dues_session")).toBeUndefined();
+    });
+  }
+
+  it("a single aud equal to the client ID needs no azp", async () => {
+    expect((await actorOf(await signIn(tokenFor("claimant", { aud: "<CLIENT_ID>", azp: undefined })))).roles).toEqual(["claimant"]);
+  });
+});
