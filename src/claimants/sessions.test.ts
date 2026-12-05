@@ -1,0 +1,185 @@
+import { createHash } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db, pool } from "@/src/db/index";
+import { sessions } from "@/src/db/schema";
+import { createClaimants } from "./claimants";
+import type { AuthConfig } from "./config";
+
+// Claimants through its Interface against a real Postgres (DATABASE_URL): the dev demo login, server-side sessions,
+// authenticate, sign-out (identity-access "Sign-in through Zitadel", "Role gate", "Sessions", "Demo login on dev").
+
+const DEMO: AuthConfig = { appOrigin: "http://127.0.0.1:3000", secure: false, oidc: null };
+const LIVE: AuthConfig = {
+  appOrigin: "https://dues.example.org",
+  secure: true,
+  oidc: { issuer: "https://auth.example.org", clientId: "<CLIENT_ID>", clientSecret: "<CLIENT_SECRET>" },
+};
+const DAY = 24 * 60 * 60 * 1000;
+const START = new Date("2026-12-01T10:00:00.000Z");
+let clock = START;
+const noFetch = async () => {
+  throw new Error("the demo login never calls Zitadel");
+};
+const demo = createClaimants({ db, config: DEMO, now: () => clock, fetch: noFetch });
+const live = createClaimants({ db, config: LIVE, now: () => clock, fetch: noFetch });
+
+const post = (path: string, form: Record<string, string>, headers: Record<string, string> = { origin: DEMO.appOrigin }) =>
+  new Request(`${DEMO.appOrigin}${path}`, { method: "POST", body: new URLSearchParams(form), headers });
+const cookieOf = (response: Response) => /dues_session=([^;]*)/.exec(response.headers.get("set-cookie") ?? "")?.[1];
+const withCookie = (token: string | undefined) => ({ headers: new Headers(token === undefined ? {} : { cookie: `other=1; dues_session=${token}` }) });
+const signInAs = async (who: string, next?: string) => {
+  const response = await demo.demoSignIn(post("/auth/demo", next === undefined ? { who } : { who, next }));
+  return { response, token: cookieOf(response) };
+};
+const actorOf = async (token: string | undefined) => {
+  const result = await demo.authenticate(withCookie(token));
+  if (typeof result === "string") throw new Error(`expected an Actor, got ${result}`);
+  return result;
+};
+
+beforeAll(() => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+});
+afterAll(() => pool.end());
+
+describe("demo login", () => {
+  it("Dexter signs in as a claimant, lands on next, and his Claimant has name, email and the default zone", async () => {
+    clock = START;
+    const { response, token } = await signInAs("dexter", "/expenses?open=1");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("http://127.0.0.1:3000/expenses?open=1");
+    const cookie = response.headers.get("set-cookie") ?? "";
+    expect(cookie).toMatch(/HttpOnly/i);
+    expect(cookie).toMatch(/SameSite=Lax/i);
+    expect(cookie).toMatch(/Path=\//);
+    expect(cookie).not.toMatch(/Secure/i); // the dev origin is http
+    const actor = await actorOf(token);
+    expect(actor).toEqual({ claimantId: expect.any(String), roles: ["claimant"], via: "session" });
+    expect(await demo.profile(actor)).toEqual({ name: "Dexter", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
+  });
+
+  it("Mickey is a claimant and an admin", async () => {
+    expect((await actorOf((await signInAs("mickey")).token)).roles).toEqual(["claimant", "admin"]);
+  });
+
+  it("Courage has no role: no session, and the refused state of the login", async () => {
+    const { response, token } = await signInAs("courage");
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("http://127.0.0.1:3000/login?refused=1");
+    expect(token).toBeUndefined();
+  });
+
+  it("a second sign-in is the same Claimant: keyed on the subject", async () => {
+    const first = await actorOf((await signInAs("dexter")).token);
+    const second = await actorOf((await signInAs("dexter")).token);
+    expect(second.claimantId).toBe(first.claimantId);
+  });
+
+  it("an unknown person is refused", async () => {
+    const { response, token } = await signInAs("johnny");
+    expect(response.status).toBe(400);
+    expect(token).toBeUndefined();
+  });
+
+  it("a cross-site or Origin-less POST is refused", async () => {
+    for (const headers of [{ origin: "https://evil.example" }, {}]) {
+      const response = await demo.demoSignIn(post("/auth/demo", { who: "dexter" }, headers));
+      expect(response.status).toBe(403);
+      expect(cookieOf(response)).toBeUndefined();
+    }
+  });
+
+  it("next is a same-origin path only; anything else lands on Home", async () => {
+    for (const next of ["//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example/x", "javascript:alert(1)", "expenses", "/login", "/login?refused=1"]) {
+      const { response } = await signInAs("dexter", next);
+      expect(response.headers.get("location"), next).toBe("http://127.0.0.1:3000/");
+    }
+    expect((await signInAs("dexter", "/claims/2026?x=1#top")).response.headers.get("location")).toBe("http://127.0.0.1:3000/claims/2026?x=1#top");
+  });
+
+  it("where OIDC settings exist there is no demo login", async () => {
+    const response = await live.demoSignIn(new Request("https://dues.example.org/auth/demo", { method: "POST", body: new URLSearchParams({ who: "dexter" }), headers: { origin: LIVE.appOrigin } }));
+    expect(response.status).toBe(404);
+    expect(cookieOf(response)).toBeUndefined();
+  });
+
+  it("a session made by the demo login is refused wherever OIDC settings exist", async () => {
+    const { token } = await signInAs("mickey");
+    expect(await live.authenticate(withCookie(token))).toBe("unauthenticated");
+  });
+});
+
+describe("login state", () => {
+  it("demo: the picker of three fictional people", () => {
+    expect(demo.login({})).toEqual({ state: "demo", people: [{ id: "dexter", name: "Dexter" }, { id: "mickey", name: "Mickey" }, { id: "courage", name: "Courage" }], next: "/" });
+  });
+
+  it("refused wins over the picker", () => {
+    expect(demo.login({ refused: "1" }).state).toBe("refused");
+  });
+
+  it("OIDC: signed out, no demo people, next kept only when it is a same-origin path", () => {
+    expect(live.login({ next: "/claims" })).toEqual({ state: "signed-out", people: [], next: "/claims" });
+    expect(live.login({ next: "//evil.example" }).next).toBe("/");
+    expect(live.login({ refused: "1" })).toEqual({ state: "refused", people: [], next: "/" });
+  });
+});
+
+describe("sessions", () => {
+  it("no cookie, or a cookie no session has, is unauthenticated", async () => {
+    expect(await demo.authenticate(withCookie(undefined))).toBe("unauthenticated");
+    expect(await demo.authenticate(withCookie("not-a-session"))).toBe("unauthenticated");
+  });
+
+  it("only the token's SHA-256 is stored", async () => {
+    const { token } = await signInAs("dexter");
+    const hash = createHash("sha256").update(token!).digest("hex");
+    expect(await db.select({ claimantId: sessions.claimantId }).from(sessions).where(eq(sessions.tokenHash, token!))).toEqual([]);
+    expect(await db.select({ claimantId: sessions.claimantId }).from(sessions).where(eq(sessions.tokenHash, hash))).toHaveLength(1);
+  });
+
+  it("7 days idle ends a session; use keeps it going", async () => {
+    clock = START;
+    const { token } = await signInAs("dexter");
+    clock = new Date(START.getTime() + 6 * DAY);
+    await actorOf(token);
+    clock = new Date(START.getTime() + 12 * DAY);
+    await actorOf(token);
+    clock = new Date(START.getTime() + 19 * DAY + 1000);
+    expect(await demo.authenticate(withCookie(token))).toBe("unauthenticated");
+    clock = START;
+  });
+
+  it("30 days after sign-in a session ends, however much it is used", async () => {
+    clock = START;
+    const { token } = await signInAs("dexter");
+    for (let day = 6; day <= 24; day += 6) {
+      clock = new Date(START.getTime() + day * DAY);
+      await actorOf(token);
+    }
+    clock = new Date(START.getTime() + 30 * DAY - 1000);
+    await actorOf(token);
+    clock = new Date(START.getTime() + 30 * DAY + 1000);
+    expect(await demo.authenticate(withCookie(token))).toBe("unauthenticated");
+    clock = START;
+  });
+});
+
+describe("sign-out", () => {
+  it("ends the Dues session, clears the cookie and goes to the login", async () => {
+    const { token } = await signInAs("dexter");
+    const response = await demo.signOut(new Request(`${DEMO.appOrigin}/auth/sign-out`, { method: "POST", headers: { origin: DEMO.appOrigin, cookie: `dues_session=${token}` } }));
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("http://127.0.0.1:3000/login");
+    expect(response.headers.get("set-cookie")).toMatch(/dues_session=;.*Max-Age=0/i);
+    expect(await demo.authenticate(withCookie(token))).toBe("unauthenticated");
+  });
+
+  it("a cross-site POST is refused and the session stays", async () => {
+    const { token } = await signInAs("dexter");
+    const response = await demo.signOut(new Request(`${DEMO.appOrigin}/auth/sign-out`, { method: "POST", headers: { origin: "https://evil.example", cookie: `dues_session=${token}` } }));
+    expect(response.status).toBe(403);
+    await actorOf(token);
+  });
+});
