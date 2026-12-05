@@ -58,4 +58,10 @@ describe("authConfig", () => {
       expect(() => authConfig({ ...OIDC, ...ORIGIN, SESSION_KEY: short }), short).toThrow(/SESSION_KEY/);
     for (const enough of [KEY, "Ab_-".repeat(11).slice(0, 43)]) expect(authConfig({ ...OIDC, ...ORIGIN, SESSION_KEY: enough }).sessionKey).toBe(enough);
   });
+
+  it("an OIDC_ISSUER that is not https is refused where the app origin is https; an http dev origin may use one", () => {
+    for (const issuer of ["http://auth.example.org", "auth.example.org"])
+      expect(() => authConfig({ ...OIDC, ...ORIGIN, OIDC_ISSUER: issuer }), issuer).toThrow(/OIDC_ISSUER.*https/);
+    expect(authConfig({ ...OIDC, ...ORIGIN, OIDC_ISSUER: "http://127.0.0.1:8080", APP_ORIGIN: "http://127.0.0.1:3000" }).oidc?.issuer).toBe("http://127.0.0.1:8080");
+  });
 });
