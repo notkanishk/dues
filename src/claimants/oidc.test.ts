@@ -64,21 +64,21 @@ async function start(next?: string) {
   const response = await live.signIn(new Request(`${LIVE.appOrigin}/auth/sign-in${next === undefined ? "" : `?next=${encodeURIComponent(next)}`}`));
   const authorize = new URL(response.headers.get("location") ?? "");
   nonceSent = authorize.searchParams.get("nonce") ?? "";
-  return { response, authorize, flowCookie: cookieValue(response, "dues_oidc") ?? "" };
+  return { response, authorize, flowCookie: cookieValue(response, "__Host-dues_oidc") ?? "" };
 }
 /** Zitadel sends the browser back with this code and state. */
 const callback = (query: string, flowCookie: string, session?: string) =>
-  live.callback(new Request(`${LIVE.appOrigin}/auth/callback?${query}`, { headers: { cookie: `dues_oidc=${flowCookie}${session === undefined ? "" : `; dues_session=${session}`}` } }));
+  live.callback(new Request(`${LIVE.appOrigin}/auth/callback?${query}`, { headers: { cookie: `__Host-dues_oidc=${flowCookie}${session === undefined ? "" : `; __Host-dues_session=${session}`}` } }));
 /** A whole sign-in; `session` is a Dues session cookie the browser already holds. */
 async function signIn(token: (nonce: string) => Promise<string>, next?: string, session?: string) {
   idToken = token;
   const { authorize, flowCookie } = await start(next);
   return callback(`code=the-code&state=${authorize.searchParams.get("state")}`, flowCookie, session);
 }
-const authenticateWith = (token: string | undefined) => live.authenticate({ headers: new Headers({ cookie: `dues_session=${token}` }) });
+const authenticateWith = (token: string | undefined) => live.authenticate({ headers: new Headers({ cookie: `__Host-dues_session=${token}` }) });
 const actorOf = async (response: Response) => {
-  const token = cookieValue(response, "dues_session");
-  const result = await live.authenticate({ headers: new Headers({ cookie: `dues_session=${token}` }) });
+  const token = cookieValue(response, "__Host-dues_session");
+  const result = await live.authenticate({ headers: new Headers({ cookie: `__Host-dues_session=${token}` }) });
   if (typeof result === "string") throw new Error(`expected an Actor, got ${result}`);
   return result;
 };
@@ -115,8 +115,10 @@ describe("starting a sign-in", () => {
       code_challenge_method: "S256",
     });
     expect(params.state).not.toBe(params.nonce);
-    const cookie = setCookies(response).find((c) => c.startsWith("dues_oidc="))!;
-    expect(cookie).toMatch(/Path=\/auth\/callback/);
+    const cookie = setCookies(response).find((c) => c.startsWith("__Host-dues_oidc="))!;
+    expect(cookie).toMatch(/Path=\/(;|$)/); // __Host- needs Path=/ and no Domain
+    expect(cookie).not.toMatch(/Domain=/i);
+    expect(cookie).toMatch(/Max-Age=600(;|$)/);
     expect(cookie).toMatch(/HttpOnly/);
     expect(cookie).toMatch(/SameSite=Lax/);
     expect(cookie).toMatch(/Secure/);
@@ -126,6 +128,18 @@ describe("starting a sign-in", () => {
     const one = (await start()).authorize.searchParams;
     const two = (await start()).authorize.searchParams;
     for (const name of ["state", "nonce", "code_challenge"]) expect(one.get(name)).not.toBe(two.get(name));
+  });
+
+  it("on an http dev origin the cookies keep their plain names", async () => {
+    const dev = createClaimants({ db, config: { ...LIVE, appOrigin: "http://127.0.0.1:3000", secure: false }, now: () => clock, fetch: fakeFetch });
+    idToken = tokenFor("claimant");
+    const started = await dev.signIn(new Request("http://127.0.0.1:3000/auth/sign-in"));
+    nonceSent = new URL(started.headers.get("location")!).searchParams.get("nonce")!;
+    const flow = setCookies(started).find((c) => c.startsWith("dues_oidc="))!;
+    expect(flow).not.toMatch(/Secure/);
+    const state = new URL(started.headers.get("location")!).searchParams.get("state");
+    const done = await dev.callback(new Request(`http://127.0.0.1:3000/auth/callback?code=c&state=${state}`, { headers: { cookie: flow.split(";")[0]! } }));
+    expect(setCookies(done).find((c) => c.startsWith("dues_session="))).toMatch(/^dues_session=[\w-]{43};/);
   });
 
   it("there is no Zitadel sign-in where the demo login runs", async () => {
@@ -150,11 +164,13 @@ describe("the callback", () => {
     const verifier = body.get("code_verifier")!;
     expect(verifier).toMatch(/^[\w-]{43,128}$/);
 
-    const session = setCookies(response).find((c) => c.startsWith("dues_session="))!;
+    const session = setCookies(response).find((c) => c.startsWith("__Host-dues_session="))!;
     expect(session).toMatch(/HttpOnly/);
     expect(session).toMatch(/SameSite=Lax/);
     expect(session).toMatch(/Secure/);
-    expect(setCookies(response).find((c) => c.startsWith("dues_oidc="))).toMatch(/Max-Age=0/);
+    expect(session).toMatch(/Path=\/(;|$)/);
+    expect(session).not.toMatch(/Domain=/i);
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_oidc="))).toMatch(/Max-Age=0/);
 
     const actor = await actorOf(response);
     expect(actor.roles).toEqual(["claimant"]);
@@ -177,25 +193,25 @@ describe("the callback", () => {
     for (const name of ["admin-only", "groups-only", "no-roles"]) {
       const response = await signIn(tokenFor(name, { sub: `refused-${name}` }));
       expect(response.headers.get("location"), name).toBe("https://dues.example.org/login?refused=1");
-      expect(cookieValue(response, "dues_session"), name).toBeUndefined();
+      expect(cookieValue(response, "__Host-dues_session"), name).toBeUndefined();
     }
   });
 
   it("a refused sign-in while signed in ends the old session and clears its cookie", async () => {
-    const old = cookieValue(await signIn(tokenFor("claimant")), "dues_session")!;
+    const old = cookieValue(await signIn(tokenFor("claimant")), "__Host-dues_session")!;
     const response = await signIn(tokenFor("admin-only", { sub: "refused-while-signed-in" }), undefined, old);
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?refused=1");
-    expect(setCookies(response).find((c) => c.startsWith("dues_session="))).toMatch(/^dues_session=;.*Max-Age=0/);
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_session="))).toMatch(/^__Host-dues_session=;.*Max-Age=0/);
     expect(await authenticateWith(old)).toBe("unauthenticated");
   });
 
   it("a repeat sign-in ends the old session and issues a fresh one", async () => {
-    const old = cookieValue(await signIn(tokenFor("claimant")), "dues_session")!;
+    const old = cookieValue(await signIn(tokenFor("claimant")), "__Host-dues_session")!;
     const response = await signIn(tokenFor("claimant"), undefined, old);
-    const fresh = cookieValue(response, "dues_session")!;
+    const fresh = cookieValue(response, "__Host-dues_session")!;
     expect(fresh).toMatch(/^[\w-]{43}$/);
     expect(fresh).not.toBe(old);
-    expect(setCookies(response).filter((c) => c.startsWith("dues_session="))).toHaveLength(1);
+    expect(setCookies(response).filter((c) => c.startsWith("__Host-dues_session="))).toHaveLength(1);
     expect(await authenticateWith(old)).toBe("unauthenticated");
     await actorOf(response);
   });
@@ -210,11 +226,11 @@ describe("the callback", () => {
 
   it("the session needs Zitadel again once the ID token's lifetime passes", async () => {
     const response = await signIn(tokenFor("claimant", { exp: Math.floor((START.getTime() + 2 * HOUR) / 1000) }));
-    expect(setCookies(response).find((c) => c.startsWith("dues_session="))).toMatch(/Max-Age=7200(;|$)/);
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_session="))).toMatch(/Max-Age=7200(;|$)/);
     clock = new Date(START.getTime() + 2 * HOUR - 1000);
     await actorOf(response);
     clock = new Date(START.getTime() + 2 * HOUR + 1000);
-    expect(await live.authenticate({ headers: new Headers({ cookie: `dues_session=${cookieValue(response, "dues_session")}` }) })).toBe("unauthenticated");
+    expect(await live.authenticate({ headers: new Headers({ cookie: `__Host-dues_session=${cookieValue(response, "__Host-dues_session")}` }) })).toBe("unauthenticated");
   });
 
   it("an unsafe next lands on Home", async () => {
@@ -237,7 +253,7 @@ describe("the callback", () => {
     const response = await callback("code=c&state=forged", flowCookie);
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=state");
     expect(tokenCalls).toHaveLength(0);
-    expect(cookieValue(response, "dues_session")).toBeUndefined();
+    expect(cookieValue(response, "__Host-dues_session")).toBeUndefined();
   });
 
   it("no flow cookie, or a mangled one: refused before the exchange", async () => {
@@ -254,14 +270,14 @@ describe("the callback", () => {
     const { flowCookie } = await start();
     const response = await callback("error=access_denied&state=x", flowCookie);
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=zitadel");
-    expect(setCookies(response).find((c) => c.startsWith("dues_oidc="))).toMatch(/Max-Age=0/);
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_oidc="))).toMatch(/Max-Age=0/);
   });
 
   it("the token endpoint refuses: back to the login", async () => {
     tokenStatus = 401;
     const response = await signIn(tokenFor("claimant"));
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=token");
-    expect(cookieValue(response, "dues_session")).toBeUndefined();
+    expect(cookieValue(response, "__Host-dues_session")).toBeUndefined();
   });
 
   it("a failed sign-in is logged with a reason and its cause, never a secret, code, cookie or token", async () => {
@@ -321,7 +337,7 @@ describe("the ID token is checked", () => {
     it(`refused when ${name}`, async () => {
       const response = await signIn(token);
       expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=id_token");
-      expect(cookieValue(response, "dues_session")).toBeUndefined();
+      expect(cookieValue(response, "__Host-dues_session")).toBeUndefined();
     });
   }
 

@@ -54,6 +54,7 @@ describe("demo login", () => {
     expect(cookie).toMatch(/SameSite=Lax/i);
     expect(cookie).toMatch(/Path=\//);
     expect(cookie).not.toMatch(/Secure/i); // the dev origin is http
+    expect(cookie).toMatch(/^dues_session=/); // so the plain name, not __Host-
     const actor = await actorOf(token);
     expect(actor).toEqual({ claimantId: expect.any(String), roles: ["claimant"], via: "session" });
     expect(await demo.profile(actor)).toEqual({ name: "Dexter", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
