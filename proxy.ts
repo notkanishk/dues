@@ -3,6 +3,7 @@ import { appConfig, claimants } from "@/src/claimants";
 
 // The gate (identity-access "Role gate"): every request needs a session, except the login, the sign-in routes and the
 // health check. Runs on Node (Next 16 proxy), so it checks the session in Postgres, not just the cookie's presence.
+// Next runs it before every route, prerendered ones included; it ships only because .dockerignore lists it.
 // ponytail: one session lookup per request, prefetches included; fine at this scale.
 const PUBLIC = new Set(["/login", "/auth/sign-in", "/auth/callback", "/auth/demo", "/auth/sign-out", "/api/health"]);
 const isPublic = (path: string) => PUBLIC.has(path);

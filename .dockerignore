@@ -3,6 +3,7 @@
 !bun.lock
 !tsconfig.json
 !next.config.ts
+!proxy.ts
 !drizzle.config.ts
 !app/
 !src/
