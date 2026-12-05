@@ -20,7 +20,7 @@ Host hardening: see `deploy/host/bootstrap.sh`.
    ```
 
    The two passwords must match. Compose cannot share one value between them, because `dues-deploy` passes `--env-file .image.env`, so `.env` is never used for substitution. `APP_ORIGIN` is where people reach this host's Dues (dev: `http://<dev host>:3000`); the sign-in redirect URI is `<APP_ORIGIN>/auth/callback`. On dev only, add `DUES_DEMO_LOGIN=1` (below); web refuses to start with it where `APP_ORIGIN` is https.
-4a. Sign-in settings (below). web refuses to start until a host has either the Zitadel client or the demo login.
+4a. Sign-in settings (below). web refuses to start until a host has either the Zitadel client or the demo login, and a session key.
 
 5. Check: `sudo -n /usr/local/sbin/dues-deploy --check` as `runner` prints `ok: <host> <env>`.
 6. After the first deploy, sign the bill reader in to Claude (below).
@@ -29,6 +29,13 @@ Host hardening: see `deploy/host/bootstrap.sh`.
 
 ## Sign-in settings
 
+- **Both hosts: the session key.** Write `/opt/dues/web.env`, one per host, as root:
+
+  ```
+  umask 077; printf 'SESSION_KEY=%s\n' "$(openssl rand -hex 32)" > /opt/dues/web.env
+  ```
+
+  Only web loads it, and web refuses to start without a `SESSION_KEY` of at least 32 bytes (64 hex characters). It keys the HMAC under which session tokens are stored, so the worker, or anyone who can write to Postgres, cannot plant a session. Never put it in `.env`, which every service loads. Rotating it (write a new one, recreate web) signs everyone out: every stored session stops matching. Switching from the earlier plain SHA-256 hashes does the same once.
 - **Prod: Zitadel.** Write `/opt/dues/oidc.env` (mode 0600, root-owned). Only web loads it:
 
   ```

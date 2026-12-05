@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Seam (b): the production compose file comes up healthy and /api/health answers.
 # Builds the image, runs deploy/compose.yaml the way dues-deploy does (own project name, throwaway .env and
-# reader.env with a fake credential, oidc.env with a fake Zitadel client), checks that only the worker gets the
-# credential and only web the client secret, that the CLI runs in
+# reader.env with a fake credential, oidc.env with a fake Zitadel client, web.env with a fake session key), checks that
+# only the worker gets the credential and only web the client secret and session key, that the CLI runs in
 # the hardened worker, 200, then stops Postgres and checks 503, then removes the containers, networks and volume.
 # Works against any DOCKER_HOST. The web port is published on 127.0.0.1:$SMOKE_PORT; with a remote
 # DOCKER_HOST, forward that port first (ssh -L) so HEALTH_URL reaches it.
@@ -25,6 +25,7 @@ APP_ORIGIN=https://dues.example.org
 ENV
 printf 'CLAUDE_CODE_OAUTH_TOKEN=fake-smoke-token\n' > "$dir/reader.env"
 printf 'OIDC_ISSUER=https://auth.example.org\nOIDC_CLIENT_ID=fake-smoke-client\nOIDC_CLIENT_SECRET=fake-smoke-oidc-secret\n' > "$dir/oidc.env"
+printf 'SESSION_KEY=%s\n' "$(openssl rand -hex 32)" > "$dir/web.env"
 printf 'DUES_IMAGE=%s\n' "$IMAGE" > "$dir/.image.env"
 cat > "$dir/compose.override.yaml" <<YAML
 services:
@@ -42,6 +43,9 @@ echo "ok: the reader credential reaches the worker only"
 holders=$(dc config --format json | jq -r '.services | to_entries[] | select(.value.environment | tostring | test("fake-smoke-oidc-secret")) | .key')
 [[ "$holders" == web ]] || { echo "FAIL: the OIDC client secret reaches: ${holders:-nothing}, want web only" >&2; exit 1; }
 echo "ok: the OIDC client secret reaches web only"
+holders=$(dc config --format json | jq -r '.services | to_entries[] | select(.value.environment | has("SESSION_KEY")) | .key')
+[[ "$holders" == web ]] || { echo "FAIL: SESSION_KEY reaches: ${holders:-nothing}, want web only" >&2; exit 1; }
+echo "ok: SESSION_KEY reaches web only"
 
 [[ "${SMOKE_SKIP_BUILD:-}" == 1 ]] || docker build -q -t "$IMAGE" . >/dev/null
 dc up -d --wait --wait-timeout 180
