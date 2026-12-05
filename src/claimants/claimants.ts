@@ -34,6 +34,9 @@ const IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
 /** Last use is written at most this often, so a busy session is not a write per request. */
 const SEEN_EVERY_MS = 60 * 60 * 1000;
+/** How long discovery and the JWKS are kept, and how long a call to Zitadel may take. */
+const CACHE_MS = 5 * 60 * 1000;
+const ZITADEL_TIMEOUT_MS = 5000;
 
 /** The dev demo login's people: fictional, one per access outcome. */
 const DEMO_PEOPLE: readonly { id: string; name: string; roles: Role[] }[] = [
@@ -84,11 +87,27 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
     return cookie(COOKIE, token, Math.max(0, Math.floor((ends - at.getTime()) / 1000)));
   }
 
-  /** Zitadel's endpoints, read from discovery at each use. ponytail: no cache; sign-ins are rare. Cache if they are not. */
+  // Discovery and the JWKS are kept in memory for CACHE_MS; one Claimants per process (index.ts).
+  let discovered: { at: number; endpoints: { authorization_endpoint: string; token_endpoint: string; jwks_uri: string } } | undefined;
+  let jwks: { at: number; keys: readonly JsonWebKey[] } | undefined;
+  const fresh = (entry: { at: number } | undefined) => entry !== undefined && now().getTime() - entry.at < CACHE_MS;
+
+  /** Zitadel's endpoints, from discovery. */
   async function discovery(issuer: string) {
+    if (fresh(discovered)) return discovered!.endpoints;
     const found = await getJson(fetch, `${issuer}/.well-known/openid-configuration`);
     if (found.issuer !== issuer) throw new Error("discovery: issuer differs from OIDC_ISSUER");
-    return found as { authorization_endpoint: string; token_endpoint: string; jwks_uri: string };
+    discovered = { at: now().getTime(), endpoints: found as NonNullable<typeof discovered>["endpoints"] };
+    return discovered.endpoints;
+  }
+
+  /** The JWKS; read again once when the cached one lacks the token's kid, so a key rotation is picked up at once. */
+  async function signingKeys(uri: string, kid: unknown) {
+    if (fresh(jwks) && jwks!.keys.some((key) => (key as { kid?: unknown }).kid === kid)) return jwks!.keys;
+    const { keys } = await getJson(fetch, uri);
+    if (!Array.isArray(keys)) throw new Error("no keys in the JWKS");
+    jwks = { at: now().getTime(), keys };
+    return keys;
   }
 
   return {
@@ -219,14 +238,13 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       } catch (error) {
         return fail("token", causeOf(error), "/login?error=token");
       }
-      let keys: unknown;
+      if (typeof idToken !== "string") return fail("id_token", "no id_token in the token response", "/login?error=id_token");
+      let keys: readonly JsonWebKey[];
       try {
-        keys = (await getJson(fetch, endpoints.jwks_uri)).keys;
+        keys = await signingKeys(endpoints.jwks_uri, kidOf(idToken));
       } catch (error) {
         return fail("jwks", causeOf(error), "/login?error=id_token");
       }
-      if (typeof idToken !== "string") return fail("id_token", "no id_token in the token response", "/login?error=id_token");
-      if (!Array.isArray(keys)) return fail("jwks", "no keys in the JWKS", "/login?error=id_token");
       let claims: Record<string, unknown> | null;
       try {
         claims = await verifyIdToken(idToken, { issuer, clientId, nonce: flow.nonce, now: now(), keys });
@@ -272,12 +290,21 @@ const random = () => randomBytes(32).toString("base64url");
 const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
 async function getJson(fetcher: Fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
-  const response = await fetcher(url, { ...init, cache: "no-store" });
+  const response = await fetcher(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(ZITADEL_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   // A parse error's message can quote the body, so a fixed cause is logged instead.
   return (await response.json().catch(() => {
     throw new Error("invalid JSON");
   })) as Record<string, unknown>;
+}
+
+/** The kid in a JWT's header, or undefined; the signature is checked later by verifyIdToken. */
+function kidOf(token: string): unknown {
+  try {
+    return JSON.parse(Buffer.from(token.split(".")[0]!, "base64url").toString("utf8"))?.kid;
+  } catch {
+    return undefined;
+  }
 }
 
 function readFlow(value: string | undefined): { state: string; nonce: string; verifier: string; next: string } | null {
