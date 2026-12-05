@@ -47,7 +47,9 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
   const demoMode = config.oidc === null;
 
   const redirect = (path: string, ...cookies: string[]) => {
-    const headers = new Headers({ location: `${config.appOrigin}${path}`, "cache-control": "no-store" });
+    const target = new URL(path, config.appOrigin);
+    const location = target.origin === config.appOrigin ? target.href : `${config.appOrigin}/`;
+    const headers = new Headers({ location, "cache-control": "no-store" });
     for (const cookie of cookies) headers.append("set-cookie", cookie);
     return new Response(null, { status: 303, headers });
   };
@@ -213,7 +215,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
       if (typeof claims.name !== "string" || typeof claims.email !== "string") return done("/login?error=profile");
       const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
-      return done(flow.next, session);
+      return done(safeNext(flow.next, config.appOrigin), session);
     },
 
     /** POST /auth/sign-out: ends the Dues session only; the Zitadel session stays (ADR 0010). */
