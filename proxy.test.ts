@@ -40,7 +40,7 @@ describe("proxy", () => {
   });
 
   it("near-miss paths are gated too", async () => {
-    for (const path of ["/loginx", "/authx", "/api/healthz", "/api/health/x", "/favicon.svg", "/x.json"]) {
+    for (const path of ["/loginx", "/authx", "/auth/anything-else", "/auth/", "/auth/callback/x", "/api/healthz", "/api/health/x", "/favicon.svg", "/x.json"]) {
       expect(passes(await proxy(request(path))), path).toBe(false);
     }
   });
