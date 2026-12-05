@@ -211,7 +211,7 @@ Capability `identity-access`.
   - **Invariants**: no `claimant` role → `forbidden`, no partial access; keyed on Zitadel `sub`, never email; an Actor is the only way to reach Books. Roles come only from Zitadel's project roles claim of project "Dues" (`groups` ignored) and are read at sign-in onto the session; a session ends 7 days idle, 30 days after sign-in, or when the Zitadel token's lifetime passes (ADR 0010), so a removed role takes effect at the next sign-in or then. Sign-out is local. A demo session is refused wherever OIDC settings exist.
 - **Hides**: the Zitadel roles-claim shape, discovery, PKCE, the ID token check (WebCrypto, RS256), the session table, token hashing, first-sign-in profile creation, the demo people.
 - **Seam**: none of its own. Zitadel is reached through an injected `fetch`, so tests run the whole sign-in against a fake Zitadel and a real Postgres. The claim → roles mapping is a pure function tested with token fixtures (fictional until the Phase 0 spike records real ones); tests of other Modules construct an Actor directly.
-- **Gate**: `proxy.ts` calls `authenticate` for every request except `/login`, `/auth/*` and `/api/health`.
+- **Gate**: `proxy.ts` calls `authenticate` for every request except `/login`, the four sign-in routes (`/auth/sign-in`, `/auth/callback`, `/auth/demo`, `/auth/sign-out`) and `/api/health`; any other `/auth/` path is gated.
 
 ### 8. Reminders
 

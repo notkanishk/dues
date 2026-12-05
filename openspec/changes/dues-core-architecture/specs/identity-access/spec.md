@@ -73,6 +73,10 @@ The system SHALL offer, only where no Zitadel settings exist and the demo login 
 - **WHEN** the web process starts with neither Zitadel settings nor the demo login switched on
 - **THEN** it refuses to start
 
+#### Scenario: Demo login on an https origin
+- **WHEN** the web process starts with the demo login switched on and an https app origin
+- **THEN** it refuses to start, so production can never fall back to the demo login
+
 ### Requirement: Claimant profile
 The system SHALL keep for each Claimant the full name, employee code and designation the university form needs, entered once by the Claimant because Zitadel supplies only name and email. The profile holds no Approvers field: each Fund's mail builder holds its own To and CC, which a Claimant's personal version of the Fund can change (see claims).
 

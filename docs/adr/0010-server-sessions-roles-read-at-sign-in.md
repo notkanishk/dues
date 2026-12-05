@@ -14,6 +14,6 @@ So a role removed in Zitadel takes effect at the next sign-in, or at the latest 
 
 ## Consequences
 
-- `authenticate` writes the session's last use on every request (one statement checks and touches). Expired rows stay until a prune job exists.
+- `authenticate` reads the session to check it and writes its last use only once the recorded one is over an hour old, so idle time is counted to the hour. Expired rows stay until a prune job exists.
 - A role change in Zitadel is not seen until the next sign-in or the token lifetime; shortening the token lifetime in Zitadel shortens that delay.
 - The dev demo login makes sessions of its own source; they are refused wherever OIDC settings exist, and web refuses to start with neither.
