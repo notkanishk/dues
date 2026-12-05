@@ -1,0 +1,2 @@
+{ "iss": "https://auth.example.org", "sub": "300000000000000001", "aud": ["<CLIENT_ID>", "<PROJECT_ID>"], "azp": "<CLIENT_ID>", "name": "Dexter Lab", "email": "dexter@example.org", "email_verified": true,
+  "urn:zitadel:iam:org:project:roles": { "claimant": { "<ORG_ID>": "org.auth.example.org" }, "treasurer": { "<ORG_ID>": "org.auth.example.org" } } }
