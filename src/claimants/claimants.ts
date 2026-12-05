@@ -188,32 +188,49 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       const code = query.get("code");
       if (!flow || !code || !equal(query.get("state") ?? "", flow.state)) return done("/login?error=state");
 
+      // A failure is logged with a reason code and its cause; never a token, code, secret, cookie or ID-token body.
+      const fail = (reason: string, cause: unknown, path: string) => {
+        console.error(`sign-in: ${reason}: ${cause instanceof Error ? cause.message : String(cause)}`);
+        return done(path);
+      };
       let endpoints;
-      let idToken: unknown;
       try {
         endpoints = await discovery(issuer);
+      } catch (error) {
+        return fail("discovery", error, "/login?error=token");
+      }
+      let idToken: unknown;
+      try {
         const tokens = await getJson(fetch, endpoints.token_endpoint, {
           method: "POST",
           headers: { authorization: `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}` },
           body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${config.appOrigin}${FLOW_PATH}`, code_verifier: flow.verifier }),
         });
         idToken = tokens.id_token;
-      } catch {
-        return done("/login?error=token");
+      } catch (error) {
+        return fail("token", error, "/login?error=token");
       }
-      let claims: Record<string, unknown> | null = null;
+      let keys: unknown;
       try {
-        const { keys } = (await getJson(fetch, endpoints.jwks_uri)) as { keys?: JsonWebKey[] };
-        if (typeof idToken === "string" && Array.isArray(keys)) claims = await verifyIdToken(idToken, { issuer, clientId, nonce: flow.nonce, now: now(), keys });
-      } catch {
-        claims = null;
+        keys = (await getJson(fetch, endpoints.jwks_uri)).keys;
+      } catch (error) {
+        return fail("jwks", error, "/login?error=id_token");
       }
-      if (!claims || typeof claims.sub !== "string") return done("/login?error=id_token");
+      if (typeof idToken !== "string") return fail("id_token", "no id_token in the token response", "/login?error=id_token");
+      if (!Array.isArray(keys)) return fail("jwks", "no keys in the JWKS", "/login?error=id_token");
+      let claims: Record<string, unknown> | null;
+      try {
+        claims = await verifyIdToken(idToken, { issuer, clientId, nonce: flow.nonce, now: now(), keys });
+      } catch (error) {
+        return fail("id_token", error, "/login?error=id_token");
+      }
+      if (!claims) return fail("id_token", "signature, key or claims refused", "/login?error=id_token");
+      if (typeof claims.sub !== "string") return fail("id_token", "no sub", "/login?error=id_token");
 
       const roles = rolesFromClaims(claims);
       if (!roles.includes("claimant")) return done("/login?refused=1");
       // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
-      if (typeof claims.name !== "string" || typeof claims.email !== "string") return done("/login?error=profile");
+      if (typeof claims.name !== "string" || typeof claims.email !== "string") return fail("profile", "no name or email in the ID token", "/login?error=profile");
       const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
       return done(safeNext(flow.next, config.appOrigin), session);
     },
