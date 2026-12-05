@@ -27,6 +27,7 @@ let otherKey: CryptoKeyPair;
 let tokenCalls: Request[] = [];
 let idToken: (nonce: string) => Promise<string>;
 let tokenStatus = 200;
+let tokenBody: string | null = null;
 let nonceSent = "";
 let issuedIdToken = "";
 let jwkOverrides: Record<string, unknown> = {};
@@ -47,6 +48,7 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url === `${ISSUER}/oauth/v2/keys`) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", zitadelKey.publicKey)), kid: "k1", use: "sig", alg: "RS256", ...jwkOverrides }] });
   if (url === `${ISSUER}/oauth/v2/token` && request.method === "POST") {
     tokenCalls.push(request.clone());
+    if (tokenBody !== null) return new Response(tokenBody, { headers: { "content-type": "application/json" } });
     if (tokenStatus !== 200) return Response.json({ error: "invalid_client", error_description: "invalid secret" }, { status: tokenStatus });
     issuedIdToken = await idToken(nonceSent);
     return Response.json({ access_token: "opaque-access-token", token_type: "Bearer", expires_in: 43199, id_token: issuedIdToken });
@@ -93,6 +95,7 @@ beforeEach(() => {
   clock = START;
   tokenCalls = [];
   tokenStatus = 200;
+  tokenBody = null;
   jwkOverrides = {};
 });
 afterEach(() => {
@@ -331,6 +334,15 @@ describe("the callback", () => {
     logged.mockClear();
     await signIn(tokenFor("claimant", { email: undefined }));
     expect(text()).toMatch(/sign-in: profile: /);
+  });
+
+  it("a token response that is not JSON is logged as invalid JSON, never its body", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    tokenBody = "leaked-body-text";
+    const response = await signIn(tokenFor("claimant"));
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=token");
+    expect(JSON.stringify(logged.mock.calls)).toContain("sign-in: token: invalid JSON");
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("leaked-body");
   });
 
   it("an ID token without name or email: back to the login, no Claimant made", async () => {
