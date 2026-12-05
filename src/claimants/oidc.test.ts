@@ -65,13 +65,15 @@ async function start(next?: string) {
   return { response, authorize, flowCookie: cookieValue(response, "dues_oidc") ?? "" };
 }
 /** Zitadel sends the browser back with this code and state. */
-const callback = (query: string, flowCookie: string) =>
-  live.callback(new Request(`${LIVE.appOrigin}/auth/callback?${query}`, { headers: { cookie: `dues_oidc=${flowCookie}` } }));
-async function signIn(token: (nonce: string) => Promise<string>, next?: string) {
+const callback = (query: string, flowCookie: string, session?: string) =>
+  live.callback(new Request(`${LIVE.appOrigin}/auth/callback?${query}`, { headers: { cookie: `dues_oidc=${flowCookie}${session === undefined ? "" : `; dues_session=${session}`}` } }));
+/** A whole sign-in; `session` is a Dues session cookie the browser already holds. */
+async function signIn(token: (nonce: string) => Promise<string>, next?: string, session?: string) {
   idToken = token;
   const { authorize, flowCookie } = await start(next);
-  return callback(`code=the-code&state=${authorize.searchParams.get("state")}`, flowCookie);
+  return callback(`code=the-code&state=${authorize.searchParams.get("state")}`, flowCookie, session);
 }
+const authenticateWith = (token: string | undefined) => live.authenticate({ headers: new Headers({ cookie: `dues_session=${token}` }) });
 const actorOf = async (response: Response) => {
   const token = cookieValue(response, "dues_session");
   const result = await live.authenticate({ headers: new Headers({ cookie: `dues_session=${token}` }) });
@@ -172,6 +174,25 @@ describe("the callback", () => {
       expect(response.headers.get("location"), name).toBe("https://dues.example.org/login?refused=1");
       expect(cookieValue(response, "dues_session"), name).toBeUndefined();
     }
+  });
+
+  it("a refused sign-in while signed in ends the old session and clears its cookie", async () => {
+    const old = cookieValue(await signIn(tokenFor("claimant")), "dues_session")!;
+    const response = await signIn(tokenFor("admin-only", { sub: "refused-while-signed-in" }), undefined, old);
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?refused=1");
+    expect(setCookies(response).find((c) => c.startsWith("dues_session="))).toMatch(/^dues_session=;.*Max-Age=0/);
+    expect(await authenticateWith(old)).toBe("unauthenticated");
+  });
+
+  it("a repeat sign-in ends the old session and issues a fresh one", async () => {
+    const old = cookieValue(await signIn(tokenFor("claimant")), "dues_session")!;
+    const response = await signIn(tokenFor("claimant"), undefined, old);
+    const fresh = cookieValue(response, "dues_session")!;
+    expect(fresh).toMatch(/^[\w-]{43}$/);
+    expect(fresh).not.toBe(old);
+    expect(setCookies(response).filter((c) => c.startsWith("dues_session="))).toHaveLength(1);
+    expect(await authenticateWith(old)).toBe("unauthenticated");
+    await actorOf(response);
   });
 
   it("a later sign-in refreshes name and email on the same Claimant", async () => {
