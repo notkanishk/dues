@@ -1,12 +1,12 @@
 // Claimants (design §7, identity-access): who is asking. One deep Module behind `authenticate(request)`; it hides
 // Zitadel, the session table, token hashing and first-sign-in Claimant creation. Session model: ADR 0010.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Actor } from "@/src/books/core";
 import { claimants, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
-import type { Role } from "./id-token";
+import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
 
 export type Deps = {
   readonly db: NodePgDatabase;
@@ -27,6 +27,10 @@ export type LoginState = {
 export type Profile = { readonly name: string; readonly email: string; readonly timeZone: string };
 
 const COOKIE = "dues_session";
+/** One sign-in's state, nonce, PKCE verifier and landing path, between leaving for Zitadel and coming back. */
+const FLOW_COOKIE = "dues_oidc";
+const FLOW_PATH = "/auth/callback";
+const FLOW_SECONDS = 600;
 const IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -37,7 +41,7 @@ const DEMO_PEOPLE: readonly { id: string; name: string; roles: Role[] }[] = [
   { id: "courage", name: "Courage", roles: [] },
 ];
 
-export function createClaimants({ db, config, now }: Deps) {
+export function createClaimants({ db, config, now, fetch }: Deps) {
   const demoMode = config.oidc === null;
 
   const redirect = (path: string, ...cookies: string[]) => {
@@ -69,6 +73,13 @@ export function createClaimants({ db, config, now }: Deps) {
     });
     const ends = Math.min(at.getTime() + ABSOLUTE_MS, zitadelExpiresAt?.getTime() ?? Infinity);
     return cookie(COOKIE, token, "/", Math.max(0, Math.floor((ends - at.getTime()) / 1000)));
+  }
+
+  /** Zitadel's endpoints, read from discovery at each use. ponytail: no cache; sign-ins are rare. Cache if they are not. */
+  async function discovery(issuer: string) {
+    const found = await getJson(fetch, `${issuer}/.well-known/openid-configuration`);
+    if (found.issuer !== issuer) throw new Error("discovery: issuer differs from OIDC_ISSUER");
+    return found as { authorization_endpoint: string; token_endpoint: string; jwks_uri: string };
   }
 
   return {
@@ -127,6 +138,76 @@ export function createClaimants({ db, config, now }: Deps) {
       return redirect(safeNext(form.get("next"), config.appOrigin), session);
     },
 
+    /** GET /auth/sign-in: off to Zitadel with PKCE (S256), state and nonce; they ride back in a short-lived cookie. */
+    async signIn(request: Request): Promise<Response> {
+      if (!config.oidc) return new Response(null, { status: 404 });
+      let endpoints;
+      try {
+        endpoints = await discovery(config.oidc.issuer);
+      } catch {
+        return redirect("/login?error=zitadel");
+      }
+      const flow = { state: random(), nonce: random(), verifier: random(), next: safeNext(new URL(request.url).searchParams.get("next"), config.appOrigin) };
+      const authorize = new URL(endpoints.authorization_endpoint);
+      authorize.search = new URLSearchParams({
+        response_type: "code",
+        client_id: config.oidc.clientId,
+        redirect_uri: `${config.appOrigin}${FLOW_PATH}`,
+        scope: "openid profile email",
+        state: flow.state,
+        nonce: flow.nonce,
+        code_challenge: createHash("sha256").update(flow.verifier).digest("base64url"),
+        code_challenge_method: "S256",
+      }).toString();
+      const headers = new Headers({ location: authorize.toString(), "cache-control": "no-store" });
+      headers.append("set-cookie", cookie(FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString("base64url"), FLOW_PATH, FLOW_SECONDS));
+      return new Response(null, { status: 303, headers });
+    },
+
+    /**
+     * GET /auth/callback: checks state, exchanges the code (client_secret_basic + code_verifier), checks the ID token,
+     * then opens a session for a `claimant` only. Roles and the token's expiry are kept on the session; no token is.
+     */
+    async callback(request: Request): Promise<Response> {
+      if (!config.oidc) return new Response(null, { status: 404 });
+      const { issuer, clientId, clientSecret } = config.oidc;
+      const done = (path: string, ...cookies: string[]) => redirect(path, cookie(FLOW_COOKIE, "", FLOW_PATH, 0), ...cookies);
+      const query = new URL(request.url).searchParams;
+      if (query.has("error")) return done("/login?error=zitadel");
+      const flow = readFlow(cookieValue(request.headers.get("cookie"), FLOW_COOKIE));
+      const code = query.get("code");
+      if (!flow || !code || !equal(query.get("state") ?? "", flow.state)) return done("/login?error=state");
+
+      let endpoints;
+      let idToken: unknown;
+      try {
+        endpoints = await discovery(issuer);
+        const tokens = await getJson(fetch, endpoints.token_endpoint, {
+          method: "POST",
+          headers: { authorization: `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}` },
+          body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${config.appOrigin}${FLOW_PATH}`, code_verifier: flow.verifier }),
+        });
+        idToken = tokens.id_token;
+      } catch {
+        return done("/login?error=token");
+      }
+      let claims: Record<string, unknown> | null = null;
+      try {
+        const { keys } = (await getJson(fetch, endpoints.jwks_uri)) as { keys?: JsonWebKey[] };
+        if (typeof idToken === "string" && Array.isArray(keys)) claims = await verifyIdToken(idToken, { issuer, clientId, nonce: flow.nonce, now: now(), keys });
+      } catch {
+        claims = null;
+      }
+      if (!claims || typeof claims.sub !== "string") return done("/login?error=id_token");
+
+      const roles = rolesFromClaims(claims);
+      if (!roles.includes("claimant")) return done("/login?refused=1");
+      // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
+      if (typeof claims.name !== "string" || typeof claims.email !== "string") return done("/login?error=profile");
+      const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
+      return done(flow.next, session);
+    },
+
     /** POST /auth/sign-out: ends the Dues session only; the Zitadel session stays (ADR 0010). */
     async signOut(request: Request): Promise<Response> {
       if (!sameOrigin(request)) return new Response(null, { status: 403 });
@@ -138,6 +219,26 @@ export function createClaimants({ db, config, now }: Deps) {
 }
 
 export type Claimants = ReturnType<typeof createClaimants>;
+
+const random = () => randomBytes(32).toString("base64url");
+const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+
+async function getJson(fetcher: typeof fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
+  const response = await fetcher(url, { ...init, cache: "no-store" });
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return (await response.json()) as Record<string, unknown>;
+}
+
+function readFlow(value: string | undefined): { state: string; nonce: string; verifier: string; next: string } | null {
+  if (!value) return null;
+  try {
+    const flow = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    const strings = ["state", "nonce", "verifier", "next"].every((key) => typeof flow?.[key] === "string");
+    return strings ? flow : null;
+  } catch {
+    return null;
+  }
+}
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
