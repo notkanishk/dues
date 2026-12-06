@@ -219,7 +219,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       } catch (error) {
         // The callback's split: no answer is "unreachable"; a 4xx, bad JSON or another issuer is "didn't finish".
         console.error(`sign-in: discovery: ${causeOf(error)}`);
-        return redirect(unreachable(error) ? "/login?error=unreachable" : "/login?error=token");
+        return redirect(failedAt(error, "/login?error=token"));
       }
       const flow = { state: random(), nonce: random(), verifier: random(), next: safeNext(new URL(request.url).searchParams.get("next"), config.appOrigin) };
       const authorize = new URL(endpoints.authorization_endpoint);
@@ -273,7 +273,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       try {
         endpoints = await discovery(issuer);
       } catch (error) {
-        return fail("discovery", causeOf(error), unreachable(error) ? "/login?error=unreachable" : "/login?error=token");
+        return fail("discovery", causeOf(error), failedAt(error, "/login?error=token"));
       }
       let idToken: unknown;
       try {
@@ -284,14 +284,14 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         });
         idToken = tokens.id_token;
       } catch (error) {
-        return fail("token", causeOf(error), unreachable(error) ? "/login?error=unreachable" : "/login?error=token");
+        return fail("token", causeOf(error), failedAt(error, "/login?error=token"));
       }
       if (typeof idToken !== "string") return fail("id_token", "no id_token in the token response", "/login?error=id_token");
       let keys: readonly JsonWebKey[];
       try {
         keys = await signingKeys(endpoints.jwks_uri, kidOf(idToken));
       } catch (error) {
-        return fail("jwks", causeOf(error), unreachable(error) ? "/login?error=unreachable" : "/login?error=id_token");
+        return fail("jwks", causeOf(error), failedAt(error, "/login?error=id_token"));
       }
       let claims: Record<string, unknown> | null;
       try {
@@ -342,6 +342,8 @@ const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").upd
 /** Zitadel did not answer: the network failed, the call timed out, or it answered 5xx. */
 class Unreachable extends Error {}
 const unreachable = (error: unknown) => error instanceof Unreachable;
+/** Where a failed call to Zitadel lands: no answer is "unreachable"; anything else lands on `otherwise`. */
+const failedAt = (error: unknown, otherwise: string) => (unreachable(error) ? "/login?error=unreachable" : otherwise);
 
 async function getJson(fetcher: Fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
   let response: Response;

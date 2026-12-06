@@ -28,6 +28,9 @@ function Address({ text }: { text: string }) {
   );
 }
 
+/** Defence in depth, as the server's guard: one leading "/", then no backslash or control character; else Home. */
+export const landingFor = (next: string) => (/^\/(?![\/\\])[^\\\u0000-\u001f\u007f]*$/.test(next) ? next : "/");
+
 export function Login({ state, email = "", people, next }: LoginState) {
   const words = wordsFor(state, email);
   const [phase, setPhase] = useState<"rest" | "leave">("rest");
@@ -47,8 +50,7 @@ export function Login({ state, email = "", people, next }: LoginState) {
   useEffect(() => {
     if (state !== "signed-in") return;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // Defence in depth: only a path with a single leading "/" stays on this site.
-    const home = () => location.replace(/^\/(?![\/\\])/.test(next) ? next : "/");
+    const home = () => location.replace(landingFor(next));
     const say = setTimeout(() => setSaid(words.live), still ? STRIKE_MS : LOOP_MS);
     const fold = setTimeout(home, LOOP_MS + FOLD_MS);
     addEventListener("keydown", home);
