@@ -178,7 +178,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       const cookies = request.headers.get("cookie");
       const email = params.refused === "1" ? decoded(cookieValue(cookies, REFUSED_COOKIE)) : undefined;
       if (email) return { state: "refused", email, people, next };
-      const failure = typeof params.error === "string" ? FAILURES[params.error] : undefined;
+      const failure = typeof params.error === "string" && Object.hasOwn(FAILURES, params.error) ? FAILURES[params.error] : undefined;
       if (failure) return at(failure);
       if (typeof params.error === "string") return at("rest");
       if (cookieValue(cookies, COOKIE) && typeof (await this.authenticate(request)) !== "string") return at("signed-in");
