@@ -2568,6 +2568,32 @@ describe("Claim drafts", () => {
       expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-3" }] });
       expect(claimView(slice, "c-1")!.lines).toMatchObject([{ billId: "b-1", expenseId: "e-3" }]);
     });
+
+    it.each([null, "", "  "])("CorrectExpense blanking What for (%j): the Bill comes off its draft, which needs one", (whatFor) => {
+      const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", whatFor });
+      expect(decision).toMatchObject({ ok: true, events: [{ type: "ExpenseCorrected" }, off] });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
+    });
+
+    it("MoveBill to an Expense of the same Fund with no What for: the Bill comes off its draft", () => {
+      const slice = drafted();
+      slice.expenses["e-3"]!.whatFor = null;
+      const { decision } = run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-3" });
+      expect(decision).toEqual({ ok: true, jobs: [], events: [off, { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-3" }] });
+    });
+
+    it("DetachBill: the new invoice-only Expense has no What for, so the Bill comes off its draft", () => {
+      const logged = decide(fresh, { ...logExpense("online", 487000), whatFor: "Servo" }, mickey, now);
+      if (!logged.ok) throw new Error("expected Ok");
+      const split = run(logged.events.reduce(apply, fresh), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(210000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;
+      billOf(split, "b-2").paperlessId = 7; // its document: ready
+      const claimed = run(split, create("b-2"), ["c-1"]).slice;
+      const { decision, slice } = run(claimed, { type: "DetachBill", billId: "b-2" }, ["e-3"]);
+      expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "ExpectedBillIncreased", "ExpenseLogged", "BillMoved"]);
+      expect(decision.ok && decision.events[0]).toEqual({ type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-1" });
+      expect(billOf(slice, "b-2")).toMatchObject({ claim: null, claimId: null });
+      expect(claimView(slice, "c-1")!.lines).toEqual([]);
+    });
   });
 
   const reached = new Set<string>(); // accepted command types over every seed below
