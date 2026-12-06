@@ -192,9 +192,9 @@ describe("Claim eligibility", () => {
     const billNo = `INV-${randomUUID().slice(0, 8)}`;
     const first = await invoice(mickey, 90000, billNo);
     const second = await invoice(mickey, 90000, billNo);
-    expect(await books.execute(mickey, create(first.billId, second.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "claimed" });
+    expect(await books.execute(mickey, create(first.billId, second.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
     claimIdOf(await books.execute(mickey, create(first.billId)));
-    expect(await books.execute(mickey, create(second.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "claimed" });
+    expect(await books.execute(mickey, create(second.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
     // Off the Claim, it no longer holds the copy back.
     ok(await books.execute(mickey, { type: "RemoveBill", billId: first.billId }));
     expect(ok(await books.execute(mickey, create(second.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
