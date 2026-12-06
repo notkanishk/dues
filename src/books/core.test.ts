@@ -2635,10 +2635,11 @@ describe("Claim drafts", () => {
   });
 
   const reached = new Set<string>(); // accepted command types over every seed below
+  const tookOff = new Set<string>(); // the paths that took a drafted Bill off its draft, over every seed below
   // Invariants (design §1): a Bill never appears on two Claims; every drafted Bill's Expense shares its Claim's Fund and
   // Claimant and has a What for; a Claim's total is Σ its lines rounded up to the rupee. A model of which Bill is on which
   // Claim, and of each line's amount, is kept from the accepted commands alone, never from the events.
-  it.each([1, 2, 3, 5, 8, 13, 21, 34])("for any command sequence (seed %i): no Bill on two Claims, drafted Bills fit their Claim, total = Σ lines rounded up", (seed) => {
+  it.each([1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233])("for any command sequence (seed %i): no Bill on two Claims, drafted Bills fit their Claim, total = Σ lines rounded up", (seed) => {
     let state = seed;
     // The high bits: an LCG's low bits cycle with a short period, which would skip some choices for ever.
     const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31) >>> 16;
@@ -2720,11 +2721,13 @@ describe("Claim drafts", () => {
           // Another Fund, or no What for: its Bills come off their draft (claims "Expense moved while its Bill is on a draft").
           const expense = before.expenses[command.expenseId]!;
           const after = { fundId: command.fundId ?? expense.fundId, whatFor: command.whatFor !== undefined ? command.whatFor : expense.whatFor };
-          if (draftMisfit(after, expense.fundId)) for (const b of expense.bills) on.delete(b.id);
+          const misfit = draftMisfit(after, expense.fundId);
+          for (const b of misfit ? expense.bills : []) if (on.delete(b.id)) tookOff.add(`CorrectExpense:${misfit}`);
           break;
         }
         case "MoveBill": {
-          if (draftMisfit(before.expenses[command.toExpenseId]!, expenseOf(command.billId)!.fundId)) on.delete(command.billId);
+          const misfit = draftMisfit(before.expenses[command.toExpenseId]!, expenseOf(command.billId)!.fundId);
+          if (misfit && on.delete(command.billId)) tookOff.add("MoveBill");
           break;
         }
         case "CorrectBill":
@@ -2766,5 +2769,8 @@ describe("Claim drafts", () => {
       "RemoveBill",
       "ReturnBill",
     ]);
+    // A drafted Bill really came off its draft by a Fund change and by a move, not only on paper.
+    expect(tookOff).toContain("CorrectExpense:fund");
+    expect(tookOff).toContain("MoveBill");
   });
 });
