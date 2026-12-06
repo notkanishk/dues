@@ -47,7 +47,8 @@ export function Login({ state, email = "", people, next }: LoginState) {
   useEffect(() => {
     if (state !== "signed-in") return;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const home = () => location.replace(next);
+    // Defence in depth: only a path with a single leading "/" stays on this site.
+    const home = () => location.replace(/^\/(?![\/\\])/.test(next) ? next : "/");
     const say = setTimeout(() => setSaid(words.live), still ? STRIKE_MS : LOOP_MS);
     const fold = setTimeout(home, LOOP_MS + FOLD_MS);
     addEventListener("keydown", home);

@@ -400,6 +400,7 @@ function cookieValue(header: string | null, name: string): string | undefined {
 function safeNext(value: unknown, origin: string): string {
   if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(value)) return "/";
   const url = new URL(value, origin);
-  if (url.origin !== origin || url.pathname === "/login") return "/";
+  // Dot segments can resolve "/a/..//host" to "//host", which a browser reads as another site.
+  if (url.origin !== origin || url.pathname === "/login" || /^\/[\/\\]/.test(url.pathname)) return "/";
   return url.pathname + url.search + url.hash;
 }
