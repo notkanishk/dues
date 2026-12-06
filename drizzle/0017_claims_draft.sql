@@ -41,3 +41,7 @@ BEGIN
 END $$;--> statement-breakpoint
 CREATE TRIGGER "ledger_lines_append_only" BEFORE UPDATE OR DELETE ON "ledger_lines"
 	FOR EACH ROW EXECUTE FUNCTION "public"."ledger_lines_is_append_only"();
+--> statement-breakpoint
+-- TRUNCATE bypasses row triggers; refuse it too, so the Ledger can't be emptied wholesale (as audit_log, 0006).
+CREATE TRIGGER "ledger_lines_no_truncate" BEFORE TRUNCATE ON "ledger_lines"
+	FOR EACH STATEMENT EXECUTE FUNCTION "public"."ledger_lines_is_append_only"();
