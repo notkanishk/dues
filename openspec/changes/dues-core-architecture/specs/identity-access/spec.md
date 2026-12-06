@@ -77,6 +77,45 @@ The system SHALL offer, only where no Zitadel settings exist and the demo login 
 - **WHEN** the web process starts with the demo login switched on and an https app origin
 - **THEN** it refuses to start, so production can never fall back to the demo login
 
+### Requirement: Login states
+The login SHALL say what happened in the approved words only (`app/login/words.ts`), and nothing else. Its resting line is "God knows what you spent." and "Finance doesn’t.", with the pill "Sign in with Zitadel". A failure keeps "Nothing you did." with the next step, and its pill says "Try again". A refused address SHALL come only from a one-minute cookie, never from the URL, and SHALL be shown once. Every state but resting is also said once to a screen reader.
+
+#### Scenario: Resting
+- **WHEN** a person without a session opens the login
+- **THEN** it shows "God knows what you spent." and "Finance doesn’t." with the pill "Sign in with Zitadel"
+
+#### Scenario: Signed out
+- **WHEN** a Claimant signs out
+- **THEN** the login rests as above and a screen reader hears "Signed out."
+
+#### Scenario: Signing in
+- **WHEN** a person presses "Sign in with Zitadel"
+- **THEN** the browser leaves for Zitadel at once and a screen reader hears "Signing in with Zitadel."
+- **AND** when they come back with a session, the pill says "Signing in…", a screen reader hears "Signed in.", and the page goes on to where they were going, or Home
+
+#### Scenario: Refused
+- **WHEN** Courage (courage@example.org) signs in without the `claimant` role
+- **THEN** the login shows "courage@example.org has no access to Dues." and "Ask a makerspace admin for access.", with the pill "Use another account"
+- **AND** the address is gone when the login is opened again
+- **AND** "Use another account" opens Zitadel's account chooser, so the same account is not handed straight back
+
+#### Scenario: Zitadel unreachable
+- **WHEN** Zitadel does not answer (no connection, a timeout, or a 5xx) while a sign-in starts or finishes
+- **THEN** the login shows "Zitadel isn’t answering." and "Nothing you did. Try again in a minute.", with the pill "Try again"
+
+#### Scenario: Sign-in didn't finish
+- **WHEN** Zitadel answers but the sign-in cannot complete: the person cancels at Zitadel, the state does not match, Zitadel refuses the code or answers 4xx or unreadable, the ID token is refused, or the session cannot be saved
+- **THEN** the login shows "Sign-in didn’t finish." and "Nothing you did. Try again.", with the pill "Try again"
+
+#### Scenario: Profile missing
+- **WHEN** Zitadel's ID token carries no name or no email
+- **THEN** the login shows "Zitadel didn’t send your name or email." and "Nothing you did. Tell a makerspace admin.", with the pill "Try again"
+
+#### Scenario: Session expired keeps the page
+- **WHEN** Mickey's session has ended and he opens a page of Dues
+- **THEN** the login shows "Signed out after a while." and "Sign in to pick up where you left off.", with the pill "Sign in with Zitadel"
+- **AND** once he signs in he is back on that page
+
 ### Requirement: Claimant profile
 The system SHALL keep for each Claimant the full name, employee code and designation the university form needs, entered once by the Claimant because Zitadel supplies only name and email. The profile holds no Approvers field: each Fund's mail builder holds its own To and CC, which a Claimant's personal version of the Fund can change (see claims).
 
