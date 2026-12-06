@@ -603,7 +603,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (stays(expense, bill)) return reject("invalid_transition");
       const [refundId] = slice.newIds as [string];
       return ok([
-        ...(bill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: bill.id, expenseId: expense.id } as const] : []),
+        ...offDraft(expense.id, [bill]),
         { type: "BillCancelled", billId: bill.id, expenseId: expense.id, reason: "returned" },
         { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: bill.amount, reason: "returned" },
       ]);
@@ -644,7 +644,10 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
           ? moveExpected(expense, to.paise - from.paise)
           : [];
       if (!Array.isArray(moved)) return moved;
-      return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...moved]);
+      // Its Bills leave the Claim's Fund, so they come off its draft (claims "Expense moved while its Bill is on a draft").
+      // ponytail: not put on the new Fund's draft; that waits on an owner question.
+      const off = changes.fundId ? offDraft(expense.id, expense.bills) : [];
+      return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...moved]);
     }
     case "CorrectBill": {
       const found = findBill(slice, command.billId);
@@ -698,7 +701,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
           ...expense.bills
             .filter((b) => !b.cancelled)
             .flatMap((b): Event[] => [
-              ...(b.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: b.id, expenseId: expense.id } as const] : []),
+              ...offDraft(expense.id, [b]),
               { type: "BillCancelled", billId: b.id, expenseId: expense.id, reason: "cancelled" },
             ]),
           ...expected
@@ -824,7 +827,9 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
           : moveExpected(target, -bill.amount.paise);
       // ponytail: a Bill larger than the remainder is an open owner question; refused until it is decided.
       if (!Array.isArray(into)) return rejectField("billId");
-      return ok([...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into]);
+      // Into another Fund, the Bill comes off its draft first, as a corrected Fund takes it off (CorrectExpense).
+      const off = target.fundId !== expense.fundId ? offDraft(expense.id, [bill]) : [];
+      return ok([...off, ...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into]);
     }
     case "MarkRefundReceived": {
       // Not refused on a closed Expense: closing may leave a Refund still expected (FUNCTIONAL §3.1).
@@ -980,6 +985,9 @@ function shortfall(refund: RefundState): Money | null {
 }
 
 const ok = (events: Event[], jobs: Job[] = []): Decision => ({ ok: true, events, jobs });
+/** Each of these Bills that is on a draft Claim comes off it: ready again, recording no Claim (claims "Draft edits only"). */
+const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
+  bills.filter((b) => b.claim === "draft").map((b) => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId }));
 
 /** A Bill on a submitted Claim locks it and its Expense's fields (design §1). Recalled to draft, it no longer does. */
 // ponytail: reimbursed counts as submitted; the spec names only submitted. Returning after submission (Owed to
@@ -1028,7 +1036,7 @@ function withdrawn(expense: ExpenseState, noBill: BillState | undefined, ...then
   if (locked(noBill)) return reject("locked");
   if (refundedOf(expense, noBill.id).paise) return reject("invalid_transition");
   return ok([
-    ...(noBill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: noBill.id, expenseId: expense.id } as const] : []),
+    ...offDraft(expense.id, [noBill]),
     { type: "BillWithdrawn", billId: noBill.id, expenseId: expense.id, amount: noBill.amount },
     ...then,
   ]);
