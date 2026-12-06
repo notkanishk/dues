@@ -260,8 +260,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
 
 /**
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
- * with the Bill's number and amount, or another Claimant's live Bill with them (no Payback link exists yet, so every such
- * Bill is unlinked). Unscoped on purpose (design D6); only which rule matched leaves this function.
+ * with the Bill's number and amount, another Claimant's live Bill with them (no Payback link exists yet, so every such
+ * Bill is unlinked), or any other live Bill with them on a Claim or going on one in this command, the Claimant's own
+ * included (duplicate-guard "Block rules": another Bill of any Claimant). Unscoped on purpose (design D6); only which
+ * rule matched leaves this function.
  */
 // ponytail: exact Bill number and amount only; the other block rules (Amazon shipment, file checksum), number
 // normalisation and Payback links arrive with tasks 5.2 and 5.6.
@@ -276,15 +278,19 @@ async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: re
         .from(ledgerLines)
         .where(and(eq(ledgerLines.billNo, same.billNo), eq(ledgerLines.amountPaise, same.paise)))
         .limit(1);
-      const [shared] = await tx
-        .select({ id: bills.id })
+      const [other] = await tx
+        .select({
+          shared: sql<boolean>`coalesce(bool_or(${expenses.claimantId} <> ${expense.claimantId}), false)`,
+          claimed: sql<boolean>`coalesce(bool_or(${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}), false)`,
+        })
         .from(bills)
         .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-        .where(
-          and(eq(bills.billNo, same.billNo), eq(bills.amountPaise, same.paise), isNull(bills.cancelledAt), ne(bills.id, bill.id), ne(expenses.claimantId, expense.claimantId)),
-        )
-        .limit(1);
-      const found: Duplicate[] = [...(ledger ? (["ledger"] as const) : []), ...(shared ? (["shared"] as const) : [])];
+        .where(and(eq(bills.billNo, same.billNo), eq(bills.amountPaise, same.paise), isNull(bills.cancelledAt), ne(bills.id, bill.id)));
+      const found: Duplicate[] = [
+        ...(ledger ? (["ledger"] as const) : []),
+        ...(other?.shared ? (["shared"] as const) : []),
+        ...(other?.claimed ? (["claimed"] as const) : []),
+      ];
       if (found.length) out[bill.id] = found;
     }
   }
