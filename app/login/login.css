@@ -193,6 +193,7 @@
   .login[data-state="signed-in"] :is(.o-run, .o-halo) { animation-name: login-hold; }
   .login[data-state="signed-in"] .o-full { visibility: visible; animation: login-strike var(--d-strike) var(--e-settle) both; }
   .login[data-state="signed-in"] :is(.r-leave, .r-loop) { animation-delay: 0ms; }
+  .login[data-state="signed-in"] .frame { animation-delay: var(--d-strike); }
   @keyframes login-strike { from { opacity: 0; } }
   @keyframes login-hold { from, to { stroke-dasharray: 420 4000; } }
 }

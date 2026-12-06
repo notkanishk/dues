@@ -28,6 +28,9 @@ function Address({ text }: { text: string }) {
   );
 }
 
+/** When phase 2 folds to Home: after the loop closes, or under reduced motion as soon as the strike ends. */
+export const foldAfter = (still: boolean) => (still ? STRIKE_MS : LOOP_MS) + FOLD_MS;
+
 /** Defence in depth, as the server's guard: one leading "/", then no backslash or control character; else Home. */
 export const landingFor = (next: string) => (/^\/(?![\/\\])[^\\\u0000-\u001f\u007f]*$/.test(next) ? next : "/");
 
@@ -52,7 +55,7 @@ export function Login({ state, email = "", people, next }: LoginState) {
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const home = () => location.replace(landingFor(next));
     const say = setTimeout(() => setSaid(words.live), still ? STRIKE_MS : LOOP_MS);
-    const fold = setTimeout(home, LOOP_MS + FOLD_MS);
+    const fold = setTimeout(home, foldAfter(still));
     addEventListener("keydown", home);
     addEventListener("pointerdown", home);
     return () => {

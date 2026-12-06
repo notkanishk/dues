@@ -105,4 +105,10 @@ describe("the signed-in hand-off", () => {
     for (const sent of ["//evil.com", "/\\evil.com", "/\t/evil.com", "/\n/evil.com", "/a\\b", "/a\u0000", "/a\u007f", "https://evil.com", ""])
       expect(landingFor(sent), JSON.stringify(sent)).toBe("/");
   });
+
+  it("folds to Home after the loop closes (800 + 400), or under reduced motion as soon as the strike ends (480 + 400)", async () => {
+    const { foldAfter } = await import("./login");
+    expect(foldAfter(false)).toBe(1200);
+    expect(foldAfter(true)).toBe(880);
+  });
 });
