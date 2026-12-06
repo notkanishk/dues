@@ -693,10 +693,14 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!answered || Object.keys(answers).length !== expected.length) return rejectField("refunds");
       return ok(
         [
-          // Unclaimed: a Bill on a draft Claim is claimed and stays as it is.
+          // Every live Bill is cancelled; one on a draft Claim comes off it first, as a return does (decision O3). A
+          // submitted one was refused above, so none is left on a Claim.
           ...expense.bills
-            .filter((b) => !b.cancelled && b.claim === null)
-            .map((b): Event => ({ type: "BillCancelled", billId: b.id, expenseId: expense.id, reason: "cancelled" })),
+            .filter((b) => !b.cancelled)
+            .flatMap((b): Event[] => [
+              ...(b.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: b.id, expenseId: expense.id } as const] : []),
+              { type: "BillCancelled", billId: b.id, expenseId: expense.id, reason: "cancelled" },
+            ]),
           ...expected
             .filter((r) => answers[r.id] === "written_off")
             .map((r): Event => ({ type: "RefundWrittenOff", refundId: r.id, expenseId: expense.id, amount: r.amount })),
