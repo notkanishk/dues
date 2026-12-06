@@ -1192,7 +1192,17 @@ describe("Authorization at the Actor Seam", () => {
     // The owner's own Purpose in Makerspace, made after the Order so the Order is in none: CorrectExpense links to it.
     const made = ok(await books.execute(actor, { type: "CreatePurpose", name: "Robotics trip", fundId: MAKERSPACE })).events[0];
     if (made?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
-    return { ...placed, deliveredBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId };
+    // Two entries without a bill, ready at once: one on a draft Claim, one ready for it (tasks 4.1, 4.2).
+    const entry = async () => {
+      const logged = ok(await books.execute(actor, { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-19", whatFor: "Auto to hardware market" }));
+      const bill = logged.events[1];
+      if (bill?.type !== "BillAdded") throw new Error("expected BillAdded");
+      return bill.billId;
+    };
+    const [claimedBillId, readyBillId] = [await entry(), await entry()];
+    const created = ok(await books.execute(actor, { type: "CreateClaim", billIds: [claimedBillId] })).events[0];
+    if (created?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
+    return { ...placed, deliveredBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId: created.claimId, claimedBillId, readyBillId };
   };
   type Target = Awaited<ReturnType<typeof books3000>>;
 
@@ -1216,6 +1226,10 @@ describe("Authorization at the Actor Seam", () => {
     UndoCloseOrder: { type: "UndoCloseOrder", billId: t.expectedBillId },
     MoveBill: { type: "MoveBill", billId: t.deliveredBillId, toExpenseId: otherExpenseId },
     DetachBill: { type: "DetachBill", billId: t.deliveredBillId },
+    CreateClaim: { type: "CreateClaim", billIds: [t.readyBillId] },
+    AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
+    RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },
+    DiscardClaim: { type: "DiscardClaim", claimId: t.claimId },
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1548,7 +1562,7 @@ describe("Authorization at the Actor Seam", () => {
   // and a role-less Actor, trying the same command and reads on Mickey's books before each step, get not_found or
   // forbidden and change nothing: no entry is written with Mickey as owner, and the two worlds never drift apart.
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
-    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", deliveredBillId: "x", refundId: "x", purposeId: "x" })) as Command["type"][];
+    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", deliveredBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
     const same = (x: unknown) => JSON.stringify(x).replace(ids, "#");
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
@@ -1609,7 +1623,7 @@ describe("Authorization at the Actor Seam", () => {
     for (const id of ["constructor", "__proto__", "toString"]) {
       const all = everyCommand(t, id);
       const commands = [
-        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, deliveredBillId: id, refundId: id, purposeId: id })),
+        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, deliveredBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id })),
         all.MoveBill,
         { ...all.CloseExpense, refunds: { [id]: "expected" as const } },
         logExpense("shop", 100, { fundId: id }),
