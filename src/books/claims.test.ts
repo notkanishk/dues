@@ -210,6 +210,12 @@ describe("Claim eligibility", () => {
     await expect(db.update(ledgerLines).set({ amountPaise: 1 }).where(eq(ledgerLines.id, line!.id))).rejects.toThrow();
     await expect(db.delete(ledgerLines).where(eq(ledgerLines.id, line!.id))).rejects.toThrow();
   });
+
+  it("the Ledger refuses TRUNCATE, so it can't be emptied wholesale either", async () => {
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: "SI-0043", amountPaise: 6000, source: "import" });
+    await expect(pool.query("truncate ledger_lines")).rejects.toMatchObject({ code: "23001" }); // restrict_violation
+    expect((await pool.query("select count(*)::int as n from ledger_lines")).rows[0].n).toBeGreaterThan(0);
+  });
 });
 
 describe("Draft edits", () => {
