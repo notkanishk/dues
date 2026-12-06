@@ -67,11 +67,12 @@ describe("demo login", () => {
     expect((await actorOf((await signInAs("mickey")).token)).roles).toEqual(["claimant", "admin"]);
   });
 
-  it("Courage has no role: no session, and the refused state of the login", async () => {
+  it("Courage has no role: no session, and the refused state of the login, his address in a one-minute cookie", async () => {
     const { response, token } = await signInAs("courage");
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("http://127.0.0.1:3000/login?refused=1");
     expect(token).toBeUndefined();
+    expect(response.headers.get("set-cookie")).toBe("dues_refused=courage%40example.org; Path=/; HttpOnly; SameSite=Lax; Max-Age=60");
   });
 
   it("a second sign-in is the same Claimant: keyed on the subject", async () => {
@@ -115,18 +116,60 @@ describe("demo login", () => {
 });
 
 describe("login state", () => {
-  it("demo: the picker of three fictional people", () => {
-    expect(demo.login({})).toEqual({ state: "demo", people: [{ id: "dexter", name: "Dexter" }, { id: "mickey", name: "Mickey" }, { id: "courage", name: "Courage" }], next: "/" });
+  const PEOPLE = [{ id: "dexter", name: "Dexter" }, { id: "mickey", name: "Mickey" }, { id: "courage", name: "Courage" }];
+  const none = { headers: new Headers() };
+  const refusal = (name: string, email: string) => ({ headers: new Headers({ cookie: `${name}=${encodeURIComponent(email)}` }) });
+
+  it("demo: resting, with the picker of three fictional people", async () => {
+    expect(await demo.login({}, none)).toEqual({ state: "rest", people: PEOPLE, next: "/" });
   });
 
-  it("refused wins over the picker", () => {
-    expect(demo.login({ refused: "1" }).state).toBe("refused");
+  it("OIDC: resting, no demo people, next kept only when it is a same-origin path", async () => {
+    expect(await live.login({ next: "/claims" }, none)).toEqual({ state: "rest", people: [], next: "/claims" });
+    expect((await live.login({ next: "//evil.example" }, none)).next).toBe("/");
   });
 
-  it("OIDC: signed out, no demo people, next kept only when it is a same-origin path", () => {
-    expect(live.login({ next: "/claims" })).toEqual({ state: "signed-out", people: [], next: "/claims" });
-    expect(live.login({ next: "//evil.example" }).next).toBe("/");
-    expect(live.login({ refused: "1" })).toEqual({ state: "refused", people: [], next: "/" });
+  it("refused: the address comes from the refusal cookie, never the URL; without the cookie the login rests", async () => {
+    expect(await live.login({ refused: "1" }, refusal("__Host-dues_refused", "dexter@example.edu"))).toEqual({ state: "refused", email: "dexter@example.edu", people: [], next: "/" });
+    expect((await demo.login({ refused: "1" }, refusal("dues_refused", "courage@example.edu"))).state).toBe("refused");
+    expect((await live.login({ refused: "1", email: "mallory@example.edu" }, none)).state).toBe("rest");
+    expect(JSON.stringify(await live.login({ refused: "1", email: "mallory@example.edu" }, none))).not.toContain("mallory");
+  });
+
+  it("each failure code names its state; the code itself goes no further", async () => {
+    const cases: [string, string][] = [
+      ["unreachable", "unreachable"],
+      ["zitadel", "unfinished"],
+      ["state", "unfinished"],
+      ["token", "unfinished"],
+      ["id_token", "unfinished"],
+      ["session", "unfinished"],
+      ["profile", "profile"],
+      ["anything-else", "rest"],
+    ];
+    for (const [error, state] of cases) expect(await live.login({ error }, none), error).toEqual({ state, people: [], next: "/" });
+  });
+
+  it("expired keeps next; signed out says so once", async () => {
+    expect(await live.login({ expired: "1", next: "/claims" }, none)).toEqual({ state: "expired", people: [], next: "/claims" });
+    expect((await live.login({ "signed-out": "1" }, none)).state).toBe("signed-out");
+  });
+
+  it("with a session behind the cookie: signed in, folding to next", async () => {
+    const { token } = await signInAs("dexter");
+    expect(await demo.login({ next: "/claims" }, withCookie(token))).toEqual({ state: "signed-in", people: PEOPLE, next: "/claims" });
+    expect((await demo.login({}, withCookie("not-a-session"))).state).toBe("rest");
+  });
+
+  it("the session cookie is seen even when its session is gone", () => {
+    expect(demo.hasSessionCookie(withCookie("gone"))).toBe(true);
+    expect(demo.hasSessionCookie(withCookie(undefined))).toBe(false);
+    expect(live.hasSessionCookie({ headers: new Headers({ cookie: "__Host-dues_session=x" }) })).toBe(true);
+  });
+
+  it("the refusal cookie is cleared once read, only when present", () => {
+    expect(live.forgetRefusal(refusal("__Host-dues_refused", "dexter@example.edu"))).toMatch(/^__Host-dues_refused=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/);
+    expect(live.forgetRefusal(none)).toBeNull();
   });
 });
 
@@ -201,7 +244,7 @@ describe("sign-out", () => {
     const { token } = await signInAs("dexter");
     const response = await demo.signOut(new Request(`${DEMO.appOrigin}/auth/sign-out`, { method: "POST", headers: { origin: DEMO.appOrigin, cookie: `dues_session=${token}` } }));
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("http://127.0.0.1:3000/login");
+    expect(response.headers.get("location")).toBe("http://127.0.0.1:3000/login?signed-out=1");
     expect(response.headers.get("set-cookie")).toMatch(/dues_session=;.*Max-Age=0/i);
     expect(await demo.authenticate(withCookie(token))).toBe("unauthenticated");
   });

@@ -27,7 +27,7 @@ const passes = (response: Response) => response.headers.get("x-middleware-next")
 
 describe("proxy", () => {
   it("lets the login, the sign-in routes and the health check through without a session", async () => {
-    for (const path of ["/login", "/login?refused=1", "/auth/sign-in", "/auth/callback?code=x", "/auth/demo", "/auth/sign-out", "/api/health"]) {
+    for (const path of ["/login", "/login?refused=1", "/auth/sign-in", "/auth/callback?code=x", "/auth/demo", "/auth/sign-out", "/api/health", "/favicon.svg", "/favicon-16.svg"]) {
       expect(passes(await proxy(request(path))), path).toBe(true);
     }
   });
@@ -40,7 +40,7 @@ describe("proxy", () => {
   });
 
   it("near-miss paths are gated too", async () => {
-    for (const path of ["/loginx", "/authx", "/auth/anything-else", "/auth/", "/auth/callback/x", "/api/healthz", "/api/health/x", "/favicon.svg", "/x.json"]) {
+    for (const path of ["/loginx", "/authx", "/auth/anything-else", "/auth/", "/auth/callback/x", "/api/healthz", "/api/health/x", "/favicon.svgx", "/favicon.ico", "/x.json"]) {
       expect(passes(await proxy(request(path))), path).toBe(false);
     }
   });
@@ -55,7 +55,15 @@ describe("proxy", () => {
     expect(passes(await proxy(request("/claims", `dues_session=${token}`)))).toBe(true);
   });
 
-  it("a cookie with no session behind it is sent to the login", async () => {
-    expect((await proxy(request("/", "dues_session=forged"))).headers.get("location")).toBe(`${ORIGIN}/login`);
+  it("a cookie with no session behind it: the login says the session expired, keeping where it was going", async () => {
+    expect((await proxy(request("/", "dues_session=forged"))).headers.get("location")).toBe(`${ORIGIN}/login?expired=1`);
+    expect((await proxy(request("/claims?x=1", "dues_session=forged"))).headers.get("location")).toBe(`${ORIGIN}/login?expired=1&next=%2Fclaims%3Fx%3D1`);
+  });
+
+  it("the login clears the one-minute refusal cookie as it shows it, and only then", async () => {
+    const shown = await proxy(request("/login?refused=1", "dues_refused=dexter%40example.edu"));
+    expect(passes(shown)).toBe(true);
+    expect(shown.headers.get("set-cookie")).toMatch(/^dues_refused=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0$/);
+    expect((await proxy(request("/login"))).headers.get("set-cookie")).toBeNull();
   });
 });

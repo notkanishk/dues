@@ -163,6 +163,15 @@ describe("starting a sign-in", () => {
     expect(setCookies(done).find((c) => c.startsWith("dues_session="))).toMatch(/^dues_session=[\w-]{43};/);
   });
 
+  it("prompt=select_account (\"Use another account\") reaches Zitadel; no other prompt does", async () => {
+    const chooser = await live.signIn(new Request(`${LIVE.appOrigin}/auth/sign-in?prompt=select_account`));
+    expect(new URL(chooser.headers.get("location")!).searchParams.get("prompt")).toBe("select_account");
+    for (const prompt of ["none", "login", "consent", ""]) {
+      const response = await live.signIn(new Request(`${LIVE.appOrigin}/auth/sign-in?prompt=${prompt}`));
+      expect(new URL(response.headers.get("location")!).searchParams.has("prompt"), prompt).toBe(false);
+    }
+  });
+
   it("there is no Zitadel sign-in where the demo login runs", async () => {
     expect((await demo.signIn(new Request("http://127.0.0.1:3000/auth/sign-in"))).status).toBe(404);
     expect((await demo.callback(new Request("http://127.0.0.1:3000/auth/callback?code=x&state=y"))).status).toBe(404);
@@ -170,10 +179,10 @@ describe("starting a sign-in", () => {
 });
 
 describe("the callback", () => {
-  it("a claimant: the code is exchanged with Basic auth and the PKCE verifier, the session opens, next is kept", async () => {
+  it("a claimant: the code is exchanged with Basic auth and the PKCE verifier, the session opens, the login finishes on to next", async () => {
     const response = await signIn(tokenFor("claimant"), "/claims?x=1");
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("https://dues.example.org/claims?x=1");
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?next=%2Fclaims%3Fx%3D1");
 
     const exchange = tokenCalls[0]!;
     expect(exchange.headers.get("authorization")).toBe(`Basic ${btoa("%3CCLIENT_ID%3E:%3CCLIENT_SECRET%3E")}`);
@@ -216,6 +225,12 @@ describe("the callback", () => {
       expect(response.headers.get("location"), name).toBe("https://dues.example.org/login?refused=1");
       expect(cookieValue(response, "__Host-dues_session"), name).toBeUndefined();
     }
+  });
+
+  it("refused: the address rides to the login in a one-minute httpOnly cookie, never in the URL", async () => {
+    const response = await signIn(tokenFor("admin-only", { sub: "refused-cookie", email: "dexter@example.edu" }));
+    expect(response.headers.get("location")).not.toContain("dexter");
+    expect(setCookies(response).find((c) => c.startsWith("__Host-dues_refused="))).toBe("__Host-dues_refused=dexter%40example.edu; Path=/; HttpOnly; SameSite=Lax; Max-Age=60; Secure");
   });
 
   it("a refused sign-in while signed in ends the old session and clears its cookie", async () => {
@@ -283,7 +298,7 @@ describe("the callback", () => {
   });
 
   it("an unsafe next lands on Home", async () => {
-    expect((await signIn(tokenFor("claimant"), "//evil.example")).headers.get("location")).toBe("https://dues.example.org/");
+    expect((await signIn(tokenFor("claimant"), "//evil.example")).headers.get("location")).toBe("https://dues.example.org/login");
   });
 
   it("a next planted in the flow cookie is checked again: Home, never another origin", async () => {
@@ -292,7 +307,7 @@ describe("the callback", () => {
     for (const next of ["@evil.example", "//evil.example", "/\\evil.example"]) {
       const flow = b64url(JSON.stringify({ state: "planted-state", nonce: nonceSent, verifier: "v".repeat(43), next }));
       const response = await callback("code=c&state=planted-state", flow);
-      expect(response.headers.get("location"), next).toBe("https://dues.example.org/");
+      expect(response.headers.get("location"), next).toBe("https://dues.example.org/login");
     }
   });
 
@@ -320,6 +335,18 @@ describe("the callback", () => {
     const response = await callback("error=access_denied&state=x", flowCookie);
     expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=zitadel");
     expect(setCookies(response).find((c) => c.startsWith("__Host-dues_oidc="))).toMatch(/Max-Age=0/);
+  });
+
+  it("the token endpoint answers 5xx, or the JWKS times out: Zitadel is unreachable", async () => {
+    tokenStatus = 503;
+    expect((await signIn(tokenFor("claimant"))).headers.get("location")).toBe("https://dues.example.org/login?error=unreachable");
+    tokenStatus = 200;
+    timesOut = JWKS;
+    expect((await signIn(tokenFor("claimant"))).headers.get("location")).toBe("https://dues.example.org/login?error=unreachable");
+    timesOut = DISCOVERY;
+    fresh();
+    idToken = tokenFor("claimant");
+    expect((await start()).response.headers.get("location")).toBe("https://dues.example.org/login?error=unreachable");
   });
 
   it("the token endpoint refuses: back to the login", async () => {
@@ -453,11 +480,11 @@ describe("calls to Zitadel", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     timesOut = `${ISSUER}/oauth/v2/token`;
     const response = await signIn(tokenFor("claimant"));
-    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=token");
+    expect(response.headers.get("location")).toBe("https://dues.example.org/login?error=unreachable");
     expect(JSON.stringify(logged.mock.calls)).toContain("sign-in: token: The operation timed out.");
     timesOut = DISCOVERY;
     fresh();
-    expect((await start()).response.headers.get("location")).toBe("https://dues.example.org/login?error=zitadel");
+    expect((await start()).response.headers.get("location")).toBe("https://dues.example.org/login?error=unreachable");
     timesOut = "";
     await signIn(tokenFor("claimant"));
     expect(new Set(zitadelCalls.map((call) => call.url))).toEqual(new Set([DISCOVERY, `${ISSUER}/oauth/v2/token`, JWKS]));
@@ -491,5 +518,57 @@ describe("calls to Zitadel", () => {
     const response = await signIn((nonce) => sign({ ...fixture("claimant"), nonce, iat: nowS, exp: nowS + 3600 }, { header: { alg: "RS256", kid: "k2", typ: "JWT" } }));
     expect((await actorOf(response)).roles).toEqual(["claimant"]);
     expect(callsTo(JWKS)).toBe(2);
+  });
+});
+
+describe("each sign-in outcome lands on its login state", () => {
+  /** Follows the callback's redirect into the login page: its query, and the cookies the callback set. */
+  async function landing(response: Response) {
+    const location = new URL(response.headers.get("location")!);
+    expect(location.pathname).toBe("/login");
+    const cookie = setCookies(response).map((c) => c.split(";")[0]).filter((c) => !c.endsWith("=")).join("; ");
+    return live.login(Object.fromEntries(location.searchParams), { headers: new Headers({ cookie }) });
+  }
+  const quiet = () => vi.spyOn(console, "error").mockImplementation(() => {});
+
+  it("signed in: the loop closes and folds to next", async () => {
+    expect(await landing(await signIn(tokenFor("claimant"), "/claims"))).toEqual({ state: "signed-in", people: [], next: "/claims" });
+  });
+
+  it("refused: the address that has no access", async () => {
+    expect(await landing(await signIn(tokenFor("admin-only", { sub: "refused-landing", email: "dexter@example.edu" })))).toMatchObject({ state: "refused", email: "dexter@example.edu" });
+  });
+
+  it("Zitadel unreachable: discovery, token or JWKS down, timed out or 5xx", async () => {
+    quiet();
+    tokenStatus = 502;
+    expect((await landing(await signIn(tokenFor("claimant")))).state).toBe("unreachable");
+    tokenStatus = 200;
+    timesOut = JWKS;
+    expect((await landing(await signIn(tokenFor("claimant")))).state).toBe("unreachable");
+    timesOut = DISCOVERY;
+    fresh();
+    expect((await landing((await start()).response)).state).toBe("unreachable");
+  });
+
+  it("sign-in didn't finish: state mismatch, token 4xx, refused ID token, Zitadel's own error, failed save", async () => {
+    quiet();
+    const { flowCookie } = await start();
+    expect((await landing(await callback("code=c&state=forged", flowCookie))).state).toBe("unfinished");
+    const started = await start();
+    expect((await landing(await callback(`error=access_denied&state=${started.authorize.searchParams.get("state")}`, started.flowCookie))).state).toBe("unfinished");
+    tokenStatus = 400;
+    expect((await landing(await signIn(tokenFor("claimant")))).state).toBe("unfinished");
+    tokenStatus = 200;
+    expect((await landing(await signIn(tokenFor("claimant", { nonce: "replayed" })))).state).toBe("unfinished");
+    vi.spyOn(db, "insert").mockImplementationOnce(() => {
+      throw new Error("database gone");
+    });
+    expect((await landing(await signIn(tokenFor("claimant")))).state).toBe("unfinished");
+  });
+
+  it("profile missing: no name or email in the ID token", async () => {
+    quiet();
+    expect((await landing(await signIn(tokenFor("claimant", { email: undefined })))).state).toBe("profile");
   });
 });
