@@ -2597,67 +2597,118 @@ describe("Claim drafts", () => {
   });
 
   const reached = new Set<string>(); // accepted command types over every seed below
-  // Invariants (design §1): a Bill never appears on two Claims; a Claim's total is Σ its lines rounded up to the rupee.
-  // A model of which Bill is on which Claim is kept from the accepted commands alone, never from the events.
-  it.each([1, 2, 3, 5, 8, 13, 21, 34])("for any command sequence (seed %i): no Bill on two Claims, and total = Σ lines rounded up", (seed) => {
+  // Invariants (design §1): a Bill never appears on two Claims; every drafted Bill's Expense shares its Claim's Fund and
+  // Claimant and has a What for; a Claim's total is Σ its lines rounded up to the rupee. A model of which Bill is on which
+  // Claim, and of each line's amount, is kept from the accepted commands alone, never from the events.
+  it.each([1, 2, 3, 5, 8, 13, 21, 34])("for any command sequence (seed %i): no Bill on two Claims, drafted Bills fit their Claim, total = Σ lines rounded up", (seed) => {
     let state = seed;
     // The high bits: an LCG's low bits cycle with a short period, which would skip some choices for ever.
     const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31) >>> 16;
     const pick = <T>(xs: readonly T[]) => xs[next() % xs.length]!;
-    const paise: Record<string, number> = { "b-1": 6000, "b-2": 118025, "b-3": 25001, "b-4": 4099, "b-5": 99 };
     let slice = entries({ paise: 6000 }, { paise: 118025 }, { paise: 25001, fundId: TRAVEL }, { paise: 4099 }, { paise: 99, fundId: TRAVEL });
-    const fundOf = (billId: string) => (["b-3", "b-5"].includes(billId) ? TRAVEL : MAKERSPACE);
+    // And an Order e-6 with What for, whose delivered ₹1,200.00 Bill b-7 has its document: ready, and it can be detached.
+    slice = run({ ...slice, links }, { ...logExpense("online", 300000), whatFor: "Servo" }, ["e-6", "b-6"]).slice;
+    slice = run(slice, { type: "SplitExpectedBill", billId: "b-6", amount: rupees(120000), fulfilledOn: "2026-11-21" }, ["b-7"]).slice;
+    billOf(slice, "b-7").paperlessId = 7;
+    // A line's printed amount, and Σ partial Refunds on it claimed net (O4).
+    const printed = new Map(Object.entries({ "b-1": 6000, "b-2": 118025, "b-3": 25001, "b-4": 4099, "b-5": 99, "b-7": 120000 }));
+    const net = new Map<string, number>();
     const on = new Map<string, string>(); // billId → claimId
     const live = new Set<string>();
-    const gone = new Set<string>(); // returned: cancelled for good
+    const gone = new Set<string>(); // returned or closed: cancelled for good
+    const blank = (whatFor: string | null | undefined) => !whatFor?.trim();
     let made = 0;
     const seen = reached;
-    for (let step = 0; step < 40; step++) {
-      const billIds = Object.keys(paise);
+    for (let step = 0; step < 60; step++) {
+      const before = slice;
+      const expenseOf = (billId: string) => Object.values(before.expenses).find((e) => e.bills.some((b) => b.id === billId));
+      const billIds = Object.values(before.expenses).flatMap((e) => e.bills.map((b) => b.id));
+      const expenseIds = Object.keys(before.expenses);
       const claimIds = [...live, "c-unknown"];
       // A returned Bill's Refund is still expected: closing answers it (kept expected).
       const closing = (expenseId: string): Command => ({
         type: "CloseExpense",
         expenseId,
         reason: "personal",
-        refunds: Object.fromEntries((slice.expenses[expenseId]?.refunds ?? []).filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, "expected"])),
+        refunds: Object.fromEntries((before.expenses[expenseId]?.refunds ?? []).filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, "expected"])),
       });
       const command: Command = pick([
         create(...[...new Set([pick(billIds), pick(billIds)])]),
         create(pick(billIds)),
         { type: "AddBill", claimId: pick(claimIds), billId: pick(billIds) },
         { type: "AddBill", claimId: pick(claimIds), billId: pick(billIds) },
-        { type: "RemoveBill", billId: pick(billIds) },
+        { type: "RemoveBill", billId: pick([...on.keys(), "b-1"]) }, // mostly one that is on a Claim
         { type: "DiscardClaim", claimId: pick(claimIds) },
         { type: "ReturnBill", billId: pick(billIds) },
-        closing(pick(billIds).replace("b-", "e-")),
+        closing(pick(expenseIds)),
+        { type: "CorrectExpense", expenseId: pick(expenseIds), fundId: pick([MAKERSPACE, TRAVEL]) },
+        { type: "CorrectExpense", expenseId: pick(expenseIds), whatFor: pick([null, "", "  ", "Auto to hardware market"]) },
+        { type: "MoveBill", billId: pick(billIds), toExpenseId: pick(expenseIds) },
+        { type: "DetachBill", billId: pick(billIds) },
+        { type: "CorrectBill", billId: pick(billIds), amount: rupees(pick([5000, 7001, 118025])) },
+        { type: "ExpectRefund", billId: pick(billIds), amount: rupees(pick([500, 1000])), reason: "partial", claimAs: pick(["net", "full"] as const) },
       ]);
       const claimId = `c-${made + 1}`;
-      const { decision, slice: after } = run(slice, command, command.type === "ReturnBill" ? [`r-${step}`] : [claimId]);
+      const newIds = command.type === "CreateClaim" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
+      const { decision, slice: after } = run(before, command, newIds);
       if (!decision.ok) continue;
       seen.add(command.type);
       slice = after;
-      if (command.type === "CreateClaim") {
-        made++;
-        live.add(claimId);
-        for (const id of command.billIds) on.set(id, claimId);
-      }
-      if (command.type === "AddBill") on.set(command.billId, command.claimId);
-      if (command.type === "RemoveBill") on.delete(command.billId);
-      if (command.type === "ReturnBill") (on.delete(command.billId), gone.add(command.billId));
-      // Closing takes the Expense's Bill off any draft and cancels it (O3); entry e-n holds Bill b-n.
-      if (command.type === "CloseExpense") (on.delete(command.expenseId.replace("e-", "b-")), gone.add(command.expenseId.replace("e-", "b-")));
-      if (command.type === "DiscardClaim") {
-        live.delete(command.claimId);
-        for (const [b, c] of on) if (c === command.claimId) on.delete(b);
+      switch (command.type) {
+        case "CreateClaim":
+          made++;
+          live.add(claimId);
+          for (const id of command.billIds) on.set(id, claimId);
+          break;
+        case "AddBill":
+          on.set(command.billId, command.claimId);
+          break;
+        case "RemoveBill":
+        case "DetachBill": // its new Expense has no What for
+          on.delete(command.billId);
+          break;
+        case "ReturnBill":
+          on.delete(command.billId);
+          gone.add(command.billId);
+          break;
+        case "CloseExpense": // its Bills come off any draft and are cancelled (O3)
+          for (const b of before.expenses[command.expenseId]!.bills) (on.delete(b.id), gone.add(b.id));
+          break;
+        case "DiscardClaim":
+          live.delete(command.claimId);
+          for (const [b, c] of on) if (c === command.claimId) on.delete(b);
+          break;
+        case "CorrectExpense": {
+          // Another Fund, or no What for: its Bills come off their draft (claims "Expense moved while its Bill is on a draft").
+          const expense = before.expenses[command.expenseId]!;
+          const moved = command.fundId !== undefined && command.fundId !== expense.fundId;
+          if (moved || (command.whatFor !== undefined && blank(command.whatFor))) for (const b of expense.bills) on.delete(b.id);
+          break;
+        }
+        case "MoveBill": {
+          const target = before.expenses[command.toExpenseId]!;
+          if (target.fundId !== expenseOf(command.billId)!.fundId || blank(target.whatFor)) on.delete(command.billId);
+          break;
+        }
+        case "CorrectBill":
+          if (command.amount) printed.set(command.billId, command.amount.paise);
+          break;
+        case "ExpectRefund":
+          if (command.claimAs === "net") net.set(command.billId, (net.get(command.billId) ?? 0) + command.amount.paise);
+          break;
       }
       const lines = [...live].flatMap((c) => claimView(slice, c)!.lines.map((l) => [l.billId, c] as const));
       expect(new Set(lines.map(([b]) => b)).size).toBe(lines.length); // no Bill on two Claims
       expect(new Map(lines)).toEqual(on);
+      for (const expense of Object.values(slice.expenses)) {
+        for (const bill of expense.bills.filter((b) => b.claim === "draft")) {
+          const claim = slice.claims![bill.claimId!]!;
+          expect({ fundId: expense.fundId, claimantId: expense.claimantId }).toEqual({ fundId: claim.fundId, claimantId: claim.claimantId });
+          expect(blank(expense.whatFor), `${bill.id} on ${claim.id} with What for ${JSON.stringify(expense.whatFor)}`).toBe(false);
+        }
+      }
       for (const c of live) {
-        const mine = [...on].filter(([, claim]) => claim === c).map(([b]) => b);
-        expect(new Set(mine.map(fundOf)).size).toBeLessThanOrEqual(1); // one Fund per Claim
-        const total = mine.reduce((t, b) => t + paise[b]!, 0);
+        const total = [...on].filter(([, claim]) => claim === c).reduce((t, [b]) => t + printed.get(b)! - (net.get(b) ?? 0), 0);
         expect(claimView(slice, c)!.total).toEqual(rupees(Math.ceil(total / 100) * 100));
       }
       for (const b of gone) expect(billOf(slice, b).cancelled).toBe(true);
@@ -2665,6 +2716,18 @@ describe("Claim drafts", () => {
   });
 
   it("the seeds above reach every command, so the invariants are never checked on refusals alone", () => {
-    expect([...reached].sort()).toEqual(["AddBill", "CloseExpense", "CreateClaim", "DiscardClaim", "RemoveBill", "ReturnBill"]);
+    expect([...reached].sort()).toEqual([
+      "AddBill",
+      "CloseExpense",
+      "CorrectBill",
+      "CorrectExpense",
+      "CreateClaim",
+      "DetachBill",
+      "DiscardClaim",
+      "ExpectRefund",
+      "MoveBill",
+      "RemoveBill",
+      "ReturnBill",
+    ]);
   });
 });
