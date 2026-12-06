@@ -2535,6 +2535,41 @@ describe("Claim drafts", () => {
     });
   });
 
+  describe("Expense moved while its Bill is on a draft", () => {
+    // e-1 (Makerspace) holds b-1 on draft c-1; e-2 is in Travel grant; e-3 is in Makerspace.
+    const drafted = (): Slice => ({ ...run(entries({ paise: 6000 }, { paise: 25000, fundId: TRAVEL }, { paise: 4000 }), create("b-1"), ["c-1"]).slice, links });
+    const off = { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" } as const;
+
+    it("CorrectExpense to another Fund: the Bill is taken off the first Fund's draft, and put on no other", () => {
+      const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", fundId: TRAVEL });
+      expect(decision).toEqual({
+        ok: true,
+        jobs: [],
+        events: [{ type: "ExpenseCorrected", expenseId: "e-1", changes: { fundId: { from: MAKERSPACE, to: TRAVEL } } }, off],
+      });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
+      expect(claimView(slice, "c-1")!.lines).toEqual([]);
+    });
+
+    it("Move inside the same Fund: a corrected What for leaves the Bill on its draft", () => {
+      const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", whatFor: "Soldering supplies" });
+      expect(decision).toMatchObject({ ok: true, events: [{ type: "ExpenseCorrected" }] });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: "draft", claimId: "c-1" });
+    });
+
+    it("MoveBill to an Expense in another Fund: the Bill comes off the draft before it moves", () => {
+      const { decision, slice } = run(drafted(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" });
+      expect(decision).toEqual({ ok: true, jobs: [], events: [off, { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" }] });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
+    });
+
+    it("MoveBill to an Expense of the same Fund with a What for: the Bill stays on its draft", () => {
+      const { decision, slice } = run(drafted(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-3" });
+      expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-3" }] });
+      expect(claimView(slice, "c-1")!.lines).toMatchObject([{ billId: "b-1", expenseId: "e-3" }]);
+    });
+  });
+
   const reached = new Set<string>(); // accepted command types over every seed below
   // Invariants (design §1): a Bill never appears on two Claims; a Claim's total is Σ its lines rounded up to the rupee.
   // A model of which Bill is on which Claim is kept from the accepted commands alone, never from the events.
