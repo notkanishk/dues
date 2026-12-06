@@ -215,8 +215,10 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       let endpoints;
       try {
         endpoints = await discovery(config.oidc.issuer);
-      } catch {
-        return redirect("/login?error=unreachable");
+      } catch (error) {
+        // The callback's split: no answer is "unreachable"; a 4xx, bad JSON or another issuer is "didn't finish".
+        console.error(`sign-in: discovery: ${causeOf(error)}`);
+        return redirect(unreachable(error) ? "/login?error=unreachable" : "/login?error=token");
       }
       const flow = { state: random(), nonce: random(), verifier: random(), next: safeNext(new URL(request.url).searchParams.get("next"), config.appOrigin) };
       const authorize = new URL(endpoints.authorization_endpoint);
