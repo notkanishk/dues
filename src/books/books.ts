@@ -1,8 +1,9 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, expenses, funds as fundsTable, idempotencyKeys, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { claimLabel } from "@/src/claims/claims";
 import { type Money, money, sum } from "@/src/money/money";
 import {
   type Actor,
@@ -12,6 +13,10 @@ import {
   type BillStatus,
   type ClaimAs,
   claimable,
+  type ClaimState,
+  type ClaimStatus,
+  claimView,
+  type Duplicate,
   type CloseChoice,
   type CloseReason,
   type Command,
@@ -77,6 +82,8 @@ const ownExpenses = (actor: Actor) => eq(expenses.claimantId, actor.claimantId);
  * token carries its issuing Claimant's scope and nothing more, and Intake acts as the document owner's Claimant.
  */
 const scope = (actor: Actor) => (isAdmin(actor) ? undefined : ownExpenses(actor));
+/** The same ownership filter on Claims: the Actor's own, or every Claimant's for an admin by session. */
+const claimScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(claims.claimantId, actor.claimantId));
 const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
 
 /**
@@ -92,14 +99,20 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
     .where(and(inArray(expenses.id, wanted), scope(actor)));
   if (rows.length === 0) return [];
   const found = rows.map((r) => r.id);
-  const billRows = await q.select().from(bills).where(inArray(bills.expenseId, found)).orderBy(bills.id);
+  // Each Bill with the status of the Claim it is on, if any: a Bill is claimed from the moment it is added, draft included.
+  const billRows = await q
+    .select({ bill: bills, claimStatus: claims.status })
+    .from(bills)
+    .leftJoin(claims, eq(bills.claimId, claims.id))
+    .where(inArray(bills.expenseId, found))
+    .orderBy(bills.id);
   const refundRows = await q.select().from(refunds).where(inArray(refunds.expenseId, found)).orderBy(refunds.id);
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = billRows
-      .filter((b) => b.expenseId === row.id)
-      .map((b) => ({
+      .filter(({ bill: b }) => b.expenseId === row.id)
+      .map(({ bill: b, claimStatus }) => ({
         id: b.id,
         reference: b.reference,
         cancelReason: b.cancelReason,
@@ -116,7 +129,10 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
         fromBillId: b.fromBillId,
         fromRefundId: b.fromRefundId,
-        claim: null, // ponytail: no Claims table yet; filled from Claim membership when Claims land
+        claim: claimStatus as ClaimStatus | null, // the claims_status check keeps it one of these
+        claimId: b.claimId,
+        // ponytail: no Check is stored until LogDocument raises them (tasks 3.9, 3.10); none is open until then.
+        openCheck: false,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -154,9 +170,19 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   });
 }
 
-// How many new rows each command may create, and which Expenses it touches.
-async function touches(tx: Tx, command: Command): Promise<[number, string[]]> {
+// How many new rows each command may create, which Expenses it touches, and which Claims it names.
+async function touches(tx: Tx, command: Command): Promise<[number, string[], string[]?]> {
   switch (command.type) {
+    case "CreateClaim":
+      return [1, Array.isArray(command.billIds) ? (await Promise.all(command.billIds.map((id) => expenseOf(tx, bills, id)))).flat() : []];
+    case "AddBill":
+      return [0, await expenseOf(tx, bills, command.billId), [command.claimId]];
+    case "RemoveBill":
+      return [0, await expenseOf(tx, bills, command.billId)];
+    case "DiscardClaim": {
+      const held = isUuid(command.claimId) ? await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.claimId, command.claimId)) : [];
+      return [0, held.map((r) => r.id), [command.claimId]];
+    }
     case "LogExpense":
     case "LogNoBillEntry":
       return [2, []];
@@ -192,10 +218,15 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[]]> {
  * anything else is not_found. Read before the lock, so `attempt` checks it again under the lock.
  */
 async function ownersOf(tx: Tx, actor: Actor, command: Command): Promise<string[]> {
-  const wanted = (await touches(tx, command))[1].filter(isUuid);
-  const rows = wanted.length
-    ? await tx.select({ id: expenses.id, owner: expenses.claimantId }).from(expenses).where(and(inArray(expenses.id, wanted), scope(actor)))
-    : [];
+  const [, expenseIds, claimIds = []] = await touches(tx, command);
+  const named = claimIds.filter(isUuid);
+  const wanted = [...expenseIds, ...named].filter(isUuid);
+  const rows = [
+    ...(expenseIds.length
+      ? await tx.select({ id: expenses.id, owner: expenses.claimantId }).from(expenses).where(and(inArray(expenses.id, expenseIds.filter(isUuid)), scope(actor)))
+      : []),
+    ...(named.length ? await tx.select({ id: claims.id, owner: claims.claimantId }).from(claims).where(and(inArray(claims.id, named), claimScope(actor))) : []),
+  ];
   // Gathered in the command's order, so the sort alone fixes the lock order, never the database's row order.
   const owner = new Map(rows.map((r) => [r.id, r.owner]));
   const owners = [...new Set(wanted.flatMap((id) => owner.get(id) ?? []))];
@@ -203,11 +234,18 @@ async function ownersOf(tx: Tx, actor: Actor, command: Command): Promise<string[
 }
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
-  const [count, expenseIds] = await touches(tx, command);
+  const [count, expenseIds, claimIds = []] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds);
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
+  const named = claimIds.filter(isUuid);
+  const claimRows = named.length ? await tx.select().from(claims).where(and(inArray(claims.id, named), claimScope(actor))) : [];
+  const claimStates = Object.fromEntries(
+    claimRows.map((c): [string, ClaimState] => [c.id, { id: c.id, claimantId: c.claimantId, fundId: c.fundId, status: c.status as ClaimStatus }]),
+  );
+  const adding = command.type === "CreateClaim" ? command.billIds : command.type === "AddBill" ? [command.billId] : [];
+  const duplicates = adding.length ? await duplicatesOf(tx, Object.values(expenses), adding) : undefined;
   // What the Expense's Claimant may link it to: a new one is the Actor's, and goes where the Actor's prompt preselects
   // when it names neither; a corrected one stays its owner's (an admin's included).
   let links: Links | undefined;
@@ -217,7 +255,40 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const owner = own(expenses, command.expenseId)?.claimantId;
     if (owner) links = await linksFor(tx, owner, command);
   }
-  return { newIds: rows.map((r) => r.id), expenses, ...(links && { links }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(duplicates && { duplicates }) };
+}
+
+/**
+ * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
+ * with the Bill's number and amount, or another Claimant's live Bill with them (no Payback link exists yet, so every such
+ * Bill is unlinked). Unscoped on purpose (design D6); only which rule matched leaves this function.
+ */
+// ponytail: exact Bill number and amount only; the other block rules (Amazon shipment, file checksum), number
+// normalisation and Payback links arrive with tasks 5.2 and 5.6.
+async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
+  const out: Record<string, Duplicate[]> = {};
+  for (const expense of loaded) {
+    for (const bill of expense.bills) {
+      if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
+      const same = { billNo: bill.billNo, paise: bill.amount.paise };
+      const [ledger] = await tx
+        .select({ id: ledgerLines.id })
+        .from(ledgerLines)
+        .where(and(eq(ledgerLines.billNo, same.billNo), eq(ledgerLines.amountPaise, same.paise)))
+        .limit(1);
+      const [shared] = await tx
+        .select({ id: bills.id })
+        .from(bills)
+        .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+        .where(
+          and(eq(bills.billNo, same.billNo), eq(bills.amountPaise, same.paise), isNull(bills.cancelledAt), ne(bills.id, bill.id), ne(expenses.claimantId, expense.claimantId)),
+        )
+        .limit(1);
+      const found: Duplicate[] = [...(ledger ? (["ledger"] as const) : []), ...(shared ? (["shared"] as const) : [])];
+      if (found.length) out[bill.id] = found;
+    }
+  }
+  return out;
 }
 
 /** The Fund, Purpose and Payment method the command names, if the Expense's Claimant has them (else absent: not_found), and the default. */
@@ -252,10 +323,13 @@ async function expenseOf(tx: Tx, table: typeof bills | typeof refunds, id: strin
 /** An event would change a Claimant whose lock is not held (an admin moved the Bill after the owners were read): rerun. */
 class OwnersMoved extends Error {}
 
-/** The Expense an event changes; its owner is the audit entry's owner. A moved Bill belongs where it lands. */
-const expenseOfEvent = (event: Event) => ("expenseId" in event ? event.expenseId : event.toExpenseId);
+/** The audit entry's owner: the Claimant of the Expense an event changes (a moved Bill belongs where it lands), or of the Claim. */
+const ownerOfEvent = (slice: Slice, event: Event) =>
+  event.type === "ClaimCreated" || event.type === "ClaimDiscarded"
+    ? event.claimantId
+    : slice.expenses["expenseId" in event ? event.expenseId : event.toExpenseId]!.claimantId;
 
-type Entity = "expense" | "bill" | "refund";
+type Entity = "expense" | "bill" | "refund" | "claim";
 function entityOf(event: Event): [Entity, string] {
   switch (event.type) {
     case "ExpenseLogged":
@@ -275,7 +349,11 @@ function entityOf(event: Event): [Entity, string] {
     case "RemainderWrittenOff":
     case "RemainderWriteOffWithdrawn":
     case "BillWithdrawn":
+    case "BillAddedToClaim":
       return ["bill", event.billId];
+    case "ClaimCreated":
+    case "ClaimDiscarded":
+      return ["claim", event.claimId];
     case "RefundExpected":
     case "RefundReceived":
     case "RefundWrittenOff":
@@ -284,7 +362,8 @@ function entityOf(event: Event): [Entity, string] {
   }
 }
 
-function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | BillStatus | RefundStatus | null {
+function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | BillStatus | RefundStatus | ClaimStatus | null {
+  if (entity === "claim") return slice.claims?.[id]?.status ?? null;
   if (entity === "expense") {
     const expense = slice.expenses[id];
     return expense ? deriveExpense(expense).status : null;
@@ -348,7 +427,18 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.update(bills).set({ amountPaise: event.amount.paise }).where(eq(bills.id, event.billId));
       return;
     case "BillRemovedFromClaim":
-      return; // ponytail: the loader never loads a Claim yet, so this cannot happen; deletes the Claim line once Claims land
+      await tx.update(bills).set({ claimId: null }).where(eq(bills.id, event.billId));
+      return;
+    case "BillAddedToClaim":
+      await tx.update(bills).set({ claimId: event.claimId }).where(eq(bills.id, event.billId));
+      return;
+    case "ClaimCreated":
+      await tx.insert(claims).values({ id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, createdAt: at });
+      return;
+    // Its Bills came off it first (BillRemovedFromClaim); the audit log keeps that it existed (design D2).
+    case "ClaimDiscarded":
+      await tx.delete(claims).where(eq(claims.id, event.claimId));
+      return;
     case "BillCancelled":
       await tx.update(bills).set({ cancelledAt: at, cancelReason: event.reason }).where(eq(bills.id, event.billId));
       return;
@@ -461,7 +551,7 @@ type Staged =
 async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: string[], at: Date, enqueue: Deps["enqueue"]): Promise<Staged> {
   const slice = await loadSlice(tx, actor, command);
   // Nothing is decided on a Claimant whose lock is not held: a Bill changed owner after the owners were read. Rerun.
-  if (Object.values(slice.expenses).some((e) => !owners.includes(e.claimantId))) throw new OwnersMoved();
+  if ([...Object.values(slice.expenses), ...Object.values(slice.claims ?? {})].some((e) => !owners.includes(e.claimantId))) throw new OwnersMoved();
   const decision = decide(slice, command, actor, at);
   if (!decision.ok) return decision; // a rejected command changes nothing
 
@@ -472,7 +562,7 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
     const fromState = stateOf(state, entity, entityId);
     state = apply(state, event);
     return {
-      ownerId: state.expenses[expenseOfEvent(event)]!.claimantId,
+      ownerId: ownerOfEvent(state, event),
       event: event.type,
       entity,
       entityId,
@@ -550,14 +640,14 @@ export function createBooks({ db, now, enqueue }: Deps) {
   /**
    * A read entry (decision X2; identity-access "Admin sees everything"): written when the Actor opened another
    * Claimant's Expense or Order, which only an admin by session can, before the data is returned; an own read writes
-   * nothing. `command` is the query, `event` is "Read"; the entity is the Expense, so it lists among its changes.
-   * ponytail: Claims have no query yet; `claim` passes its Claim here with entity "claim" when it lands.
+   * nothing. `command` is the query, `event` is "Read"; the entity is the Expense (or the Claim), so it lists among its changes.
    * ponytail: the read entry is written outside the owner's lock, so it can sort just after an owner change the admin
    * did not see; load and audit under `lockClaimant(owner)` if exact ordering ever matters.
    */
-  const auditRead = async (actor: Actor, query: "expense" | "order", expense: { id: string; claimantId: string }) => {
-    if (expense.claimantId === actor.claimantId) return;
-    await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: expense.claimantId, command: query, event: "Read", entity: "expense", entityId: expense.id });
+  const auditRead = async (actor: Actor, query: "expense" | "order" | "claim", read: { id: string; claimantId: string }) => {
+    if (read.claimantId === actor.claimantId) return;
+    const entity = query === "claim" ? "claim" : "expense";
+    await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: read.claimantId, command: query, event: "Read", entity, entityId: read.id });
   };
 
   async function attempt(actor: Actor, command: AnyCommand, key: string | undefined): Promise<Result> {
@@ -657,6 +747,48 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!mayEnter(actor)) return forbidden;
       const templates = await templatesOf(db, actor, fundId);
       return templates ? { ok: true as const, templates } : notFound;
+    },
+
+    /** The Actor's Claims (an admin's by session: every Claimant's, D6), oldest first, each shown by its name or "Draft". */
+    async claims(actor: Actor) {
+      if (!mayEnter(actor)) return forbidden;
+      const rows = await db.select().from(claims).where(claimScope(actor)).orderBy(claims.id);
+      return {
+        ok: true as const,
+        claims: rows.map((r) => ({ id: r.id, fundId: r.fundId, status: r.status as ClaimStatus, name: r.name, label: claimLabel(r.name) })),
+      };
+    },
+
+    /**
+     * One Claim (claims "Claim record"): its lines, each one Bill at its claimable amount with its remark, What for and
+     * Purpose; the exact sum and the total rounded up to the rupee, both derived on read while it is a draft (D3).
+     */
+    async claim(actor: Actor, id: string) {
+      if (!mayEnter(actor)) return forbidden;
+      if (!isUuid(id)) return notFound;
+      const [row] = await db.select().from(claims).where(and(eq(claims.id, id), claimScope(actor)));
+      if (!row) return notFound;
+      const held = await db.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.claimId, id));
+      const loaded = await loadExpenses(db, actor, held.map((r) => r.id));
+      const state: ClaimState = { id: row.id, claimantId: row.claimantId, fundId: row.fundId, status: row.status as ClaimStatus };
+      const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
+      await auditRead(actor, "claim", row);
+      const expenseOf = (expenseId: string) => loaded.find((e) => e.state.id === expenseId)!;
+      return {
+        ok: true as const,
+        claim: {
+          ...state,
+          name: row.name,
+          label: claimLabel(row.name),
+          lines: view.lines.map((line) => {
+            const { state: expense, bills: held } = expenseOf(line.expenseId);
+            const bill = held.find((b) => b.id === line.billId)!;
+            return { ...line, reference: bill.reference, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId };
+          }),
+          sum: view.sum,
+          total: view.total,
+        },
+      };
     },
 
     /** One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3). */

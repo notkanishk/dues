@@ -1,6 +1,6 @@
 // Books' functional core (design §1): decide and apply are pure; the shell (books.ts) does the I/O.
 import { isDeepStrictEqual } from "node:util";
-import { formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
+import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
 
 // ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
@@ -189,6 +189,17 @@ export function advanceState(total: Money | null, left: Money | null): AdvanceSt
 /** The remark a leftover's No bill starts with (FUNCTIONAL §2 Bill, W2.9); the Claimant can edit it. */
 export const NO_INVOICE_REMARK = "No invoice from seller";
 const CLOSE_REASONS: readonly string[] = ["personal", "duplicate", "written_off"] satisfies CloseReason[];
+/**
+ * Starts a draft Claim from ready Bills (claims "Building a draft Claim"). Its Fund is theirs: each Fund files as its own
+ * Claim, so Bills of two Funds are refused together. The Claim is the Bills' Claimant's, whoever starts it (an admin too).
+ */
+export type CreateClaim = { readonly type: "CreateClaim"; readonly billIds: readonly string[] };
+/** Puts a ready Bill on a draft Claim of its own Fund and Claimant. */
+export type AddBill = { readonly type: "AddBill"; readonly claimId: string; readonly billId: string };
+/** Takes a Bill off its draft Claim: ready again, recording no Claim (claims "Draft edits only"). */
+export type RemoveBill = { readonly type: "RemoveBill"; readonly billId: string };
+/** Discards a draft Claim: every Bill on it is ready again and the Claim is gone; the audit log keeps that it existed. */
+export type DiscardClaim = { readonly type: "DiscardClaim"; readonly claimId: string };
 export type Command =
   | LogExpense
   | LogNoBillEntry
@@ -206,7 +217,11 @@ export type Command =
   | CloseOrder
   | UndoCloseOrder
   | MoveBill
-  | DetachBill;
+  | DetachBill
+  | CreateClaim
+  | AddBill
+  | RemoveBill
+  | DiscardClaim;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
@@ -250,6 +265,9 @@ export type Event =
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
   | { readonly type: "ExpectedBillIncreased"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string }
+  | { readonly type: "ClaimCreated"; readonly claimId: string; readonly claimantId: string; readonly fundId: string }
+  | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
+  | { readonly type: "ClaimDiscarded"; readonly claimId: string; readonly claimantId: string }
   | { readonly type: "BillCancelled"; readonly billId: string; readonly expenseId: string; readonly reason: "cancelled" | "returned" }
   | {
       readonly type: "RefundExpected";
@@ -319,7 +337,9 @@ export type RejectionReason =
   | "stale_form"
   | "idempotency_conflict"
   | "validation";
-export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string };
+/** What the duplicate guard matched (blocked_duplicate): a Ledger line, or the same Bill held by another Claimant with no Payback link. */
+export type Duplicate = "ledger" | "shared";
+export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly blocker?: Duplicate };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
 export type BillKind = "invoice" | "informal" | "payment_proof" | "no_bill";
@@ -342,8 +362,14 @@ export type BillState = {
   /** The Refund received short a shortfall's No bill came from (A3b); absent or null otherwise. */
   fromRefundId?: string | null;
   /** The state of the Claim it is on; a Bill is claimed from the moment it is added, draft included. Null until Claims exist (the loader fills it then). */
-  claim: "draft" | "submitted" | "reimbursed" | null;
+  claim: ClaimStatus | null;
+  /** The Claim it is on; absent or null when on none. */
+  claimId?: string | null;
+  /** An open Check (bill-matching "Anything else raises a Check") keeps it off every Claim until confirmed or moved. */
+  openCheck?: boolean;
 };
+export type ClaimStatus = "draft" | "submitted" | "reimbursed";
+export type ClaimState = { id: string; claimantId: string; fundId: string; status: ClaimStatus };
 export type RefundState = {
   id: string;
   /** The Bill it came from. */
@@ -381,7 +407,15 @@ export type ExpenseState = {
  * What a command touches, loaded by the shell under the Claimant's lock. newIds are fresh UUIDv7 keys from Postgres.
  * links: for LogExpense and CorrectExpense, what the Expense's Claimant may link it to.
  */
-export type Slice = { readonly newIds: readonly string[]; readonly expenses: Readonly<Record<string, ExpenseState>>; readonly links?: Links };
+export type Slice = {
+  readonly newIds: readonly string[];
+  readonly expenses: Readonly<Record<string, ExpenseState>>;
+  readonly links?: Links;
+  /** The Claims the command names, and those holding the Bills it loads. */
+  readonly claims?: Readonly<Record<string, ClaimState>>;
+  /** For a Bill going onto a Claim: what the duplicate guard matched, across all Claimants (design D6: the shell's read). */
+  readonly duplicates?: Readonly<Record<string, readonly Duplicate[]>>;
+};
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
   readonly funds: Readonly<Record<string, true>>;
@@ -803,6 +837,52 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (bill?.amount && others && command.amount && !leaves(bill.amount, sum([others, command.amount]))) return rejectField("amount");
       return ok([{ type: "RefundReceived", refundId: refund.id, expenseId: expense.id, refundedOn: command.refundedOn, amount: command.amount ?? refund.amount }]);
     }
+    case "CreateClaim": {
+      const ids = command.billIds;
+      if (!Array.isArray(ids) || ids.length === 0 || new Set(ids).size !== ids.length) return rejectField("billIds");
+      const found = [];
+      for (const id of ids) {
+        const one = claimableBill(slice, id);
+        if (!one.ok) return one;
+        found.push(one);
+      }
+      const [first] = found as [(typeof found)[number]];
+      const { claimantId, fundId } = first.expense;
+      // One Claimant and one Fund per Claim: each Fund files as its own Claim.
+      if (found.some(({ expense }) => expense.claimantId !== claimantId || expense.fundId !== fundId)) return reject("invalid_transition");
+      const [claimId] = slice.newIds as [string];
+      return ok([
+        { type: "ClaimCreated", claimId, claimantId, fundId },
+        ...found.map(({ expense, bill }): Event => ({ type: "BillAddedToClaim", billId: bill.id, expenseId: expense.id, claimId })),
+      ]);
+    }
+    case "AddBill": {
+      const claim = own(slice.claims ?? {}, command.claimId);
+      if (!claim) return reject("not_found"); // the loader scoped it: another Claimant's Claim is absent
+      if (claim.status !== "draft") return reject("invalid_transition"); // draft edits only
+      const found = claimableBill(slice, command.billId);
+      if (!found.ok) return found;
+      const { expense, bill } = found;
+      if (expense.claimantId !== claim.claimantId || expense.fundId !== claim.fundId) return reject("invalid_transition");
+      return ok([{ type: "BillAddedToClaim", billId: bill.id, expenseId: expense.id, claimId: claim.id }]);
+    }
+    case "RemoveBill": {
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      if (found.bill.claim !== "draft") return reject("invalid_transition");
+      return ok([{ type: "BillRemovedFromClaim", billId: found.bill.id, expenseId: found.expense.id }]);
+    }
+    case "DiscardClaim": {
+      const claim = own(slice.claims ?? {}, command.claimId);
+      if (!claim) return reject("not_found");
+      if (claim.status !== "draft") return reject("invalid_transition");
+      return ok([
+        ...Object.values(slice.expenses).flatMap((e) =>
+          e.bills.filter((b) => b.claimId === claim.id).map((b): Event => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id })),
+        ),
+        { type: "ClaimDiscarded", claimId: claim.id, claimantId: claim.claimantId },
+      ]);
+    }
     case "ClaimRefundShortfall":
     case "UndoClaimRefundShortfall": {
       const found = findRefund(slice, command.refundId);
@@ -834,6 +914,46 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       ]);
     }
   }
+}
+
+/**
+ * The one eligibility rule for a Bill going onto a Claim (claims "Claim eligibility of Bills"), on every path that adds
+ * one: ready only; then blocked, in the spec's order, by an open Check, a Ledger match, a shared Bill with no Payback
+ * link, and a missing "what for" (the UI offers the inline field and tries again).
+ */
+function claimableBill(slice: Slice, billId: string) {
+  const found = findBill(slice, billId);
+  if (!found.ok) return found;
+  const { expense, bill } = found;
+  if (deriveBill(bill) !== "ready") return reject("invalid_transition"); // already on a Claim is claimed, not ready
+  if (bill.openCheck) return reject("blocked_check");
+  const duplicates = own(slice.duplicates ?? {}, bill.id) ?? [];
+  for (const blocker of ["ledger", "shared"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
+  if (!expense.whatFor?.trim()) return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
+  // A ready Bill whose amount could not be read has no line to put on the form.
+  if (!claimableOf(expense, bill).amount) return rejectField("amount");
+  return found;
+}
+
+/**
+ * A Claim as its read model shows it: its lines (each one Bill at its claimable amount, with its remark), their exact
+ * sum, and the total, rounded up to the rupee (claims "Total rounded up"). Null when the Claim is not in the slice.
+ */
+export function claimView(slice: Slice, claimId: string) {
+  if (!own(slice.claims ?? {}, claimId)) return null;
+  const lines = Object.values(slice.expenses).flatMap((e) =>
+    e.bills
+      .filter((b) => b.claimId === claimId)
+      .map((b) => {
+        const line = claimable(e, b.id);
+        // Never a line without an amount: claimableBill refuses one, and no correction blanks an amount.
+        if (!line.amount) throw new Error(`Bill ${b.id} is on a Claim without an amount`);
+        return { billId: b.id, expenseId: e.id, amount: line.amount, remark: line.remark };
+      }),
+  );
+  lines.sort((a, b) => (a.billId < b.billId ? -1 : a.billId > b.billId ? 1 : 0)); // Bill keys are UUIDv7: in the order made
+  const amounts = lines.map((l) => l.amount);
+  return { lines, sum: sum(amounts), total: claimTotal(amounts) };
 }
 
 /** The Refund and its Expense, or not_found when it is not in the Actor's slice (the loader scoped it). */
@@ -1041,7 +1161,15 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ExpectedBillIncreased":
       return updateBill(slice, event.expenseId, event.billId, { amount: event.amount });
     case "BillRemovedFromClaim":
-      return updateBill(slice, event.expenseId, event.billId, { claim: null });
+      return updateBill(slice, event.expenseId, event.billId, { claim: null, claimId: null });
+    case "BillAddedToClaim":
+      return updateBill(slice, event.expenseId, event.billId, { claim: "draft", claimId: event.claimId });
+    case "ClaimCreated":
+      return { ...slice, claims: { ...slice.claims, [event.claimId]: { id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, status: "draft" } } };
+    case "ClaimDiscarded": {
+      const { [event.claimId]: _gone, ...claims } = slice.claims ?? {};
+      return { ...slice, claims };
+    }
     case "BillCancelled":
       return updateBill(slice, event.expenseId, event.billId, { cancelled: true });
     case "RefundExpected": {
