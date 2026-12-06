@@ -17,6 +17,7 @@ import {
   type ClaimStatus,
   claimView,
   type Duplicate,
+  isPayment,
   type CloseChoice,
   type CloseReason,
   type Command,
@@ -33,6 +34,7 @@ import {
   type Links,
   type LogExpense,
   type LogNoBillEntry,
+  type CorrectBill,
   type CorrectExpense,
   NO_LINKS,
   own,
@@ -245,7 +247,11 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
   const adding = command.type === "CreateClaim" ? command.billIds : command.type === "AddBill" ? [command.billId] : [];
-  const duplicates = adding.length ? await duplicatesOf(tx, Object.values(expenses), adding) : undefined;
+  const duplicates = adding.length
+    ? await duplicatesOf(tx, Object.values(expenses), adding)
+    : command.type === "CorrectBill"
+      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command)), [command.billId])
+      : undefined;
   // What the Expense's Claimant may link it to: a new one is the Actor's, and goes where the Actor's prompt preselects
   // when it names neither; a corrected one stays its owner's (an admin's included).
   let links: Links | undefined;
@@ -257,6 +263,21 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   }
   return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(duplicates && { duplicates }) };
 }
+
+/**
+ * The Expense as a CorrectBill would leave the Bill, for the duplicate guard: its new number and amount while it is on a
+ * Claim (off one, the guard runs when it goes on, so the Bill is given no number and skipped). A malformed value is the
+ * core's to refuse, never a query's.
+ */
+const corrected = (expense: ExpenseState, command: CorrectBill): ExpenseState => ({
+  ...expense,
+  bills: expense.bills.map((b) => {
+    if (b.id !== command.billId) return b;
+    if (!b.claimId) return { ...b, billNo: null };
+    const billNo = command.billNo === null || typeof command.billNo === "string" ? command.billNo : b.billNo;
+    return { ...b, billNo, amount: isPayment(command.amount) ? command.amount! : b.amount };
+  }),
+});
 
 /** A Claim row as the core sees it. */
 const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({

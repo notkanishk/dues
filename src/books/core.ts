@@ -468,7 +468,7 @@ const isDate = (s: unknown) => {
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
 };
-const isPayment = (m: Money | undefined) =>
+export const isPayment = (m: Money | undefined) =>
   m?.currency === "INR" && Number.isSafeInteger(m.paise) && m.paise > 0;
 
 export function decide(slice: Slice, command: Command, actor: Actor, _now: Date): Decision {
@@ -674,6 +674,9 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       };
       const changes = { ...read, ...changed("remarks", bill.remarks, command.remarks) };
       if (!Object.keys(changes).length) return ok([]);
+      // A new number or amount on a Bill on a Claim must pass the guard it passed going on (one live Claim per Bill).
+      const duplicate = bill.claim && (read.billNo || read.amount) ? duplicateOf(slice, bill.id) : undefined;
+      if (duplicate) return duplicate;
       // Only a value the document shows can differ from it; a remark is the Claimant's own.
       const differs = bill.differs || (bill.paperlessId !== null && Object.keys(read).length > 0);
       const { from, to } = changes.amount ?? {};
@@ -942,12 +945,19 @@ function claimableBill(slice: Slice, billId: string) {
   const { expense, bill } = found;
   if (deriveBill(bill) !== "ready") return reject("invalid_transition"); // already on a Claim is claimed, not ready
   if (bill.openCheck) return reject("blocked_check");
-  const duplicates = own(slice.duplicates ?? {}, bill.id) ?? [];
-  for (const blocker of ["ledger", "shared", "on_claim"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
+  const duplicate = duplicateOf(slice, bill.id);
+  if (duplicate) return duplicate;
   if (!described(expense.whatFor)) return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
   // A ready Bill whose amount could not be read has no line to put on the form.
   if (!claimableOf(expense, bill).amount) return rejectField("amount");
   return found;
+}
+
+/** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
+function duplicateOf(slice: Slice, billId: string) {
+  const duplicates = own(slice.duplicates ?? {}, billId) ?? [];
+  for (const blocker of ["ledger", "shared", "on_claim"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
+  return undefined;
 }
 
 /**
