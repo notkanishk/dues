@@ -568,6 +568,7 @@ describe("each sign-in outcome lands on its login state", () => {
   });
 
   it("starting a sign-in against a misconfigured issuer, a discovery 4xx or bad JSON: didn't finish, not unreachable", async () => {
+    quiet();
     const wrongIssuer = createClaimants({ db, config: { ...LIVE, oidc: { ...LIVE.oidc!, issuer: `${ISSUER}/wrong` } }, now: () => clock, fetch: fakeFetch });
     const answering = (body: string, status: number) =>
       createClaimants({ db, config: LIVE, now: () => clock, fetch: (async () => new Response(body, { status, headers: { "content-type": "application/json" } })) as unknown as typeof fetch });

@@ -97,3 +97,12 @@ describe("login page", () => {
     expect(html).toContain('aria-live="polite"');
   });
 });
+
+describe("the signed-in hand-off", () => {
+  it("lands only on a path with one leading slash and no backslash or control character; anything else is Home", async () => {
+    const { landingFor } = await import("./login");
+    for (const kept of ["/", "/claims", "/claims?x=1#a"]) expect(landingFor(kept), kept).toBe(kept);
+    for (const sent of ["//evil.com", "/\\evil.com", "/\t/evil.com", "/\n/evil.com", "/a\\b", "/a\u0000", "/a\u007f", "https://evil.com", ""])
+      expect(landingFor(sent), JSON.stringify(sent)).toBe("/");
+  });
+});
