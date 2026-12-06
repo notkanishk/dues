@@ -33,15 +33,14 @@
   --d-pool: calc(80ms * var(--signin-pace));              /* 160: the pool rises after the light */
   --d-fill: calc(160ms * var(--signin-pace));             /* 320: the room fills after the loop starts */
 
-  /* The laptop frame's scale: the whole frame fits the window; it never grows past its drawn size. */
-  --fit: min(1, tan(atan2(100vw, 1440px)), tan(atan2(100dvh, 900px)));
-
   position: fixed;
   inset: 0;
   display: grid;
   /* safe: a frame taller than the window starts at its top, so a last-resort scroll reaches the pill and the footer. */
   place-items: safe center;
   overflow: auto;
+  /* The frame scales to this box, scrollbars excluded, so an always-on scrollbar cannot push it into a scroll. */
+  container-type: size;
   background: var(--bg);
   color: var(--ink);
   font: 400 14px/1.5 var(--f-t);
@@ -70,6 +69,8 @@
 .login ::selection { background: rgba(127, 90, 240, .3); }
 
 /* ---------- the frame ---------- */
+/* The laptop frame's scale: the whole frame fits the window; it never grows past its drawn size. */
+.login .frame { --fit: min(1, tan(atan2(100cqw, 1440px)), tan(atan2(100cqh, 900px))); }
 .login .frame { position: relative; isolation: isolate; overflow: hidden; width: 1440px; height: 900px; zoom: var(--fit); background: var(--bg); text-wrap: pretty; --loop: 1480.2; }
 .login .art.lap { display: contents; }
 .login .art.ph { display: none; }
@@ -118,19 +119,22 @@
 .login .pill:focus { outline: none; }
 .login .pill:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .login .pill[aria-disabled="true"] { cursor: progress; }
-/* Scaled down, a drawn pill keeps a 44 px hit area beyond what is drawn (104 frame px x the smallest fit, .433). */
-.login .pill::after { content: ""; position: absolute; inset: -24px 0; }
+/* Scaled down, a drawn pill keeps a hit area at least 44 CSS px tall at any fit: 22 px each side of its middle. */
+.login .pill::after { content: ""; position: absolute; inset: min(0px, calc(50% - 22px / var(--fit))) 0; }
 
 /* the dev demo (dev only; not part of the approved design): three people in the pill's seat, outlined and labelled */
 .login .demo { position: absolute; z-index: 2; left: 172px; top: 622px; width: 268px; height: 56px; display: flex; gap: 8px;
   border-radius: 999px; outline: 1px dashed var(--line-strong); outline-offset: 6px; }
 .login .demo .pill { position: relative; inset: auto; flex: 1; width: auto; height: auto; min-height: 48px; }
+/* Each demo pill's hit area: 44 CSS px tall, and across the 8 px gaps to meet its neighbours, 22 px out at the ends. */
+.login .demo .pill::after { inset: min(0px, calc(50% - 22px / var(--fit))) -4px; }
+.login .demo .pill:first-of-type::after { left: min(-4px, calc(50% - 22px / var(--fit))); }
+.login .demo .pill:last-of-type::after { right: min(-4px, calc(50% - 22px / var(--fit))); }
 .login .demo .tag { position: absolute; left: 0; top: calc(100% + 14px); font: 500 12px/16px var(--f-t); letter-spacing: .05em; color: var(--ink-2); white-space: nowrap; }
 
 /* ---------- phone and narrow portrait windows: the R2 phone frame ---------- */
 @media (max-width: 599px), (max-width: 899px) and (orientation: portrait) {
-  .login { --fit: min(1, tan(atan2(100vw, 390px)), tan(atan2(100dvh, 844px))); }
-  .login .frame { width: 390px; height: 844px; --loop: 781.1; }
+  .login .frame { --fit: min(1, tan(atan2(100cqw, 390px)), tan(atan2(100cqh, 844px))); width: 390px; height: 844px; --loop: 781.1; }
   .login .art.lap { display: none; }
   .login .art.ph { display: contents; }
   .login .lgo { left: 68px; top: 262px; }
