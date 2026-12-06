@@ -13,6 +13,8 @@ import {
   type ExpenseState,
   orderPage,
   MAKERSPACE,
+  NO_LINKS,
+  claimView,
   type Slice,
 } from "./core";
 
@@ -2333,5 +2335,247 @@ describe("orderPage", () => {
 
   it("is null for an Expense outside the Actor's slice", () => {
     expect(orderPage(order(100), "e-9", mickey, now)).toBeNull();
+  });
+});
+
+// Claim drafts (claims "Claim eligibility of Bills", "Building a draft Claim", "Draft edits only"). Figures from the spec.
+describe("Claim drafts", () => {
+  const TRAVEL = "00000000-0000-7000-8000-0000000000f2";
+  const links = { ...NO_LINKS, funds: { [MAKERSPACE]: true, [TRAVEL]: true } } as const;
+  type Entry = { paise: number; whatFor?: string | null; fundId?: string };
+  // Mickey's entries without a bill, Expense e-n with its ready No bill b-n (W1): ready the moment they are logged.
+  const entries = (...rows: Entry[]): Slice =>
+    rows.reduce<Slice>((slice, row, i) => {
+      const command: Command = {
+        type: "LogNoBillEntry",
+        kind: "service",
+        amount: rupees(row.paise),
+        paidOn: "2026-11-19",
+        ...(row.whatFor !== null && { whatFor: row.whatFor ?? "Auto to hardware market" }),
+        ...(row.fundId && { fundId: row.fundId }),
+      };
+      const logged = decide({ ...slice, newIds: [`e-${i + 1}`, `b-${i + 1}`], links }, command, mickey, now);
+      if (!logged.ok) throw new Error(`expected Ok, got ${JSON.stringify(logged)}`);
+      return logged.events.reduce(apply, slice);
+    }, fresh);
+  const create = (...billIds: string[]) => ({ type: "CreateClaim", billIds }) as const;
+  const billOf = (slice: Slice, billId: string) => Object.values(slice.expenses).flatMap((e) => e.bills).find((b) => b.id === billId)!;
+  const reasonOf = (slice: Slice, expenseId: string) => deriveExpense(slice.expenses[expenseId]!).reason;
+
+  it("Default selection: a Claim started from three ready Bills holds all three, each claimed and recording the Claim", () => {
+    const { decision, slice } = run(entries({ paise: 6000 }, { paise: 25000 }, { paise: 118025 }), create("b-1", "b-2", "b-3"), ["c-1"]);
+    expect(decision).toEqual({
+      ok: true,
+      jobs: [],
+      events: [
+        { type: "ClaimCreated", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
+        { type: "BillAddedToClaim", billId: "b-1", expenseId: "e-1", claimId: "c-1" },
+        { type: "BillAddedToClaim", billId: "b-2", expenseId: "e-2", claimId: "c-1" },
+        { type: "BillAddedToClaim", billId: "b-3", expenseId: "e-3", claimId: "c-1" },
+      ],
+    });
+    expect(slice.claims).toEqual({ "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE, status: "draft" } });
+    for (const id of ["b-1", "b-2", "b-3"]) expect(billOf(slice, id)).toMatchObject({ claim: "draft", claimId: "c-1" });
+    // Ready to file gives way to in claim (S1).
+    expect(reasonOf(slice, "e-1")).toEqual({ code: "in_claim" });
+  });
+
+  it("Exact line amount and the total: lines ₹60.00 + ₹250.00 + ₹1,180.25 keep their paise; the total ₹1,490.25 rounds up to ₹1,491.00", () => {
+    const slice = run(entries({ paise: 6000 }, { paise: 25000 }, { paise: 118025 }), create("b-1", "b-2", "b-3"), ["c-1"]).slice;
+    expect(claimView(slice, "c-1")).toEqual({
+      lines: [
+        { billId: "b-1", expenseId: "e-1", amount: rupees(6000), remark: null },
+        { billId: "b-2", expenseId: "e-2", amount: rupees(25000), remark: null },
+        { billId: "b-3", expenseId: "e-3", amount: rupees(118025), remark: null },
+      ],
+      sum: rupees(149025),
+      total: rupees(149100),
+    });
+    expect(claimView(slice, "c-9")).toBeNull();
+  });
+
+  it("Line net of a partial Refund: ₹1,000.00 printed with ₹200.00 back claimed net → a ₹800.00 line remarked ₹200.00 refunded", () => {
+    const refunded = run(entries({ paise: 100000 }), { type: "ExpectRefund", billId: "b-1", amount: rupees(20000), reason: "partial" }, ["r-1"]).slice;
+    const slice = run(refunded, create("b-1"), ["c-1"]).slice;
+    expect(claimView(slice, "c-1")!.lines).toEqual([{ billId: "b-1", expenseId: "e-1", amount: rupees(80000), remark: "₹200.00 refunded" }]);
+  });
+
+  it("No-bill Bill is claimable: a ready No bill of ₹60.00 is accepted although it has no document", () => {
+    expect(run(entries({ paise: 6000 }), create("b-1"), ["c-1"]).decision).toMatchObject({ ok: true });
+  });
+
+  it("Not ready: an expected Bill is refused, and so is one already on a Claim (a Bill sits on one live Claim)", () => {
+    expect(run(order(80000), create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    const claimed = run(entries({ paise: 6000 }), create("b-1"), ["c-1"]).slice;
+    expect(run(claimed, create("b-1"), ["c-2"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("refuses an empty or repeated selection, and a Bill outside the slice as not_found", () => {
+    const slice = entries({ paise: 6000 });
+    expect(run(slice, create(), ["c-1"]).decision).toEqual({ ok: false, reason: "validation", field: "billIds" });
+    expect(run(slice, create("b-1", "b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "validation", field: "billIds" });
+    expect(run(slice, create("b-9"), ["c-1"]).decision).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("One Claim per Fund: Bills of Makerspace and of Travel grant never share a Claim", () => {
+    const slice = entries({ paise: 6000 }, { paise: 25000, fundId: TRAVEL });
+    expect(run(slice, create("b-1", "b-2"), ["c-1"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(run(slice, create("b-2"), ["c-1"]).slice.claims?.["c-1"]).toMatchObject({ fundId: TRAVEL });
+  });
+
+  it("Open Check: a Bill with an open Check is refused as blocked_check", () => {
+    const slice = entries({ paise: 6000 });
+    billOf(slice, "b-1").openCheck = true;
+    expect(run(slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
+  });
+
+  it.each(["ledger", "shared"] as const)("a Bill the duplicate guard matches (%s) is refused as blocked_duplicate, naming it", (blocker) => {
+    const slice = { ...entries({ paise: 6000 }), duplicates: { "b-1": [blocker] } };
+    expect(run(slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker });
+  });
+
+  it("Missing what for: refused as needs_description on whatFor; once it is filled in the Bill is added", () => {
+    for (const whatFor of [null, "  "]) {
+      const slice = entries({ paise: 6000, whatFor });
+      expect(run(slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "needs_description", field: "whatFor" });
+      const filled = run(slice, { type: "CorrectExpense", expenseId: "e-1", whatFor: "Auto to hardware market" }).slice;
+      expect(run(filled, create("b-1"), ["c-1"]).decision).toMatchObject({ ok: true });
+    }
+  });
+
+  it("blockers are named in the spec's order: Check, then the Ledger, then a shared Bill, then what for", () => {
+    const slice = { ...entries({ paise: 6000, whatFor: null }), duplicates: { "b-1": ["shared", "ledger"] as const } };
+    billOf(slice, "b-1").openCheck = true;
+    expect(run(slice, create("b-1"), ["c-1"]).decision).toMatchObject({ reason: "blocked_check" });
+    billOf(slice, "b-1").openCheck = false;
+    expect(run(slice, create("b-1"), ["c-1"]).decision).toMatchObject({ reason: "blocked_duplicate", blocker: "ledger" });
+    expect(run({ ...slice, duplicates: { "b-1": ["shared"] } }, create("b-1"), ["c-1"]).decision).toMatchObject({ blocker: "shared" });
+  });
+
+  describe("AddBill", () => {
+    const drafted = () => run(entries({ paise: 6000 }, { paise: 25000 }, { paise: 4000, fundId: TRAVEL }), create("b-1"), ["c-1"]).slice;
+
+    it("adds a ready Bill of the same Fund to a draft Claim", () => {
+      const { decision, slice } = run(drafted(), { type: "AddBill", claimId: "c-1", billId: "b-2" });
+      expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillAddedToClaim", billId: "b-2", expenseId: "e-2", claimId: "c-1" }] });
+      expect(claimView(slice, "c-1")!.total).toEqual(rupees(31000));
+    });
+
+    it("Submitted Claim: adding a Bill is refused", () => {
+      const slice = drafted();
+      slice.claims!["c-1"]!.status = "submitted";
+      expect(run(slice, { type: "AddBill", claimId: "c-1", billId: "b-2" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    });
+
+    it("refuses a Bill of another Fund, a Bill already on the Claim, and a Claim outside the slice", () => {
+      const slice = drafted();
+      expect(run(slice, { type: "AddBill", claimId: "c-1", billId: "b-3" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(run(slice, { type: "AddBill", claimId: "c-1", billId: "b-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(run(slice, { type: "AddBill", claimId: "c-9", billId: "b-2" }).decision).toEqual({ ok: false, reason: "not_found" });
+    });
+
+    it("runs the same eligibility as starting a Claim: the duplicate guard and what for", () => {
+      const slice = { ...drafted(), duplicates: { "b-2": ["ledger"] as const } };
+      expect(run(slice, { type: "AddBill", claimId: "c-1", billId: "b-2" }).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    });
+  });
+
+  describe("RemoveBill and DiscardClaim", () => {
+    const drafted = () => run(entries({ paise: 6000 }, { paise: 25000 }), create("b-1", "b-2"), ["c-1"]).slice;
+
+    it("Remove from draft: the Bill is ready again and no longer records the Claim", () => {
+      const { decision, slice } = run(drafted(), { type: "RemoveBill", billId: "b-1" });
+      expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" }] });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
+      expect(reasonOf(slice, "e-1")).toEqual({ code: "ready_to_file" });
+      expect(claimView(slice, "c-1")!.lines.map((l) => l.billId)).toEqual(["b-2"]);
+    });
+
+    it("refuses a Bill on no Claim, and one on a submitted Claim as locked", () => {
+      expect(run(entries({ paise: 6000 }), { type: "RemoveBill", billId: "b-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+      const slice = drafted();
+      slice.claims!["c-1"]!.status = "submitted";
+      billOf(slice, "b-1").claim = "submitted";
+      expect(run(slice, { type: "RemoveBill", billId: "b-1" }).decision).toEqual({ ok: false, reason: "locked" });
+    });
+
+    it("discarding a draft takes every Bill off it, ready again, and the Claim is gone", () => {
+      const { decision, slice } = run(drafted(), { type: "DiscardClaim", claimId: "c-1" });
+      expect(decision).toEqual({
+        ok: true,
+        jobs: [],
+        events: [
+          { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" },
+          { type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-2" },
+          { type: "ClaimDiscarded", claimId: "c-1", claimantId: mickey.claimantId },
+        ],
+      });
+      expect(slice.claims).toEqual({});
+      expect(["e-1", "e-2"].map((id) => reasonOf(slice, id))).toEqual([{ code: "ready_to_file" }, { code: "ready_to_file" }]);
+    });
+
+    it("refuses to discard a submitted Claim, or one outside the slice", () => {
+      const slice = drafted();
+      slice.claims!["c-1"]!.status = "submitted";
+      expect(run(slice, { type: "DiscardClaim", claimId: "c-1" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(run(drafted(), { type: "DiscardClaim", claimId: "c-9" }).decision).toEqual({ ok: false, reason: "not_found" });
+    });
+  });
+
+  // Invariants (design §1): a Bill never appears on two Claims; a Claim's total is Σ its lines rounded up to the rupee.
+  // A model of which Bill is on which Claim is kept from the accepted commands alone, never from the events.
+  it.each([1, 2, 3, 5, 8, 13, 21, 34])("for any command sequence (seed %i): no Bill on two Claims, and total = Σ lines rounded up", (seed) => {
+    let state = seed;
+    const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31);
+    const pick = <T>(xs: readonly T[]) => xs[next() % xs.length]!;
+    const paise: Record<string, number> = { "b-1": 6000, "b-2": 118025, "b-3": 25001, "b-4": 4099, "b-5": 99 };
+    let slice = entries({ paise: 6000 }, { paise: 118025 }, { paise: 25001, fundId: TRAVEL }, { paise: 4099 }, { paise: 99, fundId: TRAVEL });
+    const fundOf = (billId: string) => (["b-3", "b-5"].includes(billId) ? TRAVEL : MAKERSPACE);
+    const on = new Map<string, string>(); // billId → claimId
+    const live = new Set<string>();
+    const gone = new Set<string>(); // returned: cancelled for good
+    let made = 0;
+    const seen = new Set<string>();
+    for (let step = 0; step < 40; step++) {
+      const billIds = Object.keys(paise);
+      const claimIds = [...live, "c-unknown"];
+      const command: Command = pick([
+        create(...[...new Set([pick(billIds), pick(billIds)])]),
+        create(pick(billIds)),
+        { type: "AddBill", claimId: pick(claimIds), billId: pick(billIds) },
+        { type: "AddBill", claimId: pick(claimIds), billId: pick(billIds) },
+        { type: "RemoveBill", billId: pick(billIds) },
+        { type: "DiscardClaim", claimId: pick(claimIds) },
+        { type: "ReturnBill", billId: pick(billIds) },
+      ]);
+      const claimId = `c-${made + 1}`;
+      const { decision, slice: after } = run(slice, command, command.type === "ReturnBill" ? [`r-${step}`] : [claimId]);
+      if (!decision.ok) continue;
+      seen.add(command.type);
+      slice = after;
+      if (command.type === "CreateClaim") {
+        made++;
+        live.add(claimId);
+        for (const id of command.billIds) on.set(id, claimId);
+      }
+      if (command.type === "AddBill") on.set(command.billId, command.claimId);
+      if (command.type === "RemoveBill") on.delete(command.billId);
+      if (command.type === "ReturnBill") (on.delete(command.billId), gone.add(command.billId));
+      if (command.type === "DiscardClaim") {
+        live.delete(command.claimId);
+        for (const [b, c] of on) if (c === command.claimId) on.delete(b);
+      }
+      const lines = [...live].flatMap((c) => claimView(slice, c)!.lines.map((l) => [l.billId, c] as const));
+      expect(new Set(lines.map(([b]) => b)).size).toBe(lines.length); // no Bill on two Claims
+      expect(new Map(lines)).toEqual(on);
+      for (const c of live) {
+        const mine = [...on].filter(([, claim]) => claim === c).map(([b]) => b);
+        expect(new Set(mine.map(fundOf)).size).toBeLessThanOrEqual(1); // one Fund per Claim
+        const total = mine.reduce((t, b) => t + paise[b]!, 0);
+        expect(claimView(slice, c)!.total).toEqual(rupees(Math.ceil(total / 100) * 100));
+      }
+      for (const b of gone) expect(billOf(slice, b).cancelled).toBe(true);
+    }
+    expect(seen.has("CreateClaim")).toBe(true);
   });
 });
