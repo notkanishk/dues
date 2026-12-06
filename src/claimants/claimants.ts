@@ -80,8 +80,9 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
   const FLOW_COOKIE = `${config.secure ? "__Host-" : ""}dues_oidc`;
   /** A refused person's address, for the login to show once; never in the URL. */
   const REFUSED_COOKIE = `${config.secure ? "__Host-" : ""}dues_refused`;
-  const refused = (email: unknown) =>
-    redirect("/login?refused=1", ...(typeof email === "string" ? [cookie(REFUSED_COOKIE, encodeURIComponent(email), REFUSED_SECONDS)] : []));
+  /** The refused address rides to the login in this one-minute cookie, never in the URL. */
+  const refusal = (email: unknown) => (typeof email === "string" ? [cookie(REFUSED_COOKIE, encodeURIComponent(email), REFUSED_SECONDS)] : []);
+  const refused = (email: unknown) => redirect("/login?refused=1", ...refusal(email));
   const cookie = (name: string, value: string, maxAgeSeconds: number) =>
     `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${config.secure ? "; Secure" : ""}`;
   const sameOrigin = (request: Request) => request.headers.get("origin") === config.appOrigin;
@@ -253,10 +254,10 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         return redirect(query.has("error") ? "/login?error=zitadel" : "/login?error=state", cookie(FLOW_COOKIE, "", 0));
       // Every verified exit ends the session the browser came with; a successful sign-in then issues a fresh one.
       const previous = cookieValue(request.headers.get("cookie"), COOKIE);
-      const done = async (path: string, session?: string) => {
+      const done = async (path: string, session?: string, ...more: string[]) => {
         if (previous) await db.delete(sessions).where(eq(sessions.tokenHash, hash(previous)));
         const sessionCookie = session ?? (previous ? cookie(COOKIE, "", 0) : undefined);
-        return redirect(path, cookie(FLOW_COOKIE, "", 0), ...(sessionCookie ? [sessionCookie] : []));
+        return redirect(path, cookie(FLOW_COOKIE, "", 0), ...(sessionCookie ? [sessionCookie] : []), ...more);
       };
       if (query.has("error")) return done("/login?error=zitadel");
       const code = query.get("code");
@@ -304,11 +305,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       // ponytail: `return await` keeps a throw from any step, done() included, inside this catch.
       try {
         const roles = rolesFromClaims(claims);
-        if (!roles.includes("claimant")) {
-          const response = await done("/login?refused=1");
-          if (typeof claims.email === "string") response.headers.append("set-cookie", cookie(REFUSED_COOKIE, encodeURIComponent(claims.email), REFUSED_SECONDS));
-          return response;
-        }
+        if (!roles.includes("claimant")) return await done("/login?refused=1", undefined, ...refusal(claims.email));
         // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
         if (typeof claims.name !== "string" || typeof claims.email !== "string") return await fail("profile", "no name or email in the ID token", "/login?error=profile");
         const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));

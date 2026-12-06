@@ -14,7 +14,10 @@ export async function proxy(request: NextRequest) {
     // The refused address is shown once: this render still reads the cookie, the browser drops it.
     const response = NextResponse.next();
     const forget = claimants().forgetRefusal(request);
-    if (forget) response.headers.append("set-cookie", forget);
+    if (forget) {
+      response.headers.append("set-cookie", forget);
+      response.headers.set("cache-control", "no-store");
+    }
     return response;
   }
   if (isPublic(pathname)) return NextResponse.next();
