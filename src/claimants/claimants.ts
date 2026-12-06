@@ -18,8 +18,13 @@ export type Deps = {
   readonly fetch: Fetch;
 };
 
+/** The login's states (the approved R2 and R4 frames); a failure's code never travels further than this. */
+export type LoginStateName = "rest" | "signed-out" | "signed-in" | "refused" | "unreachable" | "unfinished" | "profile" | "expired";
+
 export type LoginState = {
-  readonly state: "signed-out" | "refused" | "demo";
+  readonly state: LoginStateName;
+  /** Refused only: the address that has no access, from the one-minute refusal cookie. */
+  readonly email?: string;
   /** The demo picker; always empty where OIDC settings exist, so no demo name reaches a live page. */
   readonly people: readonly { readonly id: string; readonly name: string }[];
   /** Where to land after signing in: a same-origin path. */
@@ -30,6 +35,18 @@ export type Profile = { readonly name: string; readonly email: string; readonly 
 
 const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
+/** How long the refused address waits for the login to show it. */
+const REFUSED_SECONDS = 60;
+/** What the login shows for each `error` code a failed sign-in lands with. */
+const FAILURES: Readonly<Record<string, LoginStateName>> = {
+  unreachable: "unreachable",
+  zitadel: "unfinished",
+  state: "unfinished",
+  token: "unfinished",
+  id_token: "unfinished",
+  session: "unfinished",
+  profile: "profile",
+};
 const IDLE_MS = 7 * 24 * 60 * 60 * 1000;
 const ABSOLUTE_MS = 30 * 24 * 60 * 60 * 1000;
 /** Last use is written at most this often, so a busy session is not a write per request. */
@@ -61,6 +78,10 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
   const COOKIE = `${config.secure ? "__Host-" : ""}dues_session`;
   /** One sign-in's state, nonce, PKCE verifier and landing path, between leaving for Zitadel and coming back. */
   const FLOW_COOKIE = `${config.secure ? "__Host-" : ""}dues_oidc`;
+  /** A refused person's address, for the login to show once; never in the URL. */
+  const REFUSED_COOKIE = `${config.secure ? "__Host-" : ""}dues_refused`;
+  const refused = (email: unknown) =>
+    redirect("/login?refused=1", ...(typeof email === "string" ? [cookie(REFUSED_COOKIE, encodeURIComponent(email), REFUSED_SECONDS)] : []));
   const cookie = (name: string, value: string, maxAgeSeconds: number) =>
     `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${config.secure ? "; Secure" : ""}`;
   const sameOrigin = (request: Request) => request.headers.get("origin") === config.appOrigin;
@@ -146,12 +167,34 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       return row;
     },
 
-    /** What the login page shows, from its query: `refused=1` after a sign-in without the `claimant` role. */
-    login(params: Readonly<Record<string, string | string[] | undefined>>): LoginState {
+    /**
+     * What the login page shows, from its query and cookies. A refusal shows only with its cookie (so once); a failure
+     * by its code; with a session behind the cookie, signing in finishes and folds on to next.
+     */
+    async login(params: Readonly<Record<string, string | string[] | undefined>>, request: { readonly headers: Headers }): Promise<LoginState> {
       const next = safeNext(params.next, config.appOrigin);
-      if (params.refused === "1") return { state: "refused", people: [], next };
-      if (!demoMode) return { state: "signed-out", people: [], next };
-      return { state: "demo", people: DEMO_PEOPLE.map(({ id, name }) => ({ id, name })), next };
+      const people = demoMode ? DEMO_PEOPLE.map(({ id, name }) => ({ id, name })) : [];
+      const at = (state: LoginStateName) => ({ state, people, next });
+      const cookies = request.headers.get("cookie");
+      const email = params.refused === "1" ? decoded(cookieValue(cookies, REFUSED_COOKIE)) : undefined;
+      if (email) return { state: "refused", email, people, next };
+      const failure = typeof params.error === "string" ? FAILURES[params.error] : undefined;
+      if (failure) return at(failure);
+      if (typeof params.error === "string") return at("rest");
+      if (cookieValue(cookies, COOKIE) && typeof (await this.authenticate(request)) !== "string") return at("signed-in");
+      if (params.expired === "1") return at("expired");
+      if (params["signed-out"] === "1") return at("signed-out");
+      return at("rest");
+    },
+
+    /** Whether the request carries a session cookie at all, live or not: the proxy's "expired" against "never signed in". */
+    hasSessionCookie(request: { readonly headers: Headers }): boolean {
+      return cookieValue(request.headers.get("cookie"), COOKIE) !== undefined;
+    },
+
+    /** The Set-Cookie that clears the refusal cookie once the login has read it; null when there is none. */
+    forgetRefusal(request: { readonly headers: Headers }): string | null {
+      return cookieValue(request.headers.get("cookie"), REFUSED_COOKIE) === undefined ? null : cookie(REFUSED_COOKIE, "", 0);
     },
 
     /** POST /auth/demo: sign in as one of the demo people. Exists only where no OIDC settings exist. */
@@ -161,7 +204,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       const form = await request.formData();
       const person = DEMO_PEOPLE.find(({ id }) => id === form.get("who"));
       if (!person) return new Response(null, { status: 400 });
-      if (!person.roles.includes("claimant")) return redirect("/login?refused=1");
+      if (!person.roles.includes("claimant")) return refused(`${person.id}@example.org`);
       const session = await openSession({ sub: `demo:${person.id}`, name: person.name, email: `${person.id}@example.org` }, person.roles, null);
       return redirect(safeNext(form.get("next"), config.appOrigin), session);
     },
@@ -173,7 +216,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       try {
         endpoints = await discovery(config.oidc.issuer);
       } catch {
-        return redirect("/login?error=zitadel");
+        return redirect("/login?error=unreachable");
       }
       const flow = { state: random(), nonce: random(), verifier: random(), next: safeNext(new URL(request.url).searchParams.get("next"), config.appOrigin) };
       const authorize = new URL(endpoints.authorization_endpoint);
@@ -186,6 +229,8 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         nonce: flow.nonce,
         code_challenge: createHash("sha256").update(flow.verifier).digest("base64url"),
         code_challenge_method: "S256",
+        // "Use another account" on the refused login: Zitadel's account chooser, so SSO cannot hand the same account back.
+        ...(new URL(request.url).searchParams.get("prompt") === "select_account" ? { prompt: "select_account" } : {}),
       }).toString();
       const headers = new Headers({ location: authorize.toString(), "cache-control": "no-store" });
       headers.append("set-cookie", cookie(FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString("base64url"), FLOW_SECONDS));
@@ -225,7 +270,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       try {
         endpoints = await discovery(issuer);
       } catch (error) {
-        return fail("discovery", causeOf(error), "/login?error=token");
+        return fail("discovery", causeOf(error), unreachable(error) ? "/login?error=unreachable" : "/login?error=token");
       }
       let idToken: unknown;
       try {
@@ -236,14 +281,14 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         });
         idToken = tokens.id_token;
       } catch (error) {
-        return fail("token", causeOf(error), "/login?error=token");
+        return fail("token", causeOf(error), unreachable(error) ? "/login?error=unreachable" : "/login?error=token");
       }
       if (typeof idToken !== "string") return fail("id_token", "no id_token in the token response", "/login?error=id_token");
       let keys: readonly JsonWebKey[];
       try {
         keys = await signingKeys(endpoints.jwks_uri, kidOf(idToken));
       } catch (error) {
-        return fail("jwks", causeOf(error), "/login?error=id_token");
+        return fail("jwks", causeOf(error), unreachable(error) ? "/login?error=unreachable" : "/login?error=id_token");
       }
       let claims: Record<string, unknown> | null;
       try {
@@ -257,11 +302,17 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       // ponytail: `return await` keeps a throw from any step, done() included, inside this catch.
       try {
         const roles = rolesFromClaims(claims);
-        if (!roles.includes("claimant")) return await done("/login?refused=1");
+        if (!roles.includes("claimant")) {
+          const response = await done("/login?refused=1");
+          if (typeof claims.email === "string") response.headers.append("set-cookie", cookie(REFUSED_COOKIE, encodeURIComponent(claims.email), REFUSED_SECONDS));
+          return response;
+        }
         // Name and email come in the ID token only with Zitadel's "User Info inside ID Token" on (facts A1).
         if (typeof claims.name !== "string" || typeof claims.email !== "string") return await fail("profile", "no name or email in the ID token", "/login?error=profile");
         const session = await openSession({ sub: claims.sub, name: claims.name, email: claims.email }, roles, new Date((claims.exp as number) * 1000));
-        return await done(safeNext(flow.next, config.appOrigin), session);
+        // Back to the login, which closes the loop and folds on to next (signing in, phase 2).
+        const next = safeNext(flow.next, config.appOrigin);
+        return await done(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`, session);
       } catch (error) {
         return fail("session", databaseCause(error), "/login?error=session");
       }
@@ -272,7 +323,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       if (!sameOrigin(request)) return new Response(null, { status: 403 });
       const token = cookieValue(request.headers.get("cookie"), COOKIE);
       if (token) await db.delete(sessions).where(eq(sessions.tokenHash, hash(token)));
-      return redirect("/login", cookie(COOKIE, "", 0));
+      return redirect("/login?signed-out=1", cookie(COOKIE, "", 0));
     },
   };
 }
@@ -289,8 +340,18 @@ function databaseCause(error: unknown): string {
 const random = () => randomBytes(32).toString("base64url");
 const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
 
+/** Zitadel did not answer: the network failed, the call timed out, or it answered 5xx. */
+class Unreachable extends Error {}
+const unreachable = (error: unknown) => error instanceof Unreachable;
+
 async function getJson(fetcher: Fetch, url: string, init?: RequestInit): Promise<Record<string, unknown>> {
-  const response = await fetcher(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(ZITADEL_TIMEOUT_MS) });
+  let response: Response;
+  try {
+    response = await fetcher(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(ZITADEL_TIMEOUT_MS) });
+  } catch (error) {
+    throw new Unreachable(error instanceof Error ? error.message : "fetch failed");
+  }
+  if (response.status >= 500) throw new Unreachable(`${url}: HTTP ${response.status}`);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   // A parse error's message can quote the body, so a fixed cause is logged instead.
   return (await response.json().catch(() => {
@@ -315,6 +376,15 @@ function readFlow(value: string | undefined): { state: string; nonce: string; ve
     return strings ? flow : null;
   } catch {
     return null;
+  }
+}
+
+/** A cookie value percent-decoded, or undefined when it is missing or malformed. */
+function decoded(value: string | undefined): string | undefined {
+  try {
+    return value === undefined ? undefined : decodeURIComponent(value);
+  } catch {
+    return undefined;
   }
 }
 

@@ -1,26 +1,37 @@
 import type { LoginState } from "@/src/claimants/claimants";
+import { wordsFor } from "./words";
 
-// Deliberately bare: the finalised login design replaces this. Only owner-decided words appear (no taglines).
-export function Login({ state, people, next }: LoginState) {
+// Bare: the approved design replaces this markup. Only owner-decided words appear (words.ts).
+export function Login({ state, email, people, next }: LoginState) {
+  const words = wordsFor(state, email);
+  const demo = people.length > 0;
   return (
     <main>
-      <h1>Dues ex machina</h1>
-      {state === "signed-out" && (
+      <h1 aria-label="Dues ex machina" />
+      <p>
+        <span>{words.seat.l1}</span> {words.seat.l2 && <span>{words.seat.l2}</span>}
+      </p>
+      {demo ? (
+        <form action="/auth/demo" method="post" aria-labelledby="demo-label">
+          <span id="demo-label">Dev demo</span>
+          <input type="hidden" name="next" value={next} />
+          {people.map((person) => (
+            <button key={person.id} type="submit" name="who" value={person.id}>
+              {person.name}
+            </button>
+          ))}
+        </form>
+      ) : (
         <form action="/auth/sign-in" method="get">
           {next !== "/" && <input type="hidden" name="next" value={next} />}
-          <button type="submit">Sign in with Zitadel</button>
+          {state === "refused" && <input type="hidden" name="prompt" value="select_account" />}
+          <button type="submit">{words.pill}</button>
         </form>
       )}
-      {state === "demo" &&
-        people.map((person) => (
-          <form key={person.id} action="/auth/demo" method="post">
-            <input type="hidden" name="who" value={person.id} />
-            <input type="hidden" name="next" value={next} />
-            <button type="submit">{person.name}</button>
-          </form>
-        ))}
-      {/* TODO(design): the refused line's words are the owner's to choose; this placeholder stands in. */}
-      {state === "refused" && <p>TODO(design)</p>}
+      <p>
+        Divine intervention, locally fabricated.<span aria-hidden="true">·</span>Powered by Paperless
+      </p>
+      <p role="status" aria-live="polite" className="sr" />
     </main>
   );
 }
