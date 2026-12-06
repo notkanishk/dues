@@ -341,7 +341,7 @@ export type RejectionReason =
  * What the duplicate guard matched (blocked_duplicate): a Ledger line, the same Bill held by another Claimant with no
  * Payback link, or the same Bill of the same Claimant already on a Claim (or going on one with it).
  */
-export type Duplicate = "ledger" | "shared" | "claimed";
+export type Duplicate = "ledger" | "shared" | "on_claim";
 export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly blocker?: Duplicate };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
@@ -943,7 +943,7 @@ function claimableBill(slice: Slice, billId: string) {
   if (deriveBill(bill) !== "ready") return reject("invalid_transition"); // already on a Claim is claimed, not ready
   if (bill.openCheck) return reject("blocked_check");
   const duplicates = own(slice.duplicates ?? {}, bill.id) ?? [];
-  for (const blocker of ["ledger", "shared", "claimed"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
+  for (const blocker of ["ledger", "shared", "on_claim"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
   if (!described(expense.whatFor)) return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
   // A ready Bill whose amount could not be read has no line to put on the form.
   if (!claimableOf(expense, bill).amount) return rejectField("amount");

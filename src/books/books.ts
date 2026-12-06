@@ -289,7 +289,7 @@ async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: re
       const [other] = await tx
         .select({
           shared: sql<boolean>`coalesce(bool_or(${expenses.claimantId} <> ${expense.claimantId}), false)`,
-          claimed: sql<boolean>`coalesce(bool_or(${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}), false)`,
+          onClaim: sql<boolean>`coalesce(bool_or(${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}), false)`,
         })
         .from(bills)
         .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -297,7 +297,7 @@ async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: re
       const found: Duplicate[] = [
         ...(ledger ? (["ledger"] as const) : []),
         ...(other?.shared ? (["shared"] as const) : []),
-        ...(other?.claimed ? (["claimed"] as const) : []),
+        ...(other?.onClaim ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[bill.id] = found;
     }
