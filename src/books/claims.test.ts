@@ -200,6 +200,29 @@ describe("Claim eligibility", () => {
     expect(ok(await books.execute(mickey, create(second.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 
+  it("CorrectBill to the number of a Bill on another live Claim is refused, naming it; both stay as they were", async () => {
+    const mickey = claimant();
+    const one = `INV-${randomUUID().slice(0, 8)}`;
+    const a = await invoice(mickey, 90000, one);
+    const b = await invoice(mickey, 90000, `INV-${randomUUID().slice(0, 8)}`);
+    claimIdOf(await books.execute(mickey, create(a.billId)));
+    claimIdOf(await books.execute(mickey, create(b.billId)));
+    expect(await books.execute(mickey, { type: "CorrectBill", billId: b.billId, billNo: one })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
+    const [row] = await db.select({ billNo: bills.billNo }).from(bills).where(eq(bills.id, b.billId));
+    expect(row?.billNo).not.toBe(one);
+  });
+
+  it("CorrectBill to an amount that matches a Ledger line is refused for a drafted Bill, naming the Ledger", async () => {
+    const mickey = claimant();
+    const billNo = `SI-${randomUUID().slice(0, 8)}`;
+    const a = await invoice(mickey, 90000, billNo);
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo, amountPaise: 85000, source: "import" });
+    claimIdOf(await books.execute(mickey, create(a.billId)));
+    expect(await books.execute(mickey, { type: "CorrectBill", billId: a.billId, amount: rupees(85000) })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    // An amount that matches nothing is taken.
+    expect(ok(await books.execute(mickey, { type: "CorrectBill", billId: a.billId, amount: rupees(86000) })).events[0]).toMatchObject({ type: "BillCorrected" });
+  });
+
   it("a Claim's Bills are found through an index on bills.claim_id (claim, DiscardClaim)", async () => {
     const { rows } = await pool.query("select 1 from pg_indexes where tablename = 'bills' and indexname = 'bills_claim_id_idx'");
     expect(rows).toHaveLength(1);

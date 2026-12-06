@@ -2493,6 +2493,24 @@ describe("Claim drafts", () => {
     });
   });
 
+  describe("CorrectBill on a drafted Bill runs the duplicate guard", () => {
+    const drafted = (): Slice => ({ ...run(entries({ paise: 90000 }), create("b-1"), ["c-1"]).slice, duplicates: { "b-1": ["on_claim"] as const } });
+
+    it.each(["ledger", "shared", "on_claim"] as const)("a new amount the guard matches (%s) is refused as blocked_duplicate, naming it", (blocker) => {
+      const slice = { ...drafted(), duplicates: { "b-1": [blocker] } };
+      expect(run(slice, { type: "CorrectBill", billId: "b-1", amount: rupees(95000) }).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker });
+    });
+
+    it("a remark alone changes no number or amount: the guard does not run", () => {
+      expect(run(drafted(), { type: "CorrectBill", billId: "b-1", remarks: "Courage's taxi" }).decision).toMatchObject({ ok: true });
+    });
+
+    it("a Bill on no Claim is not held back: the guard runs when it goes on one", () => {
+      const slice = { ...entries({ paise: 90000 }), duplicates: { "b-1": ["on_claim"] as const } };
+      expect(run(slice, { type: "CorrectBill", billId: "b-1", amount: rupees(95000) }).decision).toMatchObject({ ok: true });
+    });
+  });
+
   describe("RemoveBill and DiscardClaim", () => {
     const drafted = () => run(entries({ paise: 6000 }, { paise: 25000 }), create("b-1", "b-2"), ["c-1"]).slice;
 
