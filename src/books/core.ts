@@ -456,6 +456,8 @@ function methodOf(links: Links, current: string | null, named: string | null | u
 }
 const isText = (v: unknown) => v === undefined || v === null || typeof v === "string";
 const isRemark = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+/** Has the "what for" a Bill needs before it goes on a Claim (claims "Claim eligibility of Bills"): not blank. */
+const described = (whatFor: string | null | undefined) => !!whatFor?.trim();
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isDate = (s: unknown) => {
@@ -644,9 +646,9 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
           ? moveExpected(expense, to.paise - from.paise)
           : [];
       if (!Array.isArray(moved)) return moved;
-      // Its Bills leave the Claim's Fund, so they come off its draft (claims "Expense moved while its Bill is on a draft").
-      // ponytail: not put on the new Fund's draft; that waits on an owner question.
-      const off = changes.fundId ? offDraft(expense.id, expense.bills) : [];
+      // Its Bills leave the Claim's Fund (claims "Expense moved while its Bill is on a draft"), or lose the What for a Claim
+      // needs: they come off its draft. ponytail: not put on the new Fund's draft; that waits on an owner question.
+      const off = changes.fundId || (changes.whatFor && !described(changes.whatFor.to)) ? offDraft(expense.id, expense.bills) : [];
       return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...moved]);
     }
     case "CorrectBill": {
@@ -789,6 +791,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
         if (expense.kind !== "online") return reject("invalid_transition");
         const [expenseId] = slice.newIds as [string];
         return ok([
+          ...offDraft(expense.id, [bill]), // its new Expense has no What for, which a Claim needs
           ...out,
           {
             type: "ExpenseLogged",
@@ -827,8 +830,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
           : moveExpected(target, -bill.amount.paise);
       // ponytail: a Bill larger than the remainder is an open owner question; refused until it is decided.
       if (!Array.isArray(into)) return rejectField("billId");
-      // Into another Fund, the Bill comes off its draft first, as a corrected Fund takes it off (CorrectExpense).
-      const off = target.fundId !== expense.fundId ? offDraft(expense.id, [bill]) : [];
+      // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off.
+      const off = target.fundId !== expense.fundId || !described(target.whatFor) ? offDraft(expense.id, [bill]) : [];
       return ok([...off, ...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into]);
     }
     case "MarkRefundReceived": {
@@ -938,7 +941,7 @@ function claimableBill(slice: Slice, billId: string) {
   if (bill.openCheck) return reject("blocked_check");
   const duplicates = own(slice.duplicates ?? {}, bill.id) ?? [];
   for (const blocker of ["ledger", "shared"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
-  if (!expense.whatFor?.trim()) return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
+  if (!described(expense.whatFor)) return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
   // A ready Bill whose amount could not be read has no line to put on the form.
   if (!claimableOf(expense, bill).amount) return rejectField("amount");
   return found;
