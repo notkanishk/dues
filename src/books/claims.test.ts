@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claims, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor, Command } from "./core";
 
@@ -242,5 +242,46 @@ describe("Draft edits", () => {
     expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
     expect([...(await statusOf(mickey, a.expenseId)), ...(await statusOf(mickey, b.expenseId))]).toEqual(["ready", "ready"]);
     expect((await commandRows(mickey, "DiscardClaim")).at(-1)).toMatchObject({ entity: "claim", entityId: claimId, fromState: "draft", toState: null });
+  });
+});
+
+// Decision O3 (tasks 4.2a, 4.2b): closing an Expense takes its Bills off a draft Claim and cancels them, as a return does.
+describe("Closing and returning while on a draft", () => {
+  it("Closing takes Bills off a draft Claim: the ₹250.00 Bill leaves the draft and is cancelled; the draft's total falls", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 25000);
+    const b = await entry(mickey, 6000);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} }));
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["cancelled"]);
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "draft", lines: [{ billId: b.billId }], total: rupees(6000) } });
+    expect((await db.select({ claimId: bills.claimId }).from(bills).where(eq(bills.id, a.billId)))[0]).toEqual({ claimId: null });
+    expect(await commandRows(mickey, "CloseExpense")).toMatchObject([
+      { event: "BillRemovedFromClaim", entityId: a.billId, fromState: "claimed", toState: "ready" },
+      { event: "BillCancelled", entityId: a.billId, fromState: "ready", toState: "cancelled" },
+      { event: "ExpenseClosed", entityId: a.expenseId, toState: "closed" },
+    ]);
+  });
+
+  it("Closing blocked by a submitted Claim: refused as locked", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 25000);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    // No command submits yet (task 4.10): the status goes in directly.
+    await db.update(claims).set({ status: "submitted" }).where(eq(claims.id, claimId));
+    expect(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} })).toEqual({ ok: false, reason: "locked" });
+  });
+
+  it("returning a Bill on a draft Claim drops it from that Claim's lines and total", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 25000);
+    const b = await invoice(mickey, 60000, `SI-${randomUUID().slice(0, 8)}`);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    ok(await books.execute(mickey, { type: "AddBill", claimId, billId: b.billId }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { total: rupees(85000) } });
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: b.billId }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }], total: rupees(25000) } });
+    // Cancelled for good: it cannot go back on the Claim.
+    expect(await books.execute(mickey, { type: "AddBill", claimId, billId: b.billId })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 });

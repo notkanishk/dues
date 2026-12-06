@@ -1388,7 +1388,6 @@ describe("Order commands", () => {
       expect(run(slice, command, ["x"]).decision).toEqual({ ok: false, reason: "locked" });
     });
 
-    it.todo("Claims: returning a Bill on a draft Claim drops it from that Claim's lines and total (needs the Claims table)");
   });
 
   describe("MarkRefundReceived and settling", () => {
@@ -1750,11 +1749,22 @@ describe("CloseExpense", () => {
     expect(run(slice, close("personal", { "r-1": "written_off" })).decision).toEqual({ ok: false, reason: "validation", field: "refunds" });
   });
 
-  it("a Bill on a draft Claim is claimed, not unclaimed: closing leaves it as it is", () => {
+  it("Closing takes Bills off a draft Claim (decision O3): the Bill leaves that draft Claim and is cancelled, as a return does", () => {
     const slice = withRefund();
     slice.expenses["e-1"]!.bills[1]!.claim = "draft";
-    const { decision } = run(slice, close("personal", { "r-1": "expected" }));
-    expect(decision).toMatchObject({ ok: true, events: [{ type: "BillCancelled", billId: "b-1" }, { type: "ExpenseClosed" }] });
+    slice.expenses["e-1"]!.bills[1]!.claimId = "c-1";
+    const { decision, slice: closed } = run(slice, close("personal", { "r-1": "expected" }));
+    expect(decision).toMatchObject({
+      ok: true,
+      events: [
+        { type: "BillCancelled", billId: "b-1", reason: "cancelled" },
+        { type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-1" },
+        { type: "BillCancelled", billId: "b-2", expenseId: "e-1", reason: "cancelled" },
+        { type: "ExpenseClosed" },
+      ],
+    });
+    expect(closed.expenses["e-1"]!.bills[1]).toMatchObject({ claim: null, claimId: null, cancelled: true });
+    expect(derived(closed)).toMatchObject({ status: "closed", bills: ["cancelled", "cancelled"] });
   });
 
   it("Closed from open or draft: status becomes closed", () => {
@@ -2547,6 +2557,7 @@ describe("Claim drafts", () => {
         { type: "RemoveBill", billId: pick(billIds) },
         { type: "DiscardClaim", claimId: pick(claimIds) },
         { type: "ReturnBill", billId: pick(billIds) },
+        { type: "CloseExpense", expenseId: pick(billIds).replace("b-", "e-"), reason: "personal", refunds: {} },
       ]);
       const claimId = `c-${made + 1}`;
       const { decision, slice: after } = run(slice, command, command.type === "ReturnBill" ? [`r-${step}`] : [claimId]);
@@ -2561,6 +2572,8 @@ describe("Claim drafts", () => {
       if (command.type === "AddBill") on.set(command.billId, command.claimId);
       if (command.type === "RemoveBill") on.delete(command.billId);
       if (command.type === "ReturnBill") (on.delete(command.billId), gone.add(command.billId));
+      // Closing takes the Expense's Bill off any draft and cancels it (O3); entry e-n holds Bill b-n.
+      if (command.type === "CloseExpense") (on.delete(command.expenseId.replace("e-", "b-")), gone.add(command.expenseId.replace("e-", "b-")));
       if (command.type === "DiscardClaim") {
         live.delete(command.claimId);
         for (const [b, c] of on) if (c === command.claimId) on.delete(b);
@@ -2577,5 +2590,6 @@ describe("Claim drafts", () => {
       for (const b of gone) expect(billOf(slice, b).cancelled).toBe(true);
     }
     expect(seen.has("CreateClaim")).toBe(true);
+    expect(seen.has("CloseExpense")).toBe(true);
   });
 });
