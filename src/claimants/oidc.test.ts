@@ -567,6 +567,22 @@ describe("each sign-in outcome lands on its login state", () => {
     expect((await landing(await signIn(tokenFor("claimant")))).state).toBe("unfinished");
   });
 
+  it("starting a sign-in against a misconfigured issuer, a discovery 4xx or bad JSON: didn't finish, not unreachable", async () => {
+    const wrongIssuer = createClaimants({ db, config: { ...LIVE, oidc: { ...LIVE.oidc!, issuer: `${ISSUER}/wrong` } }, now: () => clock, fetch: fakeFetch });
+    const answering = (body: string, status: number) =>
+      createClaimants({ db, config: LIVE, now: () => clock, fetch: (async () => new Response(body, { status, headers: { "content-type": "application/json" } })) as unknown as typeof fetch });
+    for (const [name, claimants] of [
+      ["misconfigured issuer", wrongIssuer],
+      ["discovery 404", answering("{}", 404)],
+      ["bad JSON", answering("{not json", 200)],
+      ["issuer differs", answering(JSON.stringify({ issuer: "https://other.example.org" }), 200)],
+    ] as const) {
+      const response = await claimants.signIn(new Request(`${LIVE.appOrigin}/auth/sign-in`));
+      expect(response.headers.get("location"), name).toBe("https://dues.example.org/login?error=token");
+      expect((await landing(response)).state, name).toBe("unfinished");
+    }
+  });
+
   it("profile missing: no name or email in the ID token", async () => {
     quiet();
     expect((await landing(await signIn(tokenFor("claimant", { email: undefined })))).state).toBe("profile");
