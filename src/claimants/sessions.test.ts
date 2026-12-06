@@ -17,6 +17,8 @@ const LIVE: AuthConfig = {
   oidc: { issuer: "https://auth.example.org", clientId: "<CLIENT_ID>", clientSecret: "<CLIENT_SECRET>" },
   sessionKey: KEY,
 };
+/** Paths that start with one "/" but resolve, dot segments removed, to "//evil.com". */
+const DOT_ESCAPES = ["/.//evil.com", "/a/..//evil.com", "/login/..//evil.com", "/%2e%2e//evil.com"];
 const hmac = (token: string, key = KEY) => createHmac("sha256", key).update(token).digest("hex");
 const DAY = 24 * 60 * 60 * 1000;
 const START = new Date("2026-12-01T10:00:00.000Z");
@@ -96,7 +98,7 @@ describe("demo login", () => {
   });
 
   it("next is a same-origin path only; anything else lands on Home", async () => {
-    for (const next of ["//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example/x", "javascript:alert(1)", "expenses", "/login", "/login?refused=1"]) {
+    for (const next of ["//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example/x", "javascript:alert(1)", "expenses", "/login", "/login?refused=1", ...DOT_ESCAPES]) {
       const { response } = await signInAs("dexter", next);
       expect(response.headers.get("location"), next).toBe("http://127.0.0.1:3000/");
     }
@@ -127,6 +129,8 @@ describe("login state", () => {
   it("OIDC: resting, no demo people, next kept only when it is a same-origin path", async () => {
     expect(await live.login({ next: "/claims" }, none)).toEqual({ state: "rest", people: [], next: "/claims" });
     expect((await live.login({ next: "//evil.example" }, none)).next).toBe("/");
+    // Dot segments that resolve to a protocol-relative path would send location.replace off the site.
+    for (const next of DOT_ESCAPES) expect((await live.login({ next }, none)).next, next).toBe("/");
   });
 
   it("refused: the address comes from the refusal cookie, never the URL; without the cookie the login rests", async () => {
