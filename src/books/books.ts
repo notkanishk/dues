@@ -242,7 +242,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const named = claimIds.filter(isUuid);
   const claimRows = named.length ? await tx.select().from(claims).where(and(inArray(claims.id, named), claimScope(actor))) : [];
   const claimStates = Object.fromEntries(
-    claimRows.map((c): [string, ClaimState] => [c.id, { id: c.id, claimantId: c.claimantId, fundId: c.fundId, status: c.status as ClaimStatus }]),
+    claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
   const adding = command.type === "CreateClaim" ? command.billIds : command.type === "AddBill" ? [command.billId] : [];
   const duplicates = adding.length ? await duplicatesOf(tx, Object.values(expenses), adding) : undefined;
@@ -257,6 +257,14 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   }
   return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(duplicates && { duplicates }) };
 }
+
+/** A Claim row as the core sees it. */
+const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
+  id: row.id,
+  claimantId: row.claimantId,
+  fundId: row.fundId,
+  status: row.status as ClaimStatus, // the claims_status check keeps it one of these
+});
 
 /**
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
@@ -761,7 +769,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const rows = await db.select().from(claims).where(claimScope(actor)).orderBy(claims.id);
       return {
         ok: true as const,
-        claims: rows.map((r) => ({ id: r.id, fundId: r.fundId, status: r.status as ClaimStatus, name: r.name, label: claimLabel(r.name) })),
+        claims: rows.map((r) => ({ ...claimStateOf(r), name: r.name, label: claimLabel(r.name) })),
       };
     },
 
@@ -776,7 +784,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!row) return notFound;
       const held = await db.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.claimId, id));
       const loaded = await loadExpenses(db, actor, held.map((r) => r.id));
-      const state: ClaimState = { id: row.id, claimantId: row.claimantId, fundId: row.fundId, status: row.status as ClaimStatus };
+      const state = claimStateOf(row);
       const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
       await auditRead(actor, "claim", row);
       const expenseOf = (expenseId: string) => loaded.find((e) => e.state.id === expenseId)!;
