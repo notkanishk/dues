@@ -1152,14 +1152,17 @@ describe("Order commands", () => {
     });
 
     // Reviewer P1-3: closing wrote it off, and the Open amount went to −₹200.00.
-    it("Claimed in full is not asked about on closing, never written off, and the Open amount stays ₹0.00", () => {
+    // Closing cancels the Bill, on a draft Claim too (decision O3), so the Open amount is the cancelled Bill's ₹1,000.00:
+    // the Refund claimed in full moves none of it.
+    it.each([null, "draft"] as const)("Claimed in full is not asked about on closing, never written off, and moves nothing in the Open amount (Bill on Claim: %s)", (claim) => {
       const slice = run(invoiced(), partial(20000, "full"), ["r-1"]).slice;
-      slice.expenses["e-1"]!.bills[0]!.claim = "draft"; // claimed, so closing leaves the Bill as it is
+      slice.expenses["e-1"]!.bills[0]!.claim = claim;
       expect(run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: { "r-1": "written_off" } }).decision).toEqual({ ok: false, reason: "validation", field: "refunds" });
       const { decision, slice: closed } = run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: {} });
-      expect(decision).toMatchObject({ ok: true, events: [{ type: "ExpenseClosed" }] });
-      expect(derived(closed)).toMatchObject({ status: "closed", openAmount: rupees(0) });
+      expect(decision.ok && decision.events.map((e) => e.type)).toEqual([...(claim ? ["BillRemovedFromClaim"] : []), "BillCancelled", "ExpenseClosed"]);
+      expect(derived(closed)).toMatchObject({ status: "closed", openAmount: rupees(100000) });
       expect(closed.expenses["e-1"]!.writtenOff).toEqual(rupees(0));
+      expect(refunds(closed).map(deriveRefund)).toEqual(["expected"]);
     });
 
     it("two partial Refunds claimed net add up: ₹200.00 and ₹150.00 → ₹650.00 claimable \"₹350.00 refunded\"", () => {
@@ -2532,11 +2535,13 @@ describe("Claim drafts", () => {
     });
   });
 
+  const reached = new Set<string>(); // accepted command types over every seed below
   // Invariants (design §1): a Bill never appears on two Claims; a Claim's total is Σ its lines rounded up to the rupee.
   // A model of which Bill is on which Claim is kept from the accepted commands alone, never from the events.
   it.each([1, 2, 3, 5, 8, 13, 21, 34])("for any command sequence (seed %i): no Bill on two Claims, and total = Σ lines rounded up", (seed) => {
     let state = seed;
-    const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31);
+    // The high bits: an LCG's low bits cycle with a short period, which would skip some choices for ever.
+    const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31) >>> 16;
     const pick = <T>(xs: readonly T[]) => xs[next() % xs.length]!;
     const paise: Record<string, number> = { "b-1": 6000, "b-2": 118025, "b-3": 25001, "b-4": 4099, "b-5": 99 };
     let slice = entries({ paise: 6000 }, { paise: 118025 }, { paise: 25001, fundId: TRAVEL }, { paise: 4099 }, { paise: 99, fundId: TRAVEL });
@@ -2545,10 +2550,17 @@ describe("Claim drafts", () => {
     const live = new Set<string>();
     const gone = new Set<string>(); // returned: cancelled for good
     let made = 0;
-    const seen = new Set<string>();
+    const seen = reached;
     for (let step = 0; step < 40; step++) {
       const billIds = Object.keys(paise);
       const claimIds = [...live, "c-unknown"];
+      // A returned Bill's Refund is still expected: closing answers it (kept expected).
+      const closing = (expenseId: string): Command => ({
+        type: "CloseExpense",
+        expenseId,
+        reason: "personal",
+        refunds: Object.fromEntries((slice.expenses[expenseId]?.refunds ?? []).filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, "expected"])),
+      });
       const command: Command = pick([
         create(...[...new Set([pick(billIds), pick(billIds)])]),
         create(pick(billIds)),
@@ -2557,7 +2569,7 @@ describe("Claim drafts", () => {
         { type: "RemoveBill", billId: pick(billIds) },
         { type: "DiscardClaim", claimId: pick(claimIds) },
         { type: "ReturnBill", billId: pick(billIds) },
-        { type: "CloseExpense", expenseId: pick(billIds).replace("b-", "e-"), reason: "personal", refunds: {} },
+        closing(pick(billIds).replace("b-", "e-")),
       ]);
       const claimId = `c-${made + 1}`;
       const { decision, slice: after } = run(slice, command, command.type === "ReturnBill" ? [`r-${step}`] : [claimId]);
@@ -2589,7 +2601,9 @@ describe("Claim drafts", () => {
       }
       for (const b of gone) expect(billOf(slice, b).cancelled).toBe(true);
     }
-    expect(seen.has("CreateClaim")).toBe(true);
-    expect(seen.has("CloseExpense")).toBe(true);
+  });
+
+  it("the seeds above reach every command, so the invariants are never checked on refusals alone", () => {
+    expect([...reached].sort()).toEqual(["AddBill", "CloseExpense", "CreateClaim", "DiscardClaim", "RemoveBill", "ReturnBill"]);
   });
 });
