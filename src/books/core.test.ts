@@ -2559,7 +2559,8 @@ describe("Claim drafts", () => {
     const drafted = (): Slice => ({ ...run(entries({ paise: 6000 }, { paise: 25000, fundId: TRAVEL }, { paise: 4000 }), create("b-1"), ["c-1"]).slice, links });
     const off = { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" } as const;
 
-    it("CorrectExpense to another Fund: the Bill is taken off the first Fund's draft, and put on no other", () => {
+    // Stopgap: the spec puts the Bill on the new Fund's draft; that waits on owner question C3 (one draft per Fund).
+    it("CorrectExpense to another Fund: the Bill is taken off the first Fund's draft (for now, until C3, it goes on no other)", () => {
       const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", fundId: TRAVEL });
       expect(decision).toEqual({
         ok: true,
@@ -2570,7 +2571,17 @@ describe("Claim drafts", () => {
       expect(claimView(slice, "c-1")!.lines).toEqual([]);
     });
 
-    it("Move inside the same Fund: a corrected What for leaves the Bill on its draft", () => {
+    it.todo("Expense moved while its Bill is on a draft: THEN the Bill is taken off that draft and put on the draft Claim of its new Fund (waits on C3)");
+
+    it("Move inside the same Fund: WHEN an Expense moves to another Purpose of the same Fund, THEN the Bill stays on that Claim", () => {
+      const slice = { ...drafted(), links: { ...links, purposes: { "p-tools": { fundId: MAKERSPACE } } } };
+      const { decision, slice: after } = run(slice, { type: "CorrectExpense", expenseId: "e-1", purposeId: "p-tools" });
+      expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "ExpenseCorrected", expenseId: "e-1", changes: { purposeId: { from: null, to: "p-tools" } } }] });
+      expect(billOf(after, "b-1")).toMatchObject({ claim: "draft", claimId: "c-1" });
+      expect(claimView(after, "c-1")!.lines).toMatchObject([{ billId: "b-1", expenseId: "e-1" }]);
+    });
+
+    it("CorrectExpense to a new, non-blank What for leaves the Bill on its draft", () => {
       const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", whatFor: "Soldering supplies" });
       expect(decision).toMatchObject({ ok: true, events: [{ type: "ExpenseCorrected" }] });
       expect(billOf(slice, "b-1")).toMatchObject({ claim: "draft", claimId: "c-1" });
