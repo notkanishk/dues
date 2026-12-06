@@ -64,6 +64,7 @@ describe("proxy", () => {
     const shown = await proxy(request("/login?refused=1", "dues_refused=dexter%40example.edu"));
     expect(passes(shown)).toBe(true);
     expect(shown.headers.get("set-cookie")).toMatch(/^dues_refused=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0$/);
+    expect(shown.headers.get("cache-control"), "a page that shows an address is never cached").toBe("no-store");
     expect((await proxy(request("/login"))).headers.get("set-cookie")).toBeNull();
   });
 });
