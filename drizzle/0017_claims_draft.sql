@@ -30,6 +30,7 @@ CREATE TABLE "ledger_lines" (
 ALTER TABLE "bills" ADD COLUMN "claim_id" uuid;--> statement-breakpoint
 ALTER TABLE "claims" ADD CONSTRAINT "claims_fund_id_funds_id_fk" FOREIGN KEY ("fund_id") REFERENCES "public"."funds"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ledger_lines" ADD CONSTRAINT "ledger_lines_bill_id_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "bills_claim_id_idx" ON "bills" USING btree ("claim_id");--> statement-breakpoint
 CREATE INDEX "claims_claimant_id_idx" ON "claims" USING btree ("claimant_id");--> statement-breakpoint
 CREATE INDEX "ledger_lines_bill_no_idx" ON "ledger_lines" USING btree ("bill_no");--> statement-breakpoint
 ALTER TABLE "bills" ADD CONSTRAINT "bills_claim_id_claims_id_fk" FOREIGN KEY ("claim_id") REFERENCES "public"."claims"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

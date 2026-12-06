@@ -118,6 +118,7 @@ export const bills = pgTable(
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
+    index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
   ],
 );
 
