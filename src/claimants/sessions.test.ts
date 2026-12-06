@@ -150,6 +150,8 @@ describe("login state", () => {
       ["session", "unfinished"],
       ["profile", "profile"],
       ["anything-else", "rest"],
+      ["constructor", "rest"], // never read through the prototype
+      ["__proto__", "rest"],
     ];
     for (const [error, state] of cases) expect(await live.login({ error }, none), error).toEqual({ state, people: [], next: "/" });
   });
