@@ -6,6 +6,7 @@
 !proxy.ts
 !drizzle.config.ts
 !app/
+!public/
 !src/
 !worker/
 !scripts/start-web.ts

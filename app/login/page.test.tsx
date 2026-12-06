@@ -17,9 +17,12 @@ async function render(env: Record<string, string>, query: Record<string, string>
   const { default: LoginPage } = await import("./page");
   return renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve(query) }));
 }
-// The visible words: tags dropped, the screen-reader-only spans and hidden labels left out.
+// The visible words: tags dropped; drawings (the wordmark is an image named "Dues ex machina"), screen-reader-only
+// spans and hidden labels left out.
 const words = (html: string) =>
   html
+    .replace(/<svg[\s\S]*?<\/svg>/g, " ")
+    .replace(/<wbr\/?>/g, "")
     .replace(/<([a-z]+)[^>]* class="sr"[^>]*>[^<]*<\/\1>/g, " ")
     .replace(/<[^>]*aria-hidden="true"[^>]*>[^<]*<\/[^>]+>/g, " ")
     .replace(/<[^>]+>/g, " ")
