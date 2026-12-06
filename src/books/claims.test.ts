@@ -200,6 +200,11 @@ describe("Claim eligibility", () => {
     expect(ok(await books.execute(mickey, create(second.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 
+  it("a Claim's Bills are found through an index on bills.claim_id (claim, DiscardClaim)", async () => {
+    const { rows } = await pool.query("select 1 from pg_indexes where tablename = 'bills' and indexname = 'bills_claim_id_idx'");
+    expect(rows).toHaveLength(1);
+  });
+
   it("the Ledger is read-only history: a line is never edited or deleted", async () => {
     const [line] = await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: "SI-0042", amountPaise: 118000, source: "import" }).returning();
     await expect(db.update(ledgerLines).set({ amountPaise: 1 }).where(eq(ledgerLines.id, line!.id))).rejects.toThrow();
