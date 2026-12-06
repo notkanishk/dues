@@ -461,6 +461,12 @@ const isText = (v: unknown) => v === undefined || v === null || typeof v === "st
 const isRemark = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 /** Has the "what for" a Bill needs before it goes on a Claim (claims "Claim eligibility of Bills"): not blank. */
 const described = (whatFor: string | null | undefined) => !!whatFor?.trim();
+/**
+ * The one rule for whether an Expense's Bill still fits a draft Claim of this Fund (claims "Claim eligibility of Bills",
+ * "Expense moved while its Bill is on a draft"): null when it does, else what it lacks, a What for named first.
+ */
+export const draftMisfit = (expense: { readonly fundId: string; readonly whatFor: string | null }, fundId: string) =>
+  !described(expense.whatFor) ? ("whatFor" as const) : expense.fundId !== fundId ? ("fund" as const) : null;
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isDate = (s: unknown) => {
@@ -651,7 +657,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!Array.isArray(moved)) return moved;
       // Its Bills leave the Claim's Fund (claims "Expense moved while its Bill is on a draft"), or lose the What for a Claim
       // needs: they come off its draft. ponytail: not put on the new Fund's draft; that waits on an owner question.
-      const off = changes.fundId || (changes.whatFor && !described(changes.whatFor.to)) ? offDraft(expense.id, expense.bills) : [];
+      const after = { fundId: link.fundId, whatFor: changes.whatFor ? changes.whatFor.to : expense.whatFor };
+      const off = (changes.fundId || changes.whatFor) && draftMisfit(after, expense.fundId) ? offDraft(expense.id, expense.bills) : [];
       return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...moved]);
     }
     case "CorrectBill": {
@@ -837,7 +844,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       // ponytail: a Bill larger than the remainder is an open owner question; refused until it is decided.
       if (!Array.isArray(into)) return rejectField("billId");
       // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off.
-      const off = target.fundId !== expense.fundId || !described(target.whatFor) ? offDraft(expense.id, [bill]) : [];
+      const off = draftMisfit(target, expense.fundId) ? offDraft(expense.id, [bill]) : [];
       return ok([...off, ...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into]);
     }
     case "MarkRefundReceived": {
@@ -860,14 +867,14 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!Array.isArray(ids) || ids.length === 0 || new Set(ids).size !== ids.length) return rejectField("billIds");
       const found = [];
       for (const id of ids) {
-        const one = claimableBill(slice, id);
+        const one = claimableBill(slice, id, found[0]?.expense.fundId);
         if (!one.ok) return one;
         found.push(one);
       }
       const [first] = found as [(typeof found)[number]];
       const { claimantId, fundId } = first.expense;
-      // One Claimant and one Fund per Claim: each Fund files as its own Claim.
-      if (found.some(({ expense }) => expense.claimantId !== claimantId || expense.fundId !== fundId)) return reject("invalid_transition");
+      // One Claimant and one Fund per Claim (claimableBill holds each to the first's Fund): each Fund files as its own Claim.
+      if (found.some(({ expense }) => expense.claimantId !== claimantId)) return reject("invalid_transition");
       const [claimId] = slice.newIds as [string];
       return ok([
         { type: "ClaimCreated", claimId, claimantId, fundId },
@@ -878,10 +885,10 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const claim = own(slice.claims ?? {}, command.claimId);
       if (!claim) return reject("not_found"); // the loader scoped it: another Claimant's Claim is absent
       if (claim.status !== "draft") return reject("invalid_transition"); // draft edits only
-      const found = claimableBill(slice, command.billId);
+      const found = claimableBill(slice, command.billId, claim.fundId);
       if (!found.ok) return found;
       const { expense, bill } = found;
-      if (expense.claimantId !== claim.claimantId || expense.fundId !== claim.fundId) return reject("invalid_transition");
+      if (expense.claimantId !== claim.claimantId) return reject("invalid_transition");
       return ok([{ type: "BillAddedToClaim", billId: bill.id, expenseId: expense.id, claimId: claim.id }]);
     }
     case "RemoveBill": {
@@ -937,9 +944,10 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
 /**
  * The one eligibility rule for a Bill going onto a Claim (claims "Claim eligibility of Bills"), on every path that adds
  * one: ready only; then blocked, in the spec's order, by an open Check, a Ledger match, a shared Bill with no Payback
- * link, and a missing "what for" (the UI offers the inline field and tries again).
+ * link, and a missing "what for" (the UI offers the inline field and tries again). A Bill of a Fund other than the
+ * Claim's (fundId; a new Claim's is its first Bill's) is refused as invalid_transition.
  */
-function claimableBill(slice: Slice, billId: string) {
+function claimableBill(slice: Slice, billId: string, fundId: string | undefined) {
   const found = findBill(slice, billId);
   if (!found.ok) return found;
   const { expense, bill } = found;
@@ -947,9 +955,11 @@ function claimableBill(slice: Slice, billId: string) {
   if (bill.openCheck) return reject("blocked_check");
   const duplicate = duplicateOf(slice, bill.id);
   if (duplicate) return duplicate;
-  if (!described(expense.whatFor)) return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
+  const misfit = draftMisfit(expense, fundId ?? expense.fundId);
+  if (misfit === "whatFor") return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
   // A ready Bill whose amount could not be read has no line to put on the form.
   if (!claimableOf(expense, bill).amount) return rejectField("amount");
+  if (misfit === "fund") return reject("invalid_transition"); // a Claim of another Fund
   return found;
 }
 
