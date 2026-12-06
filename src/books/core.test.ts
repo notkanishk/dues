@@ -10,6 +10,7 @@ import {
   deriveBill,
   deriveExpense,
   deriveRefund,
+  draftMisfit,
   type ExpenseState,
   orderPage,
   MAKERSPACE,
@@ -2614,6 +2615,14 @@ describe("Claim drafts", () => {
     });
   });
 
+  it("one rule says whether an Expense still fits a draft of a Fund: that Fund, and a What for", () => {
+    expect(draftMisfit({ fundId: MAKERSPACE, whatFor: "Solder" }, MAKERSPACE)).toBeNull();
+    expect(draftMisfit({ fundId: TRAVEL, whatFor: "Solder" }, MAKERSPACE)).toBe("fund");
+    for (const whatFor of [null, "", "  "]) expect(draftMisfit({ fundId: MAKERSPACE, whatFor }, MAKERSPACE)).toBe("whatFor");
+    // A blank What for is named first: the inline field can fix it, another Fund can't be.
+    expect(draftMisfit({ fundId: TRAVEL, whatFor: null }, MAKERSPACE)).toBe("whatFor");
+  });
+
   const reached = new Set<string>(); // accepted command types over every seed below
   // Invariants (design §1): a Bill never appears on two Claims; every drafted Bill's Expense shares its Claim's Fund and
   // Claimant and has a What for; a Claim's total is Σ its lines rounded up to the rupee. A model of which Bill is on which
@@ -2699,13 +2708,12 @@ describe("Claim drafts", () => {
         case "CorrectExpense": {
           // Another Fund, or no What for: its Bills come off their draft (claims "Expense moved while its Bill is on a draft").
           const expense = before.expenses[command.expenseId]!;
-          const moved = command.fundId !== undefined && command.fundId !== expense.fundId;
-          if (moved || (command.whatFor !== undefined && blank(command.whatFor))) for (const b of expense.bills) on.delete(b.id);
+          const after = { fundId: command.fundId ?? expense.fundId, whatFor: command.whatFor !== undefined ? command.whatFor : expense.whatFor };
+          if (draftMisfit(after, expense.fundId)) for (const b of expense.bills) on.delete(b.id);
           break;
         }
         case "MoveBill": {
-          const target = before.expenses[command.toExpenseId]!;
-          if (target.fundId !== expenseOf(command.billId)!.fundId || blank(target.whatFor)) on.delete(command.billId);
+          if (draftMisfit(before.expenses[command.toExpenseId]!, expenseOf(command.billId)!.fundId)) on.delete(command.billId);
           break;
         }
         case "CorrectBill":
