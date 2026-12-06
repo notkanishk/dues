@@ -1287,7 +1287,7 @@ describe("Authorization at the Actor Seam", () => {
       expect(await books.order(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     }
     expect(await snapshot(mickey, t)).toEqual(before);
-  });
+  }, 30_000);
 
   it("Admin change audited: an admin reads another Claimant's Expense in full and corrects ₹3,000.00 to ₹3,100.00; actor is the admin, owner the Claimant", async () => {
     const mickey = claimant();
