@@ -2442,7 +2442,7 @@ describe("Claim drafts", () => {
     expect(run(slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
   });
 
-  it.each(["ledger", "shared"] as const)("a Bill the duplicate guard matches (%s) is refused as blocked_duplicate, naming it", (blocker) => {
+  it.each(["ledger", "shared", "claimed"] as const)("a Bill the duplicate guard matches (%s) is refused as blocked_duplicate, naming it", (blocker) => {
     const slice = { ...entries({ paise: 6000 }), duplicates: { "b-1": [blocker] } };
     expect(run(slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker });
   });

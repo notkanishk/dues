@@ -187,6 +187,19 @@ describe("Claim eligibility", () => {
     expect(ok(await books.execute(mickey, create(mine.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 
+  it("Same Bill twice for one Claimant: the copy is refused while the other is on a Claim, or going on with it", async () => {
+    const mickey = claimant();
+    const billNo = `INV-${randomUUID().slice(0, 8)}`;
+    const first = await invoice(mickey, 90000, billNo);
+    const second = await invoice(mickey, 90000, billNo);
+    expect(await books.execute(mickey, create(first.billId, second.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "claimed" });
+    claimIdOf(await books.execute(mickey, create(first.billId)));
+    expect(await books.execute(mickey, create(second.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "claimed" });
+    // Off the Claim, it no longer holds the copy back.
+    ok(await books.execute(mickey, { type: "RemoveBill", billId: first.billId }));
+    expect(ok(await books.execute(mickey, create(second.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
+  });
+
   it("the Ledger is read-only history: a line is never edited or deleted", async () => {
     const [line] = await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: "SI-0042", amountPaise: 118000, source: "import" }).returning();
     await expect(db.update(ledgerLines).set({ amountPaise: 1 }).where(eq(ledgerLines.id, line!.id))).rejects.toThrow();
