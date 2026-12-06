@@ -136,8 +136,8 @@ describe("login state", () => {
   it("refused: the address comes from the refusal cookie, never the URL; without the cookie the login rests", async () => {
     expect(await live.login({ refused: "1" }, refusal("__Host-dues_refused", "dexter@example.edu"))).toEqual({ state: "refused", email: "dexter@example.edu", people: [], next: "/" });
     expect((await demo.login({ refused: "1" }, refusal("dues_refused", "courage@example.edu"))).state).toBe("refused");
-    expect((await live.login({ refused: "1", email: "mallory@example.edu" }, none)).state).toBe("rest");
-    expect(JSON.stringify(await live.login({ refused: "1", email: "mallory@example.edu" }, none))).not.toContain("mallory");
+    expect((await live.login({ refused: "1", email: "courage@example.edu" }, none)).state).toBe("rest");
+    expect(JSON.stringify(await live.login({ refused: "1", email: "courage@example.edu" }, none))).not.toContain("courage");
   });
 
   it("each failure code names its state; the code itself goes no further", async () => {
