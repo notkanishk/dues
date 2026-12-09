@@ -416,19 +416,6 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     if (v === "0") c.emit({ singleKeys: false }, "none");
   }, [c]);
 
-  // dev only: the store, read-only but for the single-key switch, for the comp's behaviour walks
-  useEffect(() => {
-    if (process.env.NODE_ENV === "production") return;
-    const S = new Proxy({} as Record<string, unknown>, {
-      get: (_, p) => (p === "zoomMode" ? ref.current.zoom : (ref.current as unknown as Record<string | symbol, unknown>)[p]),
-      set: (_, p, v) => {
-        if (p === "singleKeys") c.emit({ singleKeys: !!v }, "none");
-        return true;
-      },
-    });
-    (window as unknown as { __dues?: unknown }).__dues = { S };
-  }, [c]);
-
   // R3-8: speak each new status (repeats too), each new toast and each arrival; never re-speak on a plain re-render
   const seen = useRef<W.Heard>({});
   useEffect(() => {
