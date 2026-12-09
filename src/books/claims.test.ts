@@ -262,7 +262,7 @@ describe("Claim eligibility", () => {
     expect(row?.billNo).not.toBe(one);
   });
 
-  it("CorrectBill to an amount that matches a Ledger line is refused for a drafted Bill, naming the Ledger", async () => {
+  it("CorrectBill to an amount that matches a Ledger line is refused for a Bill on a Draft Claim, naming the Ledger", async () => {
     const mickey = claimant();
     const billNo = `SI-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 90000, billNo);

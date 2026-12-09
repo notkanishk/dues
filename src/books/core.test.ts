@@ -2506,7 +2506,7 @@ describe("Claim drafts", () => {
     });
   });
 
-  describe("CorrectBill on a drafted Bill runs the duplicate guard", () => {
+  describe("CorrectBill on a Bill on a Draft Claim runs the duplicate guard", () => {
     const drafted = (): Slice => ({ ...run(entries({ paise: 90000 }), create("b-1"), ["c-1"]).slice, duplicates: { "b-1": ["on_claim"] as const } });
 
     it.each(["ledger", "shared", "on_claim"] as const)("a new amount the guard matches (%s) is refused as blocked_duplicate, naming it", (blocker) => {
@@ -2550,7 +2550,7 @@ describe("Claim drafts", () => {
       expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
     });
 
-    // Every path that takes a drafted Bill off (offDraft) or cancels it, on a draft holding only that Bill.
+    // Every path that takes a Bill on a Draft Claim off (offDraft) or cancels it, on a draft holding only that Bill.
     it.each<[string, Command]>([
       ["ReturnBill", { type: "ReturnBill", billId: "b-1" }],
       ["CloseExpense", { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: {} }],
@@ -2727,12 +2727,12 @@ describe("Claim drafts", () => {
   });
 
   const reached = new Set<string>(); // accepted command types over every seed below
-  const tookOff = new Set<string>(); // the paths that took a drafted Bill off its draft, over every seed below
+  const tookOff = new Set<string>(); // the paths that took a Bill on a Draft Claim off its draft, over every seed below
   const emptiedBy = new Set<string>(); // the commands that removed an emptied draft (D3), over every seed below
-  // Invariants (design §1): a Bill never appears on two Claims; every drafted Bill's Expense shares its Claim's Fund and
+  // Invariants (design §1): a Bill never appears on two Claims; the Expense of every Bill on a Draft Claim shares its Claim's Fund and
   // Claimant and has a What for; a Claim's total is Σ its lines rounded up to the rupee. A model of which Bill is on which
   // Claim, and of each line's amount, is kept from the accepted commands alone, never from the events.
-  it.each([1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233])("for any command sequence (seed %i): no Bill on two Claims, drafted Bills fit their Claim, total = Σ lines rounded up", (seed) => {
+  it.each([1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233])("for any command sequence (seed %i): no Bill on two Claims, Bills on a Draft Claim fit their Claim, total = Σ lines rounded up", (seed) => {
     let state = seed;
     // The high bits: an LCG's low bits cycle with a short period, which would skip some choices for ever.
     const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31) >>> 16;
@@ -2894,7 +2894,7 @@ describe("Claim drafts", () => {
       "RemoveBill",
       "ReturnBill",
     ]);
-    // A drafted Bill really came off its draft by a Fund change and by a move, not only on paper.
+    // A Bill on a Draft Claim really came off its draft by a Fund change and by a move, not only on paper.
     expect(tookOff).toContain("CorrectExpense:fund");
     expect(tookOff).toContain("MoveBill:fund");
     // D3 was proved on more than the plain remove (ReturnBill and the rest by their own tests above).

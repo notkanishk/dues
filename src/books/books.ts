@@ -39,6 +39,7 @@ import {
   type CorrectBill,
   type CorrectExpense,
   NO_LINKS,
+  onDraftClaim,
   own,
   type RefundReason,
   type RefundStatus,
@@ -193,7 +194,7 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "MoveBill":
       // Both Expenses load under their owners' locks (design D5): a Claimant owns both or it is not_found. An admin's may be
       // two Claimants; the core refuses that move, but only after loading both, so both are locked. Into another Fund, a
-      // drafted Bill may need that Fund's new draft (C3).
+      // Bill on a Draft Claim may need that Fund's new draft (C3).
       return [1, [...(await expenseOf(tx, bills, command.billId)), command.toExpenseId]];
     case "ExpectRefund":
     case "DetachBill":
@@ -211,7 +212,7 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "MarkRefundReceived":
     case "UndoClaimRefundShortfall":
       return [0, await expenseOf(tx, refunds, command.refundId)];
-    case "CorrectExpense": // into another Fund, its drafted Bills may need that Fund's new draft (C3)
+    case "CorrectExpense": // into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3)
       return [1, [command.expenseId]];
     case "CloseExpense":
       return [0, [command.expenseId]];
@@ -239,17 +240,37 @@ async function ownersOf(tx: Tx, actor: Actor, command: Command): Promise<string[
   return owners.length ? owners.sort() : [actor.claimantId];
 }
 
+/**
+ * The commands that can put a Bill on a Draft Claim, and the Bills each may put there (claims "WHEN a Bill is added to a
+ * draft Claim"): CorrectExpense's and MoveBill's Bills on a Draft Claim included, which another Fund's draft takes (the
+ * core runs the guard only then). Null for any other command.
+ */
+function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly string[] | null {
+  switch (command.type) {
+    case "CreateClaim":
+      return command.billIds;
+    case "AddBill":
+    case "MoveBill":
+      return [command.billId];
+    case "CorrectExpense":
+      return onDraftClaim(own(expenses, command.expenseId)?.bills ?? []).map((b) => b.id);
+    default:
+      return null;
+  }
+}
+
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds);
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
-  // The Claims it names, those holding its Bills, and where it may put Bills on a draft (CreateClaim, or CorrectExpense
-  // or MoveBill into another Fund), every draft of their Claimant: at most one per Fund (C3)...
+  // The Claims it names, those holding its Bills, and where it may put Bills on a draft (billsOntoDraft), every draft of
+  // their Claimant: at most one per Fund (C3)...
   const wanted = [...new Set([...claimIds.filter(isUuid), ...loaded.flatMap((e) => e.state.bills.flatMap((b) => b.claimId ?? []))])];
+  const adding = billsOntoDraft(command, expenses);
   const fundDraft =
-    (command.type === "CreateClaim" || command.type === "CorrectExpense" || command.type === "MoveBill") && loaded.length
+    adding && loaded.length
       ? and(eq(claims.status, "draft"), inArray(claims.claimantId, loaded.map((e) => e.state.claimantId)))
       : undefined;
   const claimRows =
@@ -261,17 +282,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
-  // The Bills the command may put on a draft (claims "WHEN a Bill is added to a draft Claim"), CorrectExpense's and
-  // MoveBill's drafted Bills included, which another Fund's draft takes (the core runs the guard only then).
-  const adding =
-    command.type === "CreateClaim"
-      ? command.billIds
-      : command.type === "AddBill" || command.type === "MoveBill"
-        ? [command.billId]
-        : command.type === "CorrectExpense"
-          ? (own(expenses, command.expenseId)?.bills.filter((b) => b.claim === "draft").map((b) => b.id) ?? [])
-          : [];
-  const duplicates = adding.length
+  const duplicates = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill"
       ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command)), [command.billId])
@@ -607,7 +618,7 @@ type Staged =
       readonly ok: true;
       readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent)[];
       readonly entries: readonly Omit<typeof auditLog.$inferInsert, "at" | "actorId" | "command" | "idempotencyKey">[];
-      readonly jobs?: readonly Job[]; // only an Expense command makes any
+      readonly jobs: readonly Job[]; // only an Expense command makes any
       readonly commit: () => Promise<void>;
     }
   | Rejected;
@@ -657,6 +668,7 @@ async function stageFund(tx: Tx, actor: Actor, command: FundCommand, at: Date): 
     ok: true,
     events: decision.events,
     entries: fundEntries(slice, decision.events, actor),
+    jobs: [],
     commit: async () => {
       for (const event of decision.events) await writeFund(tx, event, at);
     },
@@ -671,6 +683,7 @@ async function stagePurpose(tx: Tx, actor: Actor, command: PurposeCommand, at: D
     ok: true,
     events: decision.events,
     entries: purposeEntries(slice, decision.events),
+    jobs: [],
     commit: async () => {
       for (const event of decision.events) await writePurpose(tx, event, at);
     },
@@ -685,6 +698,7 @@ async function stagePaymentMethod(tx: Tx, actor: Actor, command: PaymentMethodCo
     ok: true,
     events: decision.events,
     entries: paymentMethodEntries(slice, decision.events),
+    jobs: [],
     commit: async () => {
       for (const event of decision.events) await writePaymentMethod(tx, event, at);
     },
@@ -786,7 +800,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!mayEnter(actor)) return forbidden;
       return db.transaction(async (tx) => {
         const staged = await stage(tx, actor, command, await lockOwners(tx, actor, command), now());
-        return staged.ok ? { ok: true, events: staged.events, jobs: staged.jobs ?? [] } : staged;
+        return staged.ok ? { ok: true, events: staged.events, jobs: staged.jobs } : staged;
       });
     },
 
