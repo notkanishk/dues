@@ -6,11 +6,10 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from "react";
 import type { Money } from "@/src/money/money";
 import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
+import { formatRupees } from "@/src/money/money";
 import {
-  arrival,
   asGstin,
   blockedReason,
-  blockedText,
   type Ctx,
   defaultStart,
   type Focus,
@@ -20,10 +19,8 @@ import {
   type Pending,
   payRel,
   sameValue,
-  shown,
   stops,
   validIso,
-  valueText,
   worst,
 } from "@/src/review/state";
 import { act, reload } from "./actions";
@@ -33,6 +30,7 @@ import { Ledger } from "./ledger";
 import { Brand, Chevron, Glyph, Mark } from "./marks";
 import { clamp, drawLeader, hasText, useLeader, useViewer, type ViewHooks, type Viewer, type ViewState } from "./page-view";
 import { Column, Foot, Rail, type UI } from "./rail";
+import { arrival, blockedText, shown, valueText } from "./text";
 import * as W from "./words";
 
 type Toast = { text: string; t: number; ref: string };
@@ -841,7 +839,11 @@ function End({ s, c, segs, say }: { s: S; c: C; segs: ReturnType<typeof benchMod
   const ctx = { bills: s.bills };
   const d = s.bills.filter((b) => b.confirmed && payRel(b, ctx.bills).k === "diff");
   const n = s.bills.filter((b) => b.confirmed).length;
-  const differs = d.length ? W.END.differs(d.length, d.map((b) => `${b.ref} ${payRel(b, ctx.bills).t.split(W.J)[1]}`).join(", ")) : "";
+  const gapOf = (b: ReviewBill) => {
+    const r = payRel(b, ctx.bills);
+    return r.k === "diff" ? W.gap(formatRupees(r.by), r.less) : "";
+  };
+  const differs = d.length ? W.END.differs(d.length, d.map((b) => `${b.ref} ${gapOf(b)}`).join(", ")) : "";
   useEffect(() => {
     end.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     say([W.END.heading, differs, W.END.claim, W.END.ready(n), W.END.nothing].filter(Boolean).join(" "));

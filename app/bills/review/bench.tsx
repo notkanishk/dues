@@ -6,7 +6,8 @@
 import { type CSSProperties, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Money } from "@/src/money/money";
 import type { ReviewBill } from "@/src/review/bill-review";
-import { type Ctx, inr, mates, stops } from "@/src/review/state";
+import { formatRupees } from "@/src/money/money";
+import { type Ctx, sameExpense, stops } from "@/src/review/state";
 import * as W from "./words";
 
 export type Seg = { k: string; v: number; c: "lit" | "w" | "r" | "f"; g: number; t: string };
@@ -22,7 +23,7 @@ export function benchModel(bills: readonly ReviewBill[], ctx: Ctx, idx: number, 
     const g = i === 0 ? 0 : prev === b.expenseRef ? 2 : 6;
     prev = b.expenseRef;
     const word = b.confirmed ? W.billWord.confirmed : st === "clean" ? W.billWord.review : W.billWord.stops;
-    return { k: b.ref, v: v ?? Math.round(b.payment.amount.paise / mates(b, bills).length), c, g, t: W.segTitle(b.ref, v === null ? null : inr({ paise: v, currency: "INR" }), word) };
+    return { k: b.ref, v: v ?? Math.round(b.payment.amount.paise / sameExpense(b, bills).length), c, g, t: W.segTitle(b.ref, v === null ? null : formatRupees({ paise: v, currency: "INR" }), word) };
   });
 }
 

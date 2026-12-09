@@ -29,7 +29,9 @@ export const NOTE = {
   part: "part of Payment",
 } as const;
 export const daysFrom = (n: number) => `${n} days from Payment`;
-export const differsBy = (payment: string, diff: string, less: boolean) => `≠ Payment ${payment}${J}${diff} ${less ? "less" : "more"}`;
+export const notPayment = (payment: string) => `≠ Payment ${payment}`;
+export const gap = (diff: string, less: boolean) => `${diff} ${less ? "less" : "more"}`;
+export const differsBy = (payment: string, gapText: string) => `${notPayment(payment)}${J}${gapText}`;
 export const equalsPayment = (day: string, method: string) => `equals Payment ${day}, ${method}`;
 
 export const READING = "Reading the bill…";

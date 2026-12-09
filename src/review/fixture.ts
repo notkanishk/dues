@@ -24,7 +24,7 @@ import type {
   Word,
 } from "./bill-review";
 import { FIELD_KEYS, malformed, parseCommand } from "./bill-review";
-import { asGstin, blockedReason, parseAmount, dateForms, isMoney, paise, parseDateText, sameValue, stops, validIso } from "./state";
+import { asGstin, blockedReason, dateForms, figures, isMoney, paise, parseAmount, parseDateText, sameValue, stops, validIso } from "./state";
 
 // ---------- pages as images: every text a <text> with textLength set, so a word's rectangle is exact in any font ----------
 
@@ -261,7 +261,7 @@ const pcRows = PARTS.map((n, i) => {
 const pcSum = pcRows.reduce((a, x) => a + x.a, 0);
 const pcTax = Math.round(pcSum * 0.09);
 const pcTot = pcSum + 2 * pcTax;
-const num = (p: number) => formatRupees({ paise: p, currency: "INR" }).slice(1);
+const num = (p: number) => figures({ paise: p, currency: "INR" });
 const pcX = [8, 12, 56, 64, 72, 82];
 const pcHead = (y: number) => [...rowOf("th", y, pcX, ["#", "Description", "HSN", "Qty", "Rate", "Amount"], 1.3, { b: true }), RL(8, y + 2, 84)];
 const pcRow = (x: (typeof pcRows)[number], i: number, y: number) => rowOf(`i${i}_`, y, pcX, [String(i + 1), x.n, "8542", String(x.q), num(x.r), num(x.a)], 1.4);

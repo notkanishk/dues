@@ -6,8 +6,9 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { BillSnap, FieldKey, HistoryStep, ReviewBill, ReviewField } from "@/src/review/bill-review";
 import { FIELD_KEYS } from "@/src/review/bill-review";
-import { billWord, shown, worst } from "@/src/review/state";
+import { worst } from "@/src/review/state";
 import { Arrow, Mark } from "./marks";
+import { billWord, shown } from "./text";
 import * as W from "./words";
 
 /** A field as the Ledger writes it: the screen's own value words (round 3, fText and fState). */

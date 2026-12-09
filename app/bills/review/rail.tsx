@@ -3,11 +3,12 @@
 // The fields as the rail (laptop) and the column (phone) draw them: rows, the hero, details, editors, the foot
 // (comp 992-1039, 1069-1077, 1103-1122). Pure views of the store; every action is a data-act the shell delegates.
 import { useLayoutEffect, useRef } from "react";
-import type { Money } from "@/src/money/money";
 import type { FieldKey, ReviewBill } from "@/src/review/bill-review";
-import { type Ctx, conflict, disp, evText, type Focus, fmtD as fmtDate, inr, isStop, mates, parseAmount, payRel, pendingOf, primaryInfo, stateText, valueText } from "@/src/review/state";
+import { formatRupees, type Money, sum } from "@/src/money/money";
+import { type Ctx, conflict, disp, type Focus, figures, isStop, parseAmount, payRel, pendingOf, sameExpense, stripCurrency } from "@/src/review/state";
 import { Glyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
+import { evText, fmtD, payText, primaryInfo, stateText, valueText } from "./text";
 import * as W from "./words";
 
 export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean };
@@ -20,9 +21,7 @@ const pend = (v: V, k: FieldKey) => pendingOf(v.b, k, v.ctx);
 // ---------- money in the hero and the editor ----------
 
 const groupIN = (s: string) => (s.length <= 3 ? s : `${s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ",")},${s.slice(-3)}`);
-/** "18,643.42": the editor's form of an amount, the screen's own figures without the mark. */
-export const numStr = (m: Money) => inr(m).replace("₹", "");
-const moneyChars = (t: string) => t.replace(/rs\.?|inr|₹|\/-\s*$/gi, "").replace(/[^\d.]/g, "");
+const moneyChars = (t: string) => stripCurrency(t).replace(/[^\d.]/g, "");
 /** B1: regroup as typed, then put the caret back after the same number of digits and points. */
 function liveGroup(inp: HTMLInputElement) {
   const c = inp.selectionStart ?? inp.value.length;
@@ -91,7 +90,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?:
   };
   const c = big ? "ed big" : "ed";
   if (k === "total") {
-    const init = f.value !== null ? numStr(f.value as Money) : "";
+    const init = f.value !== null ? figures(f.value as Money) : "";
     return (
       <input
         ref={ref}
@@ -109,7 +108,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?:
         onKeyDown={onKey}
         onBlur={(e) => {
           const p = parseAmount(e.currentTarget.value);
-          if (p) e.currentTarget.value = numStr(p);
+          if (p) e.currentTarget.value = figures(p);
         }}
       />
     );
@@ -177,7 +176,7 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
   }
   return (
     <>
-      {!noState && <span className={`st s-${conf ? "conflict" : ds}`}>{stateText(b, k, v.ctx.bills) + (f.confirmed && k === "total" && conf ? W.J + payRel(b, v.ctx.bills).t : "")}</span>}
+      {!noState && <span className={`st s-${conf ? "conflict" : ds}`}>{stateText(b, k, v.ctx.bills) + (f.confirmed && k === "total" && conf ? W.J + payText(b, v.ctx.bills) : "")}</span>}
       {f.candidates && !f.confirmed && (
         <>
           {f.hint && <div className="hint">{f.hint}</div>}
@@ -228,7 +227,7 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
 function groupLabel(v: V, k: FieldKey) {
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
-  return `${W.NAMES[k]}, ${t}, ${stateText(v.b, k, v.ctx.bills)}` + (k === "total" && conflict(v.b, k, v.ctx.bills) ? `, ${payRel(v.b, v.ctx.bills).t.replace("≠", W.ARIA.differsFrom)}` : "");
+  return `${W.NAMES[k]}, ${t}, ${stateText(v.b, k, v.ctx.bills)}` + (k === "total" && conflict(v.b, k, v.ctx.bills) ? `, ${payText(v.b, v.ctx.bills).replace("≠", W.ARIA.differsFrom)}` : "");
 }
 /** D2: focus alone opens the detail line only when there is no value to click. */
 const noVal = (v: V, k: FieldKey) => fld(v, k).value === null && !fld(v, k).confirmed;
@@ -273,7 +272,7 @@ function HeroVal({ v, ed }: { v: V; ed: Ed }) {
         {W.DASH}
       </button>
     );
-  const t = inr(f.value as Money);
+  const t = formatRupees(f.value as Money);
   const dot = t.lastIndexOf(".");
   return (
     <button type="button" className="hero" style={{ "--n": t.length } as React.CSSProperties} data-act="edit" data-key="total" aria-label={W.ARIA.editTotal(t)}>
@@ -285,7 +284,7 @@ function HeroVal({ v, ed }: { v: V; ed: Ed }) {
 }
 function Ev({ v, c = "" }: { v: V; c?: string }) {
   const ds = disp(v.b, "total", v.ctx.bills);
-  const r = payRel(v.b, v.ctx.bills);
+  const diff = payRel(v.b, v.ctx.bills).k === "diff";
   return (
     <>
       <div className={`ev${c}`}>
@@ -294,12 +293,12 @@ function Ev({ v, c = "" }: { v: V; c?: string }) {
         </span>
         <span>{evText(v.b, v.ctx.bills, v.ui.phone)}</span>
       </div>
-      {ds === "confirmed" && r.k === "diff" && (
+      {ds === "confirmed" && diff && (
         <div className={`ev${c}`}>
           <span style={{ flex: "none" }}>
             <Glyph ds="conflict" />
           </span>
-          <span className="st s-conflict">{r.t}</span>
+          <span className="st s-conflict">{payText(v.b, v.ctx.bills)}</span>
         </div>
       )}
     </>
@@ -354,7 +353,7 @@ export function Seg({ v }: { v: V }) {
   if (!b.invoiceOf) return null;
   return (
     <div className="seg" role="group" aria-label={W.INVOICES}>
-      {mates(b, v.ctx.bills).map((m) => (
+      {sameExpense(b, v.ctx.bills).map((m) => (
         <button key={m.ref} type="button" className={m.ref === b.ref ? "on" : undefined} aria-current={m.ref === b.ref || undefined} data-act="openbill" data-ref={m.ref}>
           {W.invoiceChip(m.invoiceOf!.index, m.invoiceOf!.count, W.pageRange(...m.invoiceOf!.pages))}
         </button>
@@ -365,17 +364,17 @@ export function Seg({ v }: { v: V }) {
 export function Tally({ v }: { v: V }) {
   const b = v.b;
   if (!b.invoiceOf) return null;
-  const vs = mates(b, v.ctx.bills).map((m) => m.fields.total.value as Money | null);
+  const vs = sameExpense(b, v.ctx.bills).map((m) => m.fields.total.value as Money | null);
   const all = vs.every((x) => x !== null);
-  const sum = all ? vs.reduce((a, x) => a + x!.paise, 0) : 0;
+  const total = all ? sum(vs as Money[]) : null;
   const p = b.payment.amount;
   return (
     <div className="tally">
-      {vs.map((x) => (x === null ? W.DASH : inr(x))).join(" + ")}
-      {all ? (
+      {vs.map((x) => (x === null ? W.DASH : formatRupees(x))).join(" + ")}
+      {total ? (
         <>
-          {` = ${inr({ paise: sum, currency: "INR" })} `}
-          <small>{sum === p.paise ? W.NOTE.equals : `≠ Payment ${inr(p)}`}</small>
+          {` = ${formatRupees(total)} `}
+          <small>{total.paise === p.paise ? W.NOTE.equals : W.notPayment(formatRupees(p))}</small>
         </>
       ) : (
         <>
@@ -390,7 +389,7 @@ export function Pay({ v, canUndo }: { v: V; canUndo: boolean }) {
   const p = v.b.payment;
   return (
     <>
-      <div className="st pay">{W.payLine(inr(p.amount), fmtDate(p.date), p.method)}</div>
+      <div className="st pay">{W.payLine(formatRupees(p.amount), fmtD(p.date), p.method)}</div>
       {canUndo && (
         <div className="ulk">
           <button type="button" className="lnk" data-act="undo">

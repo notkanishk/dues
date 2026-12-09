@@ -3,7 +3,8 @@ import type { Actor } from "@/src/books/core";
 import type { ActResult, BillReview, FieldKey, ReviewBill, ReviewCommand } from "./bill-review";
 import { FIELD_KEYS, parseCommand } from "./bill-review";
 import { fixtureAddress, fixtureLock, fixtureReview } from "./fixture";
-import { primaryInfo, stops } from "./state";
+import { primaryInfo } from "@/app/bills/review/text";
+import { stops } from "./state";
 
 // Spec test 3: the contract suite. Written over a BillReview and a way to start fresh and to lock a Bill, so slice B
 // runs this file against the store adapter.

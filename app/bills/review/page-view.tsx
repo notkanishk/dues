@@ -6,7 +6,8 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { FieldKey, Place, Rect, ReviewBill, Word } from "@/src/review/bill-review";
 import { FIELD_KEYS } from "@/src/review/bill-review";
-import { type Ctx, disp, type Focus, mates, type Pending, shownConf, stateText, valueText } from "@/src/review/state";
+import { type Ctx, disp, type Focus, sameExpense, shownConf } from "@/src/review/state";
+import { stateText, valueText } from "./text";
 import * as W from "./words";
 
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -726,7 +727,7 @@ export class Viewer {
         .map((p, i) => `<button type="button" tabindex="-1" class="${i === this.pg ? "" : "dim"}${i === hp ? " has" : ""}" data-pg="${i}"${i === this.pg ? ' aria-current="true"' : ""}>${W.pageWord(p.number)}</button>`)
         .join("");
     } else if (this.o.pills && b.invoiceOf) {
-      html = mates(b, this.st.ctx.bills)
+      html = sameExpense(b, this.st.ctx.bills)
         .map((m) => `<button type="button" tabindex="-1" class="${m.ref === b.ref ? "" : "dim"}" data-ref="${m.ref}">${W.pageRange(...m.invoiceOf!.pages)}</button>`)
         .join("");
     }
