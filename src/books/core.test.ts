@@ -2016,11 +2016,13 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     const slice = e213();
     slice.expenses["e-1"]!.bills[1]!.amount = null;
     expect(closeChoices(slice, "e-1", "personal")).toMatchObject({ ok: true, bills: [{ billId: "b-2", choices: ["drop"] }] });
-    expect(run(slice, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    // Refused as a duplicate's Keep is: a choice not offered (keepOffered, one rule for both).
+    expect(run(slice, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
     // A blank Payment too: nothing is written off blind.
     const unpaid = e213();
     unpaid.expenses["e-1"]!.amount = null;
     expect(closeChoices(unpaid, "e-1", "personal")).toMatchObject({ ok: true, bills: [{ billId: "b-2", choices: ["move", "drop"] }] });
+    expect(run(unpaid, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
   });
 
   it("a duplicate keeps nothing: its invoice belongs to another payment, so Keep it is not offered and is refused", () => {

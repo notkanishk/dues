@@ -756,16 +756,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // (expense-tracking "Closing an Expense" (D2)).
       const choices = command.bills ?? {};
       if (typeof choices !== "object" || choices === null || Array.isArray(choices)) return rejectField("bills");
-      const asking = billsAsked(expense).map((b) => b.id);
-      if (Object.entries(choices).some(([id, c]) => !asking.includes(id) || !isBillChoice(c))) return rejectField("bills");
-      const missing = asking.filter((id) => !Object.hasOwn(choices, id));
+      const asked = billsAsked(expense);
+      if (Object.entries(choices).some(([id, c]) => !asked.some((b) => b.id === id) || !isBillChoice(c))) return rejectField("bills");
+      const missing = asked.filter((b) => !Object.hasOwn(choices, b.id)).map((b) => b.id);
       if (missing.length) return { ok: false, reason: "needs_choice", billIds: missing };
-      // Keep it, as closeChoices offers it: never for a duplicate, whose invoice belongs to another payment (Move it or Don't
-      // claim it); never while an amount is blank, as what is left is unknown; and the kept Bills' claimable total within
-      // keepAtMost, else the amounts are corrected first.
-      const kept = billsAsked(expense).filter((b) => own(choices, b.id)?.choice === "keep");
-      if (kept.length && command.reason === "duplicate") return rejectField("bills");
-      if (!kept.every((b) => keepable(expense, b))) return reject("invalid_transition");
+      // Keep it only where closeChoices offers it, and the kept Bills' claimable total within keepAtMost, else the amounts
+      // are corrected first.
+      const kept = asked.filter((b) => own(choices, b.id)?.choice === "keep");
+      if (!kept.every((b) => keepOffered(command.reason, expense, b))) return rejectField("bills");
       if (kept.length && sum(kept.map((b) => claimableOf(expense, b).amount!)).paise > keepAtMost(expense)!.paise) return rejectField("bills");
 
       let after = slice;
@@ -1501,8 +1499,13 @@ function closable(slice: Slice, expenseId: string) {
 }
 /** A closed document loses its reimb:* tag; only personal adds one (FUNCTIONAL §3.1). */
 const untagged = (reason: CloseReason) => ({ remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add: reason === "personal" ? ["personal"] : [] });
-/** Whether a close can keep this Bill: what is left is known only with the Payment and its claimable amount. */
-const keepable = (expense: ExpenseState, bill: BillState) => !!expense.amount && !!claimableOf(expense, bill).amount;
+/**
+ * Whether a close may keep this Bill (D2), for CloseExpense and closeChoices alike: never for a duplicate, whose invoice
+ * belongs to another payment (Move it or Don't claim it); never while the Payment or its claimable amount is blank, as
+ * what is left is unknown.
+ */
+const keepOffered = (reason: CloseReason, expense: ExpenseState, bill: BillState) =>
+  reason !== "duplicate" && !!expense.amount && !!claimableOf(expense, bill).amount;
 /**
  * keepAtMost: the most a close's kept Bills' claimable amounts may total, so its Open amount ends at ₹0.00, never below:
  * the Payment less the Refunds the Open amount counts and what is already written off. A Refund this close writes off
@@ -1526,7 +1529,7 @@ export function closeChoices(slice: Slice, expenseId: string, reason: CloseReaso
     bills: billsAsked(expense).map((b) => ({
       billId: b.id,
       choices: [
-        ...(reason !== "duplicate" && keepable(expense, b) ? (["keep"] as const) : []),
+        ...(keepOffered(reason, expense, b) ? (["keep"] as const) : []),
         ...(!expense.draft && movable(expense, b) ? (["move"] as const) : []),
         "drop" as const,
       ] as BillCloseChoice["choice"][],
