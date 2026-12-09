@@ -512,9 +512,9 @@ describe("Advance left, for any command sequence across two Funds", () => {
           result = await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: short.id });
           kinds.add(`ClaimRefundShortfall:${result.ok}`);
         } else if (roll === 8 && (aim("ExpectRefund partial net:true") || aim("ExpectRefund partial full:true") || (!aim("CloseOrder:true") && next() % 2))) {
-          // A partial Refund on a delivered Bill (O4), net or in full: a shop Expense's or an entry's Bill was delivered when paid.
-          const delivered = model.filter((e) => !e.awaiting && !e.closed);
-          const on = delivered.length ? pick(delivered) : expense;
+          // A partial Refund on a Fulfilled Bill (O4), net or in full: a shop Expense's or an entry's Bill was Fulfilled when paid.
+          const fulfilled = model.filter((e) => !e.awaiting && !e.closed);
+          const on = fulfilled.length ? pick(fulfilled) : expense;
           const paise = 1 + (next() % Math.max(1, Math.floor(on.paise / 2)));
           const claimAs = partials++ % 2 ? ("full" as const) : ("net" as const);
           result = await books.execute(mickey, { type: "ExpectRefund", billId: on.billId, amount: rupees(paise), reason: "partial", claimAs });

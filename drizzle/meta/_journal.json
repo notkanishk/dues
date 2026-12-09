@@ -134,6 +134,13 @@
       "when": 1796849031519,
       "tag": "0018_claims_one_draft_per_fund",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796854087998,
+      "tag": "0019_close_per_bill",
+      "breakpoints": true
     }
   ]
 }

@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { formatRupees } from "@/src/money/money";
+import { retagJob } from "@/test/retag";
 import {
   type Actor,
   apply,
   type BillState,
   claimable,
+  closeChoices,
   type Command,
   decide,
   deriveBill,
@@ -590,8 +592,13 @@ describe("Refund lifecycle", () => {
 // Refund claimed in full, history only) ∧ every Bill reimbursed or cancelled.
 describe("Open amount and settled invariants, for any generated slice", () => {
   // ponytail: a seeded generator instead of a property-testing dependency; same seed, same 2,000 slices.
-  // SEED_SEQUENCE tries another seed: every counter below should be met by any.
-  let seed = Number(process.env.SEED_SEQUENCE ?? 0x5eed);
+  // SEED_SEQUENCE tries another seed: every counter below should be met by any. Each test starts from it, so one run alone
+  // (-t) meets the same sequences as the whole file.
+  const SEED = Number(process.env.SEED_SEQUENCE ?? 0x5eed);
+  let seed = SEED;
+  beforeEach(() => {
+    seed = SEED;
+  });
   const next = () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -749,6 +756,11 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       full: 0,
       shortfall: 0,
       shortfallUndone: 0,
+      kept: 0,
+      keptRefund: 0,
+      keptRefundKinds: { expected: 0, received: 0, net: 0 },
+      keepRefused: 0,
+      closeMoved: 0,
     };
     // O4, worked out here: a partial Refund claimed in full is outside Dues; any other comes off its Bill's claimable amount.
     const inFull = (r: { reason: string; claimAs?: string | null }) => r.reason === "partial" && r.claimAs === "full";
@@ -767,8 +779,28 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       let slice = [...logged.events, ...other.events].reduce(apply, fresh);
       // Half the time the first Bill has its Invoice document, so it can be corrected (no command attaches one yet).
       if (next() % 2 && !entry) Object.assign(slice.expenses["e-1"]!.bills[0]!, { paperlessId: 7, kind: "invoice" });
-      // Up to two Bills already on a submitted Claim, paid for by the same Payment so the Open amount stays zero.
-      const claimed = next() % 3;
+      // One Order in three starts with a Fulfilled Bill with its document and a Refund the Open amount counts (expected,
+      // received, or partial claimed net), so a close that keeps a Bill meets keepAtMost below the Payment. Open amount zero.
+      if (!entry && slice.expenses["e-1"]!.kind === "online" && first >= 4 && next() % 3 === 0) {
+        const setUp = (command: Command, newIds: string[]) => {
+          const done = run(slice, command, newIds);
+          if (!done.decision.ok) throw new Error("expected Ok");
+          slice = done.slice;
+        };
+        const part = (of: number) => 1 + (next() % (of - 1)); // 1 .. of − 1
+        const fulfilledPaise = part(first);
+        setUp({ type: "SplitExpectedBill", billId: "b-1", amount: rupees(fulfilledPaise), fulfilledOn: "2026-11-21" }, ["b-split"]);
+        Object.assign(slice.expenses["e-1"]!.bills.at(-1)!, { paperlessId: 7, kind: "invoice" });
+        const kind = pick(["expected", "expected", "received", "net"] as const);
+        if (kind === "net" && fulfilledPaise > 1) setUp({ type: "ExpectRefund", billId: "b-split", amount: rupees(part(fulfilledPaise)), reason: "partial", claimAs: "net" }, ["r-set"]);
+        else if (first - fulfilledPaise > 1) {
+          setUp({ type: "ExpectRefund", billId: "b-1", amount: rupees(part(first - fulfilledPaise)) }, ["r-set"]);
+          if (kind === "received") setUp({ type: "MarkRefundReceived", refundId: "r-set", refundedOn: "2026-11-25" }, []);
+        }
+      }
+      // Up to two Bills already on a submitted Claim, paid for by the same Payment so the Open amount stays zero; one run in
+      // three, so most runs can close.
+      const claimed = next() % 3 === 0 ? 1 + (next() % 2) : 0;
       for (let k = claimed; k > 0; k--) {
         const amount = rupees(paise() + 1);
         slice = apply(slice, { type: "BillAdded", billId: `b-claimed-${k}`, expenseId: "e-1", kind: "invoice", amount, fulfilledOn: "2026-11-19", description: null, remarks: null, fromBillId: null });
@@ -778,6 +810,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       }
       let fresher = 0;
       const open: Record<string, number> = { "e-1": 0, "e-2": 0 }; // running totals, from the commands' money effects alone
+      const closedOff: Record<string, number> = {}; // Σ written off by a close that kept a Bill (D2), from its events alone
       for (let step = 0; step < 16; step++) {
         const expense = slice.expenses["e-1"]!;
         const everyBill = Object.values(slice.expenses).flatMap((e) => e.bills);
@@ -794,6 +827,13 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           expense.refunds.filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, pick(["expected", "written_off"] as const)]),
         );
         if (next() % 5 === 0) answers["r-unknown"] = "expected";
+        // One choice per Fulfilled Bill with a document (D2), keep, move or drop; now and then one left out (needs_choice).
+        const choices = Object.fromEntries(
+          expense.bills
+            .filter((b) => !b.cancelled && !!b.fulfilledOn && b.paperlessId !== null)
+            .map((b) => [b.id, pick([{ choice: "keep" }, { choice: "keep" }, { choice: "drop" }, { choice: "move", toExpenseId: pick(["e-2", "e-2", "e-unknown"]) }, { choice: "move", toExpenseId: "e-2" }] as const)]),
+        );
+        if (next() % 6 === 0) delete choices[pick(Object.keys(choices).length ? Object.keys(choices) : ["none"])];
         // What came back after a fee: short of the expected Refund by up to ₹20.00.
         const short = { amount: rupees(Math.max(1, (expense.refunds.find((r) => r.id === expectedId)?.amount.paise ?? 100) - 1 - (next() % 2000))) };
         // One step in three receives a Refund short, claims the difference or undoes it: a Refund received short is rare,
@@ -822,7 +862,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
               { type: "CorrectExpense", expenseId: pick(["e-1", "e-1", "e-unknown"]), amount: rupees(pick([0, paise() + 1, expense.amount!.paise])) },
               { type: "CorrectBill", billId, amount },
               { type: "ConfirmDiffers", billId },
-              { type: "CloseExpense", expenseId: "e-1", reason: pick(["personal", "duplicate", "written_off"] as const), refunds: answers },
+              { type: "CloseExpense", expenseId: "e-1", reason: pick(["personal", "written_off", "duplicate", "personal", "written_off"] as const), refunds: answers, bills: choices },
               { type: "CloseOrder", billId, choice: pick(["refund_coming", "claim_without_bill", "not_claiming", "shrug"] as const) as never },
               { type: "UndoCloseOrder", billId: pick([billId, "b-1", "b-1"]) },
               { type: "MoveBill", billId, toExpenseId: pick([...Object.keys(slice.expenses), "e-unknown"]) },
@@ -837,8 +877,11 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         // A partial Refund on a submitted Claim too, until Claims record Owed to university (P1-4).
         const locks = (command.type === "CorrectExpense" || command.type === "CloseExpense") && named === "e-1" ? claimed > 0 : !!named?.startsWith("b-claimed-");
         if (locks && !expense.closedReason) expect(decision).toEqual({ ok: false, reason: "locked" });
+        const keeps = command.type === "CloseExpense" && Object.values(command.bills ?? {}).some((c) => c.choice === "keep");
         if (!decision.ok) {
-          expect(["not_found", "invalid_transition", "validation", "locked"]).toContain(decision.reason);
+          expect(["not_found", "invalid_transition", "validation", "locked", "needs_choice"]).toContain(decision.reason);
+          // A keep refused: not offered (a duplicate) or over keepAtMost.
+          if (keeps && decision.reason === "validation" && decision.field === "bills") seen.keepRefused++;
           seen.refused.add(`${command.type}:${decision.reason}`);
           if (decision.reason === "locked") seen.locked++;
           continue;
@@ -846,19 +889,27 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         seen.accepted.add(command.type);
         const before = slice;
         const billBefore = (id: string) => Object.values(before.expenses).flatMap((e) => e.bills).find((b) => b.id === id)!;
+        const expectedNow = new Map<string, number>();
         for (const event of decision.events) {
           if (event.type === "ExpenseLogged") open[event.expenseId] = event.amount.paise; // a detached Bill's own Payment
           if (event.type === "ExpenseCorrected" && event.changes.amount) open[event.expenseId]! += event.changes.amount.to!.paise - event.changes.amount.from!.paise;
           if (event.type === "BillCorrected" && event.changes.amount) open[event.expenseId]! -= event.changes.amount.to!.paise - event.changes.amount.from!.paise;
           if (event.type === "BillCancelled" && (command.type === "CloseExpense" || command.type === "MoveBill"))
             open[event.expenseId]! += claimableOf(before.expenses[event.expenseId]!, billBefore(event.billId));
-          if ((event.type === "ExpectedBillReduced" || event.type === "ExpectedBillIncreased") && /^(Correct|MoveBill|DetachBill)/.test(command.type))
-            open[event.expenseId]! -= event.amount.paise - billBefore(event.billId).amount!.paise;
+          // From where the last event left it: a close that moves two Bills into one Order reduces its expected Bill twice.
+          if ((event.type === "ExpectedBillReduced" || event.type === "ExpectedBillIncreased") && /^(Correct|MoveBill|DetachBill|CloseExpense)/.test(command.type)) {
+            open[event.expenseId]! -= event.amount.paise - (expectedNow.get(event.billId) ?? billBefore(event.billId).amount!.paise);
+            expectedNow.set(event.billId, event.amount.paise);
+          }
           if (event.type === "BillMoved") {
             open[event.fromExpenseId]! += billBefore(event.billId).amount!.paise;
             open[event.toExpenseId]! -= billBefore(event.billId).amount!.paise;
           }
           if (event.type === "RefundWithdrawn" || event.type === "BillWithdrawn" || event.type === "RemainderWriteOffWithdrawn") open[event.expenseId]! += event.amount.paise;
+          if (event.type === "ExpenseRemainderWrittenOff") {
+            open[event.expenseId]! -= event.amount.paise;
+            closedOff[event.expenseId] = (closedOff[event.expenseId] ?? 0) + event.amount.paise;
+          }
           if (event.type === "ExpectedBillReopened") open[event.expenseId]! -= billBefore(event.billId).amount!.paise;
           // A Refund counts at what came back once received (A3): the gap from what was expected reopens the Open amount.
           if (event.type === "RefundReceived") {
@@ -885,6 +936,9 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           if (event.type === "BillWithdrawn" && command.type === "UndoClaimRefundShortfall") seen.shortfallUndone++;
         }
         slice = decision.events.reduce(apply, ids);
+        // Three in four Fulfilled Bills a split makes come with their document, as LogDocument will attach one (Phase 2).
+        const split = decision.events.find((e) => e.type === "BillAdded" && command.type === "SplitExpectedBill");
+        if (split?.type === "BillAdded" && next() % 4 !== 0) Object.assign(slice.expenses[split.expenseId]!.bills.at(-1)!, { paperlessId: 7, kind: "invoice" });
 
         for (const id of Object.keys(slice.expenses)) {
           const was = before.expenses[id];
@@ -893,7 +947,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           const owed = after.refunds.filter((r) => !r.writtenOff && !inFull(r));
           const writtenOff =
             after.refunds.filter((r) => r.writtenOff).reduce((t, r) => t + r.amount.paise, 0) +
-            after.bills.filter((b) => b.closedAs === "not_claiming").reduce((t, b) => t + b.amount!.paise, 0);
+            after.bills.filter((b) => b.closedAs === "not_claiming").reduce((t, b) => t + b.amount!.paise, 0) +
+            (closedOff[id] ?? 0);
           const formula =
             after.amount!.paise - live.reduce((t, b) => t + claimableOf(after, b), 0) - owed.reduce((t, r) => t + (r.received ? r.receivedAmount! : r.amount).paise, 0) - writtenOff;
           const { openAmount, status } = deriveExpense(after);
@@ -924,12 +979,12 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           const touched = decision.events.some((e) => ("expenseId" in e && e.expenseId === id) || (e.type === "BillMoved" && (e.fromExpenseId === id || e.toExpenseId === id)));
           if (!touched) expect(after).toEqual(was);
         }
-        // While goods are expected, correcting the Payment or a delivered Bill leaves the Open amount where it was,
+        // While goods are expected, correcting the Payment or a Fulfilled Bill leaves the Open amount where it was,
         // so it never goes below zero (FUNCTIONAL §3.1: mismatch only once nothing is expected).
         const e1Before = before.expenses["e-1"]!;
         const expecting = e1Before.bills.some((b) => !b.cancelled && !b.fulfilledOn && !b.claim);
-        const delivered = command.type === "CorrectBill" && !!e1Before.bills.find((b) => b.id === command.billId)?.fulfilledOn;
-        if (expecting && (command.type === "CorrectExpense" || delivered)) {
+        const fulfilledBill = command.type === "CorrectBill" && !!e1Before.bills.find((b) => b.id === command.billId)?.fulfilledOn;
+        if (expecting && (command.type === "CorrectExpense" || fulfilledBill)) {
           expect(deriveExpense(slice.expenses["e-1"]!).openAmount).toEqual(deriveExpense(e1Before).openAmount);
           if (decision.events.length) seen.movedExpected++;
         }
@@ -949,7 +1004,24 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         }
         // Closing an Order never moves its Open amount: the remainder is covered three ways.
         if (command.type === "CloseOrder") expect(deriveExpense(slice.expenses["e-1"]!).openAmount).toEqual(deriveExpense(e1Before).openAmount);
-        if (command.type === "CloseExpense") seen.closed++;
+        if (command.type === "CloseExpense") {
+          seen.closed++;
+          // D2: a kept Bill is untouched, field for field, even when another moves in the same close, and holds the Expense
+          // open with nothing left uncovered; with none kept, it closes.
+          const kept = Object.entries(command.bills ?? {}).filter(([, c]) => c.choice === "keep").map(([id]) => id);
+          const e1 = slice.expenses["e-1"]!;
+          if (kept.length) {
+            seen.kept++;
+            // The Refunds the Open amount counts, which keepAtMost takes off the Payment.
+            const counted = e1Before.refunds.filter((r) => !r.writtenOff && !inFull(r));
+            if (counted.length) seen.keptRefund++;
+            for (const r of counted) seen.keptRefundKinds[r.reason === "partial" ? "net" : r.received ? "received" : "expected"]++;
+            expect(e1.closedReason).toBeNull();
+            for (const id of kept) expect(JSON.stringify(e1.bills.find((b) => b.id === id))).toBe(JSON.stringify(e1Before.bills.find((b) => b.id === id)));
+            expect(deriveExpense(e1).openAmount).toEqual(rupees(0));
+          } else expect(e1.closedReason).toBe(command.reason);
+          if (decision.events.some((e) => e.type === "BillMoved")) seen.closeMoved++;
+        }
         if (command.type === "MoveBill" || command.type === "DetachBill") seen.moved++;
         if (command.type === "MoveBill" && decision.events.some((e) => e.type === "BillCancelled")) seen.movedEqual++;
         if (command.type === "UndoCloseOrder") seen.undone++;
@@ -957,6 +1029,9 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       }
     }
     // Every command is accepted somewhere, refused somewhere, and some sequences settle, close, write off, move and undo.
+    // ponytail: each bar sits under the floor seen over SEED_SEQUENCE 1..60 and the default seed (rare paths: undo, an
+    // equal move, an entry carried, a kept Bill, a close that moves, a keep refused, a kept close meeting each kind of
+    // counted Refund); aim the generator at them if a bar needs raising.
     expect([...seen.accepted].sort()).toEqual(types);
     for (const type of types) expect([...seen.refused].some((r) => r.startsWith(`${type}:`))).toBe(true);
     expect(seen.settled).toBeGreaterThan(20);
@@ -965,8 +1040,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.writtenOff).toBeGreaterThan(20);
     expect(seen.movedExpected).toBeGreaterThan(20);
     expect(seen.moved).toBeGreaterThan(20);
-    expect(seen.undone).toBeGreaterThan(20);
-    expect(seen.movedEqual).toBeGreaterThan(10);
+    expect(seen.undone).toBeGreaterThan(15);
+    expect(seen.movedEqual).toBeGreaterThan(6);
     expect(seen.entries).toBeGreaterThan(300);
     expect(seen.entryCarried).toBeGreaterThan(10);
     expect(seen.receivedDiffers).toBeGreaterThan(20);
@@ -974,6 +1049,12 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.full).toBeGreaterThan(20);
     expect(seen.shortfall).toBeGreaterThan(10);
     expect(seen.shortfallUndone).toBeGreaterThan(3);
+    expect(seen.kept).toBeGreaterThan(5);
+    expect(seen.closeMoved).toBeGreaterThan(5);
+    expect(seen.keptRefund).toBeGreaterThan(10);
+    for (const met of Object.values(seen.keptRefundKinds)) expect(met).toBeGreaterThan(0);
+    expect(seen.keepRefused).toBeGreaterThan(3);
+    expect(seen.refused).toContain("CloseExpense:needs_choice");
   });
 });
 
@@ -994,7 +1075,7 @@ const derived = (slice: Slice) => deriveExpense(slice.expenses["e-1"]!);
 const amounts = (slice: Slice) => slice.expenses["e-1"]!.bills.map((b) => b.amount?.paise);
 
 // ₹3,000.00 Order after the first delivery: expected remainder ₹1,800.00 (b-1), Fulfilled ₹1,200.00 (b-2).
-const delivered = () =>
+const fulfilled = () =>
   run(order(300000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(120000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;
 const refunds = (slice: Slice) => slice.expenses["e-1"]!.refunds;
 
@@ -1052,7 +1133,7 @@ describe("Order commands", () => {
     ["cancel", { type: "CancelBill", billId: "b-1" }],
     ["return", { type: "ReturnBill", billId: "b-2" }],
   ] as const)("refuses to %s a Bill on a draft Expense", (_, command) => {
-    const slice = delivered();
+    const slice = fulfilled();
     slice.expenses["e-1"]!.draft = true;
     expect(run(slice, command, ["x"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
   });
@@ -1060,7 +1141,7 @@ describe("Order commands", () => {
 
   describe("ExpectRefund (Item cancelled)", () => {
     it("Partial cancellation: ₹500.00 of the ₹1,800.00 remainder → remainder ₹1,300.00 and an expected Refund of ₹500.00", () => {
-      const { decision, slice } = run(delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]);
+      const { decision, slice } = run(fulfilled(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]);
       expect(decision).toEqual({
         ok: true,
         jobs: [],
@@ -1075,7 +1156,7 @@ describe("Order commands", () => {
     });
 
     it("Cancel everything left by amount: ₹1,300.00 of a ₹1,300.00 remainder → the expected Bill is cancelled, Refund ₹1,300.00", () => {
-      const partly = run(delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
+      const partly = run(fulfilled(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
       const { decision, slice } = run(partly, { type: "ExpectRefund", billId: "b-1", amount: rupees(130000) }, ["r-2"]);
       expect(decision).toMatchObject({
         ok: true,
@@ -1092,18 +1173,18 @@ describe("Order commands", () => {
       ["more than the remainder", rupees(180001), { ok: false, reason: "validation", field: "amount" }],
       ["a zero amount", rupees(0), { ok: false, reason: "validation", field: "amount" }],
     ])("refuses %s", (_, amount, rejection) => {
-      expect(run(delivered(), { type: "ExpectRefund", billId: "b-1", amount }, ["r-1"]).decision).toEqual(rejection);
+      expect(run(fulfilled(), { type: "ExpectRefund", billId: "b-1", amount }, ["r-1"]).decision).toEqual(rejection);
     });
 
     it("refuses a Fulfilled Bill: goods that arrived are returned, not cancelled", () => {
-      expect(run(delivered(), { type: "ExpectRefund", billId: "b-2", amount: rupees(100) }, ["r-1"]).decision).toEqual({
+      expect(run(fulfilled(), { type: "ExpectRefund", billId: "b-2", amount: rupees(100) }, ["r-1"]).decision).toEqual({
         ok: false,
         reason: "invalid_transition",
       });
     });
   });
 
-  // Owner decision O4 (3 Dec 2026): money back on a delivered Bill. Claimed net by default, the Bill's claimable amount is
+  // Owner decision O4 (3 Dec 2026): money back on a Fulfilled Bill. Claimed net by default, the Bill's claimable amount is
   // what is left of it; claimed in full, the money back is handled outside Dues. Either way the Bill keeps its printed amount.
   describe("ExpectRefund with reason partial (O4)", () => {
     // A ₹1,000.00 shop Expense whose Invoice is attached: one ready Bill b-1.
@@ -1155,11 +1236,14 @@ describe("Order commands", () => {
     // Reviewer P1-3: closing wrote it off, and the Open amount went to −₹200.00.
     // Closing cancels the Bill, on a draft Claim too (decision O3), so the Open amount is the cancelled Bill's ₹1,000.00:
     // the Refund claimed in full moves none of it.
+    // Don't claim it cancels the Bill (D2); Keep it leaves the Bill and its Refund untouched.
     it.each([null, "draft"] as const)("Claimed in full is not asked about on closing, never written off, and moves nothing in the Open amount (Bill on Claim: %s)", (claim) => {
       const slice = run(invoiced(), partial(20000, "full"), ["r-1"]).slice;
       slice.expenses["e-1"]!.bills[0]!.claim = claim;
-      expect(run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: { "r-1": "written_off" } }).decision).toEqual({ ok: false, reason: "validation", field: "refunds" });
-      const { decision, slice: closed } = run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: {} });
+      const drop = { "b-1": { choice: "drop" } } as const;
+      expect(run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: { "r-1": "written_off" }, bills: drop }).decision).toEqual({ ok: false, reason: "validation", field: "refunds" });
+      expect(run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: {}, bills: { "b-1": { choice: "keep" } } }).decision).toEqual({ ok: true, events: [], jobs: [] });
+      const { decision, slice: closed } = run(slice, { type: "CloseExpense", expenseId: "e-1", reason: "personal", refunds: {}, bills: drop });
       expect(decision.ok && decision.events.map((e) => e.type)).toEqual([...(claim ? ["BillRemovedFromClaim"] : []), "BillCancelled", "ExpenseClosed"]);
       expect(derived(closed)).toMatchObject({ status: "closed", openAmount: rupees(100000) });
       expect(closed.expenses["e-1"]!.writtenOff).toEqual(rupees(0));
@@ -1201,14 +1285,14 @@ describe("Order commands", () => {
     });
 
     it.each([
-      ["the expected Bill: goods not yet come are cancelled, not partly refunded", () => delivered(), partial(100, undefined, "b-1"), { ok: false, reason: "invalid_transition" }],
+      ["the expected Bill: goods not yet come are cancelled, not partly refunded", () => fulfilled(), partial(100, undefined, "b-1"), { ok: false, reason: "invalid_transition" }],
       ["a returned (cancelled) Bill", () => run(invoiced(), { type: "ReturnBill", billId: "b-1" }, ["r-0"]).slice, partial(100), { ok: false, reason: "invalid_transition" }],
       ["a Bill on a reimbursed Claim (locked)", () => reimbursed(invoiced()), partial(100), { ok: false, reason: "locked" }],
       ["a zero amount", () => invoiced(), partial(0), { ok: false, reason: "validation", field: "amount" }],
       ["more than the Bill", () => invoiced(), partial(100001), { ok: false, reason: "validation", field: "amount" }],
       ["the whole Bill: that is a Return", () => invoiced(), partial(100000), { ok: false, reason: "validation", field: "amount" }],
       ["an unknown choice", () => invoiced(), { ...partial(100), claimAs: "half" } as never, { ok: false, reason: "validation", field: "claimAs" }],
-      ["a choice on Item cancelled", () => delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(100), claimAs: "full" } as never, { ok: false, reason: "validation", field: "claimAs" }],
+      ["a choice on Item cancelled", () => fulfilled(), { type: "ExpectRefund", billId: "b-1", amount: rupees(100), claimAs: "full" } as never, { ok: false, reason: "validation", field: "claimAs" }],
       ["an unknown reason", () => invoiced(), { ...partial(100), reason: "returned" } as never, { ok: false, reason: "validation", field: "reason" }],
       ["a Bill outside the Actor's slice", () => invoiced(), partial(100, undefined, "b-9"), { ok: false, reason: "not_found" }],
     ])("refuses %s", (_, slice, command, rejection) => {
@@ -1287,7 +1371,7 @@ describe("Order commands", () => {
     });
 
     it("Cancel everything left: the ₹1,300.00 remainder → the expected Bill is cancelled, Refund ₹1,300.00", () => {
-      const partly = run(delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
+      const partly = run(fulfilled(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
       const { slice } = run(partly, { type: "CancelBill", billId: "b-1" }, ["r-2"]);
       expect(derived(slice).bills).toEqual(["cancelled", "expected"]);
       expect(refunds(slice).map((r) => [r.amount.paise, r.reason])).toEqual([
@@ -1308,7 +1392,7 @@ describe("Order commands", () => {
     });
 
     it("refuses a Fulfilled Bill", () => {
-      expect(run(delivered(), { type: "CancelBill", billId: "b-2" }, ["r-1"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(run(fulfilled(), { type: "CancelBill", billId: "b-2" }, ["r-1"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
     });
   });
 
@@ -1336,8 +1420,8 @@ describe("Order commands", () => {
       expect(derived(slice)).toEqual({ status: "open", openAmount: rupees(0), reason: { code: "refund_owed" }, bills: ["cancelled"] });
     });
 
-    it("a delivered Invoice without its document can be returned too", () => {
-      const { slice } = run(delivered(), { type: "ReturnBill", billId: "b-2" }, ["r-1"]);
+    it("a Fulfilled Invoice without its document can be returned too", () => {
+      const { slice } = run(fulfilled(), { type: "ReturnBill", billId: "b-2" }, ["r-1"]);
       expect(derived(slice).bills).toEqual(["expected", "cancelled"]);
       expect(refunds(slice)).toEqual([{ id: "r-1", billId: "b-2", amount: rupees(120000), reason: "returned", received: false, writtenOff: false }]);
     });
@@ -1429,8 +1513,8 @@ describe("Order commands", () => {
     });
 
     it("Several Refunds: a cancelled and a returned Refund both count; settled only once both are received", () => {
-      // ₹3,000.00: ₹1,200.00 delivered and returned, the ₹1,800.00 remainder cancelled.
-      let slice = run(delivered(), { type: "ReturnBill", billId: "b-2" }, ["r-1"]).slice;
+      // ₹3,000.00: ₹1,200.00 Fulfilled and returned, the ₹1,800.00 remainder cancelled.
+      let slice = run(fulfilled(), { type: "ReturnBill", billId: "b-2" }, ["r-1"]).slice;
       slice = run(slice, { type: "CancelBill", billId: "b-1" }, ["r-2"]).slice;
       expect(refunds(slice).map((r) => [r.amount.paise, r.reason])).toEqual([
         [120000, "returned"],
@@ -1444,7 +1528,7 @@ describe("Order commands", () => {
     });
 
     it("Partly reimbursed Order: the first Invoice reimbursed while ₹1,800.00 is expected → stays open", () => {
-      const slice = delivered();
+      const slice = fulfilled();
       slice.expenses["e-1"]!.bills[1]!.claim = "reimbursed";
       expect(derived(slice)).toMatchObject({ status: "open", reason: { code: "awaiting_goods" }, bills: ["expected", "reimbursed"] });
     });
@@ -1705,14 +1789,11 @@ describe("CorrectBill and ConfirmDiffers", () => {
 
 // Closing an Expense (expense-tracking; FUNCTIONAL §3.1). Figures from the spec where it gives them.
 describe("CloseExpense", () => {
-  // ₹3,000.00 Order: ₹1,200.00 delivered (b-2), ₹500.00 of the remainder cancelled (expected Refund r-1), ₹1,300.00 still expected (b-1).
-  const withRefund = () => run(delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
+  // ₹3,000.00 Order: ₹1,200.00 Fulfilled (b-2), ₹500.00 of the remainder cancelled (expected Refund r-1), ₹1,300.00 still expected (b-1).
+  const withRefund = () => run(fulfilled(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
   type Close = Extract<Command, { type: "CloseExpense" }>;
   const close = (reason: Close["reason"], refunds: Close["refunds"] = {}) => ({ type: "CloseExpense", expenseId: "e-1", reason, refunds }) as const;
-  const retag = (add: string[]) => ({
-    name: "paperless.setTags",
-    data: { expenseId: "e-1", remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add },
-  });
+  const retag = (addTags: string[]) => retagJob({ expenseId: "e-1" }, addTags);
 
   it("Close as personal: unclaimed Bills become cancelled, the expected Refund is written off as chosen, documents retagged personal", () => {
     const { decision, slice } = run(withRefund(), close("personal", { "r-1": "written_off" }));
@@ -1815,8 +1896,227 @@ describe("CloseExpense", () => {
   });
 });
 
+// Closing per Bill with a document (D2; expense-tracking "Closing an Expense"; tasks 4.2e, 4.2f). Figures from the spec.
+describe("CloseExpense per Bill with a document (D2)", () => {
+  const TRAVEL = "00000000-0000-7000-8000-0000000000f2";
+  // E-213 (e-1): a ₹2,770.00 Order whose B-431 (b-2) of ₹730.00 came with its document, ready; ₹2,040.00 still expected on b-1.
+  const e213 = () => {
+    const slice = run(order(277000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(73000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;
+    Object.assign(slice.expenses["e-1"]!.bills[1]!, { kind: "invoice", paperlessId: 7 });
+    return slice;
+  };
+  // And E-209 (e-2): a ₹1,000.00 Order of the same Claimant still expecting its goods (b-9).
+  const withE209 = (slice: Slice, fields: Partial<ExpenseState> = {}): Slice => {
+    const logged = decide({ ...slice, newIds: ["e-2", "b-9"] }, logExpense("online", 100000), mickey, now);
+    if (!logged.ok) throw new Error("expected Ok");
+    const both = logged.events.reduce(apply, slice);
+    Object.assign(both.expenses["e-2"]!, fields);
+    return both;
+  };
+  // B-431 on Mickey's Makerspace draft c-1.
+  const drafted = (slice: Slice): Slice => {
+    Object.assign(slice.expenses["e-1"]!.bills[1]!, { claim: "draft", claimId: "c-1" });
+    slice.expenses["e-1"]!.whatFor = "Servo";
+    return { ...slice, claims: { "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE, status: "draft" } } };
+  };
+  type Close = Extract<Command, { type: "CloseExpense" }>;
+  const close = (reason: Close["reason"], bills?: Close["bills"]): Close => ({ type: "CloseExpense", expenseId: "e-1", reason, refunds: {}, ...(bills && { bills }) });
+  const retag = (addTags: string[]) => retagJob({ expenseId: "e-1" }, addTags);
+  const b431 = (slice: Slice) => Object.values(slice.expenses).flatMap((e) => e.bills).find((b) => b.id === "b-2")!;
+
+  it("Nothing preselected: a close with no choice for B-431 is refused, naming it; the choices read offers all three", () => {
+    expect(run(e213(), close("personal")).decision).toEqual({ ok: false, reason: "needs_choice", billIds: ["b-2"] });
+    expect(run(e213(), close("personal", {})).decision).toEqual({ ok: false, reason: "needs_choice", billIds: ["b-2"] });
+    expect(closeChoices(e213(), "e-1", "personal")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["keep", "move", "drop"] }], keepAtMost: rupees(277000), refunds: [] });
+  });
+
+  it("Keep it: B-431 stays ready and untouched, the ₹2,040.00 without a document is written off as personal, E-213 stays open", () => {
+    const { decision, slice } = run(e213(), close("personal", { "b-2": { choice: "keep" } }));
+    expect(decision).toEqual({
+      ok: true,
+      events: [
+        { type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "cancelled" },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "personal", amount: rupees(204000) },
+      ],
+      jobs: [], // not closed: its documents keep their tags
+    });
+    expect(b431(slice)).toEqual(b431(e213()));
+    expect(slice.expenses["e-1"]!.writtenOff).toEqual(rupees(204000));
+    // Open until B-431 settles: nothing expected, ₹0.00 open, a ready Bill (Why an Expense is open).
+    expect(derived(slice)).toMatchObject({ status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: ["cancelled", "ready"] });
+    // Open until it settles, never closed on its own: a later change that reopens a gap is a mismatch as usual.
+    const corrected = run(slice, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(280000) }).slice;
+    expect(derived(corrected)).toMatchObject({ status: "open", openAmount: rupees(3000), reason: { code: "mismatch", amount: rupees(3000) } });
+    // Nothing more to write off when it is closed again; Don't claim it then closes it.
+    const again = run(slice, close("duplicate", { "b-2": { choice: "drop" } }));
+    expect(again.decision).toMatchObject({ ok: true, events: [{ type: "BillCancelled", billId: "b-2" }, { type: "ExpenseClosed" }] });
+  });
+
+  it("Keep one, Don't claim another: the dropped Bill's document loses its reimb:* tag, and gains personal only on a personal close", () => {
+    const two = run(e213(), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(10000), fulfilledOn: "2026-11-22" }, ["b-3"]).slice;
+    Object.assign(two.expenses["e-1"]!.bills[2]!, { kind: "invoice", paperlessId: 9 });
+    const dropped = (addTags: string[]) => retagJob({ billId: "b-3", paperlessId: 9 }, addTags);
+    const choices = { "b-2": { choice: "keep" }, "b-3": { choice: "drop" } } as const;
+    expect(run(two, close("personal", choices)).decision).toMatchObject({ ok: true, jobs: [dropped(["personal"])] });
+    expect(run(two, close("written_off", choices)).decision).toMatchObject({ ok: true, jobs: [dropped([])] });
+  });
+
+  it("Keep it on a draft Claim: B-431 stays on the draft, and E-213's reason is in claim", () => {
+    const { decision, slice } = run(drafted(e213()), close("written_off", { "b-2": { choice: "keep" } }));
+    expect(decision).toMatchObject({ ok: true, events: [{ type: "BillCancelled", billId: "b-1" }, { type: "ExpenseRemainderWrittenOff", reason: "written_off", amount: rupees(204000) }] });
+    expect(b431(slice)).toMatchObject({ claim: "draft", claimId: "c-1" });
+    expect(slice.claims).toHaveProperty("c-1");
+    expect(derived(slice)).toMatchObject({ status: "open", reason: { code: "in_claim" } });
+  });
+
+  it("Move it to another payment: B-431 belongs to E-209, whose expected Bill takes it, and E-213 is closed", () => {
+    const { decision, slice } = run(withE209(e213()), close("duplicate", { "b-2": { choice: "move", toExpenseId: "e-2" } }));
+    expect(decision).toEqual({
+      ok: true,
+      events: [
+        { type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "cancelled" },
+        { type: "BillMoved", billId: "b-2", fromExpenseId: "e-1", toExpenseId: "e-2" },
+        { type: "ExpectedBillReduced", billId: "b-9", expenseId: "e-2", amount: rupees(27000) },
+        { type: "ExpenseClosed", expenseId: "e-1", reason: "duplicate" },
+      ],
+      jobs: [retag([])],
+    });
+    expect(slice.expenses["e-2"]!.bills.map((b) => b.id)).toEqual(["b-9", "b-2"]);
+    expect(derived(slice).status).toBe("closed");
+  });
+
+  it("a Bill not yet Fulfilled is not asked about, even with a document: it is cancelled, so a Move never changes a kept one", () => {
+    const slice = withE209(e213());
+    Object.assign(slice.expenses["e-1"]!.bills[0]!, { kind: "invoice", paperlessId: 8 }); // b-1, still expected
+    expect(closeChoices(slice, "e-1", "duplicate")).toMatchObject({ ok: true, bills: [{ billId: "b-2" }] });
+    expect(run(slice, close("duplicate", { "b-1": { choice: "keep" }, "b-2": { choice: "move", toExpenseId: "e-2" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    const { decision } = run(slice, close("duplicate", { "b-2": { choice: "move", toExpenseId: "e-2" } }));
+    expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["BillCancelled", "BillMoved", "ExpectedBillReduced", "ExpenseClosed"]);
+  });
+
+  it("Move it with its Claim state: on a draft, into an Expense of the same Fund with a What for, B-431 stays on that draft", () => {
+    const { decision, slice } = run(withE209(drafted(e213()), { whatFor: "Servo" }), close("duplicate", { "b-2": { choice: "move", toExpenseId: "e-2" } }));
+    expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["BillCancelled", "BillMoved", "ExpectedBillReduced", "ExpenseClosed"]);
+    expect(b431(slice)).toMatchObject({ claim: "draft", claimId: "c-1" });
+  });
+
+  it("Move it follows MoveBill's rules: into another Fund the duplicate guard runs first, and an unknown Expense is not_found", () => {
+    const travel = { ...withE209(drafted(e213()), { whatFor: "Servo", fundId: TRAVEL }), duplicates: { "b-2": ["ledger" as const] } };
+    const moved = close("duplicate", { "b-2": { choice: "move", toExpenseId: "e-2" } });
+    expect(run(travel, moved, ["c-2"]).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    // With no block, it leaves the Makerspace draft (which goes) for a new Travel draft, as MoveBill moves it.
+    const { decision } = run({ ...travel, duplicates: {} }, moved, ["c-2"]);
+    expect(decision.ok && decision.events.map((e) => e.type)).toEqual([
+      "BillCancelled",
+      "BillRemovedFromClaim",
+      "BillMoved",
+      "ExpectedBillReduced",
+      "ClaimCreated",
+      "BillAddedToClaim",
+      "ExpenseClosed",
+      "DraftClaimRemoved",
+    ]);
+    expect(run(e213(), close("duplicate", { "b-2": { choice: "move", toExpenseId: "e-9" } })).decision).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("Don't claim it, on a draft Claim: B-431 leaves the draft (which goes) and is cancelled, and E-213 is closed", () => {
+    const { decision, slice } = run(drafted(e213()), close("personal", { "b-2": { choice: "drop" } }));
+    expect(decision).toEqual({
+      ok: true,
+      events: [
+        { type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "cancelled" },
+        { type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-1" },
+        { type: "BillCancelled", billId: "b-2", expenseId: "e-1", reason: "cancelled" },
+        { type: "ExpenseClosed", expenseId: "e-1", reason: "personal" },
+        { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
+      ],
+      jobs: [retag(["personal"])],
+    });
+    expect(derived(slice)).toMatchObject({ status: "closed", bills: ["cancelled", "cancelled"] });
+  });
+
+  it.each([
+    ["a choice for a Bill without a document", { "b-2": { choice: "keep" }, "b-1": { choice: "drop" } }],
+    ["a choice for a Bill that is not there", { "b-2": { choice: "keep" }, "b-7": { choice: "drop" } }],
+    ["a choice that is none of the three", { "b-2": { choice: "maybe" } }],
+    ["a choice that is not an object", { "b-2": "keep" }],
+  ])("refuses %s as validation on bills", (_, bills) => {
+    expect(run(e213(), close("personal", bills as never)).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+  });
+
+  it("Keep it with a kept Bill whose amount could not be read: what is left is unknown, so Keep is not offered and is refused", () => {
+    const slice = e213();
+    slice.expenses["e-1"]!.bills[1]!.amount = null;
+    expect(closeChoices(slice, "e-1", "personal")).toMatchObject({ ok: true, bills: [{ billId: "b-2", choices: ["drop"] }] });
+    // Refused as a duplicate's Keep is: a choice not offered (keepOffered, one rule for both).
+    expect(run(slice, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    // A blank Payment too: nothing is written off blind.
+    const unpaid = e213();
+    unpaid.expenses["e-1"]!.amount = null;
+    expect(closeChoices(unpaid, "e-1", "personal")).toMatchObject({ ok: true, bills: [{ billId: "b-2", choices: ["move", "drop"] }] });
+    expect(run(unpaid, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+  });
+
+  it("a duplicate keeps nothing: its invoice belongs to another payment, so Keep it is not offered and is refused", () => {
+    expect(closeChoices(e213(), "e-1", "duplicate")).toMatchObject({ ok: true, bills: [{ billId: "b-2", choices: ["move", "drop"] }] });
+    expect(run(e213(), close("duplicate", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    expect(closeChoices(e213(), "e-1", "maybe" as never)).toEqual({ ok: false, reason: "validation", field: "reason" });
+  });
+
+  it("kept Bills claimable over the Payment are refused, to correct the amounts first; the choices read names the most they may total", () => {
+    const over = e213();
+    over.expenses["e-1"]!.bills[1]!.amount = rupees(277001);
+    expect(run(over, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    expect(closeChoices(over, "e-1", "personal")).toMatchObject({ ok: true, keepAtMost: rupees(277000) });
+    // Up to the Payment is kept, with nothing left to write off.
+    const all = e213();
+    all.expenses["e-1"]!.bills[1]!.amount = rupees(277000);
+    expect(run(all, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: true, events: [{ type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "cancelled" }], jobs: [] });
+  });
+
+  it("kept Bills over the Payment less counted Refunds and write-offs are refused: E-213 with ₹2,040.00 coming back keeps at most ₹730.00", () => {
+    // b-1's ₹2,040.00 cancelled: an expected Refund, so only ₹730.00 of the Payment is left for a kept Bill.
+    const refunded = run(e213(), { type: "CancelBill", billId: "b-1" }, ["r-1"]).slice;
+    expect(closeChoices(refunded, "e-1", "personal")).toMatchObject({ ok: true, keepAtMost: rupees(73000) });
+    const over = structuredClone(refunded);
+    over.expenses["e-1"]!.bills[1]!.amount = rupees(100000);
+    expect(run(over, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "expected" } }).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    // Written off in this close or before, it still counts: the limit does not move.
+    expect(run(over, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "written_off" } }).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    const kept = run(refunded, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "expected" } });
+    expect(kept.decision).toMatchObject({ ok: true });
+    expect(derived(kept.slice).openAmount).toEqual(rupees(0));
+  });
+
+  it("nothing left of the Payment for a kept Bill: Keep it is not offered, to correct the amounts first, and the limit reads ₹0.00, never below", () => {
+    // ₹2,040.00 coming back on a Payment corrected to ₹2,040.00, then to ₹2,000.00: nothing, then less than nothing, left.
+    for (const payment of [204000, 200000]) {
+      const short = run(e213(), { type: "CancelBill", billId: "b-1" }, ["r-1"]).slice;
+      short.expenses["e-1"]!.amount = rupees(payment);
+      expect(closeChoices(short, "e-1", "personal")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["move", "drop"] }], keepAtMost: rupees(0), refunds: ["r-1"] });
+      expect(run(short, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "expected" } }).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    }
+  });
+
+  it("the choices read offers Move only where MoveBill would take the Bill: not one with money back on it", () => {
+    const refunded = run(e213(), { type: "ExpectRefund", billId: "b-2", amount: rupees(10000), reason: "partial" }, ["r-1"]).slice;
+    // ₹100.00 back on B-431 counts against the Payment, so a kept B-431 (₹630.00 claimable) may total at most ₹2,670.00.
+    expect(closeChoices(refunded, "e-1", "personal")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["keep", "drop"] }], keepAtMost: rupees(267000), refunds: ["r-1"] });
+    expect(closeChoices(e213(), "e-9", "personal")).toEqual({ ok: false, reason: "not_found" });
+    const locked = e213();
+    locked.expenses["e-1"]!.bills[1]!.claim = "submitted";
+    expect(closeChoices(locked, "e-1", "personal")).toEqual({ ok: false, reason: "locked" });
+  });
+
+  // Built with recall (task 4.10) and Owed to university (tasks 2.15c-owed, 2.15d-owed): until then refused as locked.
+  it.todo("Keep it, on a submitted Claim: B-431 stays on it untouched, the ₹2,040.00 is written off, E-213 open until reimbursed (task 4.2f)");
+  it.todo("Don't claim it, on a submitted Claim: recall first (task 4.10), or leave it on and its amount is Owed to university once reimbursed");
+  it.todo("Don't claim it, reimbursed: an Owed to university record of ₹730.00 with status open (tasks 2.15c-owed, 2.15d-owed)");
+  it.todo("No bill on a submitted Claim: Keep it, Move it and Don't claim it are offered for it with none chosen");
+});
+
 // Closing what is left of an Order (W2.9). Figures from the spec: a ₹4,870.00 Order, Invoices of ₹2,100.00 and
-// ₹2,500.00 delivered, ₹270.00 still expected on b-1.
+// ₹2,500.00 Fulfilled, ₹270.00 still expected on b-1.
 // Owner decision A3b (3 Dec 2026): a Refund received for less is reimbursed. "Claim the difference" adds a ready No bill
 // for the shortfall, so the Expense can settle once it is reimbursed.
 describe("ClaimRefundShortfall (Claim the difference) and UndoClaimRefundShortfall", () => {
@@ -2116,7 +2416,7 @@ describe("CloseOrder (No more invoices) and UndoCloseOrder", () => {
   });
 
   it.each([
-    ["a Bill that is not expected (delivered)", close("not_claiming", "b-2"), { ok: false, reason: "invalid_transition" }],
+    ["a Bill that is not expected (Fulfilled)", close("not_claiming", "b-2"), { ok: false, reason: "invalid_transition" }],
     ["a Bill outside the Actor's slice", close("not_claiming", "b-9"), { ok: false, reason: "not_found" }],
     ["an unknown choice", close("shrug" as never), { ok: false, reason: "validation", field: "choice" }],
   ])("CloseOrder refuses %s", (_, command, rejection) => {
@@ -2134,7 +2434,7 @@ describe("CloseOrder (No more invoices) and UndoCloseOrder", () => {
 });
 
 // The Order page's Bill commands (W2.9): Move to another payment, Detach. A ₹4,870.00 Order (e-1) with a ₹2,100.00
-// Invoice delivered (b-2) and ₹2,770.00 still expected (b-1), beside the Claimant's other Expense e-2.
+// Invoice Fulfilled (b-2) and ₹2,770.00 still expected (b-1), beside the Claimant's other Expense e-2.
 describe("MoveBill and DetachBill", () => {
   type Other = { kind: "online" | "shop"; paise: number };
   const twoExpensesFrom = (first: Slice, other: Other): Slice => {
@@ -2729,6 +3029,7 @@ describe("Claim drafts", () => {
   const reached = new Set<string>(); // accepted command types over every seed below
   const tookOff = new Set<string>(); // the paths that took a Bill on a Draft Claim off its draft, over every seed below
   const emptiedBy = new Set<string>(); // the commands that removed an emptied draft (D3), over every seed below
+  const closedWith = new Set<string>(); // the choices accepted closes made for a Bill with a document (D2), over every seed below
   // Invariants (design §1): a Bill never appears on two Claims; the Expense of every Bill on a Draft Claim shares its Claim's Fund and
   // Claimant and has a What for; a Claim's total is Σ its lines rounded up to the rupee. A model of which Bill is on which
   // Claim, and of each line's amount, is kept from the accepted commands alone, never from the events.
@@ -2738,7 +3039,7 @@ describe("Claim drafts", () => {
     const next = () => (state = (state * 1103515245 + 12345) % 2 ** 31) >>> 16;
     const pick = <T>(xs: readonly T[]) => xs[next() % xs.length]!;
     let slice = entries({ paise: 6000 }, { paise: 118025 }, { paise: 25001, fundId: TRAVEL }, { paise: 4099 }, { paise: 99, fundId: TRAVEL });
-    // And an Order e-6 with What for, whose delivered ₹1,200.00 Bill b-7 has its document: ready, and it can be detached.
+    // And an Order e-6 with What for, whose Fulfilled ₹1,200.00 Bill b-7 has its document: ready, and it can be detached.
     slice = run({ ...slice, links }, { ...logExpense("online", 300000), whatFor: "Servo" }, ["e-6", "b-6"]).slice;
     slice = run(slice, { type: "SplitExpectedBill", billId: "b-6", amount: rupees(120000), fulfilledOn: "2026-11-21" }, ["b-7"]).slice;
     billOf(slice, "b-7").paperlessId = 7;
@@ -2757,12 +3058,18 @@ describe("Claim drafts", () => {
       const billIds = Object.values(before.expenses).flatMap((e) => e.bills.map((b) => b.id));
       const expenseIds = Object.keys(before.expenses);
       const claimIds = [...live, "c-unknown"];
-      // A returned Bill's Refund is still expected: closing answers it (kept expected).
+      // A returned Bill's Refund is still expected: closing answers it (kept expected). Each Bill with a document is kept,
+      // moved to any Expense, or not claimed (D2).
       const closing = (expenseId: string): Command => ({
         type: "CloseExpense",
         expenseId,
         reason: "personal",
         refunds: Object.fromEntries((before.expenses[expenseId]?.refunds ?? []).filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, "expected"])),
+        bills: Object.fromEntries(
+          (before.expenses[expenseId]?.bills ?? [])
+            .filter((b) => !b.cancelled && !!b.fulfilledOn && b.paperlessId !== null)
+            .map((b) => [b.id, pick([{ choice: "keep" }, { choice: "drop" }, { choice: "move", toExpenseId: pick(expenseIds) }] as const)]),
+        ),
       });
       const command: Command = pick([
         create(...[...new Set([pick(billIds), pick(billIds)])]),
@@ -2781,9 +3088,20 @@ describe("Claim drafts", () => {
         { type: "ExpectRefund", billId: pick(billIds), amount: rupees(pick([500, 1000])), reason: "partial", claimAs: pick(["net", "full"] as const) },
       ]);
       const claimId = `c-${made + 1}`;
-      const newIds = command.type === "CreateClaim" || command.type === "CorrectExpense" || command.type === "MoveBill" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
+      const newIds = command.type === "CreateClaim" || command.type === "CorrectExpense" || command.type === "MoveBill" || command.type === "CloseExpense" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
       // One draft per Fund (C3): Bills go on the Fund's live draft, else on a new one.
       const draftOf = (fundId: string) => [...live].find((c) => before.claims![c]!.fundId === fundId) ?? claimId;
+      // Into another Fund, a moved Bill goes on that Fund's draft (made if none), as CorrectExpense puts it.
+      const moveTo = (billId: string, toExpenseId: string, path: string) => {
+        const target = before.expenses[toExpenseId]!;
+        const misfit = draftMisfit(target, expenseOf(billId)!.fundId);
+        if (!misfit || !on.delete(billId)) return;
+        tookOff.add(`${path}:${misfit}`);
+        if (misfit === "fund") {
+          on.set(billId, draftOf(target.fundId));
+          live.add(draftOf(target.fundId));
+        }
+      };
       const { decision, slice: after } = run(before, command, newIds);
       if (!decision.ok) continue;
       seen.add(command.type);
@@ -2806,8 +3124,18 @@ describe("Claim drafts", () => {
           on.delete(command.billId);
           gone.add(command.billId);
           break;
-        case "CloseExpense": // its Bills come off any draft and are cancelled (O3)
-          for (const b of before.expenses[command.expenseId]!.bills) (on.delete(b.id), gone.add(b.id));
+        case "CloseExpense": // a kept Bill stays where it is, a moved one moves as MoveBill moves it; the rest come off any draft and are cancelled (O3, D2)
+          for (const b of before.expenses[command.expenseId]!.bills) {
+            const choice = command.bills?.[b.id];
+            if (choice) closedWith.add(choice.choice);
+            // A kept Bill is untouched, field for field, whatever else the close moves.
+            if (choice?.choice === "keep") {
+              expect(JSON.stringify(billOf(slice, b.id))).toBe(JSON.stringify(b));
+              continue;
+            }
+            if (choice?.choice === "move") moveTo(b.id, choice.toExpenseId, "CloseExpense");
+            else (on.delete(b.id), gone.add(b.id));
+          }
           break;
         case "DiscardClaim":
           live.delete(command.claimId);
@@ -2830,18 +3158,9 @@ describe("Claim drafts", () => {
           }
           break;
         }
-        case "MoveBill": {
-          // Into another Fund, it goes on that Fund's draft (made if none), as CorrectExpense puts it.
-          const target = before.expenses[command.toExpenseId]!;
-          const misfit = draftMisfit(target, expenseOf(command.billId)!.fundId);
-          if (!misfit || !on.delete(command.billId)) break;
-          tookOff.add(`MoveBill:${misfit}`);
-          if (misfit === "fund") {
-            on.set(command.billId, draftOf(target.fundId));
-            live.add(draftOf(target.fundId));
-          }
+        case "MoveBill":
+          moveTo(command.billId, command.toExpenseId, "MoveBill");
           break;
-        }
         case "CorrectBill":
           if (command.amount) printed.set(command.billId, command.amount.paise);
           break;
@@ -2899,5 +3218,6 @@ describe("Claim drafts", () => {
     expect(tookOff).toContain("MoveBill:fund");
     // D3 was proved on more than the plain remove (ReturnBill and the rest by their own tests above).
     for (const path of ["RemoveBill", "CloseExpense", "CorrectExpense"]) expect(emptiedBy).toContain(path);
+    expect([...closedWith].sort()).toEqual(["drop", "keep", "move"]);
   });
 });
