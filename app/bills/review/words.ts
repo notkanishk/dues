@@ -43,6 +43,10 @@ export const DASH = "—";
 export const NOT_ON_BILL = "Not on the bill";
 export const choose = (n: number) => `Choose ${Array.from({ length: n - 1 }, (_, i) => i + 1).join(", ")} or ${n}`;
 
+// Key caps, as the hints print them
+export const KEY = { enter: "↵", esc: "Esc", space: "Space", help: "?", point: "L", edit: "E", notBill: "N" } as const;
+export const AMOUNT_PLACEHOLDER = "0.00";
+
 // Primary (always with "↵")
 export const PRIMARY = {
   cancel: "Cancel pointing",
@@ -120,6 +124,7 @@ export const pageWord = (n: number) => `p.${n}`;
 export const pageRange = (a: number, b: number) => (a === b ? `p.${a}` : `p.${a}–${b}`);
 export const invoiceChip = (i: number, n: number, pages: string) => `Invoice ${i} of ${n}${J}${pages}`;
 export const TALLY_MISSING = "one total missing";
+export const TALLY = { plus: " + ", equals: (sum: string) => ` = ${sum} ` };
 
 export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].join(J);
 

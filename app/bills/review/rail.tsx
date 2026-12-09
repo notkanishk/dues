@@ -102,7 +102,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?:
         aria-label={W.ARIA.totalEditor}
         autoComplete="off"
         defaultValue={init}
-        placeholder="0.00"
+        placeholder={W.AMOUNT_PLACEHOLDER}
         style={{ "--n": Math.max(8, init.length + 1) } as React.CSSProperties}
         onInput={(e) => regroup(e.currentTarget)}
         onKeyDown={onKey}
@@ -158,19 +158,19 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
     if (!v.ui.locating && b.pages && (ds === "unlocated" || ds === "missing" || (ds === "conflict" && !f.box)))
       acts.push(
         <button key="l" type="button" className="lnk" data-act="locate" data-key={k}>
-          {W.ACT.point} <span className="kh" aria-hidden="true">L</span>
+          {W.ACT.point} <span className="kh" aria-hidden="true">{W.KEY.point}</span>
         </button>,
       );
     if (isStop(b, k, v.ctx) && f.value !== null && !f.candidates)
       acts.push(
         <button key="e" type="button" className="lnk" data-act="edit" data-key={k}>
-          {W.ACT.edit} <span className="kh" aria-hidden="true">E</span>
+          {W.ACT.edit} <span className="kh" aria-hidden="true">{W.KEY.edit}</span>
         </button>,
       );
     if (f.state === "missing" && !f.required)
       acts.push(
         <button key="n" type="button" className="lnk" data-act="notbill" data-key={k}>
-          {W.ACT.notBill} <span className="kh" aria-hidden="true">N</span>
+          {W.ACT.notBill} <span className="kh" aria-hidden="true">{W.KEY.notBill}</span>
         </button>,
       );
   }
@@ -370,10 +370,10 @@ export function Tally({ v }: { v: V }) {
   const p = b.payment.amount;
   return (
     <div className="tally">
-      {vs.map((x) => (x === null ? W.DASH : formatRupees(x))).join(" + ")}
+      {vs.map((x) => (x === null ? W.DASH : formatRupees(x))).join(W.TALLY.plus)}
       {total ? (
         <>
-          {` = ${formatRupees(total)} `}
+          {W.TALLY.equals(formatRupees(total))}
           <small>{total.paise === p.paise ? W.NOTE.equals : W.notPayment(formatRupees(p))}</small>
         </>
       ) : (
@@ -416,7 +416,7 @@ export function Foot({ v, locked }: { v: V; locked: boolean }) {
       <button type="button" className="btn pri wide ft" data-key="confirm" data-act="confirm" disabled={p.disabled}>
         <span>{p.label}</span>
         <span className="kh" aria-hidden="true">
-          ↵
+          {W.KEY.enter}
         </span>
       </button>
     </>
@@ -503,7 +503,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: V; ed: Ed; canUndo
   const view = !noText && (
     <div className="B-foot">
       <button type="button" className="btn" data-act="view">
-        {W.PHONE.view} <span className="kh" aria-hidden="true">Space</span>
+        {W.PHONE.view} <span className="kh" aria-hidden="true">{W.KEY.space}</span>
       </button>
     </div>
   );

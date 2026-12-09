@@ -112,7 +112,7 @@ export function UndoHistory(p: {
       <div className="hh">
         <h2>{W.UNDO_HISTORY.title}</h2>
         <button type="button" className="btn sm" onClick={p.onClose}>
-          {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">Esc</span>
+          {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">{W.KEY.esc}</span>
         </button>
       </div>
       <div className="hb">
@@ -172,7 +172,7 @@ export function UndoHistory(p: {
         <button type="button" className="btn pri wide hp" aria-disabled={p.busy || undefined} onClick={() => !p.busy && p.onApply()}>
           <span>{W.UNDO_HISTORY.undoN(p.n)}</span>
           <span className="kh" aria-hidden="true">
-            ↵
+            {W.KEY.enter}
           </span>
         </button>
         <div ref={live} className="sr" role="status" aria-live="polite" />

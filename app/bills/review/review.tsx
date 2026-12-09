@@ -710,7 +710,7 @@ function Bar({ s, phone }: { s: S; phone: boolean }) {
       </span>
       <span className="ids id">{W.BAR.refs(b.ref, b.expenseRef)}</span>
       <button type="button" className="q" data-act="help" aria-label={W.BAR.keys}>
-        ?
+        {W.KEY.help}
       </button>
     </>
   );
@@ -820,7 +820,7 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LP) {
           <b>{W.PHONE.layer}</b>
           <span className="st B-ovn">{s.locating ? W.PHONE.point(s.locating) : s.focus && s.focus !== "confirm" ? W.NAMES[s.focus] : ""}</span>
           <button type="button" className="btn" data-act="view">
-            {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">Esc</span>
+            {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">{W.KEY.esc}</span>
           </button>
         </div>
         <div className="B-ovl-pane" ref={ovl} />
@@ -940,7 +940,7 @@ function Keys({ s, c }: { s: S; c: C }) {
       <div className="hh">
         <h2>{W.KEYS_TITLE}</h2>
         <button type="button" className="btn sm" onClick={() => c.emit({ help: false }, "focus-back")}>
-          {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">Esc</span>
+          {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">{W.KEY.esc}</span>
         </button>
       </div>
       <dl>

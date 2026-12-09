@@ -50,3 +50,21 @@ describe("the five bills at rest", () => {
   });
 });
 
+
+describe("one home for the words", () => {
+  it("no screen module writes a word, key cap or placeholder of its own: all come from words.ts", async () => {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const here = new URL(".", import.meta.url);
+    const found = readdirSync(here)
+      .filter((f) => f.endsWith(".tsx") && !f.includes(".test."))
+      .flatMap((f) => {
+        const s = readFileSync(new URL(f, here), "utf8");
+        return [
+          ...[...s.matchAll(/<([a-z]+)(?:\s[^<>]*)?>\s*([^<>{}]*[A-Za-z?↵][^<>{}]*?)\s*<\/\1>/g)].filter((m) => m[1] !== "text").map((m) => m[2]), // an SVG glyph's <text> is drawing
+          ...[...s.matchAll(/\b(?:placeholder|aria-label|title|alt)="([^"]+)"/g)].map((m) => m[1]),
+          ...[...s.matchAll(/(?:join\(| = \$\{|`[^`]*?)(" \+ "|≠ Payment)/g)].map((m) => m[1]),
+        ].map((w) => `${f}: ${w}`);
+      });
+    expect(found).toEqual([]);
+  });
+});
