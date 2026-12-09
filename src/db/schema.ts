@@ -374,6 +374,8 @@ export const claims = pgTable(
     check("claims_status", sql`${t.status} in ('draft', 'submitted', 'reimbursed')`),
     check("claims_named", sql`(${t.name} is null) = (${t.nameMonth} is null)`),
     index("claims_claimant_id_idx").on(t.claimantId),
+    // One draft per Fund (claims "Claim record", C3): a Claimant's Bills of a Fund go on its one draft.
+    uniqueIndex("claims_one_draft_per_fund").on(t.claimantId, t.fundId).where(sql`${t.status} = 'draft'`),
   ],
 );
 

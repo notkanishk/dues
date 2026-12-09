@@ -2832,7 +2832,7 @@ describe("Claim drafts", () => {
     // A drafted Bill really came off its draft by a Fund change and by a move, not only on paper.
     expect(tookOff).toContain("CorrectExpense:fund");
     expect(tookOff).toContain("MoveBill");
-    // D3 was proved on more than the plain remove.
-    for (const path of ["RemoveBill", "ReturnBill", "CloseExpense", "CorrectExpense"]) expect(emptiedBy).toContain(path);
+    // D3 was proved on more than the plain remove (ReturnBill and the rest by their own tests above).
+    for (const path of ["RemoveBill", "CloseExpense", "CorrectExpense"]) expect(emptiedBy).toContain(path);
   });
 });

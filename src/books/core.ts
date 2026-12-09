@@ -268,6 +268,8 @@ export type Event =
   | { readonly type: "ClaimCreated"; readonly claimId: string; readonly claimantId: string; readonly fundId: string }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
   | { readonly type: "ClaimDiscarded"; readonly claimId: string; readonly claimantId: string }
+  /** Its last Bill left, by whatever command took it (D3): a draft Claim exists only while it holds a Bill. */
+  | { readonly type: "EmptyDraftClaimRemoved"; readonly claimId: string; readonly claimantId: string; readonly fundId: string }
   | { readonly type: "BillCancelled"; readonly billId: string; readonly expenseId: string; readonly reason: "cancelled" | "returned" }
   | {
       readonly type: "RefundExpected";
@@ -477,7 +479,22 @@ const isDate = (s: unknown) => {
 export const isPayment = (m: Money | undefined) =>
   m?.currency === "INR" && Number.isSafeInteger(m.paise) && m.paise > 0;
 
-export function decide(slice: Slice, command: Command, actor: Actor, _now: Date): Decision {
+/**
+ * Decides a command. Whatever path took a draft Claim's last Bill, the draft is removed in the same command, named last
+ * (D3), so the result lists it (D1). The shell loads every Bill on each draft it loads, so "no Bill left" is the whole Claim.
+ */
+export function decide(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
+  const decision = decideOne(slice, command, actor, now);
+  if (!decision.ok) return decision;
+  const after = decision.events.reduce(apply, slice);
+  const held = new Set(Object.values(after.expenses).flatMap((e) => e.bills.map((b) => b.claimId)));
+  const emptied = Object.values(after.claims ?? {})
+    .filter((c) => c.status === "draft" && !held.has(c.id))
+    .map((c): Event => ({ type: "EmptyDraftClaimRemoved", claimId: c.id, claimantId: c.claimantId, fundId: c.fundId }));
+  return emptied.length ? ok([...decision.events, ...emptied], [...decision.jobs]) : decision;
+}
+
+function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): Decision {
   switch (command.type) {
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
@@ -702,6 +719,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       if (!expense) return reject("not_found");
       const { status } = deriveExpense(expense);
       if (status !== "draft" && status !== "open") return reject("invalid_transition");
+      // ponytail: the spec now asks per Bill with a document (D2) instead of refusing; built with task 4.2f.
       if (onSubmittedClaim(expense)) return reject("locked");
       if (!CLOSE_REASONS.includes(command.reason)) return rejectField("reason");
       // One answer for each expected Refund Dues waits for, and nothing else: claimed in full is never written off (O4).
@@ -875,6 +893,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, _now: Date)
       const { claimantId, fundId } = first.expense;
       // One Claimant and one Fund per Claim (claimableBill holds each to the first's Fund): each Fund files as its own Claim.
       if (found.some(({ expense }) => expense.claimantId !== claimantId)) return reject("invalid_transition");
+      // One draft per Fund (C3): while the Fund has one, Bills go on it (AddBill). The shell loads it.
+      if (Object.values(slice.claims ?? {}).some((c) => c.status === "draft" && c.claimantId === claimantId && c.fundId === fundId)) return reject("invalid_transition");
       const [claimId] = slice.newIds as [string];
       return ok([
         { type: "ClaimCreated", claimId, claimantId, fundId },
@@ -1204,7 +1224,8 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { claim: "draft", claimId: event.claimId });
     case "ClaimCreated":
       return { ...slice, claims: { ...slice.claims, [event.claimId]: { id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, status: "draft" } } };
-    case "ClaimDiscarded": {
+    case "ClaimDiscarded":
+    case "EmptyDraftClaimRemoved": {
       const { [event.claimId]: _gone, ...claims } = slice.claims ?? {};
       return { ...slice, claims };
     }

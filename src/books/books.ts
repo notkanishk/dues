@@ -1,6 +1,6 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
@@ -241,8 +241,19 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds);
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
-  const named = claimIds.filter(isUuid);
-  const claimRows = named.length ? await tx.select().from(claims).where(and(inArray(claims.id, named), claimScope(actor))) : [];
+  // The Claims it names, those holding its Bills, and for CreateClaim any draft the Fund already has (C3)...
+  const wanted = [...new Set([...claimIds.filter(isUuid), ...loaded.flatMap((e) => e.state.bills.flatMap((b) => b.claimId ?? []))])];
+  const fundDraft =
+    command.type === "CreateClaim" && loaded.length
+      ? and(eq(claims.status, "draft"), inArray(claims.claimantId, loaded.map((e) => e.state.claimantId)), inArray(claims.fundId, loaded.map((e) => e.state.fundId)))
+      : undefined;
+  const claimRows =
+    wanted.length || fundDraft ? await tx.select().from(claims).where(and(or(wanted.length ? inArray(claims.id, wanted) : undefined, fundDraft), claimScope(actor))) : [];
+  // ...and every Bill on each of those drafts, so the core sees when one is left with none (D3). All are its owner's, so locked.
+  const drafts = claimRows.filter((c) => c.status === "draft").map((c) => c.id);
+  const held = drafts.length ? await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(inArray(bills.claimId, drafts)) : [];
+  const rest = held.map((r) => r.id).filter((id) => !own(expenses, id));
+  if (rest.length) for (const e of await loadExpenses(tx, actor, rest)) expenses[e.state.id] = e.state;
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
@@ -360,7 +371,7 @@ class OwnersMoved extends Error {}
 
 /** The audit entry's owner: the Claimant of the Expense an event changes (a moved Bill belongs where it lands), or of the Claim. */
 const ownerOfEvent = (slice: Slice, event: Event) =>
-  event.type === "ClaimCreated" || event.type === "ClaimDiscarded"
+  event.type === "ClaimCreated" || event.type === "ClaimDiscarded" || event.type === "EmptyDraftClaimRemoved"
     ? event.claimantId
     : slice.expenses["expenseId" in event ? event.expenseId : event.toExpenseId]!.claimantId;
 
@@ -388,6 +399,7 @@ function entityOf(event: Event): [Entity, string] {
       return ["bill", event.billId];
     case "ClaimCreated":
     case "ClaimDiscarded":
+    case "EmptyDraftClaimRemoved":
       return ["claim", event.claimId];
     case "RefundExpected":
     case "RefundReceived":
@@ -472,6 +484,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     // Its Bills came off it first (BillRemovedFromClaim); the audit log keeps that it existed (design D2).
     case "ClaimDiscarded":
+    case "EmptyDraftClaimRemoved":
       await tx.delete(claims).where(eq(claims.id, event.claimId));
       return;
     case "BillCancelled":
