@@ -525,7 +525,7 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
   const k = "field" in cmd ? cmd.field : null;
   const f = k ? b.fields[k] : null;
   const shownF = k ? v.fields[k] : null;
-  const bad = (): Refusal => ({ why: "invalid", field: k });
+  const bad = (): Refusal => (k ? { why: "invalid", field: k } : { why: "malformed" });
   switch (cmd.type) {
     case "set": {
       if (!f || !validValue(cmd.field, cmd.value, cmd.from === "page")) return bad();

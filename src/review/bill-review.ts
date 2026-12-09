@@ -98,7 +98,8 @@ export type Refusal =
   | { readonly why: "stops"; readonly count: number }
   | { readonly why: "unseen" }
   | { readonly why: "reading" }
-  | { readonly why: "invalid"; readonly field: FieldKey | null } // null: the command itself is malformed
+  | { readonly why: "invalid"; readonly field: FieldKey }
+  | { readonly why: "malformed" } // the command itself did not parse
   | { readonly why: "nothing-to-undo" }
   | { readonly why: "gone" };
 
@@ -112,7 +113,9 @@ const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !
 /** Own keys only, so `__proto__`, `constructor` and the like never resolve to anything inherited. */
 const own = (o: Obj, k: string) => (Object.hasOwn(o, k) ? o[k] : undefined);
 const int = (x: unknown, min: number): x is number => Number.isSafeInteger(x) && (x as number) >= min;
-const str = (x: unknown): x is string => typeof x === "string";
+/** Text no longer than `max`: a reference or a visit is short, a typed value a line at most. */
+const str = (x: unknown, max = 64): x is string => typeof x === "string" && x.length <= max;
+const VALUE_MAX = 200;
 function asMoney(x: unknown): Money | null {
   return isObj(x) && int(own(x, "paise"), Number.MIN_SAFE_INTEGER) && own(x, "currency") === "INR" ? { paise: own(x, "paise") as number, currency: "INR" } : null;
 }
@@ -120,8 +123,11 @@ function asPlace(x: unknown): Place | null {
   if (!isObj(x)) return null;
   const page = own(x, "page");
   const r = own(x, "rect");
-  if (!int(page, 1) || !Array.isArray(r) || r.length !== 4 || !r.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
-  return { page, rect: [r[0], r[1], r[2], r[3]] };
+  // each index read on its own: every() skips the holes of a sparse array
+  if (!int(page, 1) || !Array.isArray(r) || r.length !== 4) return null;
+  const rect = [r[0], r[1], r[2], r[3]];
+  if (!rect.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  return { page, rect: rect as [number, number, number, number] };
 }
 const asField = (x: unknown): FieldKey | null => (FIELD_KEYS.find((k) => k === x) ?? null);
 
@@ -157,7 +163,7 @@ export function parseCommand(x: unknown): ReviewCommand | null {
     }
     case "set": {
       const raw = own(x, "value");
-      const value = field === "total" ? asMoney(raw) : str(raw) ? raw : null;
+      const value = field === "total" ? asMoney(raw) : str(raw, VALUE_MAX) ? raw : null;
       const from = own(x, "from");
       if (value === null) return null;
       if (from === "typed") return { type, ...on, field, value, from };
@@ -167,13 +173,15 @@ export function parseCommand(x: unknown): ReviewCommand | null {
   }
 }
 /** The answer to a command that did not parse. */
-export const malformed: ActResult = { ok: false, refusal: { why: "invalid", field: null }, bills: [] };
+export const malformed: ActResult = { ok: false, refusal: { why: "malformed" }, bills: [] };
 
 export interface BillReview {
   /** The Claimant's batch. With `visit`, the same visit continues (the re-ask after a failed command keeps its steps). */
   load(actor: Actor, visit?: string): Promise<ReviewBatch>;
   act(actor: Actor, command: ReviewCommand): Promise<ActResult>;
-  /** Demo only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. The store has none. */
+  /** Demo only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. The store has none.
+   *  It stays on this seam, optional, so the page has one call site and needs no knowledge of which adapter answers:
+   *  under the store adapter `address?.()` is a no-op, and no command reaches it from the client. */
   address?(actor: Actor, q: { batch?: string; sim?: string; reset?: boolean; bill?: string }): void;
 }
 

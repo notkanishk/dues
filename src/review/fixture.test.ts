@@ -185,7 +185,7 @@ function contract(name: string, s: Subject) {
       expect(await t.act({ type: "set", ref: "B-431", field: "gstin", value: "GSTIN:", from: "page", at: { page: 1, rect: [8, 11.4, 4, 2] } })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
       expect(fields(t.bill("B-431"))).toBe(was);
     });
-    it("a malformed command is refused invalid and touches no prototype", async () => {
+    it("a malformed command is refused as malformed and touches no prototype", async () => {
       const t = await start();
       const was = fields(t.bill("B-431"));
       const bad: Record<string, unknown>[] = [
@@ -203,7 +203,7 @@ function contract(name: string, s: Subject) {
       ];
       for (const cmd of bad) {
         const r = await t.act(cmd as Parameters<typeof t.act>[0]);
-        expect(r, JSON.stringify(cmd)).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+        expect(r, JSON.stringify(cmd)).toEqual({ ok: false, refusal: { why: "malformed" }, bills: [] });
       }
       const probe = {} as Record<string, unknown>;
       expect([probe.value, probe.confirmed, probe.box, probe.marked]).toEqual([undefined, undefined, undefined, undefined]);
@@ -245,6 +245,10 @@ describe("parseCommand", () => {
     ["a total in dollars", { type: "set", ref: "B", version: 1, visit: "v", field: "total", value: { paise: 1, currency: "USD" }, from: "typed" }],
     ["a page set with no place", { type: "set", ref: "B", version: 1, visit: "v", field: "vendor", value: "x", from: "page" }],
     ["not an object", "confirm-bill"],
+    ["a rect with a hole", { type: "mark", ref: "B", version: 1, visit: "v", field: "total", at: { page: 1, rect: (() => { const r = [1, 1, 1, 1]; delete r[1]; return r; })() } }],
+    ["an overlong ref", { type: "confirm-bill", ref: "B".repeat(65), version: 1, visit: "v" }],
+    ["an overlong visit", { type: "undo-last", visit: "v".repeat(65), steps: 1 }],
+    ["an overlong value", { type: "set", ref: "B", version: 1, visit: "v", field: "vendor", value: "x".repeat(201), from: "typed" }],
   ])("refuses %s", (_, x) => expect(parseCommand(x)).toBeNull());
 });
 
@@ -270,7 +274,7 @@ describe("the fixture's printed pages", () => {
     const actor: Actor = { claimantId: "pages-lettering", roles: ["claimant"], via: "session" };
     fixtureAddress(actor, { reset: true });
     const { bills } = await fixtureReview.load(actor);
-    const svg = decodeURIComponent(bills[0].pages![0].src.replace("data:image/svg+xml,", ""));
+    const svg = decodeURIComponent(bills[0].pages![0].src!.replace("data:image/svg+xml,", ""));
     expect(svg).not.toContain("spacingAndGlyphs");
     expect(svg).toMatch(/lengthAdjust="spacing"/);
     expect(svg).toMatch(/font-family="Inter, ui-sans-serif, system-ui, sans-serif"/);

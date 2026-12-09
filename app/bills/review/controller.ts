@@ -72,7 +72,9 @@ const refusalText = (r: Refusal) => {
     case "reading":
       return W.READING;
     case "invalid":
-      return r.field === null ? W.STATUS.failed : W.NOT_VALID[r.field];
+      return W.NOT_VALID[r.field];
+    case "malformed":
+      return W.STATUS.failed;
     case "nothing-to-undo":
       return W.STATUS.nothingToUndo;
     case "stale":
