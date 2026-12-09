@@ -803,7 +803,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           expense.refunds.filter((r) => deriveRefund(r) === "expected").map((r) => [r.id, pick(["expected", "written_off"] as const)]),
         );
         if (next() % 5 === 0) answers["r-unknown"] = "expected";
-        // One choice per delivered Bill with a document (D2), keep, move or drop; now and then one left out (needs_choice).
+        // One choice per Fulfilled Bill with a document (D2), keep, move or drop; now and then one left out (needs_choice).
         const choices = Object.fromEntries(
           expense.bills
             .filter((b) => !b.cancelled && !!b.fulfilledOn && b.paperlessId !== null)
@@ -909,7 +909,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           if (event.type === "BillWithdrawn" && command.type === "UndoClaimRefundShortfall") seen.shortfallUndone++;
         }
         slice = decision.events.reduce(apply, ids);
-        // Three in four delivered Bills a split makes come with their document, as LogDocument will attach one (Phase 2).
+        // Three in four Fulfilled Bills a split makes come with their document, as LogDocument will attach one (Phase 2).
         const split = decision.events.find((e) => e.type === "BillAdded" && command.type === "SplitExpectedBill");
         if (split?.type === "BillAdded" && next() % 4 !== 0) Object.assign(slice.expenses[split.expenseId]!.bills.at(-1)!, { paperlessId: 7, kind: "invoice" });
 
@@ -1953,7 +1953,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(derived(slice).status).toBe("closed");
   });
 
-  it("an undelivered Bill is not asked about, even with a document: it is cancelled, so a Move never changes a kept one", () => {
+  it("a Bill not yet Fulfilled is not asked about, even with a document: it is cancelled, so a Move never changes a kept one", () => {
     const slice = withE209(e213());
     Object.assign(slice.expenses["e-1"]!.bills[0]!, { kind: "invoice", paperlessId: 8 }); // b-1, still expected
     expect(closeChoices(slice, "e-1", "duplicate")).toMatchObject({ ok: true, bills: [{ billId: "b-2" }] });

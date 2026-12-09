@@ -142,9 +142,9 @@ The system SHALL keep an Expense's amount, payee, date and Payment method editab
 - **THEN** the Expense's fields are editable again
 
 ### Requirement: Closing an Expense
-The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off (never for a partial Refund claimed in full, which is not asked about and never written off), and SHALL cancel the Expense's Bills that have no document and are on no submitted or reimbursed Claim (expected, ready or on a draft), and every Bill still expected (goods not delivered) with or without a document, taking any of them off a draft Claim first.
+The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off (never for a partial Refund claimed in full, which is not asked about and never written off), and SHALL cancel the Expense's Bills that have no document and are on no submitted or reimbursed Claim (expected, ready or on a draft), and every Bill still expected (not yet Fulfilled) with or without a document, taking any of them off a draft Claim first.
 
-For each delivered Bill with a document, and each Bill without one (a No bill) on a submitted or reimbursed Claim, the system SHALL ask what to do with it, with nothing preselected, and MUST keep "Close" off until each such Bill has a choice:
+For each Fulfilled Bill with a document, and each Bill without one (a No bill) on a submitted or reimbursed Claim, the system SHALL ask what to do with it, with nothing preselected, and MUST keep "Close" off until each such Bill has a choice:
 - **Keep it**: the Bill stays exactly where it is (ready, on a draft, on a submitted Claim or reimbursed); only the part of the Payment no kept Bill covers closes, written off with the close reason, and the Expense stays open with the Bill in it. Keep it is not offered, and is refused, when closing as duplicate: a duplicate's invoice belongs to another payment, so it is moved or not claimed. It is not offered, and is refused, while the Payment or the Bill's amount is blank, as what is left is unknown. A close whose kept Bills' claimable amounts total more than the Payment less its Refunds and what is already written off (as the Open amount counts them, "Open amount invariant"; a Refund this close writes off still counts) is refused on its Bills, to correct the amounts first, so the Open amount never ends below ₹0.00; the close sheet names that limit.
 - **Move it to another payment**: the Bill moves to another of the Claimant's Expenses with its Claim state, then the Expense closes.
 - **Don't claim it**: for a ready Bill or one on a draft Claim, the Bill comes off the draft and is cancelled; for a Bill on a submitted Claim not yet reimbursed, the system offers to recall that Claim first, after which the Bill is handled as on a draft, or the Claimant leaves it on the Claim and its amount becomes Owed to university once the Claim is reimbursed; for a Bill on a reimbursed Claim, an Owed to university record for its amount is made.
@@ -181,7 +181,7 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** the close is refused on its Bills, as at most ₹730.00 may be kept, and nothing changes
 
 #### Scenario: A Bill still expected is not asked about
-- **WHEN** a Claimant closes an Order whose expected Bill has a document and whose delivered B-431 is moved to E-209
+- **WHEN** a Claimant closes an Order whose expected Bill has a document and whose Fulfilled B-431 is moved to E-209
 - **THEN** the expected Bill is cancelled without a choice, and no kept Bill changes
 
 #### Scenario: Keep it
