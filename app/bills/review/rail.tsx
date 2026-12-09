@@ -12,7 +12,7 @@ import { evText, fmtD, payText, primaryInfo, stateText, valueText } from "./text
 import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
-export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean; busy: boolean };
+export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean; busy: boolean; hover: FieldKey | null };
 /** What a field row draws from: the Bill, the batch around it, the screen. */
 type FieldView = { b: ReviewBill; ctx: Ctx; ui: UI };
 
@@ -240,7 +240,7 @@ const noted = (v: FieldView, k: FieldKey) => disp(v.b, k, v.ctx.bills) === "conf
 const r2On = (v: FieldView, k: FieldKey) => isStop(v.b, k, v.ctx) || (v.ui.focus === k && noVal(v, k)) || !!pend(v, k) || (fld(v, k).confirmed && conflict(v.b, k, v.ctx.bills)) || noted(v, k);
 /** R5-14: an empty value already says "Nothing read". */
 const DetailR = ({ v, k }: { v: FieldView; k: FieldKey }) => <Detail v={v} k={k} noState={valueText(v.b, k) === null} />;
-const cls = (v: FieldView, k: FieldKey, base: string) => `${base} ft s-${disp(v.b, k, v.ctx.bills)}${isStop(v.b, k, v.ctx) ? " stop" : ""}${v.ui.focus === k ? " f" : ""}`;
+const cls = (v: FieldView, k: FieldKey, base: string) => `${base} ft s-${disp(v.b, k, v.ctx.bills)}${isStop(v.b, k, v.ctx) ? " stop" : ""}${v.ui.focus === k ? " f" : ""}${v.ui.hover === k ? " h" : ""}`; // h: its value is pointed at on the page
 
 export function Row({ v, k, title, ed }: { v: FieldView; k: FieldKey; title?: boolean; ed: Ed }) {
   return (

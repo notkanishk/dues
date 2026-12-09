@@ -10,7 +10,7 @@ async function bills() {
   fixtureReview.address?.(actor, { reset: true });
   return (await fixtureReview.load(actor)).bills;
 }
-const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", cur: true, busy, ...more });
+const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", cur: true, busy, hover: null, ...more });
 const ed = { commit() {}, cancel() {} };
 
 describe("in flight", () => {
@@ -28,5 +28,18 @@ describe("in flight", () => {
     const v = (busy: boolean) => ({ b: bs[0], ctx: { bills: bs }, ui: ui(busy, { editing: "billNo", focus: "billNo" }) });
     expect(renderToStaticMarkup(<Editor v={v(true)} k="billNo" {...ed} />)).toMatch(/<input[^>]*readOnly=""/i);
     expect(renderToStaticMarkup(<Editor v={v(false)} k="billNo" {...ed} />)).not.toMatch(/readOnly/i);
+  });
+});
+
+describe("pointing at a value on the page", () => {
+  it("lights its field: a row, the hero total and a phone cell", async () => {
+    const { Rail, Column } = await import("./rail");
+    const bs = await bills();
+    const v = (k: "date" | "total") => ({ b: bs[0], ctx: { bills: bs }, ui: ui(false, { focus: null, hover: k }) });
+    expect(renderToStaticMarkup(<Row v={v("date")} k="date" ed={ed} />)).toMatch(/class="row ft[^"]* h"/);
+    expect(renderToStaticMarkup(<Rail v={v("total")} ed={ed} canUndo={false} />)).toMatch(/class="A-hero ft[^"]* h"/);
+    const col = renderToStaticMarkup(<Column v={{ ...v("date"), ui: { ...v("date").ui, phone: true } }} ed={ed} canUndo={false} next={null} noText={false} />);
+    expect(col).toMatch(/class="B-cell ft[^"]* h"[^>]*data-key="date"/);
+    expect(renderToStaticMarkup(<Row v={v("total")} k="date" ed={ed} />)).not.toMatch(/ h"/);
   });
 });

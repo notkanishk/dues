@@ -198,7 +198,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
 
   const b = s.bills[s.idx];
   const ctx = { bills: s.bills, pending: s.pending };
-  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, cur: true, busy: s.busy };
+  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, cur: true, busy: s.busy, hover: s.hover };
   const hooks: ViewHooks = {
     onBox: (k) => c.setFocus(k),
     onHover: (k) => c.setHover(k),
