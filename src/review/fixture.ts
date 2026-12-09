@@ -26,7 +26,7 @@ import type {
 import { FIELD_KEYS, malformed, parseCommand } from "./bill-review";
 import { asGstin, blockedReason, dateForms, figures, isMoney, paise, parseAmount, parseDateText, sameValue, stops, validIso } from "./state";
 
-// ---------- pages as images: every text a <text> with textLength set, so a word's rectangle is exact in any font ----------
+// ---------- pages as images: every text drawn at its own size, never stretched or squeezed (the comp sets no width) ----------
 
 type Item =
   | { kind: "text"; id: string; t: string; x: number; y: number; s: number; box?: Rect; b?: boolean; i?: boolean; u?: boolean; c?: string; hand?: boolean }
@@ -40,11 +40,20 @@ const rowOf = (p: string, y: number, xs: number[], cells: string[], s: number, o
 
 const PW = 1000; // every fixture page is 1000 px wide
 const r2 = (n: number) => Math.round(n * 100) / 100;
-/** A text item's rectangle in percent of its page: declared, never measured. */
+// ponytail: a text's advance in em from a per-character class table, each class's mean advance in the system sans the
+// page falls back to inside an <img> (no web font loads there). Swap for real metrics if the pages ever embed a font.
+const EM: [RegExp, number][] = [[/[iljI.,:;'|! ]/, 0.23], [/[ftr()\/\-]/, 0.34], [/[mwMW]/, 0.85], [/[A-Z&%#@₹]/, 0.67], [/[0-9]/, 0.62], [/[a-z]/, 0.53]];
+/** The width of a text in em, as drawn. */
+export const emWidth = (t: string, b = false) => [...t].reduce((n, c) => n + (EM.find(([re]) => re.test(c))?.[1] ?? 0.7), 0) * (b ? 1.06 : 1);
+/** A word's rectangle runs this much past its drawn width, so it holds the word in a wider face too. */
+const SLACK = 1.12;
+/** A text item's font size in px: its own, or smaller until it fits its box, as the comp's calibrate() shrinks it. */
+const fontOf = (it: Extract<Item, { kind: "text" }>) => r2(Math.min(it.s * 10, it.box ? ((it.box[2] / 100) * PW) / emWidth(it.t, it.b) : Infinity));
+/** A text item's rectangle in percent of its page: its box, or its drawn extent with slack. */
 function rectOf(it: Extract<Item, { kind: "text" }>, h: number): Rect {
   if (it.box) return it.box;
-  const k = it.hand ? 0.4 : it.b ? 0.58 : 0.52;
-  return [it.x, it.y, r2(it.t.length * it.s * k), r2(((it.s * 10 * 1.2) / h) * 100)];
+  const fs = fontOf(it);
+  return [it.x, it.y, r2(((emWidth(it.t, it.b) * SLACK * fs) / PW) * 100), r2(((fs * 1.2) / h) * 100)];
 }
 const escXml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
@@ -64,14 +73,12 @@ function pageOf(number: number, items: readonly Item[], aspect: number, bg: stri
       continue;
     }
     const r = rectOf(it, H);
-    const fs = it.s * 10;
+    const fs = fontOf(it);
     const base = it.box ? Y(r[1]) + Y(r[3]) / 2 + fs * 0.35 : Y(r[1]) + fs * 0.93;
     const attrs = [
       `x="${X(r[0])}"`,
       `y="${r2(base)}"`,
       `font-size="${r2(fs)}"`,
-      `textLength="${X(r[2])}"`,
-      'lengthAdjust="spacing"', // the comp's pages stretch the spacing to the declared width, never the glyphs
       `font-family="${it.hand ? "Caveat, cursive" : "Inter, ui-sans-serif, system-ui, sans-serif"}"`, // the comp's --paper-sans
       `fill="${it.c ?? "#1b1b1b"}"`,
       it.b ? 'font-weight="700"' : it.hand ? 'font-weight="500"' : "",

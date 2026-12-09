@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import type { ActResult, BillReview, FieldKey, ReviewBill, ReviewCommand } from "./bill-review";
 import { FIELD_KEYS, parseCommand } from "./bill-review";
-import { fixtureAddress, fixtureLock, fixtureReview } from "./fixture";
+import { emWidth, fixtureAddress, fixtureLock, fixtureReview } from "./fixture";
 import { primaryInfo } from "@/app/bills/review/text";
 import { stops } from "./state";
 
@@ -270,15 +270,30 @@ describe("the fixture's data", () => {
 });
 
 describe("the fixture's printed pages", () => {
-  it("letter in the comp's page face at its own width: spacing stretches, glyphs never do; the amount in words is upright", async () => {
-    const actor: Actor = { claimantId: "pages-lettering", roles: ["claimant"], via: "session" };
-    fixtureAddress(actor, { reset: true });
-    const { bills } = await fixtureReview.load(actor);
-    const svg = decodeURIComponent(bills[0].pages![0].src!.replace("data:image/svg+xml,", ""));
-    expect(svg).not.toContain("spacingAndGlyphs");
-    expect(svg).toMatch(/lengthAdjust="spacing"/);
+  async function pages(batch?: "pages") {
+    const actor: Actor = { claimantId: `pages-lettering-${batch ?? "five"}`, roles: ["claimant"], via: "session" };
+    fixtureAddress(actor, { reset: true, batch });
+    return (await fixtureReview.load(actor)).bills.flatMap((b) => (b.pages ?? []).filter((p) => p.src).map((p) => ({ b, p, svg: decodeURIComponent(p.src!.replace("data:image/svg+xml,", "")) })));
+  }
+  it("letter in the comp's page face at its own size, never stretched or squeezed to a set width; the amount in words is upright", async () => {
+    const [{ svg }] = await pages();
+    expect(svg).not.toMatch(/textLength|lengthAdjust/);
     expect(svg).toMatch(/font-family="Inter, ui-sans-serif, system-ui, sans-serif"/);
-    const words = /<text [^>]*>Rupees Eighteen[^<]*<\/text>/.exec(svg)![0];
-    expect(words).not.toContain("italic");
+    expect(/<text [^>]*>Rupees Eighteen[^<]*<\/text>/.exec(svg)![0]).not.toContain("italic");
+  });
+  it("every word's text fits its rectangle, and every field's box is a word's rectangle, so a box holds its value", async () => {
+    for (const { b, p, svg } of [...(await pages()), ...(await pages("pages"))]) {
+      if (!p.words) continue;
+      const texts = [...svg.matchAll(/<text ([^>]*)>/g)].map((m) => m[1]).filter((a) => a.includes('font-family="Inter'));
+      expect(texts.length).toBe(p.words.length);
+      p.words.forEach((w, i) => {
+        const attr = (k: string) => Number(new RegExp(`${k}="([\\d.]+)"`).exec(texts[i])![1]);
+        expect(attr("x")).toBeCloseTo((w.rect[0] / 100) * p.width, 1);
+        expect(emWidth(w.text, texts[i].includes('font-weight="700"')) * attr("font-size")).toBeLessThanOrEqual((w.rect[2] / 100) * p.width + 0.5);
+      });
+      for (const f of Object.values(b.fields))
+        for (const place of [f.box, ...(f.candidates ?? []).map((c) => c.box)])
+          if (place?.page === p.number) expect(p.words.some((w) => w.rect.join() === place.rect.join()), `${b.ref} ${place.rect}`).toBe(true);
+    }
   });
 });
