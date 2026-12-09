@@ -204,6 +204,18 @@ describe("Claim eligibility", () => {
     expect(await books.execute(mickey, create(a.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
   });
 
+  it("Block rules (D4): separators and case are ignored; a number of 3 characters or fewer never blocks, it is only warned about", async () => {
+    const mickey = claimant();
+    const tail = randomUUID().slice(0, 6);
+    const a = await invoice(mickey, 118000, `INV/24-25/${tail}`);
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: `inv 24-25-${tail.toUpperCase()}`, amountPaise: 118000, source: "import" });
+    expect(await books.execute(mickey, create(a.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    const paise = 100000 + Math.floor(Math.random() * 900000); // no other test's line has it
+    const b = await invoice(mickey, paise, "12");
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: "12", amountPaise: paise, source: "import" });
+    expect(ok(await books.execute(mickey, create(b.billId))).events.at(-1)).toMatchObject({ type: "BillAddedToClaim", billId: b.billId });
+  });
+
   it("Unlinked shared Bill: when two Claimants hold the same ₹900.00 Bill, neither can add it to a Claim", async () => {
     const mickey = claimant();
     const dexter = claimant();

@@ -1,9 +1,10 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
+import { compareBills } from "./bill-numbers";
 import { type Money, money, sum } from "@/src/money/money";
 import {
   type Actor,
@@ -303,36 +304,36 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 
 /**
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
- * with the Bill's number and amount, another Claimant's live Bill with them (no Payback link exists yet, so every such
- * Bill is unlinked), or any other live Bill with them on a Claim or going on one in this command, the Claimant's own
- * included (duplicate-guard "Block rules": another Bill of any Claimant). Unscoped on purpose (design D6); only which
- * rule matched leaves this function.
+ * the number rules block on, another Claimant's live Bill they block on (no Payback link exists yet, so every such Bill
+ * is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
+ * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" waits for
+ * Possible duplicate attention items (task 5.2). Unscoped on purpose (design D6); only which rule matched leaves here.
  */
-// ponytail: exact Bill number and amount only; the other block rules (Amazon shipment, file checksum), number
-// normalisation and Payback links arrive with tasks 5.2 and 5.6.
+// ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
+// normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
+// unknown; the other block rules (Amazon shipment, file checksum) and Payback links arrive with tasks 5.2 and 5.6.
 async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   for (const expense of loaded) {
     for (const bill of expense.bills) {
       if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
-      const same = { billNo: bill.billNo, paise: bill.amount.paise };
-      const [ledger] = await tx
-        .select({ id: ledgerLines.id })
+      const seen = { billNo: bill.billNo, paise: bill.amount.paise, seller: null };
+      const blocks = (billNo: string | null) => compareBills(seen, { billNo, paise: seen.paise, seller: null }) === "block";
+      const ledger = await tx
+        .select({ billNo: ledgerLines.billNo })
         .from(ledgerLines)
-        .where(and(eq(ledgerLines.billNo, same.billNo), eq(ledgerLines.amountPaise, same.paise)))
-        .limit(1);
-      const [other] = await tx
-        .select({
-          shared: sql<boolean>`coalesce(bool_or(${expenses.claimantId} <> ${expense.claimantId}), false)`,
-          onClaim: sql<boolean>`coalesce(bool_or(${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}), false)`,
-        })
-        .from(bills)
-        .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-        .where(and(eq(bills.billNo, same.billNo), eq(bills.amountPaise, same.paise), isNull(bills.cancelledAt), ne(bills.id, bill.id)));
+        .where(and(eq(ledgerLines.amountPaise, seen.paise), isNotNull(ledgerLines.billNo)));
+      const others = (
+        await tx
+          .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
+          .from(bills)
+          .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), ne(bills.id, bill.id)))
+      ).filter((o) => blocks(o.billNo));
       const found: Duplicate[] = [
-        ...(ledger ? (["ledger"] as const) : []),
-        ...(other?.shared ? (["shared"] as const) : []),
-        ...(other?.onClaim ? (["on_claim"] as const) : []),
+        ...(ledger.some((l) => blocks(l.billNo)) ? (["ledger"] as const) : []),
+        ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
+        ...(others.some((o) => o.onClaim) ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[bill.id] = found;
     }
