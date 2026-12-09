@@ -183,10 +183,8 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [0, await expenseOf(tx, bills, command.billId), [command.claimId]];
     case "RemoveBill":
       return [0, await expenseOf(tx, bills, command.billId)];
-    case "DiscardClaim": {
-      const held = isUuid(command.claimId) ? await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.claimId, command.claimId)) : [];
-      return [0, held.map((r) => r.id), [command.claimId]];
-    }
+    case "DiscardClaim":
+      return [0, await expensesOn(tx, [command.claimId]), [command.claimId]];
     case "LogExpense":
     case "LogNoBillEntry":
       return [2, []];
@@ -255,8 +253,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     wanted.length || fundDraft ? await tx.select().from(claims).where(and(or(wanted.length ? inArray(claims.id, wanted) : undefined, fundDraft), claimScope(actor))) : [];
   // ...and every Bill on each of those drafts, so the core sees when one is left with none (D3). All are its owner's, so locked.
   const drafts = claimRows.filter((c) => c.status === "draft").map((c) => c.id);
-  const held = drafts.length ? await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(inArray(bills.claimId, drafts)) : [];
-  const rest = held.map((r) => r.id).filter((id) => !own(expenses, id));
+  const rest = (await expensesOn(tx, drafts)).filter((id) => !own(expenses, id));
   if (rest.length) for (const e of await loadExpenses(tx, actor, rest)) expenses[e.state.id] = e.state;
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
@@ -362,6 +359,13 @@ async function linksFor(tx: Tx, claimantId: string, command: LogExpense | LogNoB
     paymentMethods: method ? { [method.id]: { archived: method.archived } } : {},
     fallback,
   };
+}
+
+/** The Expenses holding Bills on these Claims. Unscoped, as expenseOf: loadExpenses applies the Actor's scope next. */
+async function expensesOn(q: NodePgDatabase | Tx, claimIds: readonly string[]) {
+  const wanted = claimIds.filter(isUuid);
+  if (!wanted.length) return [];
+  return (await q.selectDistinct({ id: bills.expenseId }).from(bills).where(inArray(bills.claimId, wanted))).map((r) => r.id);
 }
 
 // Unscoped on purpose: loadExpenses applies the Actor's scope next, so another Claimant's Bill or Refund loads nothing.
@@ -836,12 +840,11 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!isUuid(id)) return notFound;
       const [row] = await db.select().from(claims).where(and(eq(claims.id, id), claimScope(actor)));
       if (!row) return notFound;
-      const held = await db.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.claimId, id));
-      const loaded = await loadExpenses(db, actor, held.map((r) => r.id));
+      const loaded = await loadExpenses(db, actor, await expensesOn(db, [id]));
       const state = claimStateOf(row);
       const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
       await auditRead(actor, "claim", row);
-      const expenseOf = (expenseId: string) => loaded.find((e) => e.state.id === expenseId)!;
+      const lineExpense = (expenseId: string) => loaded.find((e) => e.state.id === expenseId)!;
       return {
         ok: true as const,
         claim: {
@@ -849,8 +852,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
           name: row.name,
           label: claimLabel(row.name),
           lines: view.lines.map((line) => {
-            const { state: expense, bills: held } = expenseOf(line.expenseId);
-            const bill = held.find((b) => b.id === line.billId)!;
+            const { state: expense, bills: expenseBills } = lineExpense(line.expenseId);
+            const bill = expenseBills.find((b) => b.id === line.billId)!;
             return { ...line, reference: bill.reference, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId };
           }),
           sum: view.sum,

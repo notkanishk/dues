@@ -320,8 +320,9 @@ export const paymentMethods = pgTable(
 
 // Claimants (identity-access "Sign-in through Zitadel"): one row per person who signed in with the `claimant` role, keyed
 // on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
-// ponytail: the claimant_id columns above stay without a foreign key: every Books test makes Actors with random
-// Claimant IDs and no row behind them. Add the FKs once those tests create their Claimants here.
+// ponytail: Books' claimant_id columns, those above and claims.claimant_id and ledger_lines.claimant_id below, stay
+// without a foreign key: every Books test makes Actors with random Claimant IDs and no row behind them. Add the FKs
+// once those tests create their Claimants here.
 export const claimants = pgTable("claimants", {
   id: key(),
   sub: text("sub").notNull().unique(),
@@ -380,7 +381,7 @@ export const claims = pgTable(
 );
 
 // The Ledger (design D9; duplicate-guard "Ledger of submitted Claim lines"): every Claim line ever reimbursed, and
-// imported history with no Bill behind it. Append-only: a trigger in the migration refuses UPDATE and DELETE.
+// imported history with no Bill behind it. Append-only: triggers in the migration refuse UPDATE, DELETE and TRUNCATE.
 export const ledgerLines = pgTable(
   "ledger_lines",
   {
