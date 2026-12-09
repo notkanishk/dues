@@ -478,6 +478,10 @@ describe("why an Expense is open", () => {
     });
   });
 
+  it("mismatch comes before in claim: its one Bill on a draft Claim but ₹50.00 short", () => {
+    expect(reasonOf(facts(100000, [{ paise: 95000, claim: "draft" }]))).toEqual({ code: "mismatch", amount: rupees(5000) });
+  });
+
   it("In claim from the moment a Bill is added to a draft Claim", () => {
     expect(reasonOf(facts(100000, [{ paise: 100000, claim: "draft" }]))).toEqual({ code: "in_claim" });
   });
