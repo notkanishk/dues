@@ -2,7 +2,7 @@
 
 // Bill review's shell: the store (one reducer shaped like the comp's S, line 681), the controller that turns the
 // Claimant's input into seam commands, global keys, the bar, the laptop and phone layouts, the end of the batch, the
-// toast, the Keys dialog, the Ledger and the one live region. Nothing changes a Bill until `act` answers.
+// toast, the Keys dialog, the undo history and the one live region. Nothing changes a Bill until `act` answers.
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from "react";
 import type { Money } from "@/src/money/money";
 import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
@@ -26,7 +26,7 @@ import {
 import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
 import { Docket } from "./docket";
-import { Ledger } from "./ledger";
+import { UndoHistory } from "./undo-history";
 import { Brand, Chevron, Glyph, Mark } from "./marks";
 import { clamp, drawLeader, hasText, useLeader, useViewer, type ViewHooks, type Viewer, type ViewState } from "./page-view";
 import { Column, Foot, Rail, type UI } from "./rail";
@@ -55,7 +55,7 @@ type S = {
   openedByLoc: boolean;
   singleKeys: boolean;
   busy: boolean;
-  ledger: { n: number; back: Focus | null } | null;
+  undoDialog: { n: number; back: Focus | null } | null;
   reason: string;
   tick: number;
 };
@@ -97,7 +97,7 @@ function initial(batch: ReviewBatch, start: string | null): S {
   const s: S = {
     bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
     status: "", statusN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
-    busy: false, ledger: null, reason: "bill", tick: 0,
+    busy: false, undoDialog: null, reason: "bill", tick: 0,
   };
   const b = bills[i];
   s.focus = defaultStart(b, ctx);
@@ -156,9 +156,9 @@ function controller(get: () => S, put: (s: S) => void, h: { say(t: string): void
     } catch {
       try {
         const batch = await reload(get().visit);
-        emit({ busy: false, bills: [...batch.bills], status: W.STATUS.failed, ledger: null, editing: null, locating: null });
+        emit({ busy: false, bills: [...batch.bills], status: W.STATUS.failed, undoDialog: null, editing: null, locating: null });
       } catch {
-        emit({ busy: false, status: W.STATUS.failed, ledger: null });
+        emit({ busy: false, status: W.STATUS.failed, undoDialog: null });
       }
       return;
     }
@@ -337,24 +337,24 @@ function controller(get: () => S, put: (s: S) => void, h: { say(t: string): void
       }
     },
 
-    // ---------- the Ledger ----------
-    ledgerOpen() {
+    // ---------- the undo history ----------
+    historyOpen() {
       const s = get();
-      if (s.ledger) return;
+      if (s.undoDialog) return;
       if (!s.steps.length) return emit({ status: W.STATUS.nothingToUndo });
-      emit({ ledger: { n: 1, back: s.focus } }, "none");
+      emit({ undoDialog: { n: 1, back: s.focus } }, "none");
     },
-    ledgerChoose(n: number) {
+    historyChoose(n: number) {
       const s = get();
-      if (s.ledger && n !== s.ledger.n) emit({ ledger: { ...s.ledger, n: clamp(n, 1, s.steps.length) } }, "none");
+      if (s.undoDialog && n !== s.undoDialog.n) emit({ undoDialog: { ...s.undoDialog, n: clamp(n, 1, s.steps.length) } }, "none");
     },
-    ledgerClose() {
-      emit({ ledger: null }, "focus-back");
+    historyClose() {
+      emit({ undoDialog: null }, "focus-back");
     },
-    ledgerApply() {
+    historyApply() {
       const s = get();
-      if (!s.ledger || s.busy) return;
-      const n = Math.min(s.ledger.n, s.steps.length);
+      if (!s.undoDialog || s.busy) return;
+      const n = Math.min(s.undoDialog.n, s.steps.length);
       const chosen = s.steps.slice(-n);
       const name = W.stepName(chosen[n - 1].entry);
       send(
@@ -362,12 +362,12 @@ function controller(get: () => S, put: (s: S) => void, h: { say(t: string): void
         () => {
           const oldest = chosen[0].bills[0].before.ref;
           const i = get().bills.findIndex((b) => b.ref === oldest);
-          emit({ steps: get().steps.slice(0, -n), ledger: null }, "none");
+          emit({ steps: get().steps.slice(0, -n), undoDialog: null }, "none");
           openBill(Math.max(0, i), { toast: null, status: n === 1 ? W.undone(name) : W.undoneN(n) });
         },
         (r) => {
           // nothing was undone: the screen shows what is recorded and lets its steps go
-          emit({ ledger: null, steps: [], status: refusalText(r.refusal) });
+          emit({ undoDialog: null, steps: [], status: refusalText(r.refusal) });
           return true;
         },
       );
@@ -437,7 +437,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
       if (h1 && (s.reason === "bill" || s.reason === "focus-back" || !ae || ae === document.body || !root.current!.contains(ae))) h1.focus({ preventScroll: true });
       return;
     }
-    if (s.editing || s.locating || s.help || s.ledger) return;
+    if (s.editing || s.locating || s.help || s.undoDialog) return;
     const ae = document.activeElement as HTMLElement | null;
     if (ae?.closest?.("input,#help,#hist,#toast") && s.reason !== "focus-back") return;
     if (s.viewOpen) {
@@ -507,7 +507,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
         case "help":
           return c.emit({ help: true }, "none");
         case "undo":
-          return c.ledgerOpen();
+          return c.historyOpen();
         case "undoconfirm":
           return c.undoConfirm();
         case "toastundo":
@@ -578,16 +578,16 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
       )}
       {s.toast && !s.done && <ToastView s={s} c={c} phone={phone} />}
       {s.help && <Keys s={s} c={c} />}
-      {s.ledger && (
-        <Ledger
+      {s.undoDialog && (
+        <UndoHistory
           steps={[...s.steps].reverse()}
           bills={s.bills}
-          n={s.ledger.n}
+          n={s.undoDialog.n}
           phone={phone}
           busy={s.busy}
-          onChoose={c.ledgerChoose}
-          onApply={c.ledgerApply}
-          onClose={c.ledgerClose}
+          onChoose={c.historyChoose}
+          onApply={c.historyApply}
+          onClose={c.historyClose}
         />
       )}
       <div id="live" ref={live} className="sr" role="status" aria-live="polite" />
@@ -600,7 +600,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
 function keys(e: KeyboardEvent, c: C, s: S, vw: Viewer | null, phone: boolean) {
   const t = e.target as HTMLElement;
   if (t.closest?.("input,textarea,select,[contenteditable='true']")) return;
-  if (s.ledger) return; // the Ledger is a modal dialog with its own keys
+  if (s.undoDialog) return; // the undo history is a modal dialog with its own keys
   if (s.help) {
     if (e.key === "?") c.emit({ help: false }, "focus-back");
     return;
@@ -627,7 +627,7 @@ function keys(e: KeyboardEvent, c: C, s: S, vw: Viewer | null, phone: boolean) {
       if (!s.done) c.confirmBill();
     } else if (k.toLowerCase() === "z" && !e.shiftKey) {
       e.preventDefault();
-      c.ledgerOpen();
+      c.historyOpen();
     }
     return;
   }
@@ -820,7 +820,7 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LP) {
           <b>{W.PHONE.layer}</b>
           <span className="st B-ovn">{s.locating ? W.PHONE.point(s.locating) : s.focus && s.focus !== "confirm" ? W.NAMES[s.focus] : ""}</span>
           <button type="button" className="btn" data-act="view">
-            {W.LEDGER.close} <span className="kh" aria-hidden="true">Esc</span>
+            {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">Esc</span>
           </button>
         </div>
         <div className="B-ovl-pane" ref={ovl} />
@@ -940,7 +940,7 @@ function Keys({ s, c }: { s: S; c: C }) {
       <div className="hh">
         <h2>{W.KEYS_TITLE}</h2>
         <button type="button" className="btn sm" onClick={() => c.emit({ help: false }, "focus-back")}>
-          {W.LEDGER.close} <span className="kh" aria-hidden="true">Esc</span>
+          {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">Esc</span>
         </button>
       </div>
       <dl>

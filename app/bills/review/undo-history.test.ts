@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import type { ReviewBill } from "@/src/review/bill-review";
 import { fixtureAddress, fixtureReview } from "@/src/review/fixture";
-import { diffSnap } from "./ledger";
+import { diffSnap } from "./undo-history";
 import { spoken } from "./words";
 
 // Spec test 10 (the parts that are not the dialog itself): a step's lines say what undoing it does, in the screen's words.
@@ -14,7 +14,7 @@ async function start() {
   return { actor, visit, bills: [...bills] as ReviewBill[] };
 }
 
-describe("the Ledger's rows", () => {
+describe("the undo history's rows", () => {
   it("B-432's date pick reads Date, now 6 Nov 2026, after Choose 1 or 2", async () => {
     const { actor, visit, bills } = await start();
     const r = await fixtureReview.act(actor, { type: "pick", ref: "B-432", field: "date", choice: 1, version: bills[1].version, visit });
@@ -53,5 +53,15 @@ describe("the one status line", () => {
   it("repeats an identical message, and does not re-say an old toast", () => {
     expect(spoken({ ...arrived, s: 1, t: 5 }, { ...arrived, s: 2, t: 5, status: "That isn’t a GSTIN", toast: "Confirmed B-431" })).toBe("That isn’t a GSTIN");
     expect(spoken({ ...arrived, s: 2, t: 5 }, { ...arrived, s: 2, t: 5, status: "", toast: "Confirmed B-431" })).toBe("");
+  });
+});
+
+describe("the glossary in code", () => {
+  it("names the undo history for what it is: a Ledger is the record of submitted Claim lines", async () => {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const dirs = [new URL(".", import.meta.url), new URL("../../../src/review/", import.meta.url)];
+    const src = (d: URL) => readdirSync(d).filter((f) => !f.includes(".test."));
+    const hits = dirs.flatMap((d) => src(d).filter((f) => /ledger/i.test(f) || /ledger/i.test(readFileSync(new URL(f, d), "utf8"))));
+    expect(hits).toEqual([]);
   });
 });

@@ -82,7 +82,7 @@ export type UndoEntry = {
   readonly ref: string;
 };
 
-/** A Bill as recorded at one moment: what the Ledger compares. */
+/** A Bill as recorded at one moment: what the undo history compares. */
 export type BillSnap = {
   readonly ref: string;
   readonly fields: Readonly<Record<FieldKey, ReviewField>>;

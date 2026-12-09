@@ -1,5 +1,5 @@
 /* Bill review, a · Lamp (build spec, slice A). Ported from the comp's stylesheet (bench.html 65-408), round 3's Run and
- * Ledger, and round 4's Docket, every selector under .review. Argon tokens: Graphite by default, Anodised when the
+ * undo history, and round 4's Docket, every selector under .review. Argon tokens: Graphite by default, Anodised when the
  * system asks for light, exactly as login.css does. Shared token values are held equal to login.css by a test. */
 
 .review {
@@ -419,7 +419,7 @@
 .review #help .sk { display: flex; gap: 8px; align-items: center; margin-top: 16px; font-size: 13px; min-height: 24px; cursor: pointer; }
 .review #help .sk input { accent-color: var(--accent-dense); }
 
-/* ---------- the Ledger (Q15 · 1): undo opens its history first ---------- */
+/* ---------- the undo history (Q15 · 1): undo opens its history first ---------- */
 .review #hist { background: var(--plate-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 22px; padding: 0; margin: auto; width: min(520px, calc(100% - 24px)); max-height: min(680px, 86dvh); box-shadow: var(--shadow-sheet); overflow: hidden; flex-direction: column; }
 .review #hist[open] { display: flex; }
 .review #hist::backdrop { background: var(--scrim); }

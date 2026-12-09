@@ -162,8 +162,8 @@ export const END = {
 };
 export const UNDO_LAST = "Undo the last change";
 
-// The Ledger (new)
-export const LEDGER = {
+// The undo history (Q15 opt 1; new words)
+export const UNDO_HISTORY = {
   title: "Undo",
   close: "Close",
   group: "Undo back to",

@@ -1,6 +1,6 @@
 "use client";
 
-// The Ledger (Q15 opt 1; round 3, 1778-1832, the branches for HV === 1 only): Cmd+Z or "Undo the last change" opens
+// The undo history (Q15 opt 1; round 3, 1778-1832, the branches for HV === 1 only): Cmd+Z or "Undo the last change" opens
 // this visit's steps, newest first, with the newest chosen. Opening it changes nothing and sends nothing; Enter undoes
 // the chosen run of steps, all or none.
 import { useEffect, useLayoutEffect, useRef } from "react";
@@ -11,7 +11,7 @@ import { Arrow, Mark } from "./marks";
 import { billWord, shown } from "./text";
 import * as W from "./words";
 
-/** A field as the Ledger writes it: the screen's own value words (round 3, fText and fState). */
+/** A field as the undo history writes it: the screen's own value words (round 3, fText and fState). */
 function fText(f: ReviewField, k: FieldKey) {
   if (f.candidates && !f.confirmed) return W.choose(f.candidates.length);
   if (f.value === null) return f.confirmed && f.absent ? W.NOT_ON_BILL : f.state === "missing" ? W.NOTHING_READ : W.DASH;
@@ -47,13 +47,13 @@ function rowName(s: HistoryStep, bills: readonly ReviewBill[]) {
   const parts = [W.stepName(s.entry)];
   for (const x of s.bills) {
     const d = diffSnap(x.before, x.after, bills);
-    for (const l of d.lines) parts.push(`${W.NAMES[l.k]}${W.LEDGER.now}${l.from}${W.LEDGER.after}${l.to}`);
-    if (d.bill) parts.push(`${d.bill.ref}${W.LEDGER.now}${d.bill.from}${W.LEDGER.after}${d.bill.to}`);
+    for (const l of d.lines) parts.push(`${W.NAMES[l.k]}${W.UNDO_HISTORY.now}${l.from}${W.UNDO_HISTORY.after}${l.to}`);
+    if (d.bill) parts.push(`${d.bill.ref}${W.UNDO_HISTORY.now}${d.bill.from}${W.UNDO_HISTORY.after}${d.bill.to}`);
   }
   return parts.join(", ");
 }
 
-export function Ledger(p: {
+export function UndoHistory(p: {
   steps: readonly HistoryStep[]; // newest first
   bills: readonly ReviewBill[];
   n: number;
@@ -77,7 +77,7 @@ export function Ledger(p: {
     inp?.focus({ preventScroll: true });
     inp?.closest(".hs")?.scrollIntoView({ block: "nearest" });
     if (said.current && live.current) {
-      const t = W.LEDGER.undoN(p.n);
+      const t = W.UNDO_HISTORY.undoN(p.n);
       live.current.textContent = t + (live.current.textContent === t ? " " : "");
     }
     said.current++;
@@ -86,7 +86,7 @@ export function Ledger(p: {
     <dialog
       id="hist"
       ref={ref}
-      aria-label={W.LEDGER.title}
+      aria-label={W.UNDO_HISTORY.title}
       onCancel={(e) => {
         e.preventDefault();
         p.onClose();
@@ -110,13 +110,13 @@ export function Ledger(p: {
       }}
     >
       <div className="hh">
-        <h2>{W.LEDGER.title}</h2>
+        <h2>{W.UNDO_HISTORY.title}</h2>
         <button type="button" className="btn sm" onClick={p.onClose}>
-          {W.LEDGER.close} <span className="kh" aria-hidden="true">Esc</span>
+          {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">Esc</span>
         </button>
       </div>
       <div className="hb">
-        <div className="hl" role="radiogroup" aria-label={W.LEDGER.group}>
+        <div className="hl" role="radiogroup" aria-label={W.UNDO_HISTORY.group}>
           {p.steps.map((s, i) => (
             <div key={i} className={i < p.n ? "hs on" : "hs"}>
               <label>
@@ -156,7 +156,7 @@ export function Ledger(p: {
             </div>
           ))}
         </div>
-        <div className="hend">{W.LEDGER.opened}</div>
+        <div className="hend">{W.UNDO_HISTORY.opened}</div>
       </div>
       <div className="hf">
         <div className="stat">
@@ -165,12 +165,12 @@ export function Ledger(p: {
               <span className="kh" aria-hidden="true">
                 {W.cmdZ(mac())}
               </span>
-              {W.LEDGER.again}
+              {W.UNDO_HISTORY.again}
             </span>
           )}
         </div>
         <button type="button" className="btn pri wide hp" aria-disabled={p.busy || undefined} onClick={() => !p.busy && p.onApply()}>
-          <span>{W.LEDGER.undoN(p.n)}</span>
+          <span>{W.UNDO_HISTORY.undoN(p.n)}</span>
           <span className="kh" aria-hidden="true">
             ↵
           </span>
