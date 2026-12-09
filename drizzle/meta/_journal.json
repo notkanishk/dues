@@ -113,6 +113,13 @@
       "when": 1796328154316,
       "tag": "0015_refund_shortfall_bill",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796501412750,
+      "tag": "0016_claimants_sessions",
+      "breakpoints": true
     }
   ]
 }

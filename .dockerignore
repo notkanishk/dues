@@ -3,8 +3,10 @@
 !bun.lock
 !tsconfig.json
 !next.config.ts
+!proxy.ts
 !drizzle.config.ts
 !app/
+!public/
 !src/
 !worker/
 !scripts/start-web.ts

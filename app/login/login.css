@@ -1,0 +1,199 @@
+/* The approved login ("Hang", 25 Nov; states R2, 26 Nov; errors R4 1A and 2A, 6 Dec). Argon tokens; Graphite (dark)
+ * by default, Anodised (light) when the system asks for light. Laptop frame 1440 x 900 and phone frame 390 x 844, both
+ * absolutely drawn as approved; the frame is centred and scaled to fit the window, never reflowed. */
+
+/* The window over the drawn frame, as a plain number: tan(atan2(a, b)) is a / b for two lengths. */
+@property --fit { syntax: "<number>"; inherits: true; initial-value: 1; }
+
+.login {
+  /* Graphite */
+  --bg: #111312; --slot: rgba(0, 0, 0, .42); --line-strong: #6C726E;
+  --ink: #F1F3EE; --ink-2: #B7BCB4; --ink-3: #A0A69F;
+  --scribe: #7C827B; --seg: #7C827B;
+  --accent: #7F5AF0; --lit: #8E72F7; --glow: #8E72F7; --accent-dense: #6F4AE0; --accent-ink: #F7F4FF; --focus: #C9B6FF;
+  --low: #F5A524; --low-text: #F7B955;
+  --pill-hov: #7651E6; --pill-prs: #6342D2;
+  --mat: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='60'%20height='60'%20shape-rendering='crispEdges'%3E%3Cpath%20fill='rgb(255,255,255)'%20fill-opacity='.045'%20d='M12%201h1v59h-1zM24%201h1v59h-1zM36%201h1v59h-1zM48%201h1v59h-1zM1%2012h59v1h-59zM1%2024h59v1h-59zM1%2036h59v1h-59zM1%2048h59v1h-59z'/%3E%3Cpath%20fill='rgb(255,255,255)'%20fill-opacity='.085'%20d='M0%200h60v1h-60zM0%201h1v59h-1z'/%3E%3C/svg%3E");
+  --hw: 1; --k: 24%; --grain: .2;
+  color-scheme: dark;
+
+  /* Motion: the R3 tokens. */
+  --t-tint: 120ms; --t-press: 180ms; --t-fold: 200ms; --t-strike: 240ms; --t-wash: 400ms; --t-run: 420ms; --t-loop: 400ms; --t-lead: 40ms;
+  --e-tint: cubic-bezier(.4, 0, .6, 1);
+  --e-press: cubic-bezier(.22, .61, .36, 1);
+  --e-settle: cubic-bezier(.16, 1, .3, 1);
+  --press-scale: .97;
+  /* The login's sign-in sequence runs at 0.5x (owner, 6 Dec): every settle-eased step doubles; tint and press stay. */
+  --signin-pace: 2;
+  --d-run: calc(var(--t-run) * var(--signin-pace));      /* 840: out of the pill to the corner */
+  --d-loop: calc(var(--t-loop) * var(--signin-pace));    /* 800: the loop closes */
+  --d-wash: calc(var(--t-wash) * var(--signin-pace));    /* 800 */
+  --d-fold: calc(var(--t-fold) * var(--signin-pace));    /* 400: to Home */
+  --d-strike: calc(var(--t-strike) * var(--signin-pace)); /* 480: reduced motion's light */
+  --d-pool: calc(80ms * var(--signin-pace));              /* 160: the pool rises after the light */
+  --d-fill: calc(160ms * var(--signin-pace));             /* 320: the room fills after the loop starts */
+
+  position: fixed;
+  inset: 0;
+  display: grid;
+  /* safe: a frame taller than the window starts at its top, so a last-resort scroll reaches the pill and the footer. */
+  place-items: safe center;
+  overflow: auto;
+  /* The frame scales to this box, scrollbars excluded, so an always-on scrollbar cannot push it into a scroll. */
+  container-type: size;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 14px/1.5 var(--f-t);
+  font-kerning: normal;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+@media (prefers-color-scheme: light) {
+  .login {
+    /* Anodised */
+    --bg: #E8E6EE; --slot: rgba(40, 30, 80, .10); --line-strong: #77738A;
+    --ink: #17141F; --ink-2: #45414F; --ink-3: #524E5C;
+    --scribe: #6B6777; --seg: #6B6777;
+    --accent: #6A4BEA; --lit: #6A4BEA; --glow: #8E72F7; --accent-dense: #5438D0; --accent-ink: #FFFFFF; --focus: #5438D0;
+    --low: #A86A00; --low-text: #6B4200;
+    --pill-hov: #5E42DA; --pill-prs: #4A30BC;
+    --mat: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='60'%20height='60'%20shape-rendering='crispEdges'%3E%3Cpath%20fill='rgb(23,20,31)'%20fill-opacity='.045'%20d='M12%201h1v59h-1zM24%201h1v59h-1zM36%201h1v59h-1zM48%201h1v59h-1zM1%2012h59v1h-59zM1%2024h59v1h-59zM1%2036h59v1h-59zM1%2048h59v1h-59z'/%3E%3Cpath%20fill='rgb(23,20,31)'%20fill-opacity='.11'%20d='M0%200h60v1h-60zM0%201h1v59h-1z'/%3E%3C/svg%3E");
+    --hw: .9; --grain: .15;
+    color-scheme: light;
+  }
+}
+
+.login *, .login *::before, .login *::after { box-sizing: border-box; margin: 0; padding: 0; }
+.login ::selection { background: rgba(127, 90, 240, .3); }
+
+/* ---------- the frame ---------- */
+/* The laptop frame's scale: the whole frame fits the window; it never grows past its drawn size. */
+.login .frame { --fit: min(1, tan(atan2(100cqw, 1440px)), tan(atan2(100cqh, 900px))); }
+.login .frame { position: relative; isolation: isolate; overflow: hidden; width: 1440px; height: 900px; zoom: var(--fit); background: var(--bg); text-wrap: pretty; --loop: 1480.2; }
+.login .art.lap { display: contents; }
+.login .art.ph { display: none; }
+
+/* lights */
+.login .room, .login .room2, .login .room2 > div { position: absolute; inset: 0; pointer-events: none; }
+.login .room2 { z-index: -1; }
+.login .wash { position: absolute; z-index: -1; pointer-events: none; --kk: calc(var(--k) * var(--hw));
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) var(--kk), transparent), color-mix(in srgb, var(--accent) calc(var(--kk) * .74), transparent) 20%, color-mix(in srgb, var(--accent) calc(var(--kk) * .44), transparent) 42%, color-mix(in srgb, var(--accent) calc(var(--kk) * .2), transparent) 62%, color-mix(in srgb, var(--accent) calc(var(--kk) * .06), transparent) 82%, transparent); }
+.login .mat { position: absolute; inset: 0; z-index: -1; pointer-events: none; background-image: var(--mat); background-size: 60px 60px; }
+.login .grain { position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: var(--grain); mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); background-size: 180px; }
+.login .bigd { position: absolute; left: 0; top: 0; z-index: 0; }
+.login .ch { position: absolute; left: 0; top: 0; overflow: visible; fill: none; stroke: var(--scribe); stroke-width: 1; z-index: 1; }
+.login .ch .ob { stroke-width: 1.25; stroke-linecap: round; }
+
+/* type */
+.login .lgo { position: absolute; z-index: 1; line-height: 0; left: 251.48px; top: 304.73px; font-size: inherit; }
+.login .logo { display: block; overflow: visible; width: 844.24px; height: 153.04px; }
+.login .nw { font-family: var(--f-n); font-kerning: normal; }
+.login .nw text { font-synthesis: none; }
+.login .sub { position: absolute; z-index: 1; color: var(--ink-2); right: 346.7px; top: 530px; text-align: right; max-width: 560px; overflow-wrap: anywhere;
+  font: 400 23px/1.3 var(--f-t); letter-spacing: -.008em; }
+.login .sub .ln { display: block; text-wrap: balance; }
+.login .sub .p2 { color: var(--ink); font-weight: 500; }
+.login .sub .nowrap { white-space: nowrap; }
+.login .sub .lowt { color: var(--low-text); }
+.login .g { fill: none; stroke: var(--low); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; width: 20px; height: 20px; vertical-align: -2px; margin-right: 9px; }
+.login .note { position: absolute; z-index: 1; transform: translateX(-50%); white-space: nowrap; padding: 0 6px; left: 848px; top: 684px;
+  font: 500 12px/16px var(--f-t); letter-spacing: .05em; color: color-mix(in oklab, var(--ink-3) 50%, var(--ink-2)); }
+.login .note .sep { display: inline-block; margin: 0 .9em; opacity: .7; }
+.login .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* the pill */
+.login .pill { position: absolute; z-index: 2; display: flex; align-items: center; justify-content: center; border-radius: 999px; border: 0;
+  left: 172px; top: 622px; width: 268px; height: 56px; font: 600 16px/normal var(--f-t); letter-spacing: 0; white-space: nowrap; cursor: pointer;
+  background: var(--accent-dense); color: var(--accent-ink); transform-origin: center;
+  transition: background-color var(--t-tint) var(--e-tint), transform var(--t-press) var(--e-press); }
+.login .pill.dim { background: var(--bg); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.login .pill .lb { display: grid; }
+.login .pill .lb > span { grid-area: 1 / 1; text-align: center; }
+.login .pill .l2 { opacity: 0; }
+@media (hover: hover) { .login .pill.acc:hover { background: var(--pill-hov); } }
+.login .pill.acc[data-press] { background: var(--pill-prs); }
+.login .pill[data-press] { transform: scale(var(--press-scale)); }
+.login .pill:focus { outline: none; }
+.login .pill:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.login .pill[aria-disabled="true"] { cursor: progress; }
+/* Scaled down, a drawn pill keeps a hit area at least 44 CSS px tall at any fit: 22 px each side of its middle. */
+.login .pill::after { content: ""; position: absolute; inset: min(0px, calc(50% - 22px / var(--fit))) 0; }
+
+/* the dev demo (dev only; not part of the approved design): three people in the pill's seat, outlined and labelled */
+.login .demo { position: absolute; z-index: 2; left: 172px; top: 622px; width: 268px; height: 56px; display: flex; gap: 8px;
+  border-radius: 999px; outline: 1px dashed var(--line-strong); outline-offset: 6px; }
+.login .demo .pill { position: relative; inset: auto; flex: 1; width: auto; height: auto; min-height: 48px; }
+/* Each demo pill's hit area: 44 CSS px tall, and across the 8 px gaps to meet its neighbours, 22 px out at the ends. */
+.login .demo .pill::after { inset: min(0px, calc(50% - 22px / var(--fit))) -4px; }
+.login .demo .pill:first-of-type::after { left: min(-4px, calc(50% - 22px / var(--fit))); }
+.login .demo .pill:last-of-type::after { right: min(-4px, calc(50% - 22px / var(--fit))); }
+.login .demo .tag { position: absolute; left: 0; top: calc(100% + 14px); font: 500 12px/16px var(--f-t); letter-spacing: .05em; color: var(--ink-2); white-space: nowrap; }
+
+/* ---------- phone and narrow portrait windows: the R2 phone frame ---------- */
+@media (max-width: 599px), (max-width: 899px) and (orientation: portrait) {
+  .login .frame { --fit: min(1, tan(atan2(100cqw, 390px)), tan(atan2(100cqh, 844px))); width: 390px; height: 844px; --loop: 781.1; }
+  .login .art.lap { display: none; }
+  .login .art.ph { display: contents; }
+  .login .lgo { left: 68px; top: 262px; }
+  .login .logo { width: 264px; height: 47.86px; }
+  .login .sub { right: 58px; top: 340px; max-width: 264px; font: 400 17px/1.32 var(--f-t); letter-spacing: -.006em; }
+  .login .g { width: 15px; height: 15px; vertical-align: -2px; margin-right: 6px; }
+  .login .pill, .login .demo { left: 20px; top: 634px; width: 220px; height: 52px; font-size: 15px; }
+  .login .demo .pill { height: auto; }
+  .login .note { left: 195px; top: 716px; text-align: center; line-height: 20px; }
+  .login .note .sep { display: block; height: 0; overflow: hidden; }
+}
+
+
+/* ---------- states ---------- */
+/* Refused: the tube unlit, the room dark. The only state where the tube is dark. */
+.login[data-state="refused"] .room { opacity: 0; }
+.login[data-state="refused"] .tube { --lit: var(--seg); }
+.login[data-state="refused"] .halo { display: none; }
+
+/* The moving light: hidden until signing in. */
+.login .o-out, .login .o-full, .login .o-ember { visibility: hidden; }
+.login .o-run, .login .o-halo { stroke-dasharray: 0 4000; }
+.login .r-leave, .login .r-loop { opacity: 0; }
+
+/* A failure: the amber ember rests, still, at the tip of the lit run. */
+.login[data-ember] .o-ember { visibility: visible; }
+
+/* The page's one tint as a failure or a refusal arrives; nothing else plays. */
+.login[data-arrive] .frame { animation: login-arrive var(--t-tint) var(--e-tint) both; }
+@keyframes login-arrive { from { opacity: 0; } }
+
+/* Signing in, phase 1 ("Run on"): the light runs out of the pill to the corner, the words cross-fade, a pool rises. */
+.login[data-phase="leave"] .o-out { visibility: visible; }
+.login[data-phase="leave"] :is(.o-run, .o-halo) { animation: login-run var(--d-run) var(--e-settle) forwards; }
+@keyframes login-run { from { stroke-dasharray: 0 4000; } to { stroke-dasharray: 420 4000; } }
+.login[data-phase="leave"] .r-leave { animation: login-on var(--d-wash) var(--e-settle) var(--d-pool) forwards; }
+@keyframes login-on { from { opacity: 0; } to { opacity: 1; } }
+.login[data-phase="leave"] .pill .l1 { animation: login-off var(--t-tint) var(--e-tint) var(--t-lead) forwards; }
+.login[data-phase="leave"] .pill .l2 { animation: login-on var(--t-tint) var(--e-tint) var(--t-lead) forwards; }
+.login[data-phase="leave"] .o-ember { animation: login-off var(--t-tint) var(--e-tint) forwards; }
+@keyframes login-off { from { opacity: 1; } to { opacity: 0; } }
+
+/* Signing in, phase 2: first paint is where phase 1 left it; the loop closes, the room fills, the page folds to Home. */
+.login[data-state="signed-in"] .o-out { visibility: visible; }
+.login[data-state="signed-in"] :is(.o-run, .o-halo) { stroke-dasharray: 420 4000; animation: login-loop var(--d-loop) var(--e-settle) forwards; }
+@keyframes login-loop { from { stroke-dasharray: 420 4000; } to { stroke-dasharray: var(--loop) 4000; } }
+.login[data-state="signed-in"] .r-leave { opacity: 1; animation: login-off var(--d-wash) var(--e-settle) var(--d-fill) forwards; }
+.login[data-state="signed-in"] .r-loop { animation: login-on var(--d-wash) var(--e-settle) var(--d-fill) forwards; }
+.login[data-state="signed-in"] .frame { animation: login-off var(--d-fold) var(--e-settle) var(--d-loop) forwards; }
+.login[data-state="signed-in"] .pill { cursor: progress; }
+
+/* Reduced motion: the designed still form. The run becomes a strike in place; the loop strikes in place; the pool,
+ * the room, the words and the fold keep their tint. Keyframes become still ones, never none. */
+@media (prefers-reduced-motion: reduce) {
+  .login[data-phase="leave"] :is(.o-run, .o-halo) { stroke-dasharray: 420 4000; animation: login-strike var(--d-strike) var(--e-settle) both; }
+  .login[data-state="signed-in"] :is(.o-run, .o-halo) { animation-name: login-hold; }
+  .login[data-state="signed-in"] .o-full { visibility: visible; animation: login-strike var(--d-strike) var(--e-settle) both; }
+  .login[data-state="signed-in"] :is(.r-leave, .r-loop) { animation-delay: 0ms; }
+  .login[data-state="signed-in"] .frame { animation-delay: var(--d-strike); }
+  @keyframes login-strike { from { opacity: 0; } }
+  @keyframes login-hold { from, to { stroke-dasharray: 420 4000; } }
+}

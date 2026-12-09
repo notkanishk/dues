@@ -39,6 +39,7 @@ WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0 TZ=UTC DISABLE_UPDATES=1
 COPY --from=build /src/.next/standalone ./
 COPY --from=build /src/.next/static ./.next/static
+COPY --from=build /src/public ./public
 COPY --from=build /src/dist/scripts/start-web.js ./start-web.js
 COPY --from=build /src/dist/worker/index.js ./worker.js
 COPY --from=build /src/drizzle ./drizzle
