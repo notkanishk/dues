@@ -508,8 +508,12 @@
   .review .ts.w, .review .hsg { background: CanvasText; }
   .review .ts:is(.r, .f) { background: none; box-shadow: inset 0 0 0 1px CanvasText; }
   .review .pages button[aria-current="true"] { border: 2px solid Highlight; }
-  /* the page keeps its own colours; the boxes on it are drawn in Highlight and the word layer stays unseen */
-  .review :is(.bx, .bx.f, .bx.bad) { forced-color-adjust: none; border-color: Highlight; } /* :is() outranks .bx.total and its kin */
+  /* the page is redrawn in the system's pair, Canvas paper and CanvasText ink (its luminance masks a Canvas layer over
+     CanvasText), so the boxes drawn on it in Highlight pair with it as the system intends; the word layer stays unseen */
+  .review .sheet:not(.miss) { forced-color-adjust: none; background: CanvasText; filter: none; }
+  .review .sheet:not(.miss)::before { content: ""; position: absolute; inset: 0; background: Canvas; mask: var(--page) 0 0 / 100% 100% no-repeat luminance; }
+  .review .sheet img { opacity: 0; } /* kept for its alt text */
+  .review :is(.bx, .bx.f, .bx.bad) { forced-color-adjust: none; border-color: Highlight; mix-blend-mode: normal; } /* :is() outranks .bx.total and its kin */
   .review .sheet .it { forced-color-adjust: none; }
   /* "Point to it", "Edit" and the other text buttons keep a button's edge */
   .review button.lnk { border: 1px solid ButtonText; border-radius: 4px; padding-inline: 4px; }

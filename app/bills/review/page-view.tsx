@@ -96,7 +96,7 @@ export function Crop({ bill, bills, k, o, right, act }: { bill: ReviewBill; bill
     cin.innerHTML = "";
     const pg = document.createElement("div");
     pg.className = "sheet";
-    pg.style.cssText = `width:1000px;height:${(1000 * page.height) / page.width}px`;
+    pg.style.cssText = `width:1000px;height:${(1000 * page.height) / page.width}px;--page:url(${JSON.stringify(page.src)})`;
     const img = document.createElement("img");
     img.src = page.src!;
     img.alt = "";
