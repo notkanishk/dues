@@ -775,8 +775,9 @@ describe("Open amount and settled invariants, for any generated slice", () => {
       let slice = [...logged.events, ...other.events].reduce(apply, fresh);
       // Half the time the first Bill has its Invoice document, so it can be corrected (no command attaches one yet).
       if (next() % 2 && !entry) Object.assign(slice.expenses["e-1"]!.bills[0]!, { paperlessId: 7, kind: "invoice" });
-      // Up to two Bills already on a submitted Claim, paid for by the same Payment so the Open amount stays zero.
-      const claimed = next() % 3;
+      // Up to two Bills already on a submitted Claim, paid for by the same Payment so the Open amount stays zero; one run in
+      // three, so most runs can close.
+      const claimed = next() % 3 === 0 ? 1 + (next() % 2) : 0;
       for (let k = claimed; k > 0; k--) {
         const amount = rupees(paise() + 1);
         slice = apply(slice, { type: "BillAdded", billId: `b-claimed-${k}`, expenseId: "e-1", kind: "invoice", amount, fulfilledOn: "2026-11-19", description: null, remarks: null, fromBillId: null });
@@ -1006,19 +1007,19 @@ describe("Open amount and settled invariants, for any generated slice", () => {
     expect(seen.locked).toBeGreaterThan(20);
     expect(seen.closed).toBeGreaterThan(20);
     expect(seen.writtenOff).toBeGreaterThan(20);
-    expect(seen.movedExpected).toBeGreaterThan(15);
+    expect(seen.movedExpected).toBeGreaterThan(20);
     expect(seen.moved).toBeGreaterThan(20);
-    expect(seen.undone).toBeGreaterThan(10);
-    expect(seen.movedEqual).toBeGreaterThan(5);
+    expect(seen.undone).toBeGreaterThan(20);
+    expect(seen.movedEqual).toBeGreaterThan(8);
     expect(seen.entries).toBeGreaterThan(300);
-    expect(seen.entryCarried).toBeGreaterThan(3);
+    expect(seen.entryCarried).toBeGreaterThan(10);
     expect(seen.receivedDiffers).toBeGreaterThan(20);
     expect(seen.net).toBeGreaterThan(20);
     expect(seen.full).toBeGreaterThan(20);
     expect(seen.shortfall).toBeGreaterThan(10);
     expect(seen.shortfallUndone).toBeGreaterThan(3);
-    expect(seen.kept).toBeGreaterThan(1);
-    expect(seen.closeMoved).toBeGreaterThan(0);
+    expect(seen.kept).toBeGreaterThan(5);
+    expect(seen.closeMoved).toBeGreaterThan(5);
     expect(seen.refused).toContain("CloseExpense:needs_choice");
   });
 });
