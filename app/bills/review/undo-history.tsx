@@ -53,6 +53,14 @@ function rowName(s: HistoryStep, bills: readonly ReviewBill[]) {
   return parts.join(", ");
 }
 
+/** A key in the dialog: Cmd or Ctrl+Z one step further back, with Shift one nearer; Enter undoes, unless on a button. */
+export type DialogKey = { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; onButton: boolean };
+export function historyKey(e: DialogKey, n: number, count: number): { choose: number } | "apply" | null {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") return { choose: Math.min(Math.max(n + (e.shiftKey ? -1 : 1), 1), count) };
+  if (e.key === "Enter" && !e.onButton) return "apply";
+  return null;
+}
+
 export function UndoHistory(p: {
   steps: readonly HistoryStep[]; // newest first
   bills: readonly ReviewBill[];
@@ -97,16 +105,12 @@ export function UndoHistory(p: {
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) p.onClose();
       }}
       onKeyDown={(e) => {
-        const k = e.key;
-        if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "z") {
-          e.preventDefault();
-          e.stopPropagation();
-          p.onChoose(Math.min(Math.max(p.n + (e.shiftKey ? -1 : 1), 1), p.steps.length));
-        } else if (k === "Enter" && !(e.target as HTMLElement).closest("button")) {
-          e.preventDefault();
-          e.stopPropagation();
-          p.onApply();
-        } else e.stopPropagation();
+        e.stopPropagation();
+        const a = historyKey({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, onButton: !!(e.target as HTMLElement).closest("button") }, p.n, p.steps.length);
+        if (!a) return;
+        e.preventDefault();
+        if (a === "apply") p.onApply();
+        else p.onChoose(a.choose);
       }}
     >
       <div className="hh">

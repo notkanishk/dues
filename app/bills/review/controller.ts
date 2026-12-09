@@ -101,6 +101,13 @@ export function initial(batch: ReviewBatch, start: string | null): Store {
   return s;
 }
 
+/** This visit's steps, oldest first. An open "Page and reader disagree" choice is the newest: nothing is recorded for
+ *  it, so its row has its name and no change line, and undoing it sends nothing (build spec, "pending"). */
+export function undoList(s: Store): HistoryStep[] {
+  return s.pending ? [...s.steps, { entry: { kind: "from-page", field: s.pending.key, ref: s.pending.ref }, bills: [] }] : s.steps;
+}
+export const canUndo = (s: Store) => undoList(s).length > 0;
+
 /** The controller: the comp's store functions (681-845), each Bill change sent through `act` and applied on its answer. */
 export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
   const emit = (patch: Partial<Store>, reason = "change") => {
@@ -331,12 +338,12 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     historyOpen() {
       const s = get();
       if (s.undoDialog) return;
-      if (!s.steps.length) return emit({ status: W.STATUS.nothingToUndo });
+      if (!canUndo(s)) return emit({ status: W.STATUS.nothingToUndo });
       emit({ undoDialog: { n: 1, back: s.focus } }, "none");
     },
     historyChoose(n: number) {
       const s = get();
-      if (s.undoDialog && n !== s.undoDialog.n) emit({ undoDialog: { ...s.undoDialog, n: clamp(n, 1, s.steps.length) } }, "none");
+      if (s.undoDialog && n !== s.undoDialog.n) emit({ undoDialog: { ...s.undoDialog, n: clamp(n, 1, undoList(s).length) } }, "none");
     },
     historyClose() {
       emit({ undoDialog: null }, "focus-back");
@@ -344,16 +351,19 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     historyApply() {
       const s = get();
       if (!s.undoDialog || s.busy) return;
-      const n = Math.min(s.undoDialog.n, s.steps.length);
-      const chosen = s.steps.slice(-n);
-      const name = W.stepName(chosen[n - 1].entry);
+      const list = undoList(s);
+      const n = Math.min(s.undoDialog.n, list.length);
+      const chosen = list.slice(-n);
+      const status = n === 1 ? W.undone(W.stepName(chosen[n - 1].entry)) : W.undoneN(n);
+      const recorded = s.pending ? n - 1 : n; // the open choice was never recorded
+      if (!recorded) return emit({ pending: null, undoDialog: null, status }, "focus-back");
       send(
-        { type: "undo-last", visit: s.visit, steps: n },
+        { type: "undo-last", visit: s.visit, steps: recorded },
         () => {
           const oldest = chosen[0].bills[0].before.ref;
           const i = get().bills.findIndex((b) => b.ref === oldest);
-          emit({ steps: get().steps.slice(0, -n), undoDialog: null }, "none");
-          openBill(Math.max(0, i), { toast: null, status: n === 1 ? W.undone(name) : W.undoneN(n) });
+          emit({ steps: get().steps.slice(0, -recorded), undoDialog: null, pending: null }, "none");
+          openBill(Math.max(0, i), { toast: null, status });
         },
         (r) => {
           // nothing was undone: the screen shows what is recorded and lets its steps go

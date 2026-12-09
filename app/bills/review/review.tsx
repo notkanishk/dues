@@ -8,7 +8,7 @@ import type { FieldKey, ReviewBatch, ReviewBill } from "@/src/review/bill-review
 import { blockedReason, type Ctx, type Focus, payRel, stops, worst } from "@/src/review/state";
 import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
-import { type Controller, controller, initial, NAV, SINGLE_KEYS_STORAGE, type Store } from "./controller";
+import { canUndo, type Controller, controller, initial, NAV, SINGLE_KEYS_STORAGE, type Store, undoList } from "./controller";
 import { Docket } from "./docket";
 import { Brand, Chevron, Glyph, Mark } from "./marks";
 import { clamp, drawLeader, hasText, useLeader, useViewer, type ViewHooks, type Viewer, type ViewState } from "./page-view";
@@ -236,7 +236,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
       {s.help && <Keys s={s} c={c} />}
       {s.undoDialog && (
         <UndoHistory
-          steps={[...s.steps].reverse()}
+          steps={[...undoList(s)].reverse()}
           bills={s.bills}
           n={s.undoDialog.n}
           phone={phone}
@@ -413,7 +413,7 @@ function Laptop({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
         <div className="A-pane" ref={pane} />
         <section className="A-rail" aria-label={W.ARIA.rail}>
           <div className="A-scroll" ref={scroll} onScroll={() => leadNow.current(0)}>
-            <Rail v={{ b, ctx, ui }} ed={ed} canUndo={s.steps.length > 0} />
+            <Rail v={{ b, ctx, ui }} ed={ed} canUndo={canUndo(s)} />
           </div>
           <footer className="A-foot">
             <Foot v={{ b, ctx, ui }} locked={false} />
@@ -465,7 +465,7 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
       <main className="B-scroll" ref={scroll} inert={s.viewOpen}>
         <div className="B-page" ref={inline} hidden={!noText} />
         <div className="B-col" ref={col}>
-          <Column v={p} ed={ed} canUndo={s.steps.length > 0} next={next} noText={noText} />
+          <Column v={p} ed={ed} canUndo={canUndo(s)} next={next} noText={noText} />
         </div>
       </main>
       <div className="B-pin" inert={s.viewOpen}>
