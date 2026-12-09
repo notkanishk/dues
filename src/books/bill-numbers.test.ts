@@ -12,7 +12,9 @@ describe("normaliseBillNo", () => {
     ["inv 24-25-0173", "inv24250173"],
     ["SI_0042", "si0042"],
     ["#A.17", "a17"],
-  ])("%s → %s: case, spaces and - / . _ # are ignored", (raw, normal) => expect(normaliseBillNo(raw)).toBe(normal));
+    ["INV\u201024\u201125\u20130173", "inv24250173"], // hyphen, non-breaking hyphen, en dash
+    ["SI\u20120042\u20140\u2015", "si00420"], // figure dash, em dash, horizontal bar
+  ])("%s → %s: case, spaces, - / . _ # and the dashes U+2010 to U+2015 are ignored", (raw, normal) => expect(normaliseBillNo(raw)).toBe(normal));
 });
 
 describe("compareBills", () => {

@@ -38,7 +38,7 @@ The system SHALL run the duplicate check across all Claimants when an Expense is
 - **THEN** the check runs, and a block refuses the correction
 
 ### Requirement: Block rules
-The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` are ignored; the amounts are the same; the seller is the same (by GSTIN or name), or unknown on either side (as on old Ledger lines); and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill.
+The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` and the dashes U+2010 to U+2015 (hyphen to horizontal bar, as en and em dashes) are ignored; the amounts are the same; the seller is the same (by GSTIN or name), or unknown on either side (as on old Ledger lines); and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill.
 
 #### Scenario: Same number and amount
 - **WHEN** a Bill with number SI-0042 and amount ₹1,180.00 matches a Ledger line with the same number and amount

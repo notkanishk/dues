@@ -4,8 +4,8 @@
 export type BillSeen = { readonly billNo: string | null; readonly paise: number; readonly seller: string | null };
 export type BillNoMatch = "block" | "warn" | "none";
 
-/** A Bill number with case, spaces and the separators - / . _ # ignored. */
-export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(/[\s\-/._#]/g, "");
+/** A Bill number with case, spaces and the separators - / . _ # and the dashes U+2010 to U+2015 ignored. */
+export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(/[\s\-/._#\u2010-\u2015]/g, "");
 
 // OCR look-alikes read as one: O and 0 (in loose); I, l and 1; S and 5; B and 8; Z and 2.
 const LOOK_ALIKE: Record<string, string> = { i: "1", l: "1", s: "5", b: "8", z: "2" };
