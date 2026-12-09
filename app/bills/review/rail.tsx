@@ -11,7 +11,8 @@ import { Crop, cropPlace, Slot } from "./page-view";
 import { evText, fmtD, payText, primaryInfo, stateText, valueText } from "./text";
 import * as W from "./words";
 
-export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean };
+/** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
+export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean; busy: boolean };
 type V = { b: ReviewBill; ctx: Ctx; ui: UI };
 
 const fld = (v: V, k: FieldKey) => v.b.fields[k];
@@ -94,6 +95,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?:
     return (
       <input
         ref={ref}
+        readOnly={v.ui.busy}
         className={c}
         name="total"
         type="text"
@@ -113,10 +115,11 @@ export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?:
       />
     );
   }
-  if (k === "date") return <input ref={ref} className={c} name="date" type="date" aria-label={W.ARIA.dateEditor} defaultValue={(f.value as string | null) ?? ""} onKeyDown={onKey} />;
+  if (k === "date") return <input ref={ref} readOnly={v.ui.busy} className={c} name="date" type="date" aria-label={W.ARIA.dateEditor} defaultValue={(f.value as string | null) ?? ""} onKeyDown={onKey} />;
   return (
     <input
       ref={ref}
+      readOnly={v.ui.busy}
       className={c}
       name={k}
       type="text"
@@ -169,7 +172,7 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
       );
     if (f.state === "missing" && !f.required)
       acts.push(
-        <button key="n" type="button" className="lnk" data-act="notbill" data-key={k}>
+        <button key="n" type="button" className="lnk" data-act="notbill" data-key={k} aria-disabled={v.ui.busy || undefined}>
           {W.ACT.notBill} <span className="kh" aria-hidden="true">{W.KEY.notBill}</span>
         </button>,
       );
@@ -182,7 +185,7 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
           {f.hint && <div className="hint">{f.hint}</div>}
           <div className="cands">
             {f.candidates.map((c, i) => (
-              <button key={i} type="button" className="cand" data-act="pick" data-n={i + 1} data-key={k}>
+              <button key={i} type="button" className="cand" data-act="pick" data-n={i + 1} data-key={k} aria-disabled={v.ui.busy || undefined}>
                 <span className="kh">{i + 1}</span>
                 <span className="sr">, </span>
                 <b>{c.text}</b>
@@ -202,14 +205,14 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
             <b>{p.readerText}</b>
           </div>
           <div className="cands">
-            <button type="button" className="cand" data-act="pick" data-n="1" data-key={k}>
+            <button type="button" className="cand" data-act="pick" data-n="1" data-key={k} aria-disabled={v.ui.busy || undefined}>
               <span className="kh">1</span>
               <span className="sr">, </span>
               <b>{W.USE_PAGE}</b>
               <span className="sr">, </span>
               <em>{p.text}</em>
             </button>
-            <button type="button" className="cand" data-act="pick" data-n="2" data-key={k}>
+            <button type="button" className="cand" data-act="pick" data-n="2" data-key={k} aria-disabled={v.ui.busy || undefined}>
               <span className="kh">2</span>
               <span className="sr">, </span>
               <b>{W.KEEP_READER}</b>
@@ -408,12 +411,12 @@ export function Foot({ v, locked }: { v: V; locked: boolean }) {
       <div className="stat">
         <span>{v.ui.status || p.hint || ""}</span>
         {v.b.confirmed && !v.ui.done && !locked && (
-          <button type="button" className="lnk" data-act="undoconfirm">
+          <button type="button" className="lnk" data-act="undoconfirm" aria-disabled={v.ui.busy || undefined}>
             {W.UNDO_CONFIRM}
           </button>
         )}
       </div>
-      <button type="button" className="btn pri wide ft" data-key="confirm" data-act="confirm" disabled={p.disabled}>
+      <button type="button" className="btn pri wide ft" data-key="confirm" data-act="confirm" disabled={p.disabled} aria-disabled={v.ui.busy || undefined}>
         <span>{p.label}</span>
         <span className="kh" aria-hidden="true">
           {W.KEY.enter}

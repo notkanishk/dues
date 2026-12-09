@@ -140,7 +140,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     const a = t.closest<HTMLElement>("[data-act]");
     const st = ref.current;
     if (a) {
-      if (a.getAttribute("aria-disabled") === "true" && a.dataset.act !== "confirm") return;
+      if (a.getAttribute("aria-disabled") === "true" && (a.dataset.act !== "confirm" || st.busy)) return;
       const k = (a.dataset.key || a.closest<HTMLElement>("[data-key]")?.dataset.key || st.focus) as FieldKey;
       switch (a.dataset.act) {
         case "edit":
@@ -197,7 +197,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
 
   const b = s.bills[s.idx];
   const ctx = { bills: s.bills, pending: s.pending };
-  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, cur: true };
+  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, cur: true, busy: s.busy };
   const hooks: ViewHooks = {
     onBox: (k) => c.setFocus(k),
     onHover: (k) => c.setHover(k),
@@ -557,7 +557,7 @@ function ToastView({ s, c, phone }: { s: Store; c: Controller; phone: boolean })
   return (
     <div id="toast" ref={el}>
       <span>{t.text}</span>
-      <button type="button" data-act="toastundo">
+      <button type="button" data-act="toastundo" aria-disabled={s.busy || undefined}>
         {W.UNDO}
       </button>
     </div>
