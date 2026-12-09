@@ -296,7 +296,7 @@ function keys(e: KeyboardEvent, c: Controller, s: Store, vw: Viewer | null, phon
   if (k === "PageDown" || k === "PageUp") {
     if (!vw) return;
     e.preventDefault();
-    return vw.turnTo(vw.pg + (k === "PageDown" ? 1 : -1));
+    return vw.turn(k === "PageDown" ? 1 : -1);
   }
   const field = s.focus && s.focus !== "confirm" ? s.focus : null;
   if (k === "ArrowDown" || k === "ArrowUp") {

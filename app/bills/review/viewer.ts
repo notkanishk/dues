@@ -143,7 +143,105 @@ export type ViewHooks = {
   viaPointer(): boolean;
 };
 export type ViewerOpts = { pad?: number; pills?: boolean; inline?: boolean };
-type Cam = { s: number; tx: number; ty: number };
+export type Cam = { s: number; tx: number; ty: number };
+
+// ---------- the camera's arithmetic ----------
+
+/** The pages laid out down one column: page width, each page's top and height, the column's height, and the pane. */
+export type Run = { pw: number; tops: number[]; hs: number[]; H: number; hw: number; hh: number };
+/** Run: a page as wide as lets one page and a sliver of the next fit; one page fits the pane as before. */
+export function runLayout(hw: number, hh: number, pages: readonly { width: number; height: number }[], pad: number): Run | null {
+  if (!hw || hh <= 0 || !pages.length) return null;
+  const multi = pages.length > 1;
+  const asp = pages[0].width / pages[0].height;
+  const pw = Math.max(50, Math.min(hw - 2 * pad, (hh - 2 * pad - (multi ? RUN_SLIVER : 0)) * asp));
+  let y = 0;
+  const tops: number[] = [];
+  const hs: number[] = [];
+  pages.forEach((p, i) => {
+    if (i) y += GAP * pw;
+    tops.push(y);
+    hs.push((pw * p.height) / p.width);
+    y += hs[i];
+  });
+  return { pw, tops, hs, H: y, hw, hh };
+}
+/** A quarter of the pane always shows some of the document (inventory row 13). */
+export const clampCam = (L: Run, c: Cam): Cam => ({ s: c.s, tx: clamp(c.tx, L.hw * 0.25 - L.pw * c.s, L.hw * 0.75), ty: clamp(c.ty, L.hh * 0.25 - L.H * c.s, L.hh * 0.75) });
+/** The page in view is the one under the pane's middle line. */
+export function pageInView(L: Run, c: Cam): number {
+  const y = (L.hh / 2 - c.ty) / c.s;
+  const i = L.tops.findIndex((t, j) => y < t + L.hs[j] + GAP * L.pw);
+  return i < 0 ? L.tops.length - 1 : i;
+}
+/** One page: centred. Several: page `pg` at the top, the last one at the foot. */
+export function fitCam(L: Run, pg: number, pad: number): Cam {
+  const n = L.tops.length;
+  if (n === 1) return { s: 1, tx: (L.hw - L.pw) / 2, ty: (L.hh - L.hs[0]) / 2 };
+  const i = clamp(pg, 0, n - 1);
+  return { s: 1, tx: (L.hw - L.pw) / 2, ty: i < n - 1 ? pad - L.tops[i] : L.hh - pad - L.tops[i] - L.hs[i] };
+}
+/** PageDown or PageUp from page `from` (from 0): the page to fit, or null past either end. */
+export const pageTurn = (from: number, d: number, n: number): number | null => (n < 2 || from + d < 0 || from + d >= n ? null : from + d);
+/** Canvas pixels of a rectangle on a page. */
+function px(L: Run, b: ReviewBill, at: Place): [number, number, number, number] {
+  const i = Math.max(0, b.pages?.findIndex((p) => p.number === at.page) ?? 0);
+  const r = at.rect;
+  return [(r[0] / 100) * L.pw, L.tops[i] + (r[1] / 100) * L.hs[i], (r[2] / 100) * L.pw, (r[3] / 100) * L.hs[i]];
+}
+/** Focus goes to the value and its label, on whatever page it is; null when it has no box (then: fit, row 12). */
+export function focusCam(L: Run, b: ReviewBill, key: FieldKey): { cam: Cam; pg: number } | null {
+  const f = b.fields[key];
+  const lab = (id: string | null) => {
+    const w = findWord(b, id);
+    return w ? { page: w.page, rect: w.rect } : null;
+  };
+  const rs: { r: Place; l: Place | null }[] = [];
+  if (f.candidates && !f.confirmed) f.candidates.forEach((c) => rs.push({ r: c.box, l: lab(c.labelWord) }));
+  else if (f.box) rs.push({ r: f.box, l: lab(f.labelWord) });
+  if (!rs.length) return null;
+  let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
+  for (const { r } of rs) {
+    const a = px(L, b, r);
+    bx0 = Math.min(bx0, a[0]); by0 = Math.min(by0, a[1]); bx1 = Math.max(bx1, a[0] + a[2]); by1 = Math.max(by1, a[1] + a[3]);
+  }
+  let ux0 = bx0, uy0 = by0, ux1 = bx1, uy1 = by1;
+  for (const { l } of rs)
+    if (l && l.page === rs[0].r.page) {
+      const a = px(L, b, l);
+      ux0 = Math.min(ux0, a[0]); uy0 = Math.min(uy0, a[1]); ux1 = Math.max(ux1, a[0] + a[2]); uy1 = Math.max(uy1, a[1] + a[3]);
+    }
+  const cx = (ux0 + ux1) / 2;
+  const cy = (uy0 + uy1) / 2;
+  const s = clamp(Math.min((0.35 * L.hw) / (bx1 - bx0), (0.85 * L.hw) / (ux1 - ux0), (0.8 * L.hh) / Math.max(uy1 - uy0, 1)), 1, 3);
+  return { cam: { s, tx: L.hw / 2 - s * cx, ty: L.hh / 2 - s * cy }, pg: Math.max(0, b.pages?.findIndex((p) => p.number === rs[0].r.page) ?? 0) };
+}
+/** Zoom by `f` about a point of the pane, between 1 and 6. */
+export function zoomCam(c: Cam, x: number, y: number, f: number): Cam {
+  const s2 = clamp(c.s * f, 1, 6);
+  const k = s2 / c.s;
+  return { s: s2, tx: x - (x - c.tx) * k, ty: y - (y - c.ty) * k };
+}
+/** Question D: the wheel moves the page; Ctrl or Cmd with the wheel (and a trackpad pinch, which arrives so) zooms. */
+export const wheelCam = (c: Cam, e: { deltaX: number; deltaY: number; ctrlKey: boolean; metaKey: boolean }, at: [number, number]): Cam =>
+  e.ctrlKey || e.metaKey ? zoomCam(c, at[0], at[1], Math.exp(-e.deltaY * 0.0015)) : { s: c.s, tx: c.tx - e.deltaX, ty: c.ty - e.deltaY };
+/** Page pills: one per page of this Bill, the page in view lit and the one holding `key`'s value tinted; or, for an
+ *  invoice that shares its file, one per invoice (`invoices`), which open that Bill. Never a Tab stop. */
+export function pillsHtml(b: ReviewBill, bills: readonly ReviewBill[], pg: number, key: FieldKey, invoices: boolean): string {
+  if (b.pages && b.pages.length > 1) {
+    const f = b.fields[key];
+    const r = f.box ?? (f.candidates && !f.confirmed ? f.candidates[0].box : null);
+    const hp = r ? b.pages.findIndex((p) => p.number === r.page) : -1;
+    return b.pages
+      .map((p, i) => `<button type="button" tabindex="-1" class="${i === pg ? "" : "dim"}${i === hp ? " has" : ""}" data-pg="${i}"${i === pg ? ' aria-current="true"' : ""}>${W.pageWord(p.number)}</button>`)
+      .join("");
+  }
+  if (invoices && b.invoiceOf)
+    return sameExpense(b, bills)
+      .map((m) => `<button type="button" tabindex="-1" class="${m.ref === b.ref ? "" : "dim"}" data-ref="${m.ref}">${W.pageRange(...m.invoiceOf!.pages)}</button>`)
+      .join("");
+  return "";
+}
 
 export class Viewer {
   host: HTMLElement;
@@ -159,7 +257,7 @@ export class Viewer {
   private key = "";
   private boxes = new Map<string, HTMLElement>();
   private sheets: HTMLElement[] = [];
-  private L = { pw: 0, tops: [] as number[], hs: [] as number[], H: 0, hw: 0, hh: 0 };
+  private L: Run = { pw: 0, tops: [], hs: [], H: 0, hw: 0, hh: 0 };
   private ptrs = new Map<number, { x: number; y: number }>();
   private drag: { x: number; y: number; moved: boolean; word: HTMLElement | null; p0: { page: number; pt: [number, number] } | null; pinch?: boolean } | null = null;
   private draft: HTMLElement | null = null;
@@ -170,7 +268,7 @@ export class Viewer {
   private locF = false;
   private ro: ResizeObserver;
   private t = 0;
-  private pillsHtml = "";
+  private pillsNow = "";
 
   constructor(host: HTMLElement, private o: ViewerOpts, private h: ViewHooks) {
     this.host = host;
@@ -277,34 +375,18 @@ export class Viewer {
   private sheetOf(page: number) {
     return this.sheets.find((s) => s.dataset.p === String(page)) ?? null;
   }
-  private idx(page: number) {
-    return Math.max(0, this.bill.pages?.findIndex((p) => p.number === page) ?? 0);
-  }
 
-  /** Run: a page as wide as lets one page and a sliver of the next fit; one page fits the pane as before. */
+
+  /** Lays the pages down one column at the pane's measured size (runLayout), then puts the camera back. */
   layout() {
     const ch = this.chip.hidden ? 0 : this.chip.offsetHeight;
-    const hw = this.host.clientWidth;
-    const hh = this.host.clientHeight - ch;
     const pages = this.st?.bill.pages;
-    if (!hw || hh <= 0 || !pages || !this.doc) return;
-    const pad = this.o.pad ?? 16;
-    const multi = pages.length > 1;
-    const asp = pages[0].width / pages[0].height;
-    const pw = Math.max(50, Math.min(hw - 2 * pad, (hh - 2 * pad - (multi ? RUN_SLIVER : 0)) * asp));
-    let y = 0;
-    const tops: number[] = [];
-    const hs: number[] = [];
-    pages.forEach((p, i) => {
-      if (i) y += GAP * pw;
-      tops.push(y);
-      hs.push((pw * p.height) / p.width);
-      y += hs[i];
-    });
-    this.L = { pw, tops, hs, H: y, hw, hh };
-    this.doc.style.width = `${pw}px`;
-    this.doc.style.height = `${y}px`;
-    this.sheets.forEach((s, i) => (s.style.cssText = `top:${tops[i]}px;height:${hs[i]}px`));
+    const L = pages && this.doc ? runLayout(this.host.clientWidth, this.host.clientHeight - ch, pages, this.o.pad ?? 16) : null;
+    if (!L || !this.doc) return;
+    this.L = L;
+    this.doc.style.width = `${L.pw}px`;
+    this.doc.style.height = `${L.H}px`;
+    this.sheets.forEach((s, i) => (s.style.cssText = `top:${L.tops[i]}px;height:${L.hs[i]}px`));
     this.placePills();
     this.go(false);
   }
@@ -312,49 +394,25 @@ export class Viewer {
     const loc = !!this.st?.locating;
     this.pgEl.style.bottom = `${(this.chip.hidden ? 0 : this.chip.offsetHeight) + (loc ? this.cap.offsetHeight : 0) + 12}px`;
   }
-  /** Canvas pixels of a rectangle on a page. */
-  private px(at: Place): [number, number, number, number] {
-    const i = this.idx(at.page);
-    const { pw, tops, hs } = this.L;
-    const r = at.rect;
-    return [(r[0] / 100) * pw, tops[i] + (r[1] / 100) * hs[i], (r[2] / 100) * pw, (r[3] / 100) * hs[i]];
-  }
   apply(anim: boolean) {
-    const { pw, H, hw, hh } = this.L;
+    if (this.L.pw) this.c = clampCam(this.L, this.c);
     const s = this.c.s;
-    if (pw) {
-      // a quarter of the pane always shows some of the document (inventory row 13)
-      this.c.tx = clamp(this.c.tx, hw * 0.25 - pw * s, hw * 0.75);
-      this.c.ty = clamp(this.c.ty, hh * 0.25 - H * s, hh * 0.75);
-    }
     const moving = anim && !reduced();
     this.cam.style.transition = moving ? "transform var(--t-settle) var(--e-settle)" : "none";
     this.cam.style.transform = `translate(${this.c.tx}px,${this.c.ty}px) scale(${s})`;
     this.cam.style.setProperty("--zi", String(1 / s));
-    if (pw) this.track();
+    if (this.L.pw) {
+      this.pg = pageInView(this.L, this.c);
+      this.pills();
+    }
     if (!moving && this.h.onCamera) {
       clearTimeout(this.t);
       this.t = window.setTimeout(() => this.h.onCamera?.(), 30);
     }
   }
-  /** The page in view is the one under the pane's middle line. */
-  private track() {
-    const { tops, hs, hh } = this.L;
-    const y = (hh / 2 - this.c.ty) / this.c.s;
-    const i = tops.findIndex((t, j) => y < t + hs[j] + GAP * this.L.pw);
-    this.pg = i < 0 ? tops.length - 1 : i;
-    this.pills();
-  }
   fit(anim = true) {
-    const { pw, tops, hs, hw, hh } = this.L;
-    if (!pw) return;
-    const pad = this.o.pad ?? 16;
-    const n = tops.length;
-    if (n === 1) this.c = { s: 1, tx: (hw - pw) / 2, ty: (hh - hs[0]) / 2 };
-    else {
-      const i = clamp(this.pg, 0, n - 1);
-      this.c = { s: 1, tx: (hw - pw) / 2, ty: i < n - 1 ? pad - tops[i] : hh - pad - tops[i] - hs[i] };
-    }
+    if (!this.L.pw) return;
+    this.c = fitCam(this.L, this.pg, this.o.pad ?? 16);
     this.apply(anim);
   }
   go(anim = true) {
@@ -364,69 +422,38 @@ export class Viewer {
     if (this.st.zoom === "field" && f && f !== "confirm" && !this.st.locating) this.focusKey(f, anim);
     else this.fit(anim);
   }
-  /** A pill, PageDown or PageUp: travel to that page and fit it. */
+  /** A pill: travel to that page and fit it. */
   turnTo(i: number) {
-    const n = this.pageCount;
-    if (n < 2 || !this.L.pw) return;
-    this.pg = clamp(i, 0, n - 1);
+    if (this.pageCount < 2 || !this.L.pw) return;
+    this.pg = clamp(i, 0, this.pageCount - 1);
     this.st = { ...this.st, zoom: "page" };
     this.fit(true);
   }
-  private rectsFor(key: FieldKey): { r: Place; l: Place | null }[] | null {
-    const b = this.bill;
-    const f = b.fields[key];
-    const lab = (id: string | null) => {
-      const w = findWord(b, id);
-      return w ? { page: w.page, rect: w.rect } : null;
-    };
-    const out: { r: Place; l: Place | null }[] = [];
-    if (f.candidates && !f.confirmed) f.candidates.forEach((c) => out.push({ r: c.box, l: lab(c.labelWord) }));
-    else if (f.box) out.push({ r: f.box, l: lab(f.labelWord) });
-    return out.length ? out : null;
+  /** PageDown or PageUp: the next or previous page, and nothing past either end. */
+  turn(d: number) {
+    const to = pageTurn(this.pg, d, this.pageCount);
+    if (to !== null) this.turnTo(to);
   }
   /** Focus goes to the value, on whatever page it is; no box: fit (row 12). */
   focusKey(key: FieldKey, anim = true) {
     if (!this.L.pw) return;
-    const rs = this.rectsFor(key);
-    if (!rs) return this.fit(anim);
-    this.pg = this.idx(rs[0].r.page);
-    let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9;
-    for (const { r } of rs) {
-      const a = this.px(r);
-      bx0 = Math.min(bx0, a[0]); by0 = Math.min(by0, a[1]); bx1 = Math.max(bx1, a[0] + a[2]); by1 = Math.max(by1, a[1] + a[3]);
-    }
-    let ux0 = bx0, uy0 = by0, ux1 = bx1, uy1 = by1;
-    for (const { l } of rs)
-      if (l && l.page === rs[0].r.page) {
-        const a = this.px(l);
-        ux0 = Math.min(ux0, a[0]); uy0 = Math.min(uy0, a[1]); ux1 = Math.max(ux1, a[0] + a[2]); uy1 = Math.max(uy1, a[1] + a[3]);
-      }
-    const { hw, hh } = this.L;
-    const cx = (ux0 + ux1) / 2;
-    const cy = (uy0 + uy1) / 2;
-    const s = clamp(Math.min((0.35 * hw) / (bx1 - bx0), (0.85 * hw) / (ux1 - ux0), (0.8 * hh) / Math.max(uy1 - uy0, 1)), 1, 3);
-    this.c = { s, tx: hw / 2 - s * cx, ty: hh / 2 - s * cy };
+    const f = focusCam(this.L, this.bill, key);
+    if (!f) return this.fit(anim);
+    this.pg = f.pg;
+    this.c = f.cam;
     this.apply(anim);
   }
   zoomAt(x: number, y: number, f: number) {
     const r = this.host.getBoundingClientRect();
-    const px = x - r.left;
-    const py = y - r.top;
-    const s2 = clamp(this.c.s * f, 1, 6);
-    const k = s2 / this.c.s;
-    this.c = { s: s2, tx: px - (px - this.c.tx) * k, ty: py - (py - this.c.ty) * k };
+    this.c = zoomCam(this.c, x - r.left, y - r.top, f);
     this.apply(false);
   }
-  /** Question D: the wheel moves the page; a pinch, or Ctrl or Cmd with the wheel, zooms. */
   private wheel = (e: WheelEvent) => {
     e.preventDefault();
     if (!this.L.pw) return;
-    if (e.ctrlKey || e.metaKey) this.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015));
-    else {
-      this.c.tx -= e.deltaX;
-      this.c.ty -= e.deltaY;
-      this.apply(false);
-    }
+    const r = this.host.getBoundingClientRect();
+    this.c = wheelCam(this.c, e, [e.clientX - r.left, e.clientY - r.top]);
+    this.apply(false);
   };
 
   // ---------- pointing ----------
@@ -712,29 +739,14 @@ export class Viewer {
     this.pills();
   }
 
-  /** Page pills: one per page of this Bill; or, for an invoice that shares its file, one per invoice, which open that Bill. */
   private pills() {
-    const el = this.pgEl;
-    const b = this.st.bill;
-    let html = "";
-    if (b.pages && b.pages.length > 1) {
-      const key = this.st.hover ?? (this.st.focus && this.st.focus !== "confirm" ? this.st.focus : "total");
-      const f = b.fields[key];
-      const r = f.box ?? (f.candidates && !f.confirmed ? f.candidates[0].box : null);
-      const hp = r ? this.idx(r.page) : -1;
-      html = b.pages
-        .map((p, i) => `<button type="button" tabindex="-1" class="${i === this.pg ? "" : "dim"}${i === hp ? " has" : ""}" data-pg="${i}"${i === this.pg ? ' aria-current="true"' : ""}>${W.pageWord(p.number)}</button>`)
-        .join("");
-    } else if (this.o.pills && b.invoiceOf) {
-      html = sameExpense(b, this.st.ctx.bills)
-        .map((m) => `<button type="button" tabindex="-1" class="${m.ref === b.ref ? "" : "dim"}" data-ref="${m.ref}">${W.pageRange(...m.invoiceOf!.pages)}</button>`)
-        .join("");
+    const st = this.st;
+    const html = pillsHtml(st.bill, st.ctx.bills, this.pg, st.hover ?? (st.focus && st.focus !== "confirm" ? st.focus : "total"), !!this.o.pills);
+    if (this.pillsNow !== html) {
+      this.pillsNow = html;
+      this.pgEl.innerHTML = html;
     }
-    if (this.pillsHtml !== html) {
-      this.pillsHtml = html;
-      el.innerHTML = html;
-    }
-    el.hidden = !html;
+    this.pgEl.hidden = !html;
   }
   private pill = (e: MouseEvent) => {
     const t = (e.target as HTMLElement).closest("button");
