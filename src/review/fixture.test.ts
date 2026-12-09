@@ -1,0 +1,220 @@
+import { describe, expect, it } from "vitest";
+import type { Actor } from "@/src/books/core";
+import type { ActResult, BillReview, FieldKey, ReviewBill, ReviewCommand } from "./bill-review";
+import { FIELD_KEYS } from "./bill-review";
+import { fixtureAddress, fixtureLock, fixtureReview } from "./fixture";
+import { primaryInfo, stops } from "./state";
+
+// Spec test 3: the contract suite. Written over a BillReview and a way to start fresh and to lock a Bill, so slice B
+// runs this file against the store adapter.
+type Subject = { review: BillReview; fresh(actor: Actor, batch?: "pages", sim?: string, bill?: string): void; lock(actor: Actor, ref: string): void };
+const fixture: Subject = {
+  review: fixtureReview,
+  fresh: (actor, batch, sim, bill) => fixtureAddress(actor, { reset: true, batch, sim, bill }),
+  lock: (actor, ref) => fixtureLock(actor, ref),
+};
+
+let n = 0;
+contract("fixture", fixture);
+
+function contract(name: string, s: Subject) {
+  async function start(batch?: "pages", sim?: string, onBench?: string) {
+    const actor: Actor = { claimantId: `contract-${n++}`, roles: ["claimant"], via: "session" };
+    s.fresh(actor, batch, sim, onBench);
+    const { visit, bills } = await s.review.load(actor);
+    const state = new Map(bills.map((b) => [b.ref, b]));
+    const bill = (ref: string) => state.get(ref)!;
+    async function act(cmd: Record<string, unknown> & { type: string; ref?: string }): Promise<ActResult> {
+      const full = (cmd.type === "undo-last" ? { visit, ...cmd } : { visit, version: bill(cmd.ref!)?.version ?? 1, ...cmd }) as ReviewCommand;
+      const r = await s.review.act(actor, full);
+      for (const b of r.bills) state.set(b.ref, b);
+      return r;
+    }
+    const ok = async (cmd: Parameters<typeof act>[0]) => {
+      const r = await act(cmd);
+      if (!r.ok) throw new Error(`${cmd.type} refused: ${JSON.stringify(r.refusal)}`);
+      return r;
+    };
+    return { actor, visit, bill, act, ok, all: () => [...state.values()] };
+  }
+  const fields = (b: ReviewBill) => JSON.stringify(b.fields);
+
+  describe(`BillReview contract: ${name}`, () => {
+    it("rule 1: set and mark on a confirmed Bill reopen it; the primary reads Confirm again", async () => {
+      for (const cmd of [
+        { type: "set", ref: "B-431", field: "date", value: "2026-11-15", from: "typed" },
+        { type: "set", ref: "B-431", field: "billNo", value: "DC/26-27/01847", from: "page", at: { page: 1, rect: [76, 10.9, 12, 1.6] } },
+        { type: "mark", ref: "B-431", field: "total", at: { page: 1, rect: [70, 50, 20, 8] } },
+      ]) {
+        const t = await start();
+        await t.ok({ type: "confirm-bill", ref: "B-431" });
+        expect(t.bill("B-431").confirmed).toBe(true);
+        await t.ok(cmd);
+        const b = t.bill("B-431");
+        expect([b.confirmed, b.reopened]).toEqual([false, true]);
+        expect(primaryInfo(b, { bills: t.all() }, { focus: "confirm", locating: null, done: false }).label).toBe("Confirm again · ₹18,643.42");
+      }
+    });
+    it("rule 1: keeping the reader's value (confirm-field) does not reopen", async () => {
+      const t = await start();
+      await t.ok({ type: "confirm-bill", ref: "B-431" });
+      await t.ok({ type: "confirm-field", ref: "B-431", field: "total" });
+      expect(t.bill("B-431").confirmed).toBe(true);
+    });
+    it("pick takes a candidate and confirms the field", async () => {
+      const t = await start();
+      const r = await t.ok({ type: "pick", ref: "B-432", field: "date", choice: 2 });
+      expect(t.bill("B-432").fields.date).toMatchObject({ value: "2026-06-11", confirmed: true, candidates: null, state: "located" });
+      expect(r.step?.entry).toEqual({ kind: "field-confirm", field: "date", ref: "B-432" });
+      expect((await t.act({ type: "pick", ref: "B-432", field: "date", choice: 1 })).ok).toBe(false); // no candidates left
+    });
+    it("rule 2: undo-confirm restores the values as before the confirm; refused on a locked Bill", async () => {
+      const t = await start();
+      const before = fields(t.bill("B-431"));
+      await t.ok({ type: "confirm-bill", ref: "B-431" });
+      expect(fields(t.bill("B-431"))).not.toBe(before);
+      const r = await t.ok({ type: "undo-confirm", ref: "B-431" });
+      expect(fields(t.bill("B-431"))).toBe(before);
+      expect(t.bill("B-431").confirmed).toBe(false);
+      expect(r.step?.entry.kind).toBe("reopen");
+      await t.ok({ type: "confirm-bill", ref: "B-431" });
+      s.lock(t.actor, "B-431");
+      const refused = await t.act({ type: "undo-confirm", ref: "B-431" });
+      expect(refused).toMatchObject({ ok: false, refusal: { why: "locked" } });
+      expect(refused.bills[0].confirmed).toBe(true);
+    });
+    it("rule 3: every command kind answers with its step; before equals the Bill as it was", async () => {
+      const t = await start();
+      const cmds = [
+        { type: "pick", ref: "B-432", field: "date", choice: 1 },
+        { type: "absent", ref: "B-432", field: "gstin" },
+        { type: "confirm-field", ref: "B-432", field: "total" },
+        { type: "set", ref: "B-432", field: "billNo", value: "1483", from: "typed" },
+        { type: "mark", ref: "B-432", field: "total", at: { page: 1, rect: [60, 60, 20, 5] } },
+        { type: "set", ref: "B-432", field: "vendor", value: "Townsville Hardware & Tools", from: "page", at: { page: 1, rect: [18, 9.8, 54, 3.8] } },
+        { type: "confirm-bill", ref: "B-432" },
+        { type: "undo-confirm", ref: "B-432" },
+      ];
+      const kinds = [];
+      for (const cmd of cmds) {
+        const was = t.bill("B-432");
+        const r = await t.ok(cmd);
+        expect(r.step!.bills[0].before).toEqual({ ref: was.ref, fields: was.fields, confirmed: was.confirmed, reopened: was.reopened });
+        const now = t.bill("B-432");
+        expect(r.step!.bills[0].after).toEqual({ ref: now.ref, fields: now.fields, confirmed: now.confirmed, reopened: now.reopened });
+        kinds.push(r.step!.entry.kind);
+      }
+      expect(kinds).toEqual(["field-confirm", "absent", "field-confirm", "edit", "mark", "from-page", "bill-confirm", "reopen"]);
+    });
+    it("rule 3: undo-last restores one step, then three newest first, all or none", async () => {
+      const t = await start();
+      const s0 = fields(t.bill("B-432"));
+      await t.ok({ type: "pick", ref: "B-432", field: "date", choice: 1 });
+      const s1 = fields(t.bill("B-432"));
+      await t.ok({ type: "set", ref: "B-432", field: "billNo", value: "1483", from: "typed" });
+      const s2 = t.bill("B-432");
+      await t.ok({ type: "confirm-bill", ref: "B-432" });
+      await t.ok({ type: "confirm-bill", ref: "B-431" });
+      const one = await t.ok({ type: "undo-last", steps: 1 });
+      expect(one.undone).toEqual([{ kind: "bill-confirm", field: null, ref: "B-431" }]);
+      expect(t.bill("B-431").confirmed).toBe(false);
+      expect(t.bill("B-432")).toMatchObject({ confirmed: true });
+      const tooMany = await t.act({ type: "undo-last", steps: 4 });
+      expect(tooMany).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
+      expect(t.bill("B-432").confirmed).toBe(true); // changed nothing
+      const three = await t.ok({ type: "undo-last", steps: 3 });
+      expect(three.undone!.map((e) => e.kind)).toEqual(["bill-confirm", "edit", "field-confirm"]);
+      expect(fields(t.bill("B-432"))).toBe(s0);
+      expect(s1).not.toBe(s0);
+      expect(s2.fields.billNo.value).toBe("1483");
+      expect(three.step).toBeUndefined();
+    });
+    it("undo-last is refused stale when a Bill changed since its step, and locked on a locked Bill", async () => {
+      const t = await start();
+      await t.ok({ type: "confirm-bill", ref: "B-431" });
+      // the same Claimant, another visit, changes the Bill
+      const other = await s.review.load(t.actor);
+      await s.review.act(t.actor, { type: "undo-confirm", ref: "B-431", version: t.bill("B-431").version, visit: other.visit });
+      expect(await t.act({ type: "undo-last", steps: 1 })).toMatchObject({ ok: false, refusal: { why: "stale" } });
+      const u = await start();
+      await u.ok({ type: "confirm-bill", ref: "B-431" });
+      s.lock(u.actor, "B-431");
+      expect(await u.act({ type: "undo-last", steps: 1 })).toMatchObject({ ok: false, refusal: { why: "locked" } });
+    });
+    it("a visit's steps are its own; a re-load with the visit keeps them", async () => {
+      const t = await start();
+      await t.ok({ type: "confirm-bill", ref: "B-431" });
+      const other = await s.review.load(t.actor);
+      expect(await s.review.act(t.actor, { type: "undo-last", visit: other.visit, steps: 1 })).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
+      const again = await s.review.load(t.actor, t.visit);
+      expect(again.visit).toBe(t.visit);
+      expect((await t.act({ type: "undo-last", steps: 1 })).ok).toBe(true);
+    });
+    it("Run: a set from the page and a mark on page 3 of B-437 keep page 3; a page the Bill does not have is invalid", async () => {
+      const t = await start("pages");
+      const v = t.bill("B-437").fields.total.value!;
+      await t.ok({ type: "set", ref: "B-437", field: "total", value: v, from: "page", at: { page: 3, rect: [77, 38.2, 15, 2.2] } });
+      expect(t.bill("B-437").fields.total.box?.page).toBe(3);
+      await t.ok({ type: "mark", ref: "B-437", field: "date", at: { page: 3, rect: [10, 10, 10, 3] } });
+      expect(t.bill("B-437").fields.date.box?.page).toBe(3);
+      expect(await t.act({ type: "mark", ref: "B-437", field: "date", at: { page: 4, rect: [10, 10, 10, 3] } })).toMatchObject({ ok: false, refusal: { why: "invalid", field: "date" } });
+    });
+    it("confirm-bill is refused unseen when a page's preview failed, or there is none", async () => {
+      const t = await start("pages", "noPage2", "B-436");
+      expect(await t.act({ type: "confirm-bill", ref: "B-436" })).toMatchObject({ ok: false, refusal: { why: "unseen" } });
+      const u = await start(undefined, "noPreview", "B-431");
+      expect(await u.act({ type: "confirm-bill", ref: "B-431" })).toMatchObject({ ok: false, refusal: { why: "unseen" } });
+    });
+    it("confirm-bill is refused with stops, while reading, and stale with the recorded Bill", async () => {
+      const t = await start();
+      expect(await t.act({ type: "confirm-bill", ref: "B-433" })).toMatchObject({ ok: false, refusal: { why: "stops", count: 2 } });
+      const u = await start(undefined, "reading", "B-431");
+      expect(await u.act({ type: "confirm-bill", ref: "B-431" })).toMatchObject({ ok: false, refusal: { why: "reading" } });
+      const w = await start();
+      const stale = await s.review.act(w.actor, { type: "confirm-bill", ref: "B-431", version: 0, visit: w.visit });
+      expect(stale).toMatchObject({ ok: false, refusal: { why: "stale" } });
+      expect(stale.bills[0].ref).toBe("B-431");
+      expect(await w.act({ type: "confirm-bill", ref: "B-999" })).toMatchObject({ ok: false, refusal: { why: "gone" } });
+    });
+    it("absent on a required field is invalid; a bad value is invalid and changes nothing", async () => {
+      const t = await start();
+      expect(await t.act({ type: "absent", ref: "B-432", field: "total" })).toMatchObject({ ok: false, refusal: { why: "invalid", field: "total" } });
+      const was = fields(t.bill("B-431"));
+      expect(await t.act({ type: "set", ref: "B-431", field: "date", value: "2026-02-31", from: "typed" })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+      expect(await t.act({ type: "set", ref: "B-431", field: "gstin", value: "GSTIN:", from: "page", at: { page: 1, rect: [8, 11.4, 4, 2] } })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+      expect(fields(t.bill("B-431"))).toBe(was);
+    });
+    it("a typed total found on the page is boxed there; one that is not keeps the printed box and differs", async () => {
+      const t = await start();
+      await t.ok({ type: "set", ref: "B-431", field: "total", value: { paise: 499800, currency: "INR" }, from: "typed" });
+      expect(t.bill("B-431").fields.total).toMatchObject({ state: "located", differs: false });
+      const u = await start();
+      await u.ok({ type: "set", ref: "B-431", field: "total", value: { paise: 100, currency: "INR" }, from: "typed" });
+      expect(u.bill("B-431").fields.total).toMatchObject({ state: "unlocated", differs: true, box: null, printedBox: { page: 1 } });
+    });
+    it("couldn't read: unconfirmed fields read as missing until typed", async () => {
+      const t = await start(undefined, "failed", "B-431");
+      const b = t.bill("B-431");
+      expect(b.reading).toBe("failed");
+      expect(FIELD_KEYS.every((k: FieldKey) => b.fields[k].state === "missing" && b.fields[k].value === null)).toBe(true);
+      expect(stops(b, { bills: t.all() })).toEqual(["total", "date", "billNo", "vendor"]);
+    });
+  });
+}
+
+describe("the fixture's data", () => {
+  it("names no real tax registration and no host other than example.edu", async () => {
+    const actor: Actor = { claimantId: "data", roles: [], via: "session" };
+    const all: ReviewBill[] = [];
+    for (const batch of [undefined, "pages"] as const) {
+      fixtureAddress(actor, { reset: true, batch });
+      all.push(...(await fixtureReview.load(actor)).bills);
+    }
+    const text = JSON.stringify(all.map((b) => ({ ...b, pages: b.pages?.map((p) => ({ ...p, src: decodeURIComponent(p.src ?? "") })) })));
+    const gstins = text.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/g) ?? [];
+    expect(gstins.length).toBeGreaterThan(0);
+    expect(gstins.every((g) => g.startsWith("00"))).toBe(true);
+    const hosts = [...text.matchAll(/https?:\/\/([^/"\s]+)/g)].map((m) => m[1]).filter((h) => h !== "www.w3.org");
+    expect(hosts.every((h) => h.endsWith("example.edu"))).toBe(true);
+  });
+});
