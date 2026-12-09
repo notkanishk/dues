@@ -417,14 +417,13 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   }, [c]);
 
   // R3-8: speak each new status (repeats too), each new toast and each arrival; never re-speak on a plain re-render
-  const seen = useRef<{ s?: number; t?: number; a?: string }>({});
+  const seen = useRef<W.Heard>({});
   useEffect(() => {
     if (s.done) return;
     const n = { s: s.statusN, t: s.toast?.t, a: s.arrive };
-    const fresh = (s.status && n.s !== seen.current.s) || (n.t && n.t !== seen.current.t) || (n.a && n.a !== seen.current.a);
+    const text = W.spoken(seen.current, { ...n, status: s.status, toast: s.toast?.text });
     seen.current = n;
-    if (!fresh) return;
-    say([s.status || s.toast?.text, s.arrive].filter(Boolean).map((x) => x!.replace(/\.$/, "")).join(". "));
+    if (text) say(text);
   }, [s.statusN, s.toast, s.arrive, s.status, s.done, say]);
 
   useEffect(() => {

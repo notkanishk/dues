@@ -213,3 +213,14 @@ export const ARIA = {
   differsFrom: "differs from",
   tag: { total: "Total", tick: "✓", you: "you" },
 };
+
+/** R3-8: what the one status line says now. A new status, else a new toast, then the arrival if it is new;
+ *  an arrival already said is never tacked onto a later message. */
+export type Heard = { s?: number; t?: number; a?: string };
+export function spoken(seen: Heard, now: Heard & { status: string; toast?: string }): string {
+  const st = !!now.status && now.s !== seen.s, toast = !!now.toast && now.t !== seen.t, arrived = !!now.a && now.a !== seen.a;
+  return [st && now.status, !st && toast && now.toast, arrived && now.a]
+    .filter((x): x is string => !!x)
+    .map((x) => x.replace(/\.$/, ""))
+    .join(". ");
+}

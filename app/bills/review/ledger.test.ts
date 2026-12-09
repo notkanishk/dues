@@ -3,6 +3,7 @@ import type { Actor } from "@/src/books/core";
 import type { ReviewBill } from "@/src/review/bill-review";
 import { fixtureAddress, fixtureReview } from "@/src/review/fixture";
 import { diffSnap } from "./ledger";
+import { spoken } from "./words";
 
 // Spec test 10 (the parts that are not the dialog itself): a step's lines say what undoing it does, in the screen's words.
 let n = 0;
@@ -38,5 +39,19 @@ describe("the Ledger's rows", () => {
     const r = await fixtureReview.act(actor, { type: "mark", ref: b.ref, field: "total", at: { page: 1, rect: [60, 70, 20, 4] }, version: b.version, visit });
     if (!r.ok || !r.step) throw new Error("refused");
     expect(diffSnap(r.step.bills[0].before, r.step.bills[0].after, bills).lines).toEqual([{ k: "total", from: "Marked by you", to: "Not found on page" }]);
+  });
+});
+
+describe("the one status line", () => {
+  const arrived = { s: 0, a: "Bill B-432, 1 to check" };
+  it("says an arrival once, with what led to it", () => {
+    expect(spoken({}, { ...arrived, s: 1, status: "Skipped B-431 for later." })).toBe("Skipped B-431 for later. Bill B-432, 1 to check");
+  });
+  it("never tacks a stale arrival onto a later message", () => {
+    expect(spoken(arrived, { ...arrived, s: 1, status: "That isn’t a GSTIN" })).toBe("That isn’t a GSTIN");
+  });
+  it("repeats an identical message, and does not re-say an old toast", () => {
+    expect(spoken({ ...arrived, s: 1, t: 5 }, { ...arrived, s: 2, t: 5, status: "That isn’t a GSTIN", toast: "Confirmed B-431" })).toBe("That isn’t a GSTIN");
+    expect(spoken({ ...arrived, s: 2, t: 5 }, { ...arrived, s: 2, t: 5, status: "", toast: "Confirmed B-431" })).toBe("");
   });
 });
