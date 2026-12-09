@@ -56,6 +56,10 @@ export function asGstin(text: string): string | null {
   return gstinValid(t) ? t : null;
 }
 
+export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+/** The Bill's pages carry a text layer (the page's words), so a value can be pointed at by its words. */
+export const hasText = (b: ReviewBill) => !!b.pages?.some((p) => p.words !== null);
+
 /** The Bills paid by one Payment: this one and the other invoices in its file. */
 export const sameExpense = (b: ReviewBill, bills: readonly ReviewBill[]) => bills.filter((m) => m.expenseRef === b.expenseRef);
 

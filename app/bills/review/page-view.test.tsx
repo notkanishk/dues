@@ -73,4 +73,15 @@ describe("Run, B-437 at 1000 × 832", () => {
     expect(pillsHtml(b431, bills, 0, "total", true)).toBe("");
     expect(renderToStaticMarkup(<Crop bill={b431} bills={bills} k="total" o={{ h: 72 }} />)).not.toContain("cpg");
   });
+
+  it("an invoice's pill says it is the current one", async () => {
+    const actor: Actor = { claimantId: "pills-inv", roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    const { bills } = await fixtureReview.load(actor);
+    const b434 = bills.find((b) => b.ref === "B-434")!;
+    const pills = pillsHtml(b434, bills, 0, "total", true).match(/<button[^>]*>[^<]*/g)!;
+    expect(pills.length).toBe(2);
+    expect(pills[0]).toMatch(/aria-current="true"/);
+    expect(pills[1]).not.toMatch(/aria-current/);
+  });
 });

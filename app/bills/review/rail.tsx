@@ -91,10 +91,21 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
     }
   };
   const c = big ? "ed big" : "ed";
+  // a refused value: the reason sits beside the editor and is its description; the status line says it too
+  const err = v.ui.editing === k && v.ui.status ? v.ui.status : "";
+  const id = `ed-err-${k}`;
+  const inv = err ? { "aria-invalid": true, "aria-describedby": id } : {};
+  const why = err ? (
+    <span id={id} className="ed-err">
+      {err}
+    </span>
+  ) : null;
   if (k === "total") {
     const init = f.value !== null ? figures(f.value as Money) : "";
     return (
+      <>
       <input
+        {...inv}
         ref={ref}
         readOnly={v.ui.busy}
         className={c}
@@ -114,11 +125,21 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
           if (p) e.currentTarget.value = figures(p);
         }}
       />
+      {why}
+      </>
     );
   }
-  if (k === "date") return <input ref={ref} readOnly={v.ui.busy} className={c} name="date" type="date" aria-label={W.ARIA.dateEditor} defaultValue={(f.value as string | null) ?? ""} onKeyDown={onKey} />;
+  if (k === "date")
+    return (
+      <>
+        <input {...inv} ref={ref} readOnly={v.ui.busy} className={c} name="date" type="date" aria-label={W.ARIA.dateEditor} defaultValue={(f.value as string | null) ?? ""} onKeyDown={onKey} />
+        {why}
+      </>
+    );
   return (
+    <>
     <input
+      {...inv}
       ref={ref}
       readOnly={v.ui.busy}
       className={c}
@@ -131,6 +152,8 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
       defaultValue={(f.value as string | null) ?? ""}
       onKeyDown={onKey}
     />
+    {why}
+    </>
   );
 }
 

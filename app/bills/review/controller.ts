@@ -5,8 +5,10 @@ import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, Rev
 import {
   asGstin,
   blockedReason,
+  clamp,
   type Ctx,
   defaultStart,
+  hasText,
   type Focus,
   isStop,
   parseAmount,
@@ -16,7 +18,6 @@ import {
   stops,
   validIso,
 } from "@/src/review/state";
-import { clamp, hasText } from "./viewer";
 import { arrival, blockedText, shown, valueText } from "./text";
 import * as W from "./words";
 
@@ -259,7 +260,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     },
     startEdit(k: FieldKey) {
       if (cur().reading === "reading" && k !== "total") return;
-      emit({ editing: k, focus: k, zoom: "field" }, "edit");
+      emit({ editing: k, focus: k, zoom: "field", status: "" }, "edit");
     },
     cancelEdit() {
       emit({ editing: null, status: "" });

@@ -43,3 +43,15 @@ describe("pointing at a value on the page", () => {
     expect(renderToStaticMarkup(<Row v={v("total")} k="date" ed={ed} />)).not.toMatch(/ h"/);
   });
 });
+
+describe("a refused edit", () => {
+  it("marks the editor invalid and points it at the reason, shown beside it", async () => {
+    const bs = await bills();
+    const v = (status: string) => ({ b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: "gstin", focus: "gstin", status }) });
+    const html = renderToStaticMarkup(<Editor v={v("That isn’t a GSTIN")} k="gstin" {...ed} />);
+    const id = /aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(html).toMatch(/aria-invalid="true"/);
+    expect(html).toMatch(new RegExp(`id="${id}"[^>]*>That isn’t a GSTIN<`));
+    expect(renderToStaticMarkup(<Editor v={v("")} k="gstin" {...ed} />)).not.toMatch(/aria-invalid|aria-describedby/);
+  });
+});

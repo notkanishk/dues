@@ -237,3 +237,13 @@ describe("undoing only the open choice, from another bill", () => {
     expect(t.get().pending).toBeNull();
   });
 });
+
+describe("starting an edit", () => {
+  it("clears an old status, so a refusal shown beside the editor is always this edit's", async () => {
+    const t = await screen();
+    t.c.skip();
+    expect(t.get().status).not.toBe("");
+    t.c.startEdit("billNo");
+    expect(t.get().status).toBe("");
+  });
+});

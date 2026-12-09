@@ -3,7 +3,8 @@
 // The document pane in React: one Viewer (viewer.ts) per host element, the crops and the slots, and the leader.
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { FieldKey, Place, Rect, ReviewBill } from "@/src/review/bill-review";
-import { boxesFor, clamp, findWord, reduced, syncBoxes, type ViewerOpts, Viewer, type ViewHooks, type ViewState } from "./viewer";
+import { clamp } from "@/src/review/state";
+import { boxesFor, findWord, reduced, syncBoxes, type ViewerOpts, Viewer, type ViewHooks, type ViewState } from "./viewer";
 import * as W from "./words";
 
 /** One viewer on a host element, kept for the element's life and fed each render. */

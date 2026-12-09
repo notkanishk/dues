@@ -5,14 +5,14 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from "react";
 import { formatRupees } from "@/src/money/money";
 import type { FieldKey, ReviewBatch, ReviewBill } from "@/src/review/bill-review";
-import { blockedReason, type Ctx, type Focus, payRel, stops, worst } from "@/src/review/state";
+import { blockedReason, clamp, type Ctx, type Focus, hasText, payRel, stops, worst } from "@/src/review/state";
 import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
 import { canUndo, type Controller, controller, heard, initial, NAV, SINGLE_KEYS_STORAGE, type Store, undoList } from "./controller";
 import { Docket } from "./docket";
 import { Brand, Chevron, Glyph, Mark } from "./marks";
 import { drawLeader, useLeader, useViewer } from "./page-view";
-import { clamp, hasText, type ViewHooks, type Viewer, type ViewState } from "./viewer";
+import { type ViewHooks, type Viewer, type ViewState } from "./viewer";
 import { Column, Foot, Rail, type UI } from "./rail";
 import { UndoHistory } from "./undo-history";
 import * as W from "./words";

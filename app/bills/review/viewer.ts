@@ -5,11 +5,10 @@
 // checks the camera without a browser.
 import type { FieldKey, Place, Rect, ReviewBill, Word } from "@/src/review/bill-review";
 import { FIELD_KEYS } from "@/src/review/bill-review";
-import { type Ctx, disp, type Focus, sameExpense, shownConf } from "@/src/review/state";
+import { clamp, type Ctx, disp, type Focus, hasText, sameExpense, shownConf } from "@/src/review/state";
 import { stateText, valueText } from "./text";
 import * as W from "./words";
 
-export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 export const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const coarse = () => matchMedia("(pointer:coarse)").matches;
 const GAP = 0.03; // pages run 3% of a page's width apart
@@ -118,7 +117,6 @@ export function readingLines(words: readonly Wd[]): Wd[][] {
   return lines;
 }
 const wordsOf = (b: ReviewBill): Wd[] => (b.pages ?? []).flatMap((p) => (p.words ?? []).map((w) => ({ ...w, page: p.number })));
-export const hasText = (b: ReviewBill) => !!b.pages?.some((p) => p.words !== null);
 export const findWord = (b: ReviewBill, id: string | null) => (id ? (wordsOf(b).find((w) => w.id === id) ?? null) : null);
 
 // ---------- the viewer ----------
@@ -238,7 +236,7 @@ export function pillsHtml(b: ReviewBill, bills: readonly ReviewBill[], pg: numbe
   }
   if (invoices && b.invoiceOf)
     return sameExpense(b, bills)
-      .map((m) => `<button type="button" tabindex="-1" class="${m.ref === b.ref ? "" : "dim"}" data-ref="${m.ref}">${W.pageRange(...m.invoiceOf!.pages)}</button>`)
+      .map((m) => `<button type="button" tabindex="-1" class="${m.ref === b.ref ? "" : "dim"}" data-ref="${m.ref}"${m.ref === b.ref ? ' aria-current="true"' : ""}>${W.pageRange(...m.invoiceOf!.pages)}</button>`)
       .join("");
   return "";
 }
