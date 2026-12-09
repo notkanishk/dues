@@ -122,6 +122,27 @@ describe("the undo dialog", () => {
   });
 });
 
+describe("the toast's Undo and Undo confirm", () => {
+  it("send undo-confirm for their Bill and open no dialog", async () => {
+    const t = await screen();
+    t.c.confirmBill(); // B-431, the toast names it; the bench moves on to B-432
+    await t.settle();
+    expect(t.get().toast?.ref).toBe("B-431");
+    t.c.undoConfirm(t.get().toast!.ref);
+    await t.settle();
+    expect(t.sent.at(-1)).toMatchObject({ type: "undo-confirm", ref: "B-431" });
+    expect(t.get().undoDialog).toBeNull();
+    expect(t.get().bills[0].confirmed).toBe(false);
+    t.c.confirmBill(); // B-431 again, then Undo confirm on the bill in view
+    await t.settle();
+    t.c.openBill(0);
+    t.c.undoConfirm();
+    await t.settle();
+    expect(t.sent.at(-1)).toMatchObject({ type: "undo-confirm", ref: "B-431" });
+    expect(t.get().undoDialog).toBeNull();
+  });
+});
+
 describe("an open Page and reader disagree choice", () => {
   async function disagree() {
     const t = await screen();
