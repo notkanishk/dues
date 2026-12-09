@@ -682,7 +682,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
       const after = { fundId: link.fundId, whatFor: changes.whatFor ? changes.whatFor.to : expense.whatFor };
       const misfit = (changes.fundId || changes.whatFor) && draftMisfit(after, expense.fundId);
       const off = misfit ? offDraft(expense.id, expense.bills) : [];
-      const onto = misfit === "fund" && off.length ? ontoDraft(slice, expense.claimantId, link.fundId, off as BillRef[]) : [];
+      const onto = misfit === "fund" ? moveOntoDraft(slice, expense.claimantId, link.fundId, expense.id, expense.bills) : [];
+      if (!Array.isArray(onto)) return onto;
       return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...onto, ...moved]);
     }
     case "CorrectBill": {
@@ -1044,6 +1045,18 @@ const ontoDraft = (slice: Slice, claimantId: string, fundId: string, bills: read
     ...(draft ? [] : [{ type: "ClaimCreated", claimId, claimantId, fundId } as const]),
     ...bills.map(({ billId, expenseId }): Event => ({ type: "BillAddedToClaim", billId, expenseId, claimId })),
   ];
+};
+/**
+ * Each of these Bills that is on a draft goes on its Claimant's draft of another Fund (filed under expenseId), as
+ * ontoDraft puts it: a Bill added to a draft, so the duplicate guard's block refuses the whole command first.
+ */
+const moveOntoDraft = (slice: Slice, claimantId: string, fundId: string, expenseId: string, bills: readonly BillState[]) => {
+  const drafted = bills.filter((b) => b.claim === "draft");
+  for (const b of drafted) {
+    const duplicate = duplicateOf(slice, b.id);
+    if (duplicate) return duplicate;
+  }
+  return drafted.length ? ontoDraft(slice, claimantId, fundId, drafted.map((b) => ({ billId: b.id, expenseId }))) : [];
 };
 /** Each of these Bills that is on a draft Claim comes off it: ready again, recording no Claim (claims "Draft edits only"). */
 const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>

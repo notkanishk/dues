@@ -412,6 +412,17 @@ describe("Expense moved while its Bill is on a draft", () => {
     expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { lines: expect.arrayContaining([expect.objectContaining({ billId: a.billId })]) } });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
   });
+  it("to another Fund, the duplicate guard runs as the Bill goes on that Fund's draft: a block refuses the correction", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    const billNo = `SI-${randomUUID().slice(0, 8)}`;
+    const a = await invoice(mickey, 118000, billNo);
+    const first = claimIdOf(await books.execute(mickey, create(a.billId)));
+    // A Ledger line imported since it went on the first draft.
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo, amountPaise: 118000, source: "import" });
+    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, fundId: travel })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }] } });
+  });
 });
 
 describe("Closing and returning while on a draft", () => {

@@ -258,7 +258,16 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
-  const adding = command.type === "CreateClaim" ? command.billIds : command.type === "AddBill" ? [command.billId] : [];
+  // The Bills the command may put on a draft (claims "WHEN a Bill is added to a draft Claim"): CorrectExpense's drafted
+  // Bills, which another Fund's draft takes (the core runs the guard only then).
+  const adding =
+    command.type === "CreateClaim"
+      ? command.billIds
+      : command.type === "AddBill"
+        ? [command.billId]
+        : command.type === "CorrectExpense"
+          ? (own(expenses, command.expenseId)?.bills.filter((b) => b.claim === "draft").map((b) => b.id) ?? [])
+          : [];
   const duplicates = adding.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill"

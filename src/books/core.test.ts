@@ -2634,6 +2634,12 @@ describe("Claim drafts", () => {
       expect(claimView(slice, "c-1")!.lines.map((l) => l.billId)).toEqual(["b-3"]);
     });
 
+    // claims "Claim eligibility of Bills": WHEN a Bill is added to a draft Claim, the duplicate check runs, on this path too.
+    it.each(["ledger", "shared", "on_claim"] as const)("CorrectExpense to another Fund: a Bill the guard matches (%s) refuses the correction as blocked_duplicate", (blocker) => {
+      const slice = { ...drafted(), duplicates: { "b-1": [blocker] } };
+      expect(run(slice, { type: "CorrectExpense", expenseId: "e-1", fundId: TRAVEL }, ["c-2"]).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker });
+    });
+
     it("Move inside the same Fund: WHEN an Expense moves to another Purpose of the same Fund, THEN the Bill stays on that Claim", () => {
       const slice = { ...drafted(), links: { ...links, purposes: { "p-tools": { fundId: MAKERSPACE } } } };
       const { decision, slice: after } = run(slice, { type: "CorrectExpense", expenseId: "e-1", purposeId: "p-tools" });
