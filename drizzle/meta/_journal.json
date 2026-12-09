@@ -120,6 +120,20 @@
       "when": 1796501412750,
       "tag": "0016_claimants_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796582470008,
+      "tag": "0017_claims_draft",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796849031519,
+      "tag": "0018_claims_one_draft_per_fund",
+      "breakpoints": true
     }
   ]
 }

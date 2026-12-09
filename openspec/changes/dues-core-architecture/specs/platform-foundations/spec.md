@@ -95,6 +95,25 @@ The system SHALL write an audit entry (who, what, when, from-state, to-state) be
 - **WHEN** the audit entry cannot be written
 - **THEN** the state change is not applied
 
+### Requirement: Automatic changes are shown
+When one action of a Claimant changes other things too (a Bill leaves a draft Claim, a draft Claim is removed, money is written off, paperless-ngx tags change), the system SHALL list each of those changes in plain words before the Claimant confirms, and SHALL list what happened in the action's result, with Undo. Nothing MUST change that the list did not name. This holds on every screen and for every path into Books, so each command's result names every change it made.
+
+#### Scenario: Listed before confirming
+- **WHEN** a Claimant is about to remove B-431, the only Bill on the Makerspace draft
+- **THEN** the confirm step lists that the draft has no Bills left and is removed, before anything changes
+
+#### Scenario: Listed before confirming a close
+- **WHEN** a Claimant is about to close E-214 as personal while its No bill of ₹250.00, which needs no choice, is on the Makerspace draft
+- **THEN** the confirm step lists taking the No bill off the draft, cancelling it, and retagging E-214's documents in paperless-ngx before anything changes
+
+#### Scenario: Named in the result
+- **WHEN** a Claimant removes the last Bill from the Makerspace draft
+- **THEN** the result says the Bill is back in Ready to file and the draft had no Bills left and is gone, with Undo
+
+#### Scenario: Nothing unnamed
+- **WHEN** an action makes a change its confirm step did not list
+- **THEN** that is a defect: the action MUST list it or not make it
+
 ### Requirement: Upload validation
 The system SHALL accept uploads only of type PDF, JPEG, PNG or HEIC, SHALL enforce a maximum file size, MUST NOT execute uploaded content, and SHALL serve downloads as attachments.
 

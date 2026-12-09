@@ -113,6 +113,10 @@ _Avoid_: Cash memo, self-bill
 One submitted form of one Fund and the Bills sent with it, filed by one Claimant and named by the Fund's claim-name pattern, e.g. 2026/September1; once submitted the name never changes, even after a recall.
 _Avoid_: Batch, report, reimbursement
 
+**Draft Claim**:
+A Claim still being put together, before it is submitted. A Claimant has at most one per Fund, and it exists only while it holds a Bill: the first Bill added makes it, and it goes when the last one leaves.
+_Avoid_: Empty draft, basket
+
 **Claim line**:
 One row on a Claim; always exactly one Fulfilled Bill at its Claimable amount.
 _Avoid_: Row, entry

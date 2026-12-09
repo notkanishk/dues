@@ -1,11 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: Claim record
-The system SHALL record each Claim with an id, owning Claimant, the one Fund it files, name, status (draft, submitted or reimbursed), latest submitted-on date, reimbursed-on date, total, amount actually received, the snapshot of the Fund's templates it used and the paperless-ngx document of its form, and a Claimant SHALL be able to have several draft Claims.
+The system SHALL record each Claim with an id, owning Claimant, the one Fund it files, name, status (draft, submitted or reimbursed), latest submitted-on date, reimbursed-on date, total, amount actually received, the snapshot of the Fund's templates it used and the paperless-ngx document of its form. A Claimant SHALL have at most one draft Claim per Fund, so adding a Bill never asks which draft it goes on; submitted and reimbursed Claims of that Fund may stand beside it.
 
-#### Scenario: Several drafts
-- **WHEN** a Claimant creates a second draft Claim
-- **THEN** both exist as drafts
+#### Scenario: One draft per Fund
+- **WHEN** a Claimant who has a draft Claim of the Makerspace Fund starts another Claim of the Makerspace Fund
+- **THEN** no second draft is made: the Bills go on the existing draft
+- **AND** a draft Claim of the Fund "Travel grant" may be started beside it
 
 #### Scenario: Owner only
 - **WHEN** a Claimant lists Claims
@@ -82,16 +83,49 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 - **WHEN** an Expense moves to a Purpose in another Fund while its Bill is on a draft Claim of the first Fund
 - **THEN** the Bill is taken off that draft and put on the draft Claim of its new Fund
 
+#### Scenario: Bill moved to another Fund while on a draft
+- **WHEN** a Bill on the Makerspace draft is moved to an Expense in the Fund "Travel grant"
+- **THEN** the Bill is taken off that draft and put on the "Travel grant" draft Claim, made if it has none, and the duplicate check runs as it goes on
+
+#### Scenario: Moved to another Fund with an open Check
+- **WHEN** a Bill on the Makerspace draft whose Check is still open is moved, or its Expense is moved, into the Fund "Travel grant"
+- **THEN** the Bill moves and is taken off the Makerspace draft, but joins no draft of "Travel grant" while its Check is open
+- **AND** the result names both as the action's events: the Bill taken off its draft, and the draft removed if it held no other Bill
+
 #### Scenario: Move inside the same Fund
 - **WHEN** an Expense moves to another Purpose of the same Fund while its Bill is on a draft Claim
 - **THEN** the Bill stays on that Claim and moves to the new Purpose's group
 
+### Requirement: A draft Claim exists only while it holds a Bill
+The system SHALL create a Fund's draft Claim when the first Bill of that Fund is added to a Claim, and SHALL remove the draft in the same action whenever its last Bill leaves it, by any path (removed, returned, closed, moved or detached off it, or its Expense moved to another Fund or left without a "what for"). The removal SHALL be recorded in the audit log and named in the action's result (see platform-foundations "Automatic changes are shown"). No draft Claim MUST ever be left without a Bill.
+
+#### Scenario: First Bill creates the draft
+- **WHEN** a Claimant adds a ready Bill of the Makerspace Fund and the Fund has no draft Claim
+- **THEN** a draft Claim of the Makerspace Fund is created holding that Bill
+
+#### Scenario: Last Bill removed
+- **WHEN** a Claimant removes B-431, the only Bill on the Makerspace draft
+- **THEN** B-431 is ready again and the draft is removed in the same action
+- **AND** the result says the draft had no Bills left and is gone
+
+#### Scenario: Last Bill leaves by another path
+- **WHEN** the only Bill on a draft is returned, or its Expense is closed or moved to another Fund
+- **THEN** the draft is removed in the same action, and the result names it
+
+#### Scenario: Other Bills keep the draft
+- **WHEN** one of two Bills on a draft leaves it
+- **THEN** the draft stays, holding the other Bill
+
 ### Requirement: Draft edits only
-The system SHALL allow Bills to be added to or removed from a Claim only while it is a draft, and a Bill removed from a draft MUST return to ready.
+The system SHALL allow Bills to be added to or removed from a Claim only while it is a draft, and a Bill removed from a draft MUST return to ready. The system SHALL let a Claimant discard a draft Claim: every Bill on it returns to ready and the draft is gone; the audit log keeps that it existed.
 
 #### Scenario: Remove from draft
 - **WHEN** a Bill is removed from a draft Claim
 - **THEN** its status becomes ready and it no longer records the Claim
+
+#### Scenario: Discard draft
+- **WHEN** a Claimant discards a draft Claim holding two Bills
+- **THEN** both Bills are ready again and the draft is gone
 
 #### Scenario: Submitted Claim
 - **WHEN** a Claimant adds a Bill to a submitted Claim

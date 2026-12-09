@@ -107,6 +107,8 @@ export const bills = pgTable(
     fromBillId: uuid("from_bill_id").references((): AnyPgColumn => bills.id),
     // A shortfall's No bill (Claim the difference, owner decision A3b) names the Refund received short; one per Refund.
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
+    // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
+    claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
     createdAt: createdAt(),
   },
   (t) => [
@@ -116,6 +118,7 @@ export const bills = pgTable(
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
+    index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
   ],
 );
 
@@ -317,8 +320,9 @@ export const paymentMethods = pgTable(
 
 // Claimants (identity-access "Sign-in through Zitadel"): one row per person who signed in with the `claimant` role, keyed
 // on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
-// ponytail: the claimant_id columns above stay without a foreign key: every Books test makes Actors with random
-// Claimant IDs and no row behind them. Add the FKs once those tests create their Claimants here.
+// ponytail: Books' claimant_id columns, those above and claims.claimant_id and ledger_lines.claimant_id below, stay
+// without a foreign key: every Books test makes Actors with random Claimant IDs and no row behind them. Add the FKs
+// once those tests create their Claimants here.
 export const claimants = pgTable("claimants", {
   id: key(),
   sub: text("sub").notNull().unique(),
@@ -348,4 +352,51 @@ export const sessions = pgTable(
     check("sessions_source", sql`(${t.source} = 'zitadel' and ${t.zitadelExpiresAt} is not null) or (${t.source} = 'demo' and ${t.zitadelExpiresAt} is null)`),
     index("sessions_claimant_id_idx").on(t.claimantId),
   ],
+);
+
+// Claims (claims "Claim record"): one Claimant's, of one Fund. Status is stored (draft, submitted, reimbursed); a
+// Bill's membership is bills.claim_id. Name and the month it was named in stay null until the package is built
+// (claims "Claim naming"); until then the Claim shows as "Draft". Submission dates, total, amount received, the
+// template snapshot and the form document arrive with submission (tasks 4.8–4.10).
+export const claims = pgTable(
+  "claims",
+  {
+    id: key(),
+    claimantId: uuid("claimant_id").notNull(),
+    fundId: uuid("fund_id")
+      .notNull()
+      .references(() => funds.id),
+    status: text("status").notNull().default("draft"),
+    name: text("name"),
+    nameMonth: text("name_month"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("claims_status", sql`${t.status} in ('draft', 'submitted', 'reimbursed')`),
+    check("claims_named", sql`(${t.name} is null) = (${t.nameMonth} is null)`),
+    index("claims_claimant_id_idx").on(t.claimantId),
+    // One draft per Fund (claims "Claim record", C3): a Claimant's Bills of a Fund go on its one draft.
+    uniqueIndex("claims_one_draft_per_fund").on(t.claimantId, t.fundId).where(sql`${t.status} = 'draft'`),
+  ],
+);
+
+// The Ledger (design D9; duplicate-guard "Ledger of submitted Claim lines"): every Claim line ever reimbursed, and
+// imported history with no Bill behind it. Append-only: triggers in the migration refuse UPDATE, DELETE and TRUNCATE.
+export const ledgerLines = pgTable(
+  "ledger_lines",
+  {
+    id: key(),
+    claimantId: uuid("claimant_id").notNull(),
+    claimName: text("claim_name").notNull(),
+    billNo: text("bill_no"),
+    billDate: date("bill_date"),
+    description: text("description"),
+    amountPaise: amountPaise().notNull(),
+    currency: currency(),
+    billId: uuid("bill_id").references(() => bills.id),
+    checksum: text("checksum"),
+    source: text("source").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [check("ledger_lines_source", sql`${t.source} in ('claim', 'import')`), index("ledger_lines_bill_no_idx").on(t.billNo)],
 );
