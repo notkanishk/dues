@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { type BillSeen, compareBills, normaliseBillNo } from "./bill-numbers";
+
+// duplicate-guard "Block rules", "Warn rules", "No match": every example in the spec, invented shops and numbers.
+const bill = (billNo: string | null, paise: number, seller: string | null = null): BillSeen => ({ billNo, paise, seller });
+const DUCKBURG = "Duckburg Components";
+const GIZMO = "Gizmo Parts Bazaar";
+
+describe("normaliseBillNo", () => {
+  it.each([
+    ["INV/24-25/0173", "inv24250173"],
+    ["inv 24-25-0173", "inv24250173"],
+    ["SI_0042", "si0042"],
+    ["#A.17", "a17"],
+  ])("%s → %s: case, spaces and - / . _ # are ignored", (raw, normal) => expect(normaliseBillNo(raw)).toBe(normal));
+});
+
+describe("compareBills", () => {
+  it.each<[string, BillSeen, BillSeen, "block" | "warn" | "none"]>([
+    // Block rules
+    ["Same number and amount, against a Ledger line (seller unknown)", bill("SI-0042", 118000), bill("SI-0042", 118000), "block"],
+    ["Separators and case ignored, same seller", bill("INV/24-25/0173", 118000, DUCKBURG), bill("inv 24-25-0173", 118000, DUCKBURG), "block"],
+    ["Same seller written in another case", bill("SI-0042", 118000, DUCKBURG), bill("SI-0042", 118000, " duckburg components"), "block"],
+    ["Same number, same seller, different amount: warned instead", bill("SI-0042", 118000, DUCKBURG), bill("SI-0042", 120000, DUCKBURG), "warn"],
+    // Warn rules
+    ["Leading zeros", bill("SI-0042", 118000), bill("SI-42", 118000), "warn"],
+    ["OCR look-alikes", bill("B0O8", 50000), bill("B008", 50000), "warn"],
+    ["Short number from two shops, same amount", bill("12", 10000, DUCKBURG), bill("12", 10000, GIZMO), "warn"],
+    ["Short number, 3 characters, sellers unknown: never a block", bill("A-12", 10000), bill("a12", 10000), "warn"],
+    ["Revised invoice: same seller and number, amounts differ", bill("INV-2201", 45000, DUCKBURG), bill("INV-2201", 40000, DUCKBURG), "warn"],
+    // Owner (10 Dec 2026): two known sellers, same number and amount, 4+ characters.
+    ["Same number and amount from two known sellers", bill("SI-0042", 118000, DUCKBURG), bill("SI-0042", 118000, GIZMO), "warn"],
+    // No match
+    ["Another financial year", bill("17/24-25", 118000), bill("17/25-26", 118000), "none"],
+    ["Different known sellers, numbers differing by leading zeros", bill("SI-0042", 118000, DUCKBURG), bill("SI-42", 118000, GIZMO), "none"],
+    ["The same pair from one seller is warned about", bill("SI-0042", 118000, DUCKBURG), bill("SI-42", 118000, DUCKBURG), "warn"],
+    ["Different numbers", bill("SI-0042", 118000), bill("SI-0043", 118000), "none"],
+    ["No number on either side: no number rule applies", bill(null, 118000), bill("SI-0042", 118000), "none"],
+  ])("%s → %s", (_, a, b, expected) => {
+    expect(compareBills(a, b)).toBe(expected);
+    expect(compareBills(b, a)).toBe(expected); // symmetric
+  });
+
+  // ponytail: "warn" has nowhere to go until Possible duplicate attention items exist (Phase 5, task 5.2).
+  it.todo("a warn match raises one Possible duplicate attention item, asking \"same thing or different?\" once");
+  it.todo("Inside the window: same amount within ±7 days and a similar vendor, no number to compare → warn (\"similar vendor\" is not defined yet; owner to decide)");
+});
