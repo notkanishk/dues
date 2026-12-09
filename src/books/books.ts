@@ -61,6 +61,8 @@ import {
 
 export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
 export type Result = { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent)[] } | Rejected;
+/** What preview lists (D1): the events and the follow-up jobs (as a paperless-ngx tag change) a command would make. */
+export type Preview = (Extract<Result, { ok: true }> & { readonly jobs: readonly Job[] }) | Rejected;
 export type Deps = {
   readonly db: NodePgDatabase;
   readonly now: () => Date;
@@ -604,6 +606,7 @@ type Staged =
       readonly ok: true;
       readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent)[];
       readonly entries: readonly Omit<typeof auditLog.$inferInsert, "at" | "actorId" | "command" | "idempotencyKey">[];
+      readonly jobs?: readonly Job[]; // only an Expense command makes any
       readonly commit: () => Promise<void>;
     }
   | Rejected;
@@ -637,6 +640,7 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
     ok: true,
     events: decision.events,
     entries,
+    jobs: decision.jobs,
     commit: async () => {
       for (const event of decision.events) await write(tx, event, at);
       for (const job of decision.jobs) await enqueue(tx, job);
@@ -774,14 +778,14 @@ export function createBooks({ db, now, enqueue }: Deps) {
 
     /**
      * What a command would do, before the Claimant confirms (platform-foundations "Automatic changes are shown", D1): the
-     * same decide over the same slice as execute, returning its events or its refusal. Writes nothing and audits nothing;
+     * same decide over the same slice as execute, returning its events and jobs or its refusal. Writes nothing and audits nothing;
      * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.
      */
-    async preview(actor: Actor, command: AnyCommand): Promise<Result> {
+    async preview(actor: Actor, command: AnyCommand): Promise<Preview> {
       if (!mayEnter(actor)) return forbidden;
       return db.transaction(async (tx) => {
         const staged = await stage(tx, actor, command, await locked(tx, actor, command), now());
-        return staged.ok ? { ok: true, events: staged.events } : staged;
+        return staged.ok ? { ok: true, events: staged.events, jobs: staged.jobs ?? [] } : staged;
       });
     },
 

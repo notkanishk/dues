@@ -333,12 +333,26 @@ describe("Draft edits", () => {
         { type: "BillRemovedFromClaim", billId: a.billId, expenseId: a.expenseId },
         { type: "DraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
       ],
+      jobs: [],
     });
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "draft", lines: [{ billId: a.billId }] } });
     expect(await db.select().from(auditLog).where(eq(auditLog.actorId, mickey.claimantId))).toHaveLength(audited);
     // The same gates as execute: a refusal is the refusal execute would give, and no role, no entry.
     expect(await books.preview(mickey, { type: "RemoveBill", billId: randomUUID() })).toEqual({ ok: false, reason: "not_found" });
     expect(await books.preview({ ...mickey, roles: [] }, { type: "RemoveBill", billId: a.billId })).toEqual({ ok: false, reason: "forbidden" });
+  });
+
+  it("Listed before confirming a close (D1): preview names the follow-up jobs too, as the close's retag in paperless-ngx", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 25000);
+    claimIdOf(await books.execute(mickey, create(a.billId))); // its No bill on the draft: no choice to make (D2)
+    const close: Command = { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} };
+    expect(ok(await books.preview(mickey, close)).events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillCancelled", "ExpenseClosed", "DraftClaimRemoved"]);
+    expect(await books.preview(mickey, close)).toMatchObject({
+      ok: true,
+      jobs: [{ name: "paperless.setTags", data: { expenseId: a.expenseId, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add: ["personal"] } }],
+    });
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]); // previewed, not closed
   });
 
   it("a draft with a Bill of another Expense left keeps going: Books loads every Bill on the draft before it decides", async () => {
