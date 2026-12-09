@@ -11,6 +11,11 @@ import type { Actor, Command } from "./core";
 
 const NOW = new Date("2026-11-20T10:00:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
+const fund = async (actor: Actor, name = "Travel grant") => {
+  const event = ok(await books.execute(actor, { type: "CreateFund", name })).events[0];
+  if (event?.type !== "FundCreated") throw new Error("expected FundCreated");
+  return event.fundId;
+};
 const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
@@ -103,14 +108,35 @@ describe("Building a draft Claim", () => {
     ]);
   });
 
-  it("Several drafts: a second draft Claim leaves both as drafts, and a Claimant lists only their own", async () => {
+  it("One draft per Fund (C3): a second Makerspace Claim is refused and writes nothing; a Travel grant one is made; a Claimant lists only their own", async () => {
     const mickey = claimant();
     const dexter = claimant();
+    const travel = await fund(mickey);
     const first = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
-    const second = claimIdOf(await books.execute(mickey, create((await entry(mickey, 4000)).billId)));
+    expect(await books.execute(mickey, create((await entry(mickey, 4000)).billId))).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await commandRows(mickey, "CreateClaim")).toHaveLength(2); // the first Claim and its one Bill
+    const [logged, added] = ok(
+      await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus to the robotics meet", fundId: travel }),
+    ).events;
+    if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an entry");
+    const second = claimIdOf(await books.execute(mickey, create(added.billId)));
     await books.execute(dexter, create((await entry(dexter, 5000)).billId));
-    const listed = await books.claims(mickey);
-    expect(listed).toMatchObject({ ok: true, claims: [{ id: first, status: "draft", label: "Draft" }, { id: second, status: "draft", label: "Draft" }] });
+    expect(await books.claims(mickey)).toMatchObject({
+      ok: true,
+      claims: [
+        { id: first, status: "draft", label: "Draft" },
+        { id: second, fundId: travel, status: "draft", label: "Draft" },
+      ],
+    });
+  });
+
+  it("One draft per Fund holds in the database too: a second draft row for the same Claimant and Fund is refused", async () => {
+    const mickey = claimant();
+    const claimId = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
+    const [row] = await db.select().from(claims).where(eq(claims.id, claimId));
+    await expect(db.insert(claims).values({ claimantId: row!.claimantId, fundId: row!.fundId })).rejects.toThrow();
+    // A submitted Claim of that Fund is no draft: one may stand beside the draft.
+    await db.insert(claims).values({ claimantId: row!.claimantId, fundId: row!.fundId, status: "submitted" });
   });
 
   it("Owner only: another Claimant's Claim is not_found, to read and to add to", async () => {
@@ -200,13 +226,12 @@ describe("Claim eligibility", () => {
     expect(ok(await books.execute(mickey, create(second.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 
-  it("CorrectBill to the number of a Bill on another live Claim is refused, naming it; both stay as they were", async () => {
+  it("CorrectBill to the number of another Bill on a Claim is refused, naming it; both stay as they were", async () => {
     const mickey = claimant();
     const one = `INV-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 90000, one);
     const b = await invoice(mickey, 90000, `INV-${randomUUID().slice(0, 8)}`);
-    claimIdOf(await books.execute(mickey, create(a.billId)));
-    claimIdOf(await books.execute(mickey, create(b.billId)));
+    ok(await books.execute(mickey, create(a.billId, b.billId)));
     expect(await books.execute(mickey, { type: "CorrectBill", billId: b.billId, billNo: one })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
     const [row] = await db.select({ billNo: bills.billNo }).from(bills).where(eq(bills.id, b.billId));
     expect(row?.billNo).not.toBe(one);
@@ -257,13 +282,42 @@ describe("Draft edits", () => {
     expect((await db.select({ claimId: bills.claimId }).from(bills).where(eq(bills.id, a.billId)))[0]).toEqual({ claimId: null });
   });
 
-  it("A Bill sits on one live Claim: adding it to a second draft is refused", async () => {
+  it("A Bill sits on one live Claim: adding it again is refused", async () => {
     const mickey = claimant();
     const a = await entry(mickey, 6000);
-    const b = await entry(mickey, 4000);
-    claimIdOf(await books.execute(mickey, create(a.billId)));
-    const second = claimIdOf(await books.execute(mickey, create(b.billId)));
-    expect(await books.execute(mickey, { type: "AddBill", claimId: second, billId: a.billId })).toEqual({ ok: false, reason: "invalid_transition" });
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    expect(await books.execute(mickey, { type: "AddBill", claimId, billId: a.billId })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("Last Bill out (D3): the draft is removed in the same command, the result names it, and the audit log keeps it", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 6000);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    const removed = ok(await books.execute(mickey, { type: "RemoveBill", billId: a.billId }));
+    expect(removed.events).toEqual([
+      { type: "BillRemovedFromClaim", billId: a.billId, expenseId: a.expenseId },
+      { type: "EmptyDraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
+    ]);
+    expect(await books.claim(mickey, claimId)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["ready"]);
+    expect((await commandRows(mickey, "RemoveBill")).at(-1)).toMatchObject({ event: "EmptyDraftClaimRemoved", entity: "claim", entityId: claimId, fromState: "draft", toState: null });
+    // The Fund has no draft now: the next Bill added starts one.
+    expect(ok(await books.execute(mickey, create(a.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
+  });
+
+  it("a draft with a Bill of another Expense left keeps going: Books loads every Bill on the draft before it decides", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 25000);
+    const b = await entry(mickey, 6000);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    // Closing e-a loads only e-a's Bills from the command; e-b's must still count, or the draft would go with b on it.
+    const closed = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} }));
+    expect(closed.events.map((e) => e.type)).not.toContain("EmptyDraftClaimRemoved");
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
+    const returned = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: b.expenseId, reason: "duplicate", refunds: {} }));
+    expect(returned.events.at(-1)).toMatchObject({ type: "EmptyDraftClaimRemoved", claimId });
+    expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
   });
 
   it("two Claims started at once from one Bill: exactly one holds it (design D5)", async () => {
