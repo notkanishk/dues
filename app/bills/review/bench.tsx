@@ -60,7 +60,7 @@ export function Tube({ segs, tubeRef, end }: { segs: readonly Seg[]; tubeRef: Re
     <div className={end ? "runw end" : "runw"} aria-hidden="true">
       <div className="tube" ref={tubeRef}>
         {segs.map((s) => (
-          <b key={s.k} data-k={s.k} className={`ts ${s.c}`} title={s.t} style={{ flex: `${s.v} 0 0`, marginLeft: s.g } as CSSProperties} />
+          <b key={s.k} data-k={s.k} className={`ts ${s.c}`} title={s.t} style={{ flex: `${s.v} 0 0`, "--g": `${s.g}px` } as CSSProperties} />
         ))}
       </div>
     </div>

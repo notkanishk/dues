@@ -353,8 +353,8 @@
 .review .tube { position: relative; height: 8px; display: flex; }
 .review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); }
 /* first paint: flex items in proportion; once laid out, whole pixels */
-.review .tube .ts { position: relative; min-width: 8px; }
-.review .tube.laid .ts { position: absolute; top: 0; bottom: 0; margin: 0; }
+.review .tube .ts { position: relative; min-width: 8px; margin-left: var(--g); }
+.review .tube.laid .ts { position: absolute; top: 0; bottom: 0; margin-left: 0; }
 .review .ts { border-radius: 999px; pointer-events: auto; transition: left var(--t-settle) var(--e-settle), width var(--t-settle) var(--e-settle), background-color var(--t-fold) var(--e-settle), box-shadow var(--t-fold) var(--e-settle); }
 .review .ts.lit { transition-duration: var(--t-settle), var(--t-settle), var(--t-strike), var(--t-strike); }
 .review .ts.w { background: var(--seg); }                                                /* confirmed: solid */
