@@ -34,15 +34,19 @@ The system SHALL run the duplicate check across all Claimants when an Expense is
 - **THEN** the check runs
 
 ### Requirement: Block rules
-The system SHALL block, not merely warn, when a Bill has the same Bill number and the same amount as a Ledger line or another Bill of any Claimant, when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill.
+The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` are ignored; the amounts are the same; the seller is the same (by GSTIN or name), or unknown on either side (as on old Ledger lines); and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill.
 
 #### Scenario: Same number and amount
 - **WHEN** a Bill with number SI-0042 and amount ₹1,180.00 matches a Ledger line with the same number and amount
 - **THEN** it is blocked
 
+#### Scenario: Separators and case ignored
+- **WHEN** a Bill numbered INV/24-25/0173 from Duckburg Components meets one numbered inv 24-25-0173 from the same seller, both ₹1,180.00
+- **THEN** it is blocked
+
 #### Scenario: Same number, different amount
-- **WHEN** the amounts differ
-- **THEN** the block rule does not fire
+- **WHEN** the numbers and the seller are the same but the amounts differ
+- **THEN** the block rule does not fire; the pair is warned about instead (see "Warn rules")
 
 #### Scenario: Another Claimant's Bill
 - **WHEN** the matching Bill belongs to a different Claimant
@@ -57,7 +61,23 @@ The system SHALL block, not merely warn, when a Bill has the same Bill number an
 - **THEN** it is blocked
 
 ### Requirement: Warn rules
-The system SHALL warn when two items have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered.
+The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2); when the numbers and amounts are the same but the number has 3 characters or fewer; or when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note). The system SHALL also warn when two items have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered.
+
+#### Scenario: Leading zeros
+- **WHEN** a Bill numbered SI-0042 meets one numbered SI-42
+- **THEN** "Possible duplicate" is raised, not a block
+
+#### Scenario: OCR look-alikes
+- **WHEN** a Bill numbered B0O8 meets one numbered B008
+- **THEN** "Possible duplicate" is raised, not a block
+
+#### Scenario: Short number
+- **WHEN** two shop bills numbered 12, both ₹100.00, come from two shops
+- **THEN** "Possible duplicate" is raised, not a block
+
+#### Scenario: Revised invoice
+- **WHEN** two Bills from the same seller share a number and differ in amount
+- **THEN** "Possible duplicate" is raised
 
 #### Scenario: Inside the window
 - **WHEN** an Informal bill of ₹450.00 and an open Bill of ₹450.00 from a similar vendor are 6 days apart
@@ -70,6 +90,17 @@ The system SHALL warn when two items have the same amount within ±7 days and a 
 #### Scenario: Ledger covered
 - **WHEN** a Payment proof matches a Ledger line by amount, date and vendor
 - **THEN** a warning is raised
+
+### Requirement: No match
+The system MUST NOT block or warn on Bill numbers when the two sellers are both known and different and the numbers differ in anything but separators, or when the financial year differs.
+
+#### Scenario: Another financial year
+- **WHEN** a Bill numbered 17/24-25 meets one numbered 17/25-26
+- **THEN** neither a block nor a warning is raised
+
+#### Scenario: Different known sellers
+- **WHEN** a Bill numbered SI-0042 from Duckburg Components meets one numbered SI-42 from Gizmo Parts Bazaar
+- **THEN** neither a block nor a warning is raised, though the same pair from one seller would be warned about
 
 ### Requirement: Resolving a warning
 The system SHALL let the Claimant resolve a warning as "same thing" (merge or close one) or "different", and "different" MUST be remembered permanently for that pair so it never warns again.
