@@ -29,6 +29,11 @@ describe("compareBills", () => {
     ["OCR look-alikes", bill("B0O8", 50000), bill("B008", 50000), "warn"],
     ["Leading zeros after a look-alike letter (INV)", bill("INV0042", 118000), bill("INV42", 118000), "warn"],
     ["Leading zeros after a look-alike letter (SI)", bill("SI0042", 118000), bill("SI42", 118000), "warn"],
+    // A look-alike letter in front of the zeros it reads as (owner, 10 Dec 2026: every pair that warned at 7472ea8 still does).
+    ["I read as 1 before zeros", bill("I0042", 118000), bill("10042", 118000), "warn"],
+    ["S read as 5 before zeros", bill("S005", 118000), bill("5005", 118000), "warn"],
+    ["B read as 8 before zeros", bill("B008", 118000), bill("8008", 118000), "warn"],
+    ["Z read as 2 before zeros", bill("Z0010", 118000), bill("20010", 118000), "warn"],
     ["Short number from two shops, same amount", bill("12", 10000, DUCKBURG), bill("12", 10000, GIZMO), "warn"],
     ["Short number, 3 characters, sellers unknown: never a block", bill("A-12", 10000), bill("a12", 10000), "warn"],
     ["Revised invoice: same seller and number, amounts differ", bill("INV-2201", 45000, DUCKBURG), bill("INV-2201", 40000, DUCKBURG), "warn"],
@@ -39,6 +44,10 @@ describe("compareBills", () => {
     ["Different known sellers, numbers differing by leading zeros", bill("SI-0042", 118000, DUCKBURG), bill("SI-42", 118000, GIZMO), "none"],
     ["The same pair from one seller is warned about", bill("SI-0042", 118000, DUCKBURG), bill("SI-42", 118000, DUCKBURG), "warn"],
     ["Different numbers", bill("SI-0042", 118000), bill("SI-0043", 118000), "none"],
+    // O is read as 0 only where it touches a digit and no letter (owner, 10 Dec 2026): a real O beside a letter stays one.
+    ["A real O after P", bill("PO-1", 118000), bill("P-1", 118000), "none"],
+    ["A real O after S", bill("SO42", 118000), bill("S42", 118000), "none"],
+    ["A real O after INV", bill("INVO5", 118000), bill("INV5", 118000), "none"],
     ["No number on either side: no number rule applies", bill(null, 118000), bill("SI-0042", 118000), "none"],
     ["An empty number is no number", bill("", 118000), bill("", 118000), "none"],
     ["A number of separators only is no number", bill(" - / ", 118000), bill("#", 118000), "none"],

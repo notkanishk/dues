@@ -7,18 +7,35 @@ export type BillNoMatch = "block" | "warn" | "none";
 /** A Bill number with case, spaces and the separators - / . _ # and the dashes U+2010 to U+2015 ignored. */
 export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(/[\s\-/._#\u2010-\u2015]/g, "");
 
-// OCR look-alikes read as one: O and 0 (in loose); I, l and 1; S and 5; B and 8; Z and 2.
+// OCR look-alikes read as one: O and 0; I, l and 1; S and 5; B and 8; Z and 2.
 const LOOK_ALIKE: Record<string, string> = { i: "1", l: "1", s: "5", b: "8", z: "2" };
+/** Each run of digits without its leading zeros. */
+const dropZeros = (s: string) => s.replace(/(^|\D)0+(?=\d)/g, "$1");
 /**
- * The normalised number once each run of digits loses its leading zeros and look-alikes read as one, in that order, so a
- * letter read as a digit (SI0042 → 510042) never shields the zeros after it. O is read as 0 before the zeros go,
- * since it stands for a zero: B0O8 and B008 still meet.
+ * Look-alikes read as digits. O reads as 0 only where it touches a digit and no letter (B0O8, 10O): a real O beside a
+ * letter, as in PO-1, SO42 or INVO5, stays a letter.
  */
-const loose = (normal: string) =>
-  normal
-    .replace(/o/g, "0")
-    .replace(/(^|\D)0+(?=\d)/g, "$1")
+const asDigits = (s: string) =>
+  s
+    .replace(/o+/g, (os, at: number) => {
+      const [before, after] = [s[at - 1] ?? "", s[at + os.length] ?? ""];
+      const touches = /\d/.test(before + after) && !/[a-z]/.test(before + after);
+      return touches ? "0".repeat(os.length) : os;
+    })
     .replace(/[ilsbz]/g, (c) => LOOK_ALIKE[c]!);
+/**
+ * The forms a normalised number may stand for: as is, zeros dropped, look-alikes read as digits, and both, in either
+ * order, since each order finds pairs the other misses (I0042 and 10042 meet only reading first, SI0042 and SI42 only
+ * dropping first).
+ */
+const forms = (normal: string) => {
+  const [zeros, digits] = [dropZeros(normal), asDigits(normal)];
+  return new Set([normal, zeros, digits, dropZeros(digits), asDigits(zeros)]);
+};
+const meet = (na: string, nb: string) => {
+  const fb = forms(nb);
+  return [...forms(na)].some((f) => fb.has(f));
+};
 
 const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
 
@@ -28,14 +45,14 @@ const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
  * differ never match, strictly or loosely. The ±7-day rule for Bills with no number is not here (no number to compare).
  */
 export function compareBills(a: BillSeen, b: BillSeen): BillNoMatch {
-  const [number, other] = [normaliseBillNo(a.billNo ?? ""), normaliseBillNo(b.billNo ?? "")];
-  if (!number || !other) return "none"; // an empty number, or one of separators only, is no number
+  const [na, nb] = [normaliseBillNo(a.billNo ?? ""), normaliseBillNo(b.billNo ?? "")];
+  if (!na || !nb) return "none"; // an empty number, or one of separators only, is no number
   const [sa, sb] = [sellerOf(a.seller), sellerOf(b.seller)];
   const sameSeller = !sa || !sb || sa === sb; // unknown on either side counts as the same
-  if (number === other) {
-    if (a.paise === b.paise) return number.length < 4 ? "warn" : sameSeller ? "block" : "warn"; // two known sellers: owner, 10 Dec 2026
+  if (na === nb) {
+    if (a.paise === b.paise) return na.length < 4 ? "warn" : sameSeller ? "block" : "warn"; // two known sellers: owner, 10 Dec 2026
     return sameSeller ? "warn" : "none"; // a revised invoice or credit note
   }
-  if (loose(number) === loose(other)) return sameSeller ? "warn" : "none";
+  if (meet(na, nb)) return sameSeller ? "warn" : "none";
   return "none";
 }

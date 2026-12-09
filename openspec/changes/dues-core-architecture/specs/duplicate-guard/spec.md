@@ -65,7 +65,7 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 - **THEN** it is blocked
 
 ### Requirement: Warn rules
-The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two Bills or Ledger lines have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered.
+The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2), or after both in either order (O is read as 0 only where it touches a digit and no letter, so a real O beside a letter, as in PO-1, SO42 or INVO5, stays a letter); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two Bills or Ledger lines have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered. An empty Bill number, or one of separators only, counts as no number: the number rules do not apply to it, and this ±7-day rule does.
 
 #### Scenario: Leading zeros
 - **WHEN** a Bill numbered SI-0042 meets one numbered SI-42
@@ -74,6 +74,14 @@ The system SHALL warn, asking "same thing or different?" once, when two Bill num
 #### Scenario: OCR look-alikes
 - **WHEN** a Bill numbered B0O8 meets one numbered B008
 - **THEN** "Possible duplicate" is raised, not a block
+
+#### Scenario: Look-alike before zeros
+- **WHEN** a Bill numbered I0042 meets one numbered 10042
+- **THEN** "Possible duplicate" is raised, not a block
+
+#### Scenario: A real O stays a letter
+- **WHEN** a Bill numbered PO-1 meets one numbered P-1, or SO42 meets S42, or INVO5 meets INV5
+- **THEN** no warning is raised by the number rules
 
 #### Scenario: Short number
 - **WHEN** two shop bills numbered 12, both ₹100.00, come from two shops
@@ -90,6 +98,10 @@ The system SHALL warn, asking "same thing or different?" once, when two Bill num
 #### Scenario: Inside the window
 - **WHEN** an Informal bill of ₹450.00 and an open Bill of ₹450.00 from a similar vendor are 6 days apart
 - **THEN** "Possible duplicate" is raised
+
+#### Scenario: Separator-only number
+- **WHEN** a Bill numbered "-" of ₹450.00 and an open Bill with no number of ₹450.00 from a similar vendor are 6 days apart
+- **THEN** "Possible duplicate" is raised by the ±7-day rule
 
 #### Scenario: Outside the window
 - **WHEN** the two are 8 days apart
