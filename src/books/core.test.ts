@@ -987,7 +987,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
             seen.kept++;
             expect(e1.closedReason).toBeNull();
             for (const id of kept) expect(JSON.stringify(e1.bills.find((b) => b.id === id))).toBe(JSON.stringify(e1Before.bills.find((b) => b.id === id)));
-            expect(deriveExpense(e1).openAmount!.paise).toBeLessThanOrEqual(0);
+            expect(deriveExpense(e1).openAmount).toEqual(rupees(0));
           } else expect(e1.closedReason).toBe(command.reason);
           if (decision.events.some((e) => e.type === "BillMoved")) seen.closeMoved++;
         }
@@ -2040,9 +2040,24 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(run(all, close("personal", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: true, events: [{ type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "cancelled" }], jobs: [] });
   });
 
+  it("kept Bills over the Payment less counted Refunds and write-offs are refused: E-213 with ₹2,040.00 coming back keeps at most ₹730.00", () => {
+    // b-1's ₹2,040.00 cancelled: an expected Refund, so only ₹730.00 of the Payment is left for a kept Bill.
+    const refunded = run(e213(), { type: "CancelBill", billId: "b-1" }, ["r-1"]).slice;
+    expect(closeChoices(refunded, "e-1", "personal")).toMatchObject({ ok: true, keepAtMost: rupees(73000) });
+    const over = structuredClone(refunded);
+    over.expenses["e-1"]!.bills[1]!.amount = rupees(100000);
+    expect(run(over, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "expected" } }).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    // Written off in this close or before, it still counts: the limit does not move.
+    expect(run(over, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "written_off" } }).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+    const kept = run(refunded, { ...close("personal", { "b-2": { choice: "keep" } }), refunds: { "r-1": "expected" } });
+    expect(kept.decision).toMatchObject({ ok: true });
+    expect(derived(kept.slice).openAmount).toEqual(rupees(0));
+  });
+
   it("the choices read offers Move only where MoveBill would take the Bill: not one with money back on it", () => {
     const refunded = run(e213(), { type: "ExpectRefund", billId: "b-2", amount: rupees(10000), reason: "partial" }, ["r-1"]).slice;
-    expect(closeChoices(refunded, "e-1", "personal")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["keep", "drop"] }], keepAtMost: rupees(277000), refunds: ["r-1"] });
+    // ₹100.00 back on B-431 counts against the Payment, so a kept B-431 (₹630.00 claimable) may total at most ₹2,670.00.
+    expect(closeChoices(refunded, "e-1", "personal")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["keep", "drop"] }], keepAtMost: rupees(267000), refunds: ["r-1"] });
     expect(closeChoices(e213(), "e-9", "personal")).toEqual({ ok: false, reason: "not_found" });
     const locked = e213();
     locked.expenses["e-1"]!.bills[1]!.claim = "submitted";

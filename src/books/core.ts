@@ -761,12 +761,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const missing = asking.filter((id) => !Object.hasOwn(choices, id));
       if (missing.length) return { ok: false, reason: "needs_choice", billIds: missing };
       // Keep it, as closeChoices offers it: never for a duplicate, whose invoice belongs to another payment (Move it or Don't
-      // claim it); never while an amount is blank, as what is left is unknown; and the kept Bills' claimable total within the
-      // Payment, else the amounts are corrected first.
+      // claim it); never while an amount is blank, as what is left is unknown; and the kept Bills' claimable total within
+      // keepAtMost, else the amounts are corrected first.
       const kept = billsAsked(expense).filter((b) => own(choices, b.id)?.choice === "keep");
       if (kept.length && command.reason === "duplicate") return rejectField("bills");
       if (!kept.every((b) => keepable(expense, b))) return reject("invalid_transition");
-      if (kept.length && sum(kept.map((b) => claimableOf(expense, b).amount!)).paise > expense.amount!.paise) return rejectField("bills");
+      if (kept.length && sum(kept.map((b) => claimableOf(expense, b).amount!)).paise > keepAtMost(expense)!.paise) return rejectField("bills");
 
       let after = slice;
       const events: Event[] = [];
@@ -804,7 +804,6 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         const retags = expense.bills
           .filter((b) => b.paperlessId !== null && events.some((e) => e.type === "BillCancelled" && e.billId === b.id))
           .map((b): Job => ({ name: "paperless.setTags", data: { billId: b.id, paperlessId: b.paperlessId, ...untagged(command.reason) } }));
-        // ponytail: kept Bills within the Payment can still pass it net of Refunds: a mismatch; nothing below zero is written off.
         return ok(left.paise > 0 ? [...events, { type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: command.reason, amount: left }] : events, retags);
       }
       return ok(
@@ -1435,10 +1434,13 @@ export const deriveRefund = (refund: RefundState): RefundStatus =>
  * back (A3). A partial Refund claimed net counts here and in its Bill's claimable amount, so it moves nothing; one on a
  * Bill claimed in full is outside Dues and counts in neither (O4).
  */
+/** The Refunds the Open amount counts: not written off, not claimed in full; once received, at what came back (A3). */
+const countedRefunds = (expense: ExpenseState) =>
+  expense.refunds.filter((r) => !r.writtenOff && !outsideDues(r)).map((r) => (r.received && r.receivedAmount) || r.amount);
 function openAmount(expense: ExpenseState): Money | null {
   const covering = [
     ...expense.bills.filter((b) => !b.cancelled).map((b) => claimableOf(expense, b).amount),
-    ...expense.refunds.filter((r) => !r.writtenOff && !outsideDues(r)).map((r) => (r.received && r.receivedAmount) || r.amount),
+    ...countedRefunds(expense),
     expense.writtenOff,
   ];
   if (!expense.amount || covering.some((m) => m === null)) return null;
@@ -1502,6 +1504,12 @@ const untagged = (reason: CloseReason) => ({ remove: ["reimb:ready", "reimb:clai
 /** Whether a close can keep this Bill: what is left is known only with the Payment and its claimable amount. */
 const keepable = (expense: ExpenseState, bill: BillState) => !!expense.amount && !!claimableOf(expense, bill).amount;
 /**
+ * keepAtMost: the most a close's kept Bills' claimable amounts may total, so its Open amount ends at ₹0.00, never below:
+ * the Payment less the Refunds the Open amount counts and what is already written off. A Refund this close writes off
+ * still counts, as it moves into Σ written off. Null while the Payment is blank.
+ */
+const keepAtMost = (expense: ExpenseState) => expense.amount && minus(expense.amount, sum([...countedRefunds(expense), expense.writtenOff]));
+/**
  * What the close sheet asks (expense-tracking "Closing an Expense" (D2)), so it renders without guessing: each Bill with a
  * document and the choices it may take for this close reason (Keep not for a duplicate, nor while an amount is blank; Move
  * only where MoveBill would take it, on the Bill's side; its target is the sheet's to pick), the most the kept Bills'
@@ -1523,7 +1531,7 @@ export function closeChoices(slice: Slice, expenseId: string, reason: CloseReaso
         "drop" as const,
       ] as BillCloseChoice["choice"][],
     })),
-    keepAtMost: expense.amount,
+    keepAtMost: keepAtMost(expense),
     refunds: expense.refunds.filter(awaited).map((r) => r.id),
   };
 }
