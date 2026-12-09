@@ -38,6 +38,8 @@ describe("compareBills", () => {
     ["The same pair from one seller is warned about", bill("SI-0042", 118000, DUCKBURG), bill("SI-42", 118000, DUCKBURG), "warn"],
     ["Different numbers", bill("SI-0042", 118000), bill("SI-0043", 118000), "none"],
     ["No number on either side: no number rule applies", bill(null, 118000), bill("SI-0042", 118000), "none"],
+    ["An empty number is no number", bill("", 118000), bill("", 118000), "none"],
+    ["A number of separators only is no number", bill(" - / ", 118000), bill("#", 118000), "none"],
   ])("%s → %s", (_, a, b, expected) => {
     expect(compareBills(a, b)).toBe(expected);
     expect(compareBills(b, a)).toBe(expected); // symmetric
