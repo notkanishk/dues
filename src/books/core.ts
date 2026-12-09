@@ -1050,21 +1050,24 @@ const ontoDraft = (slice: Slice, claimantId: string, fundId: string, bills: read
     ...bills.map(({ billId, expenseId }): Event => ({ type: "BillAddedToClaim", billId, expenseId, claimId })),
   ];
 };
+/** The Bills on a Draft Claim, of these. */
+export const onDraftClaim = (bills: readonly BillState[]) => bills.filter((b) => b.claim === "draft");
 /**
- * Each of these Bills that is on a draft goes on its Claimant's draft of another Fund (filed under expenseId), as
- * ontoDraft puts it: a Bill added to a draft, so the duplicate guard's block refuses the whole command first.
+ * Each of these Bills on a Draft Claim goes on its Claimant's draft of another Fund (filed under expenseId), as ontoDraft
+ * puts it: a Bill added to a draft, so the duplicate guard's block refuses the whole command first. A Bill with an open
+ * Check joins no draft (claims "Claim eligibility of Bills"): it leaves its old one and waits for the Check.
  */
 const moveOntoDraft = (slice: Slice, claimantId: string, fundId: string, expenseId: string, bills: readonly BillState[]) => {
-  const drafted = bills.filter((b) => b.claim === "draft");
-  for (const b of drafted) {
+  const joining = onDraftClaim(bills).filter((b) => !b.openCheck);
+  for (const b of joining) {
     const duplicate = duplicateOf(slice, b.id);
     if (duplicate) return duplicate;
   }
-  return drafted.length ? ontoDraft(slice, claimantId, fundId, drafted.map((b) => ({ billId: b.id, expenseId }))) : [];
+  return joining.length ? ontoDraft(slice, claimantId, fundId, joining.map((b) => ({ billId: b.id, expenseId }))) : [];
 };
-/** Each of these Bills that is on a draft Claim comes off it: ready again, recording no Claim (claims "Draft edits only"). */
+/** Each of these Bills on a Draft Claim comes off it: ready again, recording no Claim (claims "Draft edits only"). */
 const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
-  bills.filter((b) => b.claim === "draft").map((b) => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId }));
+  onDraftClaim(bills).map((b) => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId }));
 
 /** A Bill on a submitted Claim locks it and its Expense's fields (design §1). Recalled to draft, it no longer does. */
 // ponytail: reimbursed counts as submitted; the spec names only submitted. Returning after submission (Owed to

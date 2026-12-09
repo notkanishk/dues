@@ -2676,6 +2676,15 @@ describe("Claim drafts", () => {
       expect(run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" }, ["c-2"]).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
     });
 
+    // Owner (10 Dec 2026): an open Check keeps a Bill off every Claim, so it moves and leaves its draft but joins no other.
+    it("MoveBill to an Expense in another Fund with an open Check: the Bill moves and leaves its draft, but joins no draft", () => {
+      const slice = drafted();
+      billOf(slice, "b-1").openCheck = true;
+      const { decision, slice: after } = run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" }, ["c-2"]);
+      expect(decision).toEqual({ ok: true, jobs: [], events: [off, { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" }, emptied] });
+      expect(billOf(after, "b-1")).toMatchObject({ claim: null, claimId: null });
+    });
+
     it("MoveBill to an Expense of the same Fund with a What for: the Bill stays on its draft", () => {
       const { decision, slice } = run(drafted(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-3" });
       expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-3" }] });
@@ -2814,7 +2823,10 @@ describe("Claim drafts", () => {
           for (const b of misfit ? expense.bills : []) {
             if (!on.delete(b.id)) continue;
             tookOff.add(`CorrectExpense:${misfit}`);
-            if (misfit === "fund") (on.set(b.id, target), live.add(target));
+            if (misfit === "fund") {
+              on.set(b.id, target);
+              live.add(target);
+            }
           }
           break;
         }
@@ -2824,7 +2836,10 @@ describe("Claim drafts", () => {
           const misfit = draftMisfit(target, expenseOf(command.billId)!.fundId);
           if (!misfit || !on.delete(command.billId)) break;
           tookOff.add(`MoveBill:${misfit}`);
-          if (misfit === "fund") (on.set(command.billId, draftOf(target.fundId)), live.add(draftOf(target.fundId)));
+          if (misfit === "fund") {
+            on.set(command.billId, draftOf(target.fundId));
+            live.add(draftOf(target.fundId));
+          }
           break;
         }
         case "CorrectBill":
