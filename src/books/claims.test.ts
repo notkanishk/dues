@@ -426,6 +426,25 @@ describe("Expense moved while its Bill is on a draft", () => {
     expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { lines: expect.arrayContaining([expect.objectContaining({ billId: a.billId })]) } });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
   });
+  it("MoveBill into an Expense of another Fund: the Bill goes on that Fund's draft; a duplicate block refuses the move", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    const t = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events[0];
+    if (t?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+    const billNo = `SI-${randomUUID().slice(0, 8)}`;
+    const a = await invoice(mickey, 3000, billNo);
+    const b = await invoice(mickey, 2000, `SI-${randomUUID().slice(0, 8)}`);
+    const first = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    // A Ledger line imported since: a's move is refused, and a stays where it was.
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo, amountPaise: 3000, source: "import" });
+    expect(await books.execute(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: t.expenseId })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }, { billId: b.billId }] } });
+    const events = ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: t.expenseId })).events;
+    expect(events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMoved", "ClaimCreated", "BillAddedToClaim"]);
+    const travelDraft = events[2]?.type === "ClaimCreated" ? events[2].claimId : "";
+    expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { fundId: travel, lines: [{ billId: b.billId, expenseId: t.expenseId }] } });
+  });
+
   it("to another Fund, the duplicate guard runs as the Bill goes on that Fund's draft: a block refuses the correction", async () => {
     const mickey = claimant();
     const travel = await fund(mickey);

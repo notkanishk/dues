@@ -869,9 +869,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
           : moveExpected(target, -bill.amount.paise);
       // ponytail: a Bill larger than the remainder is an open owner question; refused until it is decided.
       if (!Array.isArray(into)) return rejectField("billId");
-      // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off.
-      const off = draftMisfit(target, expense.fundId) ? offDraft(expense.id, [bill]) : [];
-      return ok([...off, ...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into]);
+      // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off;
+      // into another Fund, it then goes on that Fund's draft, made if none (C3).
+      const misfit = draftMisfit(target, expense.fundId);
+      const off = misfit ? offDraft(expense.id, [bill]) : [];
+      const onto = misfit === "fund" ? moveOntoDraft(slice, target.claimantId, target.fundId, target.id, [bill]) : [];
+      if (!Array.isArray(onto)) return onto;
+      return ok([...off, ...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into, ...onto]);
     }
     case "MarkRefundReceived": {
       // Not refused on a closed Expense: closing may leave a Refund still expected (FUNCTIONAL §3.1).

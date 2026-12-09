@@ -192,8 +192,9 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [2, []];
     case "MoveBill":
       // Both Expenses load under their owners' locks (design D5): a Claimant owns both or it is not_found. An admin's may be
-      // two Claimants; the core refuses that move, but only after loading both, so both are locked.
-      return [0, [...(await expenseOf(tx, bills, command.billId)), command.toExpenseId]];
+      // two Claimants; the core refuses that move, but only after loading both, so both are locked. Into another Fund, a
+      // drafted Bill may need that Fund's new draft (C3).
+      return [1, [...(await expenseOf(tx, bills, command.billId)), command.toExpenseId]];
     case "ExpectRefund":
     case "DetachBill":
     case "SplitExpectedBill":
@@ -245,10 +246,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const loaded = await loadExpenses(tx, actor, expenseIds);
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   // The Claims it names, those holding its Bills, and where it may put Bills on a draft (CreateClaim, or CorrectExpense
-  // into another Fund, by Fund or by Purpose), every draft of their Claimant: at most one per Fund (C3)...
+  // or MoveBill into another Fund), every draft of their Claimant: at most one per Fund (C3)...
   const wanted = [...new Set([...claimIds.filter(isUuid), ...loaded.flatMap((e) => e.state.bills.flatMap((b) => b.claimId ?? []))])];
   const fundDraft =
-    (command.type === "CreateClaim" || command.type === "CorrectExpense") && loaded.length
+    (command.type === "CreateClaim" || command.type === "CorrectExpense" || command.type === "MoveBill") && loaded.length
       ? and(eq(claims.status, "draft"), inArray(claims.claimantId, loaded.map((e) => e.state.claimantId)))
       : undefined;
   const claimRows =
@@ -260,12 +261,12 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
-  // The Bills the command may put on a draft (claims "WHEN a Bill is added to a draft Claim"): CorrectExpense's drafted
-  // Bills, which another Fund's draft takes (the core runs the guard only then).
+  // The Bills the command may put on a draft (claims "WHEN a Bill is added to a draft Claim"), CorrectExpense's and
+  // MoveBill's drafted Bills included, which another Fund's draft takes (the core runs the guard only then).
   const adding =
     command.type === "CreateClaim"
       ? command.billIds
-      : command.type === "AddBill"
+      : command.type === "AddBill" || command.type === "MoveBill"
         ? [command.billId]
         : command.type === "CorrectExpense"
           ? (own(expenses, command.expenseId)?.bills.filter((b) => b.claim === "draft").map((b) => b.id) ?? [])

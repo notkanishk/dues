@@ -83,6 +83,10 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 - **WHEN** an Expense moves to a Purpose in another Fund while its Bill is on a draft Claim of the first Fund
 - **THEN** the Bill is taken off that draft and put on the draft Claim of its new Fund
 
+#### Scenario: Bill moved to another Fund while on a draft
+- **WHEN** a Bill on the Makerspace draft is moved to an Expense in the Fund "Travel grant"
+- **THEN** the Bill is taken off that draft and put on the "Travel grant" draft Claim, made if it has none, and the duplicate check runs as it goes on
+
 #### Scenario: Move inside the same Fund
 - **WHEN** an Expense moves to another Purpose of the same Fund while its Bill is on a draft Claim
 - **THEN** the Bill stays on that Claim and moves to the new Purpose's group

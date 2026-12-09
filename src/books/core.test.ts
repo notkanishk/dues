@@ -2654,10 +2654,26 @@ describe("Claim drafts", () => {
       expect(billOf(slice, "b-1")).toMatchObject({ claim: "draft", claimId: "c-1" });
     });
 
-    it("MoveBill to an Expense in another Fund: the Bill comes off the draft before it moves", () => {
-      const { decision, slice } = run(drafted(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" });
-      expect(decision).toEqual({ ok: true, jobs: [], events: [off, { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" }, emptied] });
-      expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
+    it("MoveBill to an Expense in another Fund: the Bill comes off the draft before it moves, then goes on that Fund's draft", () => {
+      const { decision, slice } = run(drafted(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" }, ["c-2"]);
+      expect(decision).toEqual({
+        ok: true,
+        jobs: [],
+        events: [
+          off,
+          { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" },
+          { type: "ClaimCreated", claimId: "c-2", claimantId: mickey.claimantId, fundId: TRAVEL },
+          { type: "BillAddedToClaim", billId: "b-1", expenseId: "e-2", claimId: "c-2" },
+          emptied,
+        ],
+      });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: "draft", claimId: "c-2" });
+      expect(claimView(slice, "c-2")!.lines).toMatchObject([{ billId: "b-1", expenseId: "e-2" }]);
+    });
+
+    it("MoveBill to an Expense in another Fund: a Bill the guard matches refuses the move as blocked_duplicate", () => {
+      const slice = { ...drafted(), duplicates: { "b-1": ["shared"] as const } };
+      expect(run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" }, ["c-2"]).decision).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
     });
 
     it("MoveBill to an Expense of the same Fund with a What for: the Bill stays on its draft", () => {
@@ -2756,7 +2772,7 @@ describe("Claim drafts", () => {
         { type: "ExpectRefund", billId: pick(billIds), amount: rupees(pick([500, 1000])), reason: "partial", claimAs: pick(["net", "full"] as const) },
       ]);
       const claimId = `c-${made + 1}`;
-      const newIds = command.type === "CreateClaim" || command.type === "CorrectExpense" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
+      const newIds = command.type === "CreateClaim" || command.type === "CorrectExpense" || command.type === "MoveBill" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
       // One draft per Fund (C3): Bills go on the Fund's live draft, else on a new one.
       const draftOf = (fundId: string) => [...live].find((c) => before.claims![c]!.fundId === fundId) ?? claimId;
       const { decision, slice: after } = run(before, command, newIds);
@@ -2803,8 +2819,12 @@ describe("Claim drafts", () => {
           break;
         }
         case "MoveBill": {
-          const misfit = draftMisfit(before.expenses[command.toExpenseId]!, expenseOf(command.billId)!.fundId);
-          if (misfit && on.delete(command.billId)) tookOff.add("MoveBill");
+          // Into another Fund, it goes on that Fund's draft (made if none), as CorrectExpense puts it.
+          const target = before.expenses[command.toExpenseId]!;
+          const misfit = draftMisfit(target, expenseOf(command.billId)!.fundId);
+          if (!misfit || !on.delete(command.billId)) break;
+          tookOff.add(`MoveBill:${misfit}`);
+          if (misfit === "fund") (on.set(command.billId, draftOf(target.fundId)), live.add(draftOf(target.fundId)));
           break;
         }
         case "CorrectBill":
@@ -2861,7 +2881,7 @@ describe("Claim drafts", () => {
     ]);
     // A drafted Bill really came off its draft by a Fund change and by a move, not only on paper.
     expect(tookOff).toContain("CorrectExpense:fund");
-    expect(tookOff).toContain("MoveBill");
+    expect(tookOff).toContain("MoveBill:fund");
     // D3 was proved on more than the plain remove (ReturnBill and the rest by their own tests above).
     for (const path of ["RemoveBill", "CloseExpense", "CorrectExpense"]) expect(emptiedBy).toContain(path);
   });
