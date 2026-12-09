@@ -209,7 +209,8 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "MarkRefundReceived":
     case "UndoClaimRefundShortfall":
       return [0, await expenseOf(tx, refunds, command.refundId)];
-    case "CorrectExpense":
+    case "CorrectExpense": // into another Fund, its drafted Bills may need that Fund's new draft (C3)
+      return [1, [command.expenseId]];
     case "CloseExpense":
       return [0, [command.expenseId]];
   }
@@ -242,11 +243,12 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds);
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
-  // The Claims it names, those holding its Bills, and for CreateClaim any draft the Fund already has (C3)...
+  // The Claims it names, those holding its Bills, and where it may put Bills on a draft (CreateClaim, or CorrectExpense
+  // into another Fund, by Fund or by Purpose), every draft of their Claimant: at most one per Fund (C3)...
   const wanted = [...new Set([...claimIds.filter(isUuid), ...loaded.flatMap((e) => e.state.bills.flatMap((b) => b.claimId ?? []))])];
   const fundDraft =
-    command.type === "CreateClaim" && loaded.length
-      ? and(eq(claims.status, "draft"), inArray(claims.claimantId, loaded.map((e) => e.state.claimantId)), inArray(claims.fundId, loaded.map((e) => e.state.fundId)))
+    (command.type === "CreateClaim" || command.type === "CorrectExpense") && loaded.length
+      ? and(eq(claims.status, "draft"), inArray(claims.claimantId, loaded.map((e) => e.state.claimantId)))
       : undefined;
   const claimRows =
     wanted.length || fundDraft ? await tx.select().from(claims).where(and(or(wanted.length ? inArray(claims.id, wanted) : undefined, fundDraft), claimScope(actor))) : [];

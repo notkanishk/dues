@@ -108,13 +108,17 @@ describe("Building a draft Claim", () => {
     ]);
   });
 
-  it("One draft per Fund (C3): a second Makerspace Claim is refused and writes nothing; a Travel grant one is made; a Claimant lists only their own", async () => {
+  it("One draft per Fund (C3): a second Makerspace Claim puts its Bill on the existing draft; a Travel grant one is made; a Claimant lists only their own", async () => {
     const mickey = claimant();
     const dexter = claimant();
     const travel = await fund(mickey);
     const first = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
-    expect(await books.execute(mickey, create((await entry(mickey, 4000)).billId))).toEqual({ ok: false, reason: "invalid_transition" });
-    expect(await commandRows(mickey, "CreateClaim")).toHaveLength(2); // the first Claim and its one Bill
+    const more = await entry(mickey, 4000);
+    expect(await books.execute(mickey, create(more.billId))).toEqual({
+      ok: true,
+      events: [{ type: "BillAddedToClaim", billId: more.billId, expenseId: more.expenseId, claimId: first }],
+    });
+    expect(await commandRows(mickey, "CreateClaim")).toHaveLength(3); // the first Claim, its Bill, and the second Bill on it
     const [logged, added] = ok(
       await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus to the robotics meet", fundId: travel }),
     ).events;
@@ -347,6 +351,38 @@ describe("Draft edits", () => {
 });
 
 // Decision O3 (tasks 4.2a, 4.2b): closing an Expense takes its Bills off a draft Claim and cancels them, as a return does.
+describe("Expense moved while its Bill is on a draft", () => {
+  it("to a Purpose in another Fund: the Bill comes off the first Fund's draft, which goes, onto a new draft of the new Fund", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    const a = await entry(mickey, 6000);
+    const first = claimIdOf(await books.execute(mickey, create(a.billId)));
+    // Made after the entry, which the prompt would otherwise put under it.
+    const purpose = ok(await books.execute(mickey, { type: "CreatePurpose", name: "Robotics trip", fundId: travel })).events[0];
+    if (purpose?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
+    const events = ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, purposeId: purpose.purposeId })).events;
+    expect(events.map((e) => e.type)).toEqual(["ExpenseCorrected", "BillRemovedFromClaim", "ClaimCreated", "BillAddedToClaim", "DraftClaimRemoved"]);
+    expect(await books.claims(mickey)).toMatchObject({ ok: true, claims: [{ fundId: travel, status: "draft" }] });
+    const [moved] = (await books.claims(mickey) as { claims: { id: string }[] }).claims;
+    expect(moved!.id).not.toBe(first);
+    expect(await books.claim(mickey, moved!.id)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }] } });
+  });
+
+  it("to another Fund that has a draft: the Bill goes on that draft; the first keeps its other Bill", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    const t = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events[1];
+    if (t?.type !== "BillAdded") throw new Error("expected BillAdded");
+    const travelDraft = claimIdOf(await books.execute(mickey, create(t.billId)));
+    const a = await entry(mickey, 6000);
+    const b = await entry(mickey, 4000);
+    const first = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, fundId: travel }));
+    expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { lines: expect.arrayContaining([expect.objectContaining({ billId: a.billId })]) } });
+    expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
+  });
+});
+
 describe("Closing and returning while on a draft", () => {
   it("Closing takes Bills off a draft Claim: the ₹250.00 Bill leaves the draft and is cancelled; the draft's total falls", async () => {
     const mickey = claimant();

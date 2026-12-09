@@ -2437,9 +2437,11 @@ describe("Claim drafts", () => {
     expect(run(slice, create("b-2"), ["c-1"]).slice.claims?.["c-1"]).toMatchObject({ fundId: TRAVEL });
   });
 
-  it("One draft per Fund (C3): a second Claim for a Fund that has a draft is refused; another Fund's is made", () => {
+  it("One draft per Fund (C3): Bills for a Fund that has a draft go on that draft, no second one; another Fund's is made", () => {
     const drafted = run(entries({ paise: 6000 }, { paise: 25000 }, { paise: 4000, fundId: TRAVEL }), create("b-1"), ["c-1"]).slice;
-    expect(run(drafted, create("b-2"), ["c-2"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    const { decision, slice } = run(drafted, create("b-2"), ["c-2"]);
+    expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillAddedToClaim", billId: "b-2", expenseId: "e-2", claimId: "c-1" }] });
+    expect(Object.keys(slice.claims!)).toEqual(["c-1"]);
     expect(run(drafted, create("b-3"), ["c-2"]).slice.claims?.["c-2"]).toMatchObject({ fundId: TRAVEL, status: "draft" });
     // A submitted Claim of the Fund is not its draft: a new draft may start beside it.
     drafted.claims!["c-1"]!.status = "submitted";
@@ -2560,7 +2562,7 @@ describe("Claim drafts", () => {
       const { decision, slice } = run(one, command, ["r-1"]);
       expect(decision.ok && decision.events.at(-1)).toEqual({ type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE });
       expect(decision.ok && decision.events.filter((e) => e.type === "DraftClaimRemoved")).toHaveLength(1);
-      expect(slice.claims).toEqual({});
+      expect(slice.claims?.["c-1"]).toBeUndefined(); // into another Fund, the Bill is on that Fund's draft (r-1) instead
     });
 
     it("a draft keeps going while it holds a Bill; a Bill moved inside its Fund keeps it too", () => {
@@ -2606,19 +2608,31 @@ describe("Claim drafts", () => {
     const off = { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" } as const;
     const emptied = { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE } as const;
 
-    // Stopgap: the spec puts the Bill on the new Fund's draft. C3 (one draft per Fund) makes that draft unambiguous; building it is a task of its own.
-    it("CorrectExpense to another Fund: the Bill is taken off the first Fund's draft (for now it goes on no other)", () => {
-      const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", fundId: TRAVEL });
+    const moved = { type: "ExpenseCorrected", expenseId: "e-1", changes: { fundId: { from: MAKERSPACE, to: TRAVEL } } } as const;
+    it("CorrectExpense to another Fund with no draft: the Bill comes off the first Fund's draft onto a new draft of its new Fund", () => {
+      const { decision, slice } = run(drafted(), { type: "CorrectExpense", expenseId: "e-1", fundId: TRAVEL }, ["c-2"]);
       expect(decision).toEqual({
         ok: true,
         jobs: [],
-        events: [{ type: "ExpenseCorrected", expenseId: "e-1", changes: { fundId: { from: MAKERSPACE, to: TRAVEL } } }, off, emptied],
+        events: [
+          moved,
+          off,
+          { type: "ClaimCreated", claimId: "c-2", claimantId: mickey.claimantId, fundId: TRAVEL },
+          { type: "BillAddedToClaim", billId: "b-1", expenseId: "e-1", claimId: "c-2" },
+          emptied,
+        ],
       });
-      expect(billOf(slice, "b-1")).toMatchObject({ claim: null, claimId: null });
+      expect(billOf(slice, "b-1")).toMatchObject({ claim: "draft", claimId: "c-2" });
       expect(claimView(slice, "c-1")).toBeNull(); // its last Bill left: the draft is gone (D3)
     });
 
-    it.todo("Expense moved while its Bill is on a draft: THEN the Bill is taken off that draft and put on the draft Claim of its new Fund (C3 answered; not built yet)");
+    it("CorrectExpense to another Fund that has a draft: the Bill goes on that draft; the first keeps its other Bill", () => {
+      const both = run(run(drafted(), create("b-2"), ["c-2"]).slice, { type: "AddBill", claimId: "c-1", billId: "b-3" }).slice;
+      const { decision, slice } = run(both, { type: "CorrectExpense", expenseId: "e-1", fundId: TRAVEL }, ["c-9"]);
+      expect(decision).toEqual({ ok: true, jobs: [], events: [moved, off, { type: "BillAddedToClaim", billId: "b-1", expenseId: "e-1", claimId: "c-2" }] });
+      expect(claimView(slice, "c-2")!.lines.map((l) => l.billId)).toEqual(["b-1", "b-2"]);
+      expect(claimView(slice, "c-1")!.lines.map((l) => l.billId)).toEqual(["b-3"]);
+    });
 
     it("Move inside the same Fund: WHEN an Expense moves to another Purpose of the same Fund, THEN the Bill stays on that Claim", () => {
       const slice = { ...drafted(), links: { ...links, purposes: { "p-tools": { fundId: MAKERSPACE } } } };
@@ -2736,17 +2750,20 @@ describe("Claim drafts", () => {
         { type: "ExpectRefund", billId: pick(billIds), amount: rupees(pick([500, 1000])), reason: "partial", claimAs: pick(["net", "full"] as const) },
       ]);
       const claimId = `c-${made + 1}`;
-      const newIds = command.type === "CreateClaim" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
+      const newIds = command.type === "CreateClaim" || command.type === "CorrectExpense" ? [claimId] : command.type === "DetachBill" ? [`e-d${step}`] : [`r-${step}`];
+      // One draft per Fund (C3): Bills go on the Fund's live draft, else on a new one.
+      const draftOf = (fundId: string) => [...live].find((c) => before.claims![c]!.fundId === fundId) ?? claimId;
       const { decision, slice: after } = run(before, command, newIds);
       if (!decision.ok) continue;
       seen.add(command.type);
       slice = after;
       switch (command.type) {
-        case "CreateClaim":
-          made++;
-          live.add(claimId);
-          for (const id of command.billIds) on.set(id, claimId);
+        case "CreateClaim": {
+          const target = draftOf(expenseOf(command.billIds[0]!)!.fundId);
+          live.add(target);
+          for (const id of command.billIds) on.set(id, target);
           break;
+        }
         case "AddBill":
           on.set(command.billId, command.claimId);
           break;
@@ -2770,7 +2787,13 @@ describe("Claim drafts", () => {
           const expense = before.expenses[command.expenseId]!;
           const after = { fundId: command.fundId ?? expense.fundId, whatFor: command.whatFor !== undefined ? command.whatFor : expense.whatFor };
           const misfit = draftMisfit(after, expense.fundId);
-          for (const b of misfit ? expense.bills : []) if (on.delete(b.id)) tookOff.add(`CorrectExpense:${misfit}`);
+          // Into another Fund, they go on that Fund's draft (made if none).
+          const target = draftOf(after.fundId);
+          for (const b of misfit ? expense.bills : []) {
+            if (!on.delete(b.id)) continue;
+            tookOff.add(`CorrectExpense:${misfit}`);
+            if (misfit === "fund") (on.set(b.id, target), live.add(target));
+          }
           break;
         }
         case "MoveBill": {
@@ -2785,6 +2808,7 @@ describe("Claim drafts", () => {
           if (command.claimAs === "net") net.set(command.billId, (net.get(command.billId) ?? 0) + command.amount.paise);
           break;
       }
+      if (live.has(claimId)) made++; // the new id went to a new draft
       // D3: a draft whose last Bill left, by any path, is gone in the same command, and says so.
       for (const c of [...live]) {
         if ([...on.values()].includes(c)) continue;

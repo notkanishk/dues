@@ -678,10 +678,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
           : [];
       if (!Array.isArray(moved)) return moved;
       // Its Bills leave the Claim's Fund (claims "Expense moved while its Bill is on a draft"), or lose the What for a Claim
-      // needs: they come off its draft. ponytail: not put on the new Fund's draft; that waits on an owner question.
+      // needs: they come off its draft. Into another Fund, they go on that Fund's draft, made if it has none (C3).
       const after = { fundId: link.fundId, whatFor: changes.whatFor ? changes.whatFor.to : expense.whatFor };
-      const off = (changes.fundId || changes.whatFor) && draftMisfit(after, expense.fundId) ? offDraft(expense.id, expense.bills) : [];
-      return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...moved]);
+      const misfit = (changes.fundId || changes.whatFor) && draftMisfit(after, expense.fundId);
+      const off = misfit ? offDraft(expense.id, expense.bills) : [];
+      const onto = misfit === "fund" && off.length ? ontoDraft(slice, expense.claimantId, link.fundId, off as BillRef[]) : [];
+      return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...onto, ...moved]);
     }
     case "CorrectBill": {
       const found = findBill(slice, command.billId);
@@ -898,13 +900,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
       const { claimantId, fundId } = first.expense;
       // One Claimant and one Fund per Claim (claimableBill holds each to the first's Fund): each Fund files as its own Claim.
       if (found.some(({ expense }) => expense.claimantId !== claimantId)) return reject("invalid_transition");
-      // One draft per Fund (C3): while the Fund has one, Bills go on it (AddBill). The shell loads it.
-      if (Object.values(slice.claims ?? {}).some((c) => c.status === "draft" && c.claimantId === claimantId && c.fundId === fundId)) return reject("invalid_transition");
-      const [claimId] = slice.newIds as [string];
-      return ok([
-        { type: "ClaimCreated", claimId, claimantId, fundId },
-        ...found.map(({ expense, bill }): Event => ({ type: "BillAddedToClaim", billId: bill.id, expenseId: expense.id, claimId })),
-      ]);
+      return ok(ontoDraft(slice, claimantId, fundId, found.map(({ expense, bill }) => ({ billId: bill.id, expenseId: expense.id }))));
     }
     case "AddBill": {
       const claim = own(slice.claims ?? {}, command.claimId);
@@ -1036,6 +1032,19 @@ function shortfall(refund: RefundState): Money | null {
 }
 
 const ok = (events: Event[], jobs: Job[] = []): Decision => ({ ok: true, events, jobs });
+type BillRef = { readonly billId: string; readonly expenseId: string };
+/**
+ * Puts Bills on their Claimant's draft Claim of this Fund, made from the first new id when the Fund has none: one draft
+ * per Fund (C3), so a Bill has one way onto a draft. The shell loads that draft when the command could need it.
+ */
+const ontoDraft = (slice: Slice, claimantId: string, fundId: string, bills: readonly BillRef[]): Event[] => {
+  const draft = Object.values(slice.claims ?? {}).find((c) => c.status === "draft" && c.claimantId === claimantId && c.fundId === fundId);
+  const claimId = draft?.id ?? slice.newIds[0]!;
+  return [
+    ...(draft ? [] : [{ type: "ClaimCreated", claimId, claimantId, fundId } as const]),
+    ...bills.map(({ billId, expenseId }): Event => ({ type: "BillAddedToClaim", billId, expenseId, claimId })),
+  ];
+};
 /** Each of these Bills that is on a draft Claim comes off it: ready again, recording no Claim (claims "Draft edits only"). */
 const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
   bills.filter((b) => b.claim === "draft").map((b) => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId }));
