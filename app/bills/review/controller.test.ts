@@ -189,3 +189,51 @@ describe("an open Page and reader disagree choice", () => {
     expect(t.get().bills[0].confirmed).toBe(false);
   });
 });
+
+describe("typed input runs the page's validators", () => {
+  it("a typed GSTIN that is not one is refused, not saved as differing", async () => {
+    const t = await screen();
+    t.c.startEdit("gstin");
+    t.c.commitEdit("gstin", "NOT-A-GSTIN");
+    await t.settle();
+    expect(t.sent).toEqual([]);
+    expect(t.get().status).toBe("That isn’t a GSTIN");
+    expect(t.get().editing).toBe("gstin");
+  });
+});
+
+describe("undoing only the open choice, from another bill", () => {
+  it("goes back to its bill and drops the choice, its toast and nothing else", async () => {
+    const t = await screen();
+    t.c.startLocate("total");
+    t.c.finishLocate("total", "4,998.00", { page: 1, rect: [82, 28.5, 4, 2] }); // B-431
+    t.c.go(1); // to B-432, the choice stays open on B-431
+    expect(t.get().idx).toBe(1);
+    expect(t.get().pending?.ref).toBe("B-431");
+    t.c.emit({ toast: { text: "Confirmed B-431", t: 1, ref: "B-431" } });
+    t.c.historyOpen();
+    t.c.historyApply();
+    await t.settle();
+    expect(t.sent).toEqual([]);
+    expect(t.get().idx).toBe(0);
+    expect(t.get().pending).toBeNull();
+    expect(t.get().toast).toBeNull();
+    expect(t.get().status).toBe("Undone: total from the page, B-431");
+  });
+  it("a refused undo also drops the open choice", async () => {
+    const t = await screen();
+    t.c.confirmBill(); // B-431
+    await t.settle();
+    t.c.startLocate("total");
+    t.c.finishLocate("total", "4,998.00", { page: 1, rect: [69.5, 61.6, 13.5, 3.2] }); // B-432
+    const other = await fixtureReview.load(t.actor);
+    const b = t.get().bills[0];
+    await fixtureReview.act(t.actor, { type: "undo-confirm", ref: b.ref, version: b.version, visit: other.visit });
+    t.c.historyOpen();
+    t.c.historyChoose(2);
+    t.c.historyApply();
+    await t.settle();
+    expect(t.get().status).toBe("This bill changed somewhere else. Check it again.");
+    expect(t.get().pending).toBeNull();
+  });
+});

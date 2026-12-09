@@ -82,6 +82,8 @@ export const STATUS = {
   loadFailed: "Couldn’t load your bills.",
   tryAgain: "Try again",
 };
+/** Why a value for this field was refused, typed or taken from the page. */
+export const NOT_VALID: Record<FieldKey, string> = { total: STATUS.notAmount, date: STATUS.notDate, gstin: STATUS.notGstin, vendor: STATUS.nothing, billNo: STATUS.nothing };
 export const setFromPage = (k: FieldKey, v: string, again: boolean) => `${NAMES[k]} set from the page: ${v}${again ? `${J}confirm again` : ""}`;
 export const skipped = (ref: string) => `Skipped ${ref} for later`;
 export const UNDO_CONFIRM = "Undo confirm";

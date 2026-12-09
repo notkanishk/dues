@@ -71,7 +71,7 @@ const refusalText = (r: Refusal) => {
     case "reading":
       return W.READING;
     case "invalid":
-      return r.field === null ? W.STATUS.failed : r.field === "total" ? W.STATUS.notAmount : r.field === "date" ? W.STATUS.notDate : r.field === "gstin" ? W.STATUS.notGstin : W.STATUS.nothing;
+      return r.field === null ? W.STATUS.failed : W.NOT_VALID[r.field];
     case "nothing-to-undo":
       return W.STATUS.nothingToUndo;
     case "stale":
@@ -278,6 +278,11 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       } else {
         v = raw.trim();
         if (!v) return c.cancelEdit();
+        if (k === "gstin") {
+          const g = asGstin(v);
+          if (!g) return emit({ status: W.NOT_VALID.gstin }, "edit");
+          v = g;
+        }
       }
       const was = b.confirmed;
       send(
@@ -319,7 +324,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       c.endLocate({ zoom: "field" });
       if (text === null) return send({ type: "mark", ...on(b), field: k, at }, () => emit({ ...settled(was, ""), focus: get().focus, status: was && !cur().confirmed ? W.STATUS.reopened : W.STATUS.marked }));
       const v: Money | string | null = k === "total" ? parseAmount(text) : k === "date" ? parseDateText(text) : k === "gstin" ? asGstin(text) : text.trim() || null;
-      if (v === null) return emit({ status: k === "total" ? W.STATUS.notAmount : k === "date" ? W.STATUS.notDate : k === "gstin" ? W.STATUS.notGstin : W.STATUS.nothing });
+      if (v === null) return emit({ status: W.NOT_VALID[k] });
       if (f.value === null || sameValue(f.value, v))
         return send({ type: "set", ...on(b), field: k, value: v, from: "page", at }, () => {
           const s = settled(was);
@@ -364,7 +369,12 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const chosen = list.slice(-n);
       const status = n === 1 ? W.undone(W.stepName(chosen[n - 1].entry)) : W.undoneN(n);
       const recorded = s.pending ? n - 1 : n; // the open choice was never recorded
-      if (!recorded) return emit({ pending: null, undoDialog: null, status }, "focus-back");
+      if (!recorded) {
+        // only the open choice: back to its Bill, which loses it and its toast; nothing was recorded, so nothing is sent
+        const i = s.bills.findIndex((b) => b.ref === s.pending!.ref);
+        if (i === s.idx) return emit({ pending: null, undoDialog: null, status }, "focus-back");
+        return openBill(i, { pending: null, undoDialog: null, toast: null, status });
+      }
       send(
         { type: "undo-last", visit: s.visit, steps: recorded },
         () => {
@@ -375,7 +385,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
         },
         (r) => {
           // nothing was undone: the screen shows what is recorded and lets its steps go
-          emit({ undoDialog: null, steps: [], status: refusalText(r.refusal) });
+          emit({ undoDialog: null, steps: [], pending: null, status: refusalText(r.refusal) });
           return true;
         },
       );
