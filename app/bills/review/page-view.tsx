@@ -729,7 +729,7 @@ export class Viewer {
       html = mates(b, this.st.ctx.bills)
         .map((m) => `<button type="button" tabindex="-1" class="${m.ref === b.ref ? "" : "dim"}" data-ref="${m.ref}">${W.pageRange(...m.invoiceOf!.pages)}</button>`)
         .join("");
-    } else if (this.o.pills && b.pages) html = `<span class="pg1">${W.pageWord(b.pages[0].number)}</span>`;
+    }
     if (this.pillsHtml !== html) {
       this.pillsHtml = html;
       el.innerHTML = html;
