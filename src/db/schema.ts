@@ -152,8 +152,9 @@ export const refunds = pgTable(
 );
 
 // Every written-off amount, one row each; Σ amount_paise per Expense is the "Σ written off" of the Open amount (FUNCTIONAL §1).
-// A row names either a Refund written off on closing (refund_id) or the expected Bill whose remainder "Not claiming"
-// closed (bill_id, W2.9); undo of Not claiming removes that row.
+// A row names either a Refund written off on closing (refund_id), the expected Bill whose remainder "Not claiming"
+// closed (bill_id, W2.9; undo of Not claiming removes that row), or the close reason of a close that kept a Bill and
+// wrote off the part of the Payment nothing covers (close_reason, D2).
 export const writeOffs = pgTable(
   "write_offs",
   {
@@ -161,13 +162,15 @@ export const writeOffs = pgTable(
     expenseId: uuid("expense_id").notNull().references(() => expenses.id),
     refundId: uuid("refund_id").unique(), // a Refund is written off once, and only on its own Expense (the key below)
     billId: uuid("bill_id").unique(), // an expected Bill's remainder likewise, once and on its own Expense
+    closeReason: text("close_reason"),
     amountPaise: amountPaise().notNull(),
     currency: currency(),
     createdAt: createdAt(),
   },
   (t) => [
     check("write_offs_amount", sql`${t.amountPaise} > 0`),
-    check("write_offs_names_one", sql`num_nonnulls(${t.refundId}, ${t.billId}) = 1`),
+    check("write_offs_names_one", sql`num_nonnulls(${t.refundId}, ${t.billId}, ${t.closeReason}) = 1`),
+    check("write_offs_close_reason", sql`${t.closeReason} in ('personal', 'duplicate', 'written_off')`),
     foreignKey({ name: "write_offs_refund_expense_fk", columns: [t.refundId, t.expenseId], foreignColumns: [refunds.id, refunds.expenseId] }),
     foreignKey({ name: "write_offs_bill_expense_fk", columns: [t.billId, t.expenseId], foreignColumns: [bills.id, bills.expenseId] }),
     index("write_offs_expense_id_idx").on(t.expenseId),
