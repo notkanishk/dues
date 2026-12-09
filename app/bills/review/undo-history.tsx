@@ -3,7 +3,7 @@
 // The undo history (Q15 opt 1; round 3, 1778-1832, the branches for HV === 1 only): Cmd+Z or "Undo the last change" opens
 // this visit's steps, newest first, with the newest chosen. Opening it changes nothing and sends nothing; Enter undoes
 // the chosen run of steps, all or none.
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { BillSnap, FieldKey, HistoryStep, ReviewBill, ReviewField } from "@/src/review/bill-review";
 import { FIELD_KEYS } from "@/src/review/bill-review";
 import { worst } from "@/src/review/state";
@@ -74,7 +74,8 @@ export function UndoHistory(p: {
   const ref = useRef<HTMLDialogElement>(null);
   const live = useRef<HTMLDivElement>(null);
   const said = useRef(0);
-  useEffect(() => {
+  // shown before the radio below takes focus: showModal otherwise moves focus to Close, and Enter would close
+  useLayoutEffect(() => {
     const d = ref.current!;
     if (!d.open) d.showModal();
   }, []);

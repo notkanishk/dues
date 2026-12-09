@@ -65,3 +65,17 @@ describe("the glossary in code", () => {
     expect(hits).toEqual([]);
   });
 });
+
+describe("effects that must run before paint, in order", () => {
+  const src = (f: string) => require("node:fs").readFileSync(require("node:path").join(__dirname, f), "utf8") as string;
+  // ponytail: no DOM in this suite, so the order React runs these in is checked in the source; the browser run checks the behaviour
+  it("the undo dialog is shown before its chosen radio takes focus, so Enter undoes instead of closing", () => {
+    const s = src("undo-history.tsx");
+    const show = s.search(/useLayoutEffect\(\(\) => \{\s*const d = ref\.current!;\s*if \(!d\.open\) d\.showModal\(\);/);
+    expect(show).toBeGreaterThan(0);
+    expect(show).toBeLessThan(s.indexOf("the chosen step's radio holds focus"));
+  });
+  it("the shell's viewer ref is set after the viewer exists, not while rendering", () => {
+    expect(src("review.tsx")).not.toMatch(/\n {2}vwRef\.current = /);
+  });
+});

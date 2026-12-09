@@ -389,7 +389,13 @@ function Laptop({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
   const leadNow = useRef<(d?: number) => void>(() => {});
   const vst: ViewState = { bill: b, ctx, focus: s.focus, hover: s.hover, locating: s.locating, zoom: s.zoom };
   const vw = useViewer(pane, { pills: true }, { ...hooks, onCamera: () => leadNow.current(0) }, vst, viewerReason(s), s.tick);
-  vwRef.current = vw.current;
+  // the viewer exists only after useViewer's layout effect: read it then, so PageDown works before any re-render
+  useLayoutEffect(() => {
+    vwRef.current = vw.current;
+    return () => {
+      vwRef.current = null;
+    };
+  });
   leadNow.current = (d = 280) => {
     if (!vw.current || blockedReason(b) === "unseen") return lead(svg.current, () => svg.current && (svg.current.innerHTML = ""), 0);
     lead(svg.current, () => drawLeader(svg.current!, A.current!, pane.current!, scroll.current!, vw.current!, b, ref.current.hover ?? (ref.current.focus === "confirm" ? null : ref.current.focus)), d);
@@ -440,7 +446,12 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
   const r = viewerReason(s);
   const vi = useViewer(inline, { inline: true }, hooks, { ...base, locating: noText ? s.locating : null }, r, s.tick);
   const vo = useViewer(ovl, { pad: 24 }, hooks, { ...base, locating: s.viewOpen ? s.locating : null }, s.viewOpen ? (r === "view" ? "change" : r) : r === "none" ? "none" : "hover", s.tick);
-  vwRef.current = s.viewOpen ? vo.current : noText ? vi.current : null;
+  useLayoutEffect(() => {
+    vwRef.current = s.viewOpen ? vo.current : noText ? vi.current : null;
+    return () => {
+      vwRef.current = null;
+    };
+  });
   useBench({ root: B, top: bar, tube, room, segs, done: false, strike: false });
   // a new bill's column rises (8px, --t-arrive) and starts at its top
   useLayoutEffect(() => {
