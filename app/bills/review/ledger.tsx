@@ -1,0 +1,181 @@
+"use client";
+
+// The Ledger (Q15 opt 1; round 3, 1778-1832, the branches for HV === 1 only): Cmd+Z or "Undo the last change" opens
+// this visit's steps, newest first, with the newest chosen. Opening it changes nothing and sends nothing; Enter undoes
+// the chosen run of steps, all or none.
+import { useEffect, useLayoutEffect, useRef } from "react";
+import type { BillSnap, FieldKey, HistoryStep, ReviewBill, ReviewField } from "@/src/review/bill-review";
+import { FIELD_KEYS } from "@/src/review/bill-review";
+import { billWord, shown, worst } from "@/src/review/state";
+import { Arrow, Mark } from "./marks";
+import * as W from "./words";
+
+/** A field as the Ledger writes it: the screen's own value words (round 3, fText and fState). */
+function fText(f: ReviewField, k: FieldKey) {
+  if (f.candidates && !f.confirmed) return W.choose(f.candidates.length);
+  if (f.value === null) return f.confirmed && f.absent ? W.NOT_ON_BILL : f.state === "missing" ? W.NOTHING_READ : W.DASH;
+  return shown(k, f.value);
+}
+const fState = (f: ReviewField) => (f.confirmed ? W.STATE.confirmed : f.marked && f.state === "unlocated" ? W.MARKED : W.STATE[f.state]);
+type Line = { k: FieldKey; from: string; to: string };
+type BillLine = { ref: string; from: string; to: string; fk: MarkKind; tk: MarkKind };
+type MarkKind = "confirmed" | "review" | "stops";
+const kindOf = (b: ReviewBill, bills: readonly ReviewBill[]): MarkKind => (b.confirmed ? "confirmed" : worst(b, bills) === "located" ? "review" : "stops");
+
+/** What undoing one step does to one Bill: from the Bill as that step left it to the Bill as it was before. */
+export function diffSnap(before: BillSnap, after: BillSnap, bills: readonly ReviewBill[]): { lines: Line[]; bill: BillLine | null } {
+  const base = bills.find((b) => b.ref === before.ref)!;
+  const A: ReviewBill = { ...base, ...after };
+  const B: ReviewBill = { ...base, ...before };
+  const lines: Line[] = [];
+  for (const k of FIELD_KEYS) {
+    const a = A.fields[k];
+    const b = B.fields[k];
+    const ta = fText(a, k);
+    const tb = fText(b, k);
+    if (ta !== tb) lines.push({ k, from: ta, to: tb });
+    else if ((a.confirmed !== b.confirmed && !(a.byBill || b.byBill)) || a.marked !== b.marked) lines.push({ k, from: fState(a), to: fState(b) });
+  }
+  const bill = A.confirmed !== B.confirmed ? { ref: A.ref, from: billWord(A, bills), to: billWord(B, bills), fk: kindOf(A, bills), tk: kindOf(B, bills) } : null;
+  return { lines, bill };
+}
+
+const mac = () => typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform);
+const mono = (k: FieldKey) => (k === "billNo" || k === "gstin" ? "id" : undefined);
+function rowName(s: HistoryStep, bills: readonly ReviewBill[]) {
+  const parts = [W.stepName(s.entry)];
+  for (const x of s.bills) {
+    const d = diffSnap(x.before, x.after, bills);
+    for (const l of d.lines) parts.push(`${W.NAMES[l.k]}${W.LEDGER.now}${l.from}${W.LEDGER.after}${l.to}`);
+    if (d.bill) parts.push(`${d.bill.ref}${W.LEDGER.now}${d.bill.from}${W.LEDGER.after}${d.bill.to}`);
+  }
+  return parts.join(", ");
+}
+
+export function Ledger(p: {
+  steps: readonly HistoryStep[]; // newest first
+  bills: readonly ReviewBill[];
+  n: number;
+  phone: boolean;
+  busy: boolean;
+  onChoose(n: number): void;
+  onApply(): void;
+  onClose(): void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const live = useRef<HTMLDivElement>(null);
+  const said = useRef(0);
+  useEffect(() => {
+    const d = ref.current!;
+    if (!d.open) d.showModal();
+  }, []);
+  // the chosen step's radio holds focus; a move is said in the dialog's own status
+  useLayoutEffect(() => {
+    const d = ref.current!;
+    const inp = d.querySelectorAll<HTMLInputElement>(".hs input")[p.n - 1];
+    inp?.focus({ preventScroll: true });
+    inp?.closest(".hs")?.scrollIntoView({ block: "nearest" });
+    if (said.current && live.current) {
+      const t = W.LEDGER.undoN(p.n);
+      live.current.textContent = t + (live.current.textContent === t ? " " : "");
+    }
+    said.current++;
+  }, [p.n]);
+  return (
+    <dialog
+      id="hist"
+      ref={ref}
+      aria-label={W.LEDGER.title}
+      onCancel={(e) => {
+        e.preventDefault();
+        p.onClose();
+      }}
+      onClick={(e) => {
+        if (e.target !== e.currentTarget) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) p.onClose();
+      }}
+      onKeyDown={(e) => {
+        const k = e.key;
+        if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "z") {
+          e.preventDefault();
+          e.stopPropagation();
+          p.onChoose(Math.min(Math.max(p.n + (e.shiftKey ? -1 : 1), 1), p.steps.length));
+        } else if (k === "Enter" && !(e.target as HTMLElement).closest("button")) {
+          e.preventDefault();
+          e.stopPropagation();
+          p.onApply();
+        } else e.stopPropagation();
+      }}
+    >
+      <div className="hh">
+        <h2>{W.LEDGER.title}</h2>
+        <button type="button" className="btn sm" onClick={p.onClose}>
+          {W.LEDGER.close} <span className="kh" aria-hidden="true">Esc</span>
+        </button>
+      </div>
+      <div className="hb">
+        <div className="hl" role="radiogroup" aria-label={W.LEDGER.group}>
+          {p.steps.map((s, i) => (
+            <div key={i} className={i < p.n ? "hs on" : "hs"}>
+              <label>
+                <input type="radio" name="hn" value={i + 1} checked={i + 1 === p.n} aria-label={rowName(s, p.bills)} onChange={() => p.onChoose(i + 1)} />
+                <i className="hsg" aria-hidden="true" />
+                <span className="hn" aria-hidden="true">
+                  {W.stepName(s.entry)}
+                </span>
+                {s.bills.map((x) => {
+                  const d = diffSnap(x.before, x.after, p.bills);
+                  return [
+                    ...d.lines.map((l) => (
+                      <span key={l.k} className="hd" aria-hidden="true">
+                        <span className="k">{W.NAMES[l.k]}</span>
+                        <span className={mono(l.k)}>{l.from}</span>
+                        <Arrow />
+                        <b className={mono(l.k)}>{l.to}</b>
+                      </span>
+                    )),
+                    d.bill && (
+                      <span key="bill" className="hd" aria-hidden="true">
+                        <span className="k id">{d.bill.ref}</span>
+                        <span className="mkw">
+                          <Mark kind={d.bill.fk} />
+                          {d.bill.from}
+                        </span>
+                        <Arrow />
+                        <b className="mkw">
+                          <Mark kind={d.bill.tk} />
+                          {d.bill.to}
+                        </b>
+                      </span>
+                    ),
+                  ];
+                })}
+              </label>
+            </div>
+          ))}
+        </div>
+        <div className="hend">{W.LEDGER.opened}</div>
+      </div>
+      <div className="hf">
+        <div className="stat">
+          {p.phone ? null : (
+            <span>
+              <span className="kh" aria-hidden="true">
+                {W.cmdZ(mac())}
+              </span>
+              {W.LEDGER.again}
+            </span>
+          )}
+        </div>
+        <button type="button" className="btn pri wide hp" aria-disabled={p.busy || undefined} onClick={() => !p.busy && p.onApply()}>
+          <span>{W.LEDGER.undoN(p.n)}</span>
+          <span className="kh" aria-hidden="true">
+            ↵
+          </span>
+        </button>
+        <div ref={live} className="sr" role="status" aria-live="polite" />
+      </div>
+    </dialog>
+  );
+}

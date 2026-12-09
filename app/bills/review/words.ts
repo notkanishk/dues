@@ -190,6 +190,7 @@ export const KEY_ROWS: readonly (readonly [string, string])[] = [
   ["?", "This list"],
   ["Esc", "Cancel edit, leave locate, zoom out"],
 ];
+export const cmdZ = (mac: boolean) => (mac ? "⌘Z" : "Ctrl Z");
 export const SINGLE_KEYS = "Single-key shortcuts";
 
 // Phone
