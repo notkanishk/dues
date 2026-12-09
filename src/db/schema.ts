@@ -152,9 +152,10 @@ export const refunds = pgTable(
 );
 
 // Every written-off amount, one row each; Σ amount_paise per Expense is the "Σ written off" of the Open amount (FUNCTIONAL §1).
-// A row names either a Refund written off on closing (refund_id), the expected Bill whose remainder "Not claiming"
-// closed (bill_id, W2.9; undo of Not claiming removes that row), or the close reason of a close that kept a Bill and
-// wrote off the part of the Payment nothing covers (close_reason, D2).
+// A row names exactly one of: a Refund written off on closing (refund_id), the expected Bill whose remainder "Not
+// claiming" closed (bill_id, W2.9; undo of Not claiming removes that row), or the close reason of a close that kept a
+// Bill and wrote off the Open amount left (close_reason; expense-tracking "Closing an Expense" (D2)). Migration 0019
+// loosened write_offs_names_one from two kinds to these three.
 export const writeOffs = pgTable(
   "write_offs",
   {
