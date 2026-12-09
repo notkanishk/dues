@@ -108,6 +108,14 @@ export function undoList(s: Store): HistoryStep[] {
 }
 export const canUndo = (s: Store) => undoList(s).length > 0;
 
+/** R3-8: what the one status line says now, and what is then heard. On the end screen only a new status is said
+ *  ("Nothing to undo", a refused undo): the end says its own words on arrival, and no toast or arrival talks over them. */
+export function heard(seen: W.Heard, s: Store): { text: string; seen: W.Heard } {
+  const now = { s: s.statusN, t: s.toast?.t, a: s.arrive };
+  const text = s.done ? W.spoken(seen, { s: s.statusN, t: seen.t, a: seen.a, status: s.status }) : W.spoken(seen, { ...now, status: s.status, toast: s.toast?.text });
+  return { text, seen: now };
+}
+
 /** The controller: the comp's store functions (681-845), each Bill change sent through `act` and applied on its answer. */
 export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
   const emit = (patch: Partial<Store>, reason = "change") => {

@@ -8,7 +8,7 @@ import type { FieldKey, ReviewBatch, ReviewBill } from "@/src/review/bill-review
 import { blockedReason, type Ctx, type Focus, payRel, stops, worst } from "@/src/review/state";
 import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
-import { canUndo, type Controller, controller, initial, NAV, SINGLE_KEYS_STORAGE, type Store, undoList } from "./controller";
+import { canUndo, type Controller, controller, heard, initial, NAV, SINGLE_KEYS_STORAGE, type Store, undoList } from "./controller";
 import { Docket } from "./docket";
 import { Brand, Chevron, Glyph, Mark } from "./marks";
 import { clamp, drawLeader, hasText, useLeader, useViewer, type ViewHooks, type Viewer, type ViewState } from "./page-view";
@@ -73,11 +73,9 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   // R3-8: speak each new status (repeats too), each new toast and each arrival; never re-speak on a plain re-render
   const seen = useRef<W.Heard>({});
   useEffect(() => {
-    if (s.done) return;
-    const n = { s: s.statusN, t: s.toast?.t, a: s.arrive };
-    const text = W.spoken(seen.current, { ...n, status: s.status, toast: s.toast?.text });
-    seen.current = n;
-    if (text) say(text);
+    const h = heard(seen.current, ref.current);
+    seen.current = h.seen;
+    if (h.text) say(h.text);
   }, [s.statusN, s.toast, s.arrive, s.status, s.done, say]);
 
   useEffect(() => {
@@ -222,7 +220,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     // biome-ignore lint/a11y/noStaticElementInteractions: delegation for the controls inside, as the comp's document listeners
     <div className="review" ref={root} onClick={onClick} onFocus={onFocusIn} onMouseOver={onOver}>
       {s.done ? (
-        <End s={s} c={c} segs={segs} say={say} />
+        <End s={s} segs={segs} say={say} />
       ) : (
         <div id="vroot">
           {phone ? (
@@ -487,7 +485,7 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
 
 // ---------- the end of the batch (B2; Docket) ----------
 
-function End({ s, c, segs, say }: { s: Store; c: Controller; segs: ReturnType<typeof benchModel>; say(t: string): void }) {
+export function End({ s, segs, say }: { s: Store; segs: ReturnType<typeof benchModel>; say(t: string): void }) {
   const end = useRef<HTMLElement>(null);
   const tube = useRef<HTMLDivElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -521,6 +519,7 @@ function End({ s, c, segs, say }: { s: Store; c: Controller; segs: ReturnType<ty
       <button type="button" className="lnk endq endu" data-act="undo">
         {W.UNDO_LAST}
       </button>
+      <p className="stat endst">{s.status}</p>
     </main>
   );
 }
