@@ -1,0 +1,214 @@
+import type { FieldKey, UndoEntry } from "@/src/review/bill-review";
+
+// Every word bill review shows or says (build spec "Words"), as app/login/words.ts does for the login. No string
+// for the Claimant lives anywhere else. Words marked "new" came with the 10 Dec picks and are listed for the owner.
+
+export const J = " · "; // the joiner (Q23)
+
+export const NAMES: Record<FieldKey, string> = { total: "Total", date: "Date", billNo: "Bill number", vendor: "Vendor", gstin: "GSTIN" };
+export const NAMEL: Record<FieldKey, string> = { total: "total", date: "date", billNo: "bill number", vendor: "vendor", gstin: "GSTIN" };
+
+export const STATE = {
+  located: "On the page",
+  check: "Check this",
+  unlocated: "Not found on page",
+  missing: "Nothing read",
+  conflict: "Differs from Payment",
+  confirmed: "Confirmed",
+} as const;
+export const MARKED = "Marked by you";
+export const NOTE = {
+  marked: "marked by you",
+  placed: "placed by you",
+  differs: "differs from the document",
+  absent: "not on the bill",
+  equals: "equals Payment",
+  onPage: "on the page",
+  notFound: "not found on page",
+  nothingRead: "nothing read",
+  part: "part of Payment",
+} as const;
+export const daysFrom = (n: number) => `${n} days from Payment`;
+export const differsBy = (payment: string, diff: string, less: boolean) => `≠ Payment ${payment}${J}${diff} ${less ? "less" : "more"}`;
+export const equalsPayment = (day: string, method: string) => `equals Payment ${day}, ${method}`;
+
+export const READING = "Reading the bill…";
+export const FAILED = "Couldn’t read this bill. Type the total; the page is on the left.";
+export const FAILED_PHONE = "Couldn’t read this bill. Type the total."; // Q7
+export const UNSEEN = "You can’t confirm a bill you can’t see.";
+export const NOTHING_READ = "Nothing read";
+export const DASH = "—";
+export const NOT_ON_BILL = "Not on the bill";
+export const choose = (n: number) => `Choose ${Array.from({ length: n - 1 }, (_, i) => i + 1).join(", ")} or ${n}`;
+
+// Primary (always with "↵")
+export const PRIMARY = {
+  cancel: "Cancel pointing",
+  done: "All bills reviewed",
+  next: "Next bill",
+  confirm: "Confirm bill",
+  type: (k: FieldKey) => `Type the ${NAMEL[k]}`,
+  take: (text: string) => `Take 1${J}${text}`,
+  usePage: (text: string) => `Use page value${J}${text}`,
+  confirmField: (k: FieldKey, v: string) => `Confirm ${NAMEL[k]}${J}${v}`,
+  check: (k: FieldKey) => `Check ${NAMEL[k]}`,
+  bill: (again: boolean, total: string, differs: boolean) => `Confirm ${again ? "again" : "bill"}${J}${total}${differs ? `${J}≠ Payment` : ""}`,
+};
+
+// Status line
+export const toCheck = (n: number) => `${n} to check first`;
+export const STATUS = {
+  badAmount: "Type an amount like 1,180.00",
+  pickDate: "Pick a date",
+  notAmount: "That isn’t an amount",
+  notDate: "That isn’t a date",
+  notGstin: "That isn’t a GSTIN",
+  nothing: "Nothing there",
+  marked: "Marked on the page. The value stays as read.",
+  disagree: "Page and reader disagree. Nothing was overwritten.",
+  reopened: "Edited after confirming · confirm again",
+  confirmUndone: "Confirm undone",
+  nothingToUndo: "Nothing to undo",
+  // Q6
+  failed: "Couldn’t save that. Try again.",
+  stale: "This bill changed somewhere else. Check it again.",
+  locked: "This bill is on a submitted Claim. Nothing for you to do.",
+  loadFailed: "Couldn’t load your bills.",
+  tryAgain: "Try again",
+};
+export const setFromPage = (k: FieldKey, v: string, again: boolean) => `${NAMES[k]} set from the page: ${v}${again ? `${J}confirm again` : ""}`;
+export const skipped = (ref: string) => `Skipped ${ref} for later`;
+export const UNDO_CONFIRM = "Undo confirm";
+
+/** An undo step's name, from its audit log entry: "date edit, B-432". */
+export function stepName(e: UndoEntry): string {
+  const f = e.field ? NAMEL[e.field] : "";
+  const what = {
+    "field-confirm": `${f} confirm`,
+    "bill-confirm": "bill confirm",
+    reopen: "reopen",
+    edit: `${f} edit`,
+    absent: `${f} not on the bill`,
+    mark: `${f} mark`,
+    "from-page": `${f} from the page`,
+  }[e.kind];
+  return `${what}, ${e.ref}`;
+}
+export const undone = (name: string) => `Undone: ${name}`;
+export const undoneN = (n: number) => `Undone: ${n} changes`;
+
+// Bar
+export const BAR = {
+  review: (ref: string) => `Review bill ${ref}`,
+  home: "Home", // new (question A)
+  count: (i: number, n: number) => `${i} of ${n}`,
+  marks: "Bills",
+  keys: "Keyboard shortcuts",
+  refs: (ref: string, exp: string) => `${ref}${J}${exp}`,
+};
+export const billWord = { confirmed: "confirmed", review: "to review", stops: "has things to check" } as const;
+export const markLabel = (ref: string, word: string) => `${ref}, ${word}`;
+export const TITLE = (ref: string) => `Review bill ${ref}${J}Dues`;
+export const TITLE_END = `All bills reviewed${J}Dues`;
+export const segTitle = (ref: string, total: string | null, word: string) => `${ref}, ${total ?? "nothing read"}, ${word}`;
+
+// Invoices in one file, pages
+export const INVOICES = "Invoices in this file";
+export const pageWord = (n: number) => `p.${n}`;
+export const pageRange = (a: number, b: number) => (a === b ? `p.${a}` : `p.${a}–${b}`);
+export const invoiceChip = (i: number, n: number, pages: string) => `Invoice ${i} of ${n}${J}${pages}`;
+export const TALLY_MISSING = "one total missing";
+
+export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].join(J);
+
+// Pointing captions
+export const caption = {
+  opposite: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the opposite corner of the ${NAMEL[k]}`,
+  noText: (k: FieldKey, coarse: boolean) => `No text layer here. Drag around the ${NAMEL[k]}, or ${coarse ? "tap" : "click"} two corners, to mark it`,
+  text: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the ${NAMEL[k]} on the bill, or ${coarse ? "tap" : "click"} two corners around it`,
+  keys: `${J}arrows to move, Enter to take`,
+  esc: `${J}Esc to cancel`,
+};
+export const POINTING_ENDED = "Pointing ended";
+export const NO_TEXT_CHIP = "No text layer here."; // Q10
+
+// Rows, candidates
+export const ACT = { point: "Point to it", edit: "Edit", notBill: "Not on the bill" };
+export const pageSays = (page: string, reader: string) => ({ a: "Page says ", page, b: `${J}reader said `, reader });
+export const USE_PAGE = "Use the page value";
+export const KEEP_READER = "Keep the reader’s value";
+
+// Slots
+export const PREVIEW_UNAVAILABLE = "Preview unavailable";
+export const OPEN_PAPERLESS = "Open in paperless";
+export const NOT_FOUND_SLOT = "Not found on the page";
+
+// Toast
+export const confirmedToast = (ref: string) => `Confirmed ${ref}`;
+export const UNDO = "Undo";
+
+// Spoken only
+export const arrival = (ref: string, n: number, confirmed: boolean) => `Bill ${ref}, ${n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}`;
+
+// End of the batch
+export const END = {
+  heading: "All bills reviewed.",
+  differs: (n: number, list: string) => `${n} ${n === 1 ? "differs from its Payment" : "differ from their Payments"}: ${list}`,
+  claim: "Build a Claim",
+  ready: (n: number) => `${n} ${n === 1 ? "bill is" : "bills are"} ready for a Claim`,
+  nothing: "Nothing for you to do.", // new, slice A only
+};
+export const UNDO_LAST = "Undo the last change";
+
+// The Ledger (new)
+export const LEDGER = {
+  title: "Undo",
+  close: "Close",
+  group: "Undo back to",
+  opened: "When you opened this page",
+  undoN: (n: number) => `Undo ${n} ${n === 1 ? "change" : "changes"}`,
+  again: " again goes one further back",
+  now: ", now ",
+  after: ", after ",
+};
+
+// Keys dialog
+export const KEYS_TITLE = "Keys";
+export const KEY_ROWS: readonly (readonly [string, string])[] = [
+  ["Enter", "Do the next obvious thing"],
+  ["⌘/Ctrl Enter", "Confirm bill from anywhere, if clean"],
+  ["↑ ↓  Tab", "Move between fields"],
+  ["1 2 3", "Take a candidate"],
+  ["E  F2", "Edit the focused value"],
+  ["L", "Point to it on the page"],
+  ["N", "Not on the bill"],
+  ["Z", "Fit page / fit field"],
+  ["J  K", "Next / previous bill"],
+  ["PgDn  PgUp", "Next / previous page"],
+  ["S", "Skip for later"],
+  ["⌘/Ctrl Z", "Undo the last change"],
+  ["?", "This list"],
+  ["Esc", "Cancel edit, leave locate, zoom out"],
+];
+export const SINGLE_KEYS = "Single-key shortcuts";
+
+// Phone
+export const PHONE = { view: "View whole bill", layer: "Whole bill", point: (k: FieldKey) => `Point to the ${NAMEL[k]}`, next: (ref: string) => `Next${J}${ref}` };
+
+// Names for assistive tech
+export const ARIA = {
+  rail: "Fields",
+  editTotal: (v: string) => `Edit total, ${v}`,
+  totalNothing: "Total, nothing read",
+  total: "Total",
+  totalEditor: "Total in rupees",
+  dateEditor: "Bill date",
+  asPrinted: (k: FieldKey) => `${NAMES[k]} as printed on the page`,
+  candidateCrop: (k: FieldKey, n: string) => `${NAMES[k]}, candidate ${n}, as printed`,
+  onPage: (n: number) => `, p.${n}`,
+  pageAlt: (ref: string, n: number) => `Bill ${ref}, p.${n}`,
+  chooseCandidates: "choose between candidates",
+  nothingRead: "nothing read",
+  differsFrom: "differs from",
+  tag: { total: "Total", tick: "✓", you: "you" },
+};
