@@ -65,7 +65,7 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 - **THEN** it is blocked
 
 ### Requirement: Warn rules
-The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two items have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered.
+The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two Bills or Ledger lines have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered.
 
 #### Scenario: Leading zeros
 - **WHEN** a Bill numbered SI-0042 meets one numbered SI-42

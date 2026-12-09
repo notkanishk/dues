@@ -210,7 +210,7 @@ describe("Claim eligibility", () => {
     const a = await invoice(mickey, 118000, `INV/24-25/${tail}`);
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: `inv 24-25-${tail.toUpperCase()}`, amountPaise: 118000, source: "import" });
     expect(await books.execute(mickey, create(a.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
-    const paise = 100000 + Math.floor(Math.random() * 900000); // no other test's line has it
+    const paise = 123400; // a short number never blocks, whatever else holds it
     const b = await invoice(mickey, paise, "12");
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: "12", amountPaise: paise, source: "import" });
     expect(ok(await books.execute(mickey, create(b.billId))).events.at(-1)).toMatchObject({ type: "BillAddedToClaim", billId: b.billId });

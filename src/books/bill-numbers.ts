@@ -2,7 +2,7 @@
 
 /** A Bill or Ledger line as the number rules see it. seller: GSTIN or name; null when unknown (as on old Ledger lines). */
 export type BillSeen = { readonly billNo: string | null; readonly paise: number; readonly seller: string | null };
-export type Match = "block" | "warn" | "none";
+export type BillNoMatch = "block" | "warn" | "none";
 
 /** A Bill number with case, spaces and the separators - / . _ # ignored. */
 export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(/[\s\-/._#]/g, "");
@@ -27,7 +27,7 @@ const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
  * ponytail: the financial year needs no rule of its own: it is read from the number only, and two numbers whose years
  * differ never match, strictly or loosely. The ±7-day rule for Bills with no number is not here (no number to compare).
  */
-export function compareBills(a: BillSeen, b: BillSeen): Match {
+export function compareBills(a: BillSeen, b: BillSeen): BillNoMatch {
   if (a.billNo === null || b.billNo === null) return "none";
   const [sa, sb] = [sellerOf(a.seller), sellerOf(b.seller)];
   const sameSeller = !sa || !sb || sa === sb; // unknown on either side counts as the same

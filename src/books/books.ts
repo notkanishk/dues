@@ -723,7 +723,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           ? stagePaymentMethod(tx, actor, command, at)
           : stageExpense(tx, actor, command, owners, at, enqueue);
   /** The owners' locks, taken in order (design D5): what is read under them is what a write would decide on. */
-  const locked = async (tx: Tx, actor: Actor, command: AnyCommand) => {
+  const lockOwners = async (tx: Tx, actor: Actor, command: AnyCommand) => {
     const owners = await ownersFor(tx, actor, command);
     for (const owner of owners) await lockClaimant(tx, owner);
     return owners;
@@ -731,7 +731,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
 
   async function attempt(actor: Actor, command: AnyCommand, key: string | undefined): Promise<Result> {
     return db.transaction(async (tx) => {
-      const owners = await locked(tx, actor, command);
+      const owners = await lockOwners(tx, actor, command);
 
       // A key is the requester's (the Actor's), not the owner's: the same key from anyone else is a conflict.
       if (key !== undefined) {
@@ -784,7 +784,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async preview(actor: Actor, command: AnyCommand): Promise<Preview> {
       if (!mayEnter(actor)) return forbidden;
       return db.transaction(async (tx) => {
-        const staged = await stage(tx, actor, command, await locked(tx, actor, command), now());
+        const staged = await stage(tx, actor, command, await lockOwners(tx, actor, command), now());
         return staged.ok ? { ok: true, events: staged.events, jobs: staged.jobs ?? [] } : staged;
       });
     },
