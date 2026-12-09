@@ -149,11 +149,20 @@ For each Bill with a document, and each Bill without one (a No bill) on a submit
 - **Move it to another payment**: the Bill moves to another of the Claimant's Expenses with its Claim state, then the Expense closes.
 - **Don't claim it**: for a ready Bill or one on a draft Claim, the Bill comes off the draft and is cancelled; for a Bill on a submitted Claim not yet reimbursed, the system offers to recall that Claim first, after which the Bill is handled as on a draft, or the Claimant leaves it on the Claim and its amount becomes Owed to university once the Claim is reimbursed; for a Bill on a reimbursed Claim, an Owed to university record for its amount is made.
 
-The Expense closes once no Bill is kept.
+The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Expense open: with the rest written off its Open amount is ₹0.00, so its reason follows "Why an Expense is open" (ready to file while a kept Bill is ready, in claim while one is claimed), and it settles once every kept Bill is reimbursed or cancelled; it is not closed and its documents keep their tags. A close that does not name a choice for each such Bill is refused as `needs_choice`, naming those Bills, and changes nothing.
 
 #### Scenario: Nothing preselected
 - **WHEN** a Claimant starts closing E-213, whose B-431 of ₹730.00 has a document
 - **THEN** Keep it, Move it and Don't claim it are offered for B-431 with none chosen, and "Close" stays off until one is
+
+#### Scenario: Refused until each Bill has a choice
+- **WHEN** a close of E-213 names no choice for B-431
+- **THEN** it is refused as `needs_choice` naming B-431, and nothing changes
+
+#### Scenario: Keep it, ready
+- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as personal and keeps B-431 of ₹730.00, which is ready
+- **THEN** B-431 stays ready, the ₹2,040.00 without a document is written off as personal, and E-213 stays open with an Open amount of ₹0.00 and the reason ready to file
+- **AND** were B-431 on a draft Claim, it stays there and the reason is in claim
 
 #### Scenario: Keep it
 - **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as personal and keeps B-431 of ₹730.00, which is on a submitted Claim
@@ -194,6 +203,7 @@ The Expense closes once no Bill is kept.
 - **WHEN** an Expense is closed
 - **THEN** its documents lose their `reimb:*` tag
 - **AND** only closing as personal adds the tag `personal`; duplicate and written off add no tag
+- **AND** a close that keeps a Bill changes no tag, as the Expense is not closed
 
 #### Scenario: Closed from open or draft
 - **WHEN** an Expense is closed from either draft or open
