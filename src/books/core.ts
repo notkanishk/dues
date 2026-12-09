@@ -346,7 +346,15 @@ export type Event =
   | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
-export type Job = { readonly name: string; readonly data: unknown };
+export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags };
+/**
+ * Retag documents in paperless-ngx, with the port's Annotation names (addTags, removeTags): every document of an Expense
+ * (expenseId; the Reaction finds them), or one Bill's (billId, paperlessId).
+ */
+export type SetTags = { readonly addTags: readonly string[]; readonly removeTags: readonly string[] } & (
+  | { readonly expenseId: string }
+  | { readonly billId: string; readonly paperlessId: number }
+);
 
 export type RejectionReason =
   | "not_found"
@@ -799,16 +807,18 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         const left = openAmount(after.expenses[expense.id]!);
         if (!left) return reject("invalid_transition");
         // The Expense is not closed, so its documents are retagged one by one: each Bill cancelled here loses reimb:*.
-        const retags = expense.bills
-          .filter((b) => b.paperlessId !== null && events.some((e) => e.type === "BillCancelled" && e.billId === b.id))
-          .map((b): Job => ({ name: "paperless.setTags", data: { billId: b.id, paperlessId: b.paperlessId, ...untagged(command.reason) } }));
+        const retags = expense.bills.flatMap(({ id, paperlessId }): Job[] =>
+          paperlessId !== null && events.some((e) => e.type === "BillCancelled" && e.billId === id)
+            ? [{ name: "paperless.setTags", data: { billId: id, paperlessId, ...closeTags(command.reason) } }]
+            : [],
+        );
         return ok(left.paise > 0 ? [...events, { type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: command.reason, amount: left }] : events, retags);
       }
       return ok(
         [...events, { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason }],
         // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID.
         [
-          { name: "paperless.setTags", data: { expenseId: expense.id, ...untagged(command.reason) } },
+          { name: "paperless.setTags", data: { expenseId: expense.id, ...closeTags(command.reason) } },
         ],
       );
     }
@@ -1498,7 +1508,7 @@ function closable(slice: Slice, expenseId: string) {
   return { ok: true as const, expense };
 }
 /** A closed document loses its reimb:* tag; only personal adds one (FUNCTIONAL §3.1). */
-const untagged = (reason: CloseReason) => ({ remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add: reason === "personal" ? ["personal"] : [] });
+const closeTags = (reason: CloseReason) => ({ removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: reason === "personal" ? ["personal"] : [] });
 /**
  * Whether a close may keep this Bill (D2), for CloseExpense and closeChoices alike: never for a duplicate, whose invoice
  * belongs to another payment (Move it or Don't claim it); never while the Payment or its claimable amount is blank, as

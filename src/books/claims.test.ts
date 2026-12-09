@@ -359,7 +359,7 @@ describe("Draft edits", () => {
     expect(ok(await books.preview(mickey, close)).events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillCancelled", "ExpenseClosed", "DraftClaimRemoved"]);
     expect(await books.preview(mickey, close)).toMatchObject({
       ok: true,
-      jobs: [{ name: "paperless.setTags", data: { expenseId: a.expenseId, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add: ["personal"] } }],
+      jobs: [{ name: "paperless.setTags", data: { expenseId: a.expenseId, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } }],
     });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]); // previewed, not closed
   });
@@ -535,7 +535,7 @@ describe("Closing per Bill with a document", () => {
     await db.update(bills).set({ amountPaise: 73000 }).where(eq(bills.id, found.billId));
     return found;
   };
-  const retag = (expenseId: string, add: string[]) => ({ name: "paperless.setTags", data: { expenseId, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add } });
+  const retag = (expenseId: string, addTags: string[]) => ({ name: "paperless.setTags", data: { expenseId, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags } });
   type Close = Extract<Command, { type: "CloseExpense" }>;
   const closeOf = (expenseId: string, bills?: Close["bills"], reason: Close["reason"] = "personal"): Close => ({ type: "CloseExpense", expenseId, reason, refunds: {}, ...(bills && { bills }) });
   const writeOffsOf = (expenseId: string) =>
@@ -573,7 +573,7 @@ describe("Closing per Bill with a document", () => {
     ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId }));
     await db.update(bills).set({ paperlessId: 8 }).where(eq(bills.id, b.billId));
     const close = closeOf(a.expenseId, { [a.billId]: { choice: "keep" }, [b.billId]: { choice: "drop" } });
-    const job = { name: "paperless.setTags", data: { billId: b.billId, paperlessId: 8, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add: ["personal"] } };
+    const job = { name: "paperless.setTags", data: { billId: b.billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } };
     expect(await books.preview(mickey, close)).toMatchObject({ ok: true, jobs: [job] });
     const jobs = enqueued.length;
     ok(await books.execute(mickey, close));

@@ -1758,9 +1758,9 @@ describe("CloseExpense", () => {
   const withRefund = () => run(delivered(), { type: "ExpectRefund", billId: "b-1", amount: rupees(50000) }, ["r-1"]).slice;
   type Close = Extract<Command, { type: "CloseExpense" }>;
   const close = (reason: Close["reason"], refunds: Close["refunds"] = {}) => ({ type: "CloseExpense", expenseId: "e-1", reason, refunds }) as const;
-  const retag = (add: string[]) => ({
+  const retag = (addTags: string[]) => ({
     name: "paperless.setTags",
-    data: { expenseId: "e-1", remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add },
+    data: { expenseId: "e-1", removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags },
   });
 
   it("Close as personal: unclaimed Bills become cancelled, the expected Refund is written off as chosen, documents retagged personal", () => {
@@ -1889,7 +1889,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
   };
   type Close = Extract<Command, { type: "CloseExpense" }>;
   const close = (reason: Close["reason"], bills?: Close["bills"]): Close => ({ type: "CloseExpense", expenseId: "e-1", reason, refunds: {}, ...(bills && { bills }) });
-  const retag = (add: string[]) => ({ name: "paperless.setTags", data: { expenseId: "e-1", remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add } });
+  const retag = (addTags: string[]) => ({ name: "paperless.setTags", data: { expenseId: "e-1", removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags } });
   const b431 = (slice: Slice) => Object.values(slice.expenses).flatMap((e) => e.bills).find((b) => b.id === "b-2")!;
 
   it("Nothing preselected: a close with no choice for B-431 is refused, naming it; the choices read offers all three", () => {
@@ -1923,7 +1923,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
   it("Keep one, Don't claim another: the dropped Bill's document loses its reimb:* tag, and gains personal only on a personal close", () => {
     const two = run(e213(), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(10000), fulfilledOn: "2026-11-22" }, ["b-3"]).slice;
     Object.assign(two.expenses["e-1"]!.bills[2]!, { kind: "invoice", paperlessId: 9 });
-    const dropped = (add: string[]) => ({ name: "paperless.setTags", data: { billId: "b-3", paperlessId: 9, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add } });
+    const dropped = (addTags: string[]) => ({ name: "paperless.setTags", data: { billId: "b-3", paperlessId: 9, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags } });
     const choices = { "b-2": { choice: "keep" }, "b-3": { choice: "drop" } } as const;
     expect(run(two, close("personal", choices)).decision).toMatchObject({ ok: true, jobs: [dropped(["personal"])] });
     expect(run(two, close("written_off", choices)).decision).toMatchObject({ ok: true, jobs: [dropped([])] });

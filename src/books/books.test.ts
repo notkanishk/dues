@@ -880,9 +880,9 @@ describe("Closing an Expense", () => {
     const expense = await read(actor, expenseId);
     return { expenseId, refundId: expense.refunds[0]!.id };
   };
-  const retag = (expenseId: string, add: string[]) => ({
+  const retag = (expenseId: string, addTags: string[]) => ({
     name: "paperless.setTags",
-    data: { expenseId, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add },
+    data: { expenseId, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags },
   });
 
   it("Close as personal: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
