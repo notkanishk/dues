@@ -8,7 +8,7 @@ import type { FieldKey, ReviewBatch, ReviewBill } from "@/src/review/bill-review
 import { blockedReason, type Ctx, type Focus, payRel, stops, worst } from "@/src/review/state";
 import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
-import { type Controller, controller, initial, NAV, SK, type Store } from "./controller";
+import { type Controller, controller, initial, NAV, SINGLE_KEYS_STORAGE, type Store } from "./controller";
 import { Docket } from "./docket";
 import { Brand, Chevron, Glyph, Mark } from "./marks";
 import { clamp, drawLeader, hasText, useLeader, useViewer, type ViewHooks, type Viewer, type ViewState } from "./page-view";
@@ -66,7 +66,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   const viaPtr = useRef(false);
 
   useEffect(() => {
-    const v = localStorage.getItem(SK);
+    const v = localStorage.getItem(SINGLE_KEYS_STORAGE);
     if (v === "0") c.emit({ singleKeys: false }, "none");
   }, [c]);
 
@@ -614,7 +614,7 @@ function Keys({ s, c }: { s: Store; c: Controller }) {
           type="checkbox"
           checked={s.singleKeys}
           onChange={(e) => {
-            localStorage.setItem(SK, e.currentTarget.checked ? "1" : "0");
+            localStorage.setItem(SINGLE_KEYS_STORAGE, e.currentTarget.checked ? "1" : "0");
             c.emit({ singleKeys: e.currentTarget.checked }, "none");
           }}
         />{" "}

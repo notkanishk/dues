@@ -49,7 +49,7 @@ export type Store = {
 };
 
 
-export const SK = "dues.review.singleKeys"; // Q13: remembered on this device
+export const SINGLE_KEYS_STORAGE = "dues.review.singleKeys"; // Q13: remembered on this device
 export const NAV: FieldKey[] = ["vendor", "total", "date", "billNo", "gstin"];
 
 /** What the controller needs from outside: the two actions, the live region, the layout, the address bar. */
