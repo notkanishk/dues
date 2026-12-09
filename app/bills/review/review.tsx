@@ -81,7 +81,7 @@ const refusalText = (r: Refusal) => {
     case "reading":
       return W.READING;
     case "invalid":
-      return r.field === "total" ? W.STATUS.notAmount : r.field === "date" ? W.STATUS.notDate : r.field === "gstin" ? W.STATUS.notGstin : W.STATUS.nothing;
+      return r.field === null ? W.STATUS.failed : r.field === "total" ? W.STATUS.notAmount : r.field === "date" ? W.STATUS.notDate : r.field === "gstin" ? W.STATUS.notGstin : W.STATUS.nothing;
     case "nothing-to-undo":
       return W.STATUS.nothingToUndo;
     case "stale":

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import type { ActResult, BillReview, FieldKey, ReviewBill, ReviewCommand } from "./bill-review";
-import { FIELD_KEYS } from "./bill-review";
+import { FIELD_KEYS, parseCommand } from "./bill-review";
 import { fixtureAddress, fixtureLock, fixtureReview } from "./fixture";
 import { primaryInfo, stops } from "./state";
 
@@ -184,6 +184,30 @@ function contract(name: string, s: Subject) {
       expect(await t.act({ type: "set", ref: "B-431", field: "gstin", value: "GSTIN:", from: "page", at: { page: 1, rect: [8, 11.4, 4, 2] } })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
       expect(fields(t.bill("B-431"))).toBe(was);
     });
+    it("a malformed command is refused invalid and touches no prototype", async () => {
+      const t = await start();
+      const was = fields(t.bill("B-431"));
+      const bad: Record<string, unknown>[] = [
+        { type: "set", ref: "B-431", field: "__proto__", value: "x", from: "typed" },
+        { type: "set", ref: "B-431", field: "constructor", value: "x", from: "typed" },
+        { type: "mark", ref: "B-431", field: "__proto__", at: { page: 1, rect: [1, 1, 1, 1] } },
+        { type: "confirm-field", ref: "B-431", field: "toString" },
+        { type: "drop-table", ref: "B-431" },
+        { type: "set", ref: "B-431", field: "total", value: "12.00", from: "typed" }, // a total is Money, not text
+        { type: "set", ref: "B-431", field: "date", value: { paise: 1, currency: "INR" }, from: "typed" },
+        { type: "set", ref: "B-431", field: "vendor", value: "x", from: "page", at: { page: "1", rect: [1, 1, 1, 1] } },
+        { type: "pick", ref: "B-432", field: "date", choice: "1" },
+        { type: "confirm-bill", ref: 431 },
+        { type: "undo-last", steps: 1.5 },
+      ];
+      for (const cmd of bad) {
+        const r = await t.act(cmd as Parameters<typeof t.act>[0]);
+        expect(r, JSON.stringify(cmd)).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+      }
+      const probe = {} as Record<string, unknown>;
+      expect([probe.value, probe.confirmed, probe.box, probe.marked]).toEqual([undefined, undefined, undefined, undefined]);
+      expect(fields(t.bill("B-431"))).toBe(was);
+    });
     it("a typed total found on the page is boxed there; one that is not keeps the printed box and differs", async () => {
       const t = await start();
       await t.ok({ type: "set", ref: "B-431", field: "total", value: { paise: 499800, currency: "INR" }, from: "typed" });
@@ -201,6 +225,27 @@ function contract(name: string, s: Subject) {
     });
   });
 }
+
+describe("parseCommand", () => {
+  it("rebuilds a good command from its own keys and drops the rest", () => {
+    const sent = JSON.parse('{"type":"confirm-field","ref":"B-431","version":2,"visit":"v","field":"date","extra":1,"__proto__":{"polluted":true}}');
+    const cmd = parseCommand(sent);
+    expect(cmd).toEqual({ type: "confirm-field", ref: "B-431", version: 2, visit: "v", field: "date" });
+    expect(Object.getPrototypeOf(cmd)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+  it.each([
+    ["an own __proto__ field", JSON.parse('{"type":"absent","ref":"B","version":1,"visit":"v","field":"__proto__"}')],
+    ["an inherited kind", { __proto__: { type: "confirm-bill" }, ref: "B", version: 1, visit: "v" }],
+    ["a version that is not a whole number", { type: "confirm-bill", ref: "B", version: "1", visit: "v" }],
+    ["no visit", { type: "undo-last", steps: 1 }],
+    ["a rect of three", { type: "mark", ref: "B", version: 1, visit: "v", field: "total", at: { page: 1, rect: [1, 1, 1] } }],
+    ["a rect with NaN", { type: "mark", ref: "B", version: 1, visit: "v", field: "total", at: { page: 1, rect: [1, 1, 1, Number.NaN] } }],
+    ["a total in dollars", { type: "set", ref: "B", version: 1, visit: "v", field: "total", value: { paise: 1, currency: "USD" }, from: "typed" }],
+    ["a page set with no place", { type: "set", ref: "B", version: 1, visit: "v", field: "vendor", value: "x", from: "page" }],
+    ["not an object", "confirm-bill"],
+  ])("refuses %s", (_, x) => expect(parseCommand(x)).toBeNull());
+});
 
 describe("the fixture's data", () => {
   it("names no real tax registration and no host other than example.edu", async () => {

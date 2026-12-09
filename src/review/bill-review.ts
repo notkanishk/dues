@@ -98,13 +98,76 @@ export type Refusal =
   | { readonly why: "stops"; readonly count: number }
   | { readonly why: "unseen" }
   | { readonly why: "reading" }
-  | { readonly why: "invalid"; readonly field: FieldKey }
+  | { readonly why: "invalid"; readonly field: FieldKey | null } // null: the command itself is malformed
   | { readonly why: "nothing-to-undo" }
   | { readonly why: "gone" };
 
 export type ActResult =
   | { readonly ok: true; readonly bills: readonly ReviewBill[]; readonly step?: HistoryStep; readonly undone?: readonly UndoEntry[] }
   | { readonly ok: false; readonly refusal: Refusal; readonly bills: readonly ReviewBill[] };
+
+const KINDS = ["set", "pick", "mark", "absent", "confirm-field", "confirm-bill", "undo-confirm", "undo-last"] as const;
+type Obj = Record<string, unknown>;
+const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
+/** Own keys only, so `__proto__`, `constructor` and the like never resolve to anything inherited. */
+const own = (o: Obj, k: string) => (Object.hasOwn(o, k) ? o[k] : undefined);
+const int = (x: unknown, min: number): x is number => Number.isSafeInteger(x) && (x as number) >= min;
+const str = (x: unknown): x is string => typeof x === "string";
+function asMoney(x: unknown): Money | null {
+  return isObj(x) && int(own(x, "paise"), Number.MIN_SAFE_INTEGER) && own(x, "currency") === "INR" ? { paise: own(x, "paise") as number, currency: "INR" } : null;
+}
+function asPlace(x: unknown): Place | null {
+  if (!isObj(x)) return null;
+  const page = own(x, "page");
+  const r = own(x, "rect");
+  if (!int(page, 1) || !Array.isArray(r) || r.length !== 4 || !r.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  return { page, rect: [r[0], r[1], r[2], r[3]] };
+}
+const asField = (x: unknown): FieldKey | null => (FIELD_KEYS.find((k) => k === x) ?? null);
+
+/** A command as it arrives from outside, checked shape and types and rebuilt from its own known keys; null if malformed.
+ *  Values are checked for type only (a total is Money, the rest text); whether a value is acceptable is the adapter's rule. */
+export function parseCommand(x: unknown): ReviewCommand | null {
+  if (!isObj(x)) return null;
+  const type = KINDS.find((k) => k === own(x, "type"));
+  const visit = own(x, "visit");
+  if (!type || !str(visit)) return null;
+  if (type === "undo-last") {
+    const steps = own(x, "steps");
+    return int(steps, 1) ? { type, visit, steps } : null;
+  }
+  const ref = own(x, "ref");
+  const version = own(x, "version");
+  if (!str(ref) || !int(version, 0)) return null;
+  const on = { ref, version, visit };
+  if (type === "confirm-bill" || type === "undo-confirm") return { type, ...on };
+  const field = asField(own(x, "field"));
+  if (!field) return null;
+  switch (type) {
+    case "absent":
+    case "confirm-field":
+      return { type, ...on, field };
+    case "pick": {
+      const choice = own(x, "choice");
+      return int(choice, 1) ? { type, ...on, field, choice } : null;
+    }
+    case "mark": {
+      const at = asPlace(own(x, "at"));
+      return at ? { type, ...on, field, at } : null;
+    }
+    case "set": {
+      const raw = own(x, "value");
+      const value = field === "total" ? asMoney(raw) : str(raw) ? raw : null;
+      const from = own(x, "from");
+      if (value === null) return null;
+      if (from === "typed") return { type, ...on, field, value, from };
+      const at = asPlace(own(x, "at"));
+      return from === "page" && at ? { type, ...on, field, value, from, at } : null;
+    }
+  }
+}
+/** The answer to a command that did not parse. */
+export const malformed: ActResult = { ok: false, refusal: { why: "invalid", field: null }, bills: [] };
 
 export interface BillReview {
   /** The Claimant's batch. With `visit`, the same visit continues (the re-ask after a failed command keeps its steps). */

@@ -23,7 +23,7 @@ import type {
   UndoEntry,
   Word,
 } from "./bill-review";
-import { FIELD_KEYS } from "./bill-review";
+import { FIELD_KEYS, malformed, parseCommand } from "./bill-review";
 import { asGstin, blockedReason, parseAmount, dateForms, isMoney, paise, parseDateText, sameValue, stops, validIso } from "./state";
 
 // ---------- pages as images: every text a <text> with textLength set, so a word's rectangle is exact in any font ----------
@@ -525,7 +525,7 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
   const k = "field" in cmd ? cmd.field : null;
   const f = k ? b.fields[k] : null;
   const shownF = k ? v.fields[k] : null;
-  const bad = (): Refusal => ({ why: "invalid", field: k ?? "total" });
+  const bad = (): Refusal => ({ why: "invalid", field: k });
   switch (cmd.type) {
     case "set": {
       if (!f || !validValue(cmd.field, cmd.value, cmd.from === "page")) return bad();
@@ -649,7 +649,9 @@ export const fixtureReview: BillReview = {
     }
     return { visit: id, bills: views(c) };
   },
-  async act(actor, cmd) {
+  async act(actor, input) {
+    const cmd = parseCommand(input); // cheap, and the store never trusts its caller to have checked
+    if (!cmd) return malformed;
     const c = claimOf(actor);
     if (cmd.type === "undo-last") return undoLast(c, cmd.visit, cmd.steps);
     const r = c.recs.find((x) => x.bill.ref === cmd.ref);
