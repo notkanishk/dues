@@ -1008,7 +1008,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
-     * The Order page from Books (W2.9), for an online Expense (else not_found): the Payment first, each delivered Bill and each Refund with the commands open
+     * The Order page from Books (W2.9), for an online Expense (else not_found): the Payment first, each Fulfilled Bill and each Refund with the commands open
      * now, "Still expected" with the leftover question, and a closed-out remainder with its Undo.
      */
     async order(actor: Actor, id: string) {

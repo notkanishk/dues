@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
+import { retagJob } from "@/test/retag";
 import { auditLog, bills, claims, idempotencyKeys, ledgerLines, writeOffs } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor, Command, Job } from "./core";
@@ -359,7 +360,7 @@ describe("Draft edits", () => {
     expect(ok(await books.preview(mickey, close)).events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillCancelled", "ExpenseClosed", "DraftClaimRemoved"]);
     expect(await books.preview(mickey, close)).toMatchObject({
       ok: true,
-      jobs: [{ name: "paperless.setTags", data: { expenseId: a.expenseId, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } }],
+      jobs: [retagJob({ expenseId: a.expenseId }, ["personal"])],
     });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]); // previewed, not closed
   });
@@ -535,7 +536,7 @@ describe("Closing per Bill with a document", () => {
     await db.update(bills).set({ amountPaise: 73000 }).where(eq(bills.id, found.billId));
     return found;
   };
-  const retag = (expenseId: string, addTags: string[]) => ({ name: "paperless.setTags", data: { expenseId, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags } });
+  const retag = (expenseId: string, addTags: string[]) => retagJob({ expenseId }, addTags);
   type Close = Extract<Command, { type: "CloseExpense" }>;
   const closeOf = (expenseId: string, bills?: Close["bills"], reason: Close["reason"] = "personal"): Close => ({ type: "CloseExpense", expenseId, reason, refunds: {}, ...(bills && { bills }) });
   const writeOffsOf = (expenseId: string) =>
@@ -573,7 +574,7 @@ describe("Closing per Bill with a document", () => {
     ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId }));
     await db.update(bills).set({ paperlessId: 8 }).where(eq(bills.id, b.billId));
     const close = closeOf(a.expenseId, { [a.billId]: { choice: "keep" }, [b.billId]: { choice: "drop" } });
-    const job = { name: "paperless.setTags", data: { billId: b.billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } };
+    const job = retagJob({ billId: b.billId, paperlessId: 8 }, ["personal"]);
     expect(await books.preview(mickey, close)).toMatchObject({ ok: true, jobs: [job] });
     const jobs = enqueued.length;
     ok(await books.execute(mickey, close));
