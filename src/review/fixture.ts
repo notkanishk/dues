@@ -71,8 +71,8 @@ function pageOf(number: number, items: readonly Item[], aspect: number, bg: stri
       `y="${r2(base)}"`,
       `font-size="${r2(fs)}"`,
       `textLength="${X(r[2])}"`,
-      'lengthAdjust="spacingAndGlyphs"',
-      `font-family="${it.hand ? "cursive" : "sans-serif"}"`,
+      'lengthAdjust="spacing"', // the comp's pages stretch the spacing to the declared width, never the glyphs
+      `font-family="${it.hand ? "Caveat, cursive" : "Inter, ui-sans-serif, system-ui, sans-serif"}"`, // the comp's --paper-sans
       `fill="${it.c ?? "#1b1b1b"}"`,
       it.b ? 'font-weight="700"' : it.hand ? 'font-weight="500"' : "",
       it.i ? 'font-style="italic"' : "",
@@ -116,7 +116,7 @@ const duckburg = [
   T("sg", "1,421.96", 82, 51.2, 1.4),
   T("totL", "Grand Total", 58, 56, 1.9, { b: true }),
   BX("total", "₹18,643.42", [79.5, 55.7, 12.5, 2.2], 1.9, { b: true }),
-  T("words", "Rupees Eighteen Thousand Six Hundred Forty-Three and Forty-Two Paise Only", 8, 61, 1.3, { i: true }),
+  T("words", "Rupees Eighteen Thousand Six Hundred Forty-Three and Forty-Two Paise Only", 8, 61, 1.3), // upright, as the comp draws it (font-synthesis: none)
   T("sign", "Authorised signatory", 70, 84, 1.3),
   T("foot", "This is a computer-generated invoice.", 8, 93, 1.2, { c: "#777" }),
 ];

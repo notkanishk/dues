@@ -63,7 +63,38 @@ describe("review.css", () => {
     for (const [sel, body] of rules(css)) {
       if (!/\.dk\b/.test(sel)) continue;
       expect(sel).not.toMatch(/:hover|:active/);
-      if (/aria-disabled/.test(sel) || sel === ".review .dk") expect(body).not.toMatch(/background|box-shadow|transform/);
+      if (/aria-disabled/.test(sel) || sel === ".review .dk") expect(body).not.toMatch(/background(?!:\s*none)|box-shadow|transform/);
     }
+    // a button's own grey fill and small font never show through
+    const dk = rules(css).find(([sel]) => sel === ".review .dk")![1];
+    expect(dk).toMatch(/background:\s*none/);
+    expect(dk).toMatch(/font:\s*inherit/);
+  });
+
+  it("text zoom: line heights are unitless and buttons and editors grow with their text", () => {
+    expect(noComments(css)).not.toMatch(/\d+(\.\d+)?px\s*\/\s*\d+(\.\d+)?px|line-height:\s*\d+(\.\d+)?px/);
+    for (const [sel, body] of rules(css)) if (/\.btn\b|input\.ed|\.B-ovl-top/.test(sel)) expect(`${sel} ${body}`).not.toMatch(/(^|[\s;{])height:/);
+  });
+
+  it("a disabled control is not pressed: no :active change without excluding it", () => {
+    for (const [sel] of rules(css)) for (const one of sel.split(/,(?![^(]*\))/)) if (/:active/.test(one)) expect(one).toMatch(/:not\([^)]*aria-disabled/);
+    const cand = rules(css).find(([sel]) => /\.cand\b/.test(sel) && /\[aria-disabled="true"\]$/.test(sel));
+    expect(cand?.[1]).toMatch(/cursor:\s*progress/);
+  });
+
+  it("forced colours: boxes stay drawn in Highlight, the word layer stays unseen, links that are buttons keep an edge", () => {
+    const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.bx[^{]*\{[^}]*forced-color-adjust:\s*none[^}]*border-color:\s*Highlight/);
+    expect(fc).toMatch(/\.sheet \.it[^{]*\{[^}]*forced-color-adjust:\s*none/);
+    expect(fc).toMatch(/button\.lnk[^{]*\{[^}]*border:\s*1px solid ButtonText/);
+  });
+
+  it("a confirmed or placed box's edge holds 3:1 on the page, dark room included", () => {
+    const body = rules(css).find(([sel]) => sel === ".review .bx:is(.conf, .you)")![1];
+    const a = Number(/rgb\(23 20 31 \/ ([.\d]+)\)/.exec(body)![1]);
+    const lin = (c: number) => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const page = 255 * 0.92; // the dark room's page filter, brightness(.92)
+    const edge = page * (1 - a) + 20 * a;
+    expect((lin(page) + 0.05) / (lin(edge) + 0.05)).toBeGreaterThanOrEqual(3);
   });
 });

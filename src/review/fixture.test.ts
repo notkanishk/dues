@@ -264,3 +264,17 @@ describe("the fixture's data", () => {
     expect(hosts.every((h) => h.endsWith("example.edu"))).toBe(true);
   });
 });
+
+describe("the fixture's printed pages", () => {
+  it("letter in the comp's page face at its own width: spacing stretches, glyphs never do; the amount in words is upright", async () => {
+    const actor: Actor = { claimantId: "pages-lettering", roles: ["claimant"], via: "session" };
+    fixtureAddress(actor, { reset: true });
+    const { bills } = await fixtureReview.load(actor);
+    const svg = decodeURIComponent(bills[0].pages![0].src.replace("data:image/svg+xml,", ""));
+    expect(svg).not.toContain("spacingAndGlyphs");
+    expect(svg).toMatch(/lengthAdjust="spacing"/);
+    expect(svg).toMatch(/font-family="Inter, ui-sans-serif, system-ui, sans-serif"/);
+    const words = /<text [^>]*>Rupees Eighteen[^<]*<\/text>/.exec(svg)![0];
+    expect(words).not.toContain("italic");
+  });
+});
