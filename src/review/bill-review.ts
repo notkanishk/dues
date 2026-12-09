@@ -173,6 +173,8 @@ export interface BillReview {
   /** The Claimant's batch. With `visit`, the same visit continues (the re-ask after a failed command keeps its steps). */
   load(actor: Actor, visit?: string): Promise<ReviewBatch>;
   act(actor: Actor, command: ReviewCommand): Promise<ActResult>;
+  /** Demo only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. The store has none. */
+  address?(actor: Actor, q: { batch?: string; sim?: string; reset?: boolean; bill?: string }): void;
 }
 
 /** Slice A: the fixture. Slice B returns the store adapter here. */

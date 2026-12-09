@@ -639,6 +639,7 @@ function undoLast(c: Claim, visit: string, n: number): ActResult {
 const MAX_VISITS = 8;
 
 export const fixtureReview: BillReview = {
+  address: fixtureAddress,
   async load(actor, visit) {
     const c = claimOf(actor);
     let id = visit && c.visits.has(visit) ? visit : null;

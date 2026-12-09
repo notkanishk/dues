@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/src/books/core";
 
@@ -63,5 +64,11 @@ describe("/bills/review", () => {
     state.actor = "forbidden";
     await expect(act(cmd)).rejects.toThrow("redirect:/login?refused=1");
     await expect(reload("v")).rejects.toThrow("redirect:/login?refused=1");
+  });
+
+  it("reaches the fixture only through the seam, so slice B swaps billReview() alone", () => {
+    const here = new URL(".", import.meta.url);
+    const src = readdirSync(here).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f));
+    expect(src.filter((f) => readFileSync(new URL(f, here), "utf8").includes("review/fixture"))).toEqual([]);
   });
 });

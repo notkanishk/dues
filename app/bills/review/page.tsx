@@ -1,7 +1,6 @@
 import type { Viewport } from "next";
 import { redirect } from "next/navigation";
 import { billReview } from "@/src/review/bill-review";
-import { fixtureAddress } from "@/src/review/fixture";
 import { reviewActor } from "./gate";
 import { Review } from "./review";
 import "./review.css";
@@ -22,7 +21,7 @@ type Query = { bill?: string; batch?: string; sim?: string; reset?: string };
 export default async function BillReviewPage({ searchParams }: { searchParams: Promise<Query> }) {
   const actor = await reviewActor();
   const q = await searchParams;
-  fixtureAddress(actor, { batch: q.batch, sim: q.sim, reset: q.reset === "1", bill: q.bill });
+  billReview().address?.(actor, { batch: q.batch, sim: q.sim, reset: q.reset === "1", bill: q.bill });
   const batch = await billReview().load(actor);
   if (!batch.bills.length) redirect("/"); // Q5: an empty batch has no screen
   return <Review batch={batch} start={q.bill ?? null} />;
