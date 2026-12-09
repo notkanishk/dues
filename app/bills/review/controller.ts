@@ -1,0 +1,369 @@
+// Bill review's controller: the comp's store functions (bench.html 681-845) that turn the Claimant's input into seam
+// commands. Nothing changes a Bill until `act` answers. Its outside world comes in as Deps, so a test drives it whole.
+import type { Money } from "@/src/money/money";
+import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
+import {
+  asGstin,
+  blockedReason,
+  type Ctx,
+  defaultStart,
+  type Focus,
+  isStop,
+  parseAmount,
+  parseDateText,
+  type Pending,
+  sameValue,
+  stops,
+  validIso,
+} from "@/src/review/state";
+import { clamp, hasText } from "./page-view";
+import { arrival, blockedText, shown, valueText } from "./text";
+import * as W from "./words";
+
+export type Toast = { text: string; t: number; ref: string };
+/** The screen's store, shaped like the comp's S (line 681). */
+export type Store = {
+  bills: ReviewBill[];
+  visit: string;
+  idx: number;
+  done: boolean;
+  focus: Focus | null;
+  hover: FieldKey | null;
+  editing: FieldKey | null;
+  locating: FieldKey | null;
+  zoom: "field" | "page";
+  status: string;
+  statusN: number;
+  arrive: string;
+  steps: HistoryStep[]; // this visit's, oldest first
+  pending: Pending | null;
+  toast: Toast | null;
+  help: boolean;
+  viewOpen: boolean;
+  openedByLoc: boolean;
+  singleKeys: boolean;
+  busy: boolean;
+  undoDialog: { n: number; back: Focus | null } | null;
+  reason: string;
+  tick: number;
+};
+
+
+export const SK = "dues.review.singleKeys"; // Q13: remembered on this device
+export const NAV: FieldKey[] = ["vendor", "total", "date", "billNo", "gstin"];
+
+/** What the controller needs from outside: the two actions, the live region, the layout, the address bar. */
+export type Deps = {
+  act(cmd: ReviewCommand): Promise<ActResult>;
+  reload(visit: string): Promise<ReviewBatch>;
+  say(t: string): void;
+  phone(): boolean;
+  /** The bill on the bench goes into the address (?bill=), replacing the entry. */
+  showBill(ref: string): void;
+};
+
+const refusalText = (r: Refusal) => {
+  switch (r.why) {
+    case "stops":
+      return W.toCheck(r.count);
+    case "unseen":
+      return W.UNSEEN;
+    case "reading":
+      return W.READING;
+    case "invalid":
+      return r.field === null ? W.STATUS.failed : r.field === "total" ? W.STATUS.notAmount : r.field === "date" ? W.STATUS.notDate : r.field === "gstin" ? W.STATUS.notGstin : W.STATUS.nothing;
+    case "nothing-to-undo":
+      return W.STATUS.nothingToUndo;
+    case "stale":
+      return W.STATUS.stale;
+    case "locked":
+    case "gone":
+      return W.STATUS.locked;
+  }
+};
+
+export function initial(batch: ReviewBatch, start: string | null): Store {
+  const bills = [...batch.bills];
+  const i = Math.max(0, bills.findIndex((b) => b.ref === start));
+  const ctx = { bills };
+  const s: Store = {
+    bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
+    status: "", statusN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
+    busy: false, undoDialog: null, reason: "bill", tick: 0,
+  };
+  const b = bills[i];
+  s.focus = defaultStart(b, ctx);
+  if (!b.fields.total.confirmed && b.reading !== "ready") {
+    s.focus = "total";
+    if (b.reading === "failed") s.editing = "total";
+  }
+  s.arrive = s.done ? "" : arrival(b, ctx);
+  return s;
+}
+
+/** The controller: the comp's store functions (681-845), each Bill change sent through `act` and applied on its answer. */
+export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
+  const emit = (patch: Partial<Store>, reason = "change") => {
+    const o = get();
+    const n = { ...o, ...patch, reason, tick: o.tick + 1 };
+    if (patch.status) n.statusN = o.statusN + 1; // R3-8: every non-empty status is counted, so a repeat is said again
+    put(n);
+  };
+  const cur = () => get().bills[get().idx];
+  const ctx = (): Ctx => ({ bills: get().bills, pending: get().pending });
+  const merge = (bills: readonly ReviewBill[]) => get().bills.map((b) => bills.find((x) => x.ref === b.ref) ?? b);
+
+  /** On arrival at a Bill: its first stop, or the primary; a reading bill opens on its total (comp 759-761, 1342-1343). */
+  function opened(i: number, base: Partial<Store> = {}): Partial<Store> {
+    const s = { ...get(), ...base };
+    const n = clamp(i, 0, s.bills.length - 1);
+    const old = s.bills[s.idx];
+    const pending = old?.confirmed && n !== s.idx ? null : s.pending; // R6-1: no confirmed bill keeps an open choice
+    const b = s.bills[n];
+    const c = { bills: s.bills, pending };
+    let focus: Focus = defaultStart(b, c);
+    let editing: FieldKey | null = null;
+    if (!b.fields.total.confirmed && b.reading !== "ready") {
+      focus = "total";
+      if (b.reading === "failed") editing = "total";
+    }
+    h.showBill(b.ref);
+    return {
+      ...base, idx: n, pending, focus, editing, locating: null, zoom: "field", status: "", viewOpen: false, openedByLoc: false,
+      toast: s.toast?.ref === b.ref ? null : s.toast, // R5-5: one Undo per bill
+      arrive: arrival(b, c),
+    };
+  }
+  const openBill = (i: number, extra: Partial<Store> = {}) => emit({ ...opened(i), ...extra, done: false }, "bill");
+
+  /** Sends one command; on `ok` the Bills are merged and `then` runs; a refusal shows what is recorded and says why. */
+  async function send(cmd: ReviewCommand, then: (r: Extract<ActResult, { ok: true }>) => void, refused?: (r: Extract<ActResult, { ok: false }>) => boolean) {
+    if (get().busy) return;
+    emit({ busy: true }, "none");
+    let r: ActResult;
+    try {
+      r = await h.act(cmd);
+    } catch {
+      try {
+        const batch = await h.reload(get().visit);
+        emit({ busy: false, bills: [...batch.bills], status: W.STATUS.failed, undoDialog: null, editing: null, locating: null });
+      } catch {
+        emit({ busy: false, status: W.STATUS.failed, undoDialog: null });
+      }
+      return;
+    }
+    emit({ busy: false, bills: merge(r.bills) }, "none");
+    if (r.ok) {
+      if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
+      then(r);
+    } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" ? { focus: stops(cur(), ctx())[0], zoom: "field" as const } : {}) });
+  }
+  const on = (b: ReviewBill) => ({ ref: b.ref, version: b.version, visit: get().visit });
+  /** After a change: the next stop, else the primary; a confirmed Bill that changed is back to review (ADR 0009 rule 1). */
+  function settled(wasConfirmed: boolean, status = ""): Partial<Store> {
+    const b = cur();
+    const reopened = wasConfirmed && !b.confirmed;
+    return {
+      focus: stops(b, ctx())[0] ?? "confirm",
+      zoom: "field",
+      status: reopened && !status ? W.STATUS.reopened : status,
+      toast: reopened && get().toast?.ref === b.ref ? null : get().toast,
+    };
+  }
+
+  const c = {
+    cur,
+    ctx,
+    emit,
+    openBill,
+    setFocus(k: Focus) {
+      const s = get();
+      if (s.focus === k) return;
+      emit({ focus: k, locating: null, editing: s.editing && s.editing !== k ? null : s.editing, zoom: "field", status: "" }, "focus");
+    },
+    setHover(k: FieldKey | null) {
+      if (get().hover !== k) emit({ hover: k }, "hover");
+    },
+    confirmField(k: FieldKey, choice: number) {
+      const b = cur();
+      const f = b.fields[k];
+      const p = get().pending?.ref === b.ref && get().pending?.key === k ? get().pending! : null;
+      const was = b.confirmed;
+      if (f.candidates && !f.confirmed) return send({ type: "pick", ...on(b), field: k, choice: choice || 1 }, () => emit(settled(was)));
+      if (p) {
+        if (choice === 2) return send({ type: "confirm-field", ...on(b), field: k }, () => emit({ pending: null, ...settled(was) }));
+        return send({ type: "set", ...on(b), field: k, value: p.value, from: "page", at: p.at }, () => emit({ pending: null, ...settled(was) }));
+      }
+      return send({ type: "confirm-field", ...on(b), field: k }, () => emit(settled(was)));
+    },
+    confirmBill() {
+      const b = cur();
+      const why = blockedReason(b);
+      if (why) return emit({ status: blockedText(why) });
+      const st = stops(b, ctx());
+      if (st.length) return emit({ focus: st[0], zoom: "field", status: W.toCheck(st.length) }, "focus");
+      send({ type: "confirm-bill", ...on(b) }, () => {
+        emit({ toast: { text: W.confirmedToast(b.ref), t: Date.now(), ref: b.ref } }, "none");
+        c.advance();
+      });
+    },
+    /** D3(4): the toast's Undo names its Bill, so a later step on another Bill is never the one undone. */
+    undoConfirm(ref?: string) {
+      const i = ref ? get().bills.findIndex((x) => x.ref === ref) : get().idx;
+      const b = get().bills[i];
+      if (!b?.confirmed) return;
+      send({ type: "undo-confirm", ...on(b) }, () => {
+        if (ref) openBill(i, { toast: null, status: W.STATUS.confirmUndone });
+        else emit({ toast: null, focus: defaultStart(cur(), ctx()), zoom: "field", status: W.STATUS.confirmUndone });
+      });
+    },
+    advance() {
+      const s = get();
+      const n = s.bills.length;
+      for (let j = 1; j <= n; j++) {
+        const i = (s.idx + j) % n;
+        if (!s.bills[i].confirmed) return openBill(i, { toast: s.toast });
+      }
+      emit({ done: true, status: "", editing: null, locating: null }, "bill");
+    },
+    doPrimary() {
+      const s = get();
+      if (s.locating) return c.endLocate();
+      if (s.done) return;
+      const b = cur();
+      if (b.confirmed && !stops(b, ctx()).length) return c.advance();
+      const why = blockedReason(b);
+      if (why) return emit({ status: blockedText(why) });
+      const k = s.focus;
+      if (k && k !== "confirm" && isStop(b, k, ctx())) {
+        const f = b.fields[k];
+        if (f.state === "missing") return emit({ editing: k }, "edit");
+        return c.confirmField(k, f.candidates || s.pending ? 1 : 0);
+      }
+      c.confirmBill();
+    },
+    startEdit(k: FieldKey) {
+      if (cur().reading === "reading" && k !== "total") return;
+      emit({ editing: k, focus: k, zoom: "field" }, "edit");
+    },
+    cancelEdit() {
+      emit({ editing: null, status: "" });
+    },
+    /** Every input path runs the same validators (comp 812-821). */
+    commitEdit(k: FieldKey, raw: string) {
+      const b = cur();
+      let v: Money | string;
+      if (k === "total") {
+        const m = parseAmount(raw);
+        if (!m) return emit({ status: W.STATUS.badAmount }, "edit");
+        v = m;
+      } else if (k === "date") {
+        if (!validIso(raw)) return emit({ status: W.STATUS.pickDate }, "edit");
+        v = raw;
+      } else {
+        v = raw.trim();
+        if (!v) return c.cancelEdit();
+      }
+      const was = b.confirmed;
+      send(
+        { type: "set", ...on(b), field: k, value: v, from: "typed" },
+        () => emit({ editing: null, pending: get().pending?.ref === b.ref && get().pending?.key === k ? null : get().pending, ...settled(was) }),
+        (r) => {
+          emit({ status: refusalText(r.refusal) }, "edit");
+          return true;
+        },
+      );
+    },
+    notOnBill(k: FieldKey) {
+      const b = cur();
+      const f = b.fields[k];
+      if (f.state !== "missing" || f.required) return;
+      send({ type: "absent", ...on(b), field: k }, () => emit({ focus: stops(cur(), ctx())[0] ?? "confirm", status: "" }));
+    },
+    pick(k: FieldKey, n: number) {
+      const f = cur().fields[k];
+      const p = get().pending?.ref === cur().ref && get().pending?.key === k;
+      if ((f.candidates && !f.confirmed && f.candidates[n - 1]) || (p && (n === 1 || n === 2))) c.confirmField(k, n);
+    },
+    startLocate(k: FieldKey) {
+      if (!cur().pages) return;
+      const phone = h.phone();
+      const viewOpen = phone && hasText(cur()) ? true : get().viewOpen;
+      emit({ locating: k, focus: k, editing: null, zoom: "page", viewOpen, openedByLoc: phone && !get().viewOpen && viewOpen }, "locate");
+    },
+    endLocate(extra: Partial<Store> = {}) {
+      const s = get();
+      if (!s.locating) return;
+      emit({ locating: null, viewOpen: s.openedByLoc ? false : s.viewOpen, openedByLoc: false, ...extra }, "locate");
+    },
+    /** Pointing: text from the page's words, or only a region where there are none (comp 829-839). */
+    finishLocate(k: FieldKey, text: string | null, at: Place) {
+      const b = cur();
+      const f = b.fields[k];
+      const was = b.confirmed;
+      c.endLocate({ zoom: "field" });
+      if (text === null) return send({ type: "mark", ...on(b), field: k, at }, () => emit({ ...settled(was, ""), focus: get().focus, status: was && !cur().confirmed ? W.STATUS.reopened : W.STATUS.marked }));
+      const v: Money | string | null = k === "total" ? parseAmount(text) : k === "date" ? parseDateText(text) : k === "gstin" ? asGstin(text) : text.trim() || null;
+      if (v === null) return emit({ status: k === "total" ? W.STATUS.notAmount : k === "date" ? W.STATUS.notDate : k === "gstin" ? W.STATUS.notGstin : W.STATUS.nothing });
+      if (f.value === null || sameValue(f.value, v))
+        return send({ type: "set", ...on(b), field: k, value: v, from: "page", at }, () => {
+          const s = settled(was);
+          emit({ ...s, status: W.setFromPage(k, valueText(cur(), k) ?? "", was) }); // R6-3: say what was taken
+        });
+      emit({ pending: { ref: b.ref, key: k, value: v, text: shown(k, v), at, readerText: valueText(b, k) ?? "" }, focus: k, status: W.STATUS.disagree, zoom: "field" });
+    },
+    go(d: number) {
+      const s = get();
+      const i = clamp(s.idx + d, 0, s.bills.length - 1);
+      if (i === s.idx && !s.done) return;
+      openBill(i);
+    },
+    skip() {
+      const s = get();
+      const b = cur();
+      for (let j = 1; j < s.bills.length; j++) {
+        const i = (s.idx + j) % s.bills.length;
+        if (!s.bills[i].confirmed) return emit({ ...opened(i), status: W.skipped(b.ref), done: false }, "bill");
+      }
+    },
+
+    // ---------- the undo history ----------
+    historyOpen() {
+      const s = get();
+      if (s.undoDialog) return;
+      if (!s.steps.length) return emit({ status: W.STATUS.nothingToUndo });
+      emit({ undoDialog: { n: 1, back: s.focus } }, "none");
+    },
+    historyChoose(n: number) {
+      const s = get();
+      if (s.undoDialog && n !== s.undoDialog.n) emit({ undoDialog: { ...s.undoDialog, n: clamp(n, 1, s.steps.length) } }, "none");
+    },
+    historyClose() {
+      emit({ undoDialog: null }, "focus-back");
+    },
+    historyApply() {
+      const s = get();
+      if (!s.undoDialog || s.busy) return;
+      const n = Math.min(s.undoDialog.n, s.steps.length);
+      const chosen = s.steps.slice(-n);
+      const name = W.stepName(chosen[n - 1].entry);
+      send(
+        { type: "undo-last", visit: s.visit, steps: n },
+        () => {
+          const oldest = chosen[0].bills[0].before.ref;
+          const i = get().bills.findIndex((b) => b.ref === oldest);
+          emit({ steps: get().steps.slice(0, -n), undoDialog: null }, "none");
+          openBill(Math.max(0, i), { toast: null, status: n === 1 ? W.undone(name) : W.undoneN(n) });
+        },
+        (r) => {
+          // nothing was undone: the screen shows what is recorded and lets its steps go
+          emit({ undoDialog: null, steps: [], status: refusalText(r.refusal) });
+          return true;
+        },
+      );
+    },
+    say: h.say,
+  };
+  return c;
+}
+export type Controller = ReturnType<typeof controller>;
