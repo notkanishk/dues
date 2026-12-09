@@ -28,6 +28,7 @@ import {
   deriveRefund,
   type Event,
   isAdmin,
+  isClaimEvent,
   type ExpenseState,
   type ExpenseStatus,
   type Job,
@@ -371,12 +372,11 @@ class OwnersMoved extends Error {}
 
 /** The audit entry's owner: the Claimant of the Expense an event changes (a moved Bill belongs where it lands), or of the Claim. */
 const ownerOfEvent = (slice: Slice, event: Event) =>
-  event.type === "ClaimCreated" || event.type === "ClaimDiscarded" || event.type === "EmptyDraftClaimRemoved"
-    ? event.claimantId
-    : slice.expenses["expenseId" in event ? event.expenseId : event.toExpenseId]!.claimantId;
+  isClaimEvent(event) ? event.claimantId : slice.expenses["expenseId" in event ? event.expenseId : event.toExpenseId]!.claimantId;
 
 type Entity = "expense" | "bill" | "refund" | "claim";
 function entityOf(event: Event): [Entity, string] {
+  if (isClaimEvent(event)) return ["claim", event.claimId];
   switch (event.type) {
     case "ExpenseLogged":
     case "ExpenseCorrected":
@@ -397,10 +397,6 @@ function entityOf(event: Event): [Entity, string] {
     case "BillWithdrawn":
     case "BillAddedToClaim":
       return ["bill", event.billId];
-    case "ClaimCreated":
-    case "ClaimDiscarded":
-    case "EmptyDraftClaimRemoved":
-      return ["claim", event.claimId];
     case "RefundExpected":
     case "RefundReceived":
     case "RefundWrittenOff":
@@ -484,7 +480,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     // Its Bills came off it first (BillRemovedFromClaim); the audit log keeps that it existed (design D2).
     case "ClaimDiscarded":
-    case "EmptyDraftClaimRemoved":
+    case "DraftClaimRemoved":
       await tx.delete(claims).where(eq(claims.id, event.claimId));
       return;
     case "BillCancelled":

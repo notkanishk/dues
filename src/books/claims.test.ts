@@ -296,12 +296,12 @@ describe("Draft edits", () => {
     const removed = ok(await books.execute(mickey, { type: "RemoveBill", billId: a.billId }));
     expect(removed.events).toEqual([
       { type: "BillRemovedFromClaim", billId: a.billId, expenseId: a.expenseId },
-      { type: "EmptyDraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
+      { type: "DraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
     ]);
     expect(await books.claim(mickey, claimId)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["ready"]);
-    expect((await commandRows(mickey, "RemoveBill")).at(-1)).toMatchObject({ event: "EmptyDraftClaimRemoved", entity: "claim", entityId: claimId, fromState: "draft", toState: null });
+    expect((await commandRows(mickey, "RemoveBill")).at(-1)).toMatchObject({ event: "DraftClaimRemoved", entity: "claim", entityId: claimId, fromState: "draft", toState: null });
     // The Fund has no draft now: the next Bill added starts one.
     expect(ok(await books.execute(mickey, create(a.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
@@ -313,10 +313,10 @@ describe("Draft edits", () => {
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
     // Closing e-a loads only e-a's Bills from the command; e-b's must still count, or the draft would go with b on it.
     const closed = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} }));
-    expect(closed.events.map((e) => e.type)).not.toContain("EmptyDraftClaimRemoved");
+    expect(closed.events.map((e) => e.type)).not.toContain("DraftClaimRemoved");
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
     const returned = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: b.expenseId, reason: "duplicate", refunds: {} }));
-    expect(returned.events.at(-1)).toMatchObject({ type: "EmptyDraftClaimRemoved", claimId });
+    expect(returned.events.at(-1)).toMatchObject({ type: "DraftClaimRemoved", claimId });
     expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
   });
 

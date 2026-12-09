@@ -2541,7 +2541,7 @@ describe("Claim drafts", () => {
         jobs: [],
         events: [
           { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" },
-          { type: "EmptyDraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
+          { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
         ],
       });
       expect(slice.claims).toEqual({});
@@ -2558,8 +2558,8 @@ describe("Claim drafts", () => {
     ])("Last Bill out by %s: the draft goes in the same command, named last", (_, command) => {
       const one = { ...run(entries({ paise: 6000 }, { paise: 4000, fundId: TRAVEL }), create("b-1"), ["c-1"]).slice, links };
       const { decision, slice } = run(one, command, ["r-1"]);
-      expect(decision.ok && decision.events.at(-1)).toEqual({ type: "EmptyDraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE });
-      expect(decision.ok && decision.events.filter((e) => e.type === "EmptyDraftClaimRemoved")).toHaveLength(1);
+      expect(decision.ok && decision.events.at(-1)).toEqual({ type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE });
+      expect(decision.ok && decision.events.filter((e) => e.type === "DraftClaimRemoved")).toHaveLength(1);
       expect(slice.claims).toEqual({});
     });
 
@@ -2585,7 +2585,7 @@ describe("Claim drafts", () => {
         events: [
           { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" },
           { type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-2" },
-          { type: "ClaimDiscarded", claimId: "c-1", claimantId: mickey.claimantId },
+          { type: "ClaimDiscarded", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
         ],
       });
       expect(slice.claims).toEqual({});
@@ -2604,7 +2604,7 @@ describe("Claim drafts", () => {
     // e-1 (Makerspace) holds b-1 on draft c-1; e-2 is in Travel grant; e-3 is in Makerspace.
     const drafted = (): Slice => ({ ...run(entries({ paise: 6000 }, { paise: 25000, fundId: TRAVEL }, { paise: 4000 }), create("b-1"), ["c-1"]).slice, links });
     const off = { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" } as const;
-    const emptied = { type: "EmptyDraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE } as const;
+    const emptied = { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE } as const;
 
     // Stopgap: the spec puts the Bill on the new Fund's draft. C3 (one draft per Fund) makes that draft unambiguous; building it is a task of its own.
     it("CorrectExpense to another Fund: the Bill is taken off the first Fund's draft (for now it goes on no other)", () => {
@@ -2666,7 +2666,7 @@ describe("Claim drafts", () => {
       billOf(split, "b-2").paperlessId = 7; // its document: ready
       const claimed = run(split, create("b-2"), ["c-1"]).slice;
       const { decision, slice } = run(claimed, { type: "DetachBill", billId: "b-2" }, ["e-3"]);
-      expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "ExpectedBillIncreased", "ExpenseLogged", "BillMoved", "EmptyDraftClaimRemoved"]);
+      expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "ExpectedBillIncreased", "ExpenseLogged", "BillMoved", "DraftClaimRemoved"]);
       expect(decision.ok && decision.events[0]).toEqual({ type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-1" });
       expect(billOf(slice, "b-2")).toMatchObject({ claim: null, claimId: null });
       expect(claimView(slice, "c-1")).toBeNull();
@@ -2789,7 +2789,7 @@ describe("Claim drafts", () => {
       for (const c of [...live]) {
         if ([...on.values()].includes(c)) continue;
         live.delete(c);
-        expect(decision.events, `${command.type} emptied ${c}`).toContainEqual(expect.objectContaining({ type: "EmptyDraftClaimRemoved", claimId: c }));
+        expect(decision.events, `${command.type} emptied ${c}`).toContainEqual(expect.objectContaining({ type: "DraftClaimRemoved", claimId: c }));
         emptiedBy.add(command.type);
       }
       expect(Object.keys(slice.claims ?? {}).sort()).toEqual([...live].sort());

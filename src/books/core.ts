@@ -226,6 +226,14 @@ export type Command =
 export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
 
+/**
+ * The events about a Claim itself, each naming the same facts. DraftClaimRemoved: its last Bill left, by whatever
+ * command took it (D3), as a draft Claim exists only while it holds a Bill.
+ */
+export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved"] as const;
+export type ClaimEvent = { readonly type: (typeof CLAIM_EVENTS)[number]; readonly claimId: string; readonly claimantId: string; readonly fundId: string };
+export const isClaimEvent = (event: Event): event is ClaimEvent => (CLAIM_EVENTS as readonly string[]).includes(event.type);
+
 export type Event =
   | {
       readonly type: "ExpenseLogged";
@@ -265,11 +273,8 @@ export type Event =
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
   | { readonly type: "ExpectedBillIncreased"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string }
-  | { readonly type: "ClaimCreated"; readonly claimId: string; readonly claimantId: string; readonly fundId: string }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
-  | { readonly type: "ClaimDiscarded"; readonly claimId: string; readonly claimantId: string }
-  /** Its last Bill left, by whatever command took it (D3): a draft Claim exists only while it holds a Bill. */
-  | { readonly type: "EmptyDraftClaimRemoved"; readonly claimId: string; readonly claimantId: string; readonly fundId: string }
+  | ClaimEvent
   | { readonly type: "BillCancelled"; readonly billId: string; readonly expenseId: string; readonly reason: "cancelled" | "returned" }
   | {
       readonly type: "RefundExpected";
@@ -490,7 +495,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const held = new Set(Object.values(after.expenses).flatMap((e) => e.bills.map((b) => b.claimId)));
   const emptied = Object.values(after.claims ?? {})
     .filter((c) => c.status === "draft" && !held.has(c.id))
-    .map((c): Event => ({ type: "EmptyDraftClaimRemoved", claimId: c.id, claimantId: c.claimantId, fundId: c.fundId }));
+    .map((c): Event => ({ type: "DraftClaimRemoved", claimId: c.id, claimantId: c.claimantId, fundId: c.fundId }));
   return emptied.length ? ok([...decision.events, ...emptied], [...decision.jobs]) : decision;
 }
 
@@ -925,7 +930,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
         ...Object.values(slice.expenses).flatMap((e) =>
           e.bills.filter((b) => b.claimId === claim.id).map((b): Event => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id })),
         ),
-        { type: "ClaimDiscarded", claimId: claim.id, claimantId: claim.claimantId },
+        { type: "ClaimDiscarded", claimId: claim.id, claimantId: claim.claimantId, fundId: claim.fundId },
       ]);
     }
     case "ClaimRefundShortfall":
@@ -1225,7 +1230,7 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ClaimCreated":
       return { ...slice, claims: { ...slice.claims, [event.claimId]: { id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, status: "draft" } } };
     case "ClaimDiscarded":
-    case "EmptyDraftClaimRemoved": {
+    case "DraftClaimRemoved": {
       const { [event.claimId]: _gone, ...claims } = slice.claims ?? {};
       return { ...slice, claims };
     }
