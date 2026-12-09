@@ -13,11 +13,12 @@ import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
 export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean; busy: boolean };
-type V = { b: ReviewBill; ctx: Ctx; ui: UI };
+/** What a field row draws from: the Bill, the batch around it, the screen. */
+type FieldView = { b: ReviewBill; ctx: Ctx; ui: UI };
 
-const fld = (v: V, k: FieldKey) => v.b.fields[k];
-const reading = (v: V, k: FieldKey) => v.b.reading === "reading" && !fld(v, k).confirmed;
-const pend = (v: V, k: FieldKey) => pendingOf(v.b, k, v.ctx);
+const fld = (v: FieldView, k: FieldKey) => v.b.fields[k];
+const reading = (v: FieldView, k: FieldKey) => v.b.reading === "reading" && !fld(v, k).confirmed;
+const pend = (v: FieldView, k: FieldKey) => pendingOf(v.b, k, v.ctx);
 
 // ---------- money in the hero and the editor ----------
 
@@ -40,7 +41,7 @@ function liveGroup(inp: HTMLInputElement) {
   inp.setSelectionRange(q, q);
 }
 
-export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?: boolean; commit(k: FieldKey, raw: string): void; cancel(): void }) {
+export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKey; big?: boolean; commit(k: FieldKey, raw: string): void; cancel(): void }) {
   const ref = useRef<HTMLInputElement>(null);
   const f = fld(v, k);
   useLayoutEffect(() => {
@@ -135,7 +136,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: V; k: FieldKey; big?:
 
 type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void };
 
-function Val({ v, k, ed }: { v: V; k: FieldKey; ed: Ed }) {
+function Val({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
   const f = fld(v, k);
   if (v.ui.editing === k) return <Editor key={`${v.b.ref}:${k}`} v={v} k={k} {...ed} />;
   if (reading(v, k) && k !== "total") return <span className="skel" />;
@@ -149,7 +150,7 @@ function Val({ v, k, ed }: { v: V; k: FieldKey; ed: Ed }) {
   );
 }
 
-function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
+function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolean }) {
   const f = fld(v, k);
   const b = v.b;
   const ds = disp(b, k, v.ctx.bills);
@@ -227,21 +228,21 @@ function Detail({ v, k, noState }: { v: V; k: FieldKey; noState?: boolean }) {
   );
 }
 
-function groupLabel(v: V, k: FieldKey) {
+function groupLabel(v: FieldView, k: FieldKey) {
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
   return `${W.NAMES[k]}, ${t}, ${stateText(v.b, k, v.ctx.bills)}` + (k === "total" && conflict(v.b, k, v.ctx.bills) ? `, ${payText(v.b, v.ctx.bills).replace("≠", W.ARIA.differsFrom)}` : "");
 }
 /** D2: focus alone opens the detail line only when there is no value to click. */
-const noVal = (v: V, k: FieldKey) => fld(v, k).value === null && !fld(v, k).confirmed;
+const noVal = (v: FieldView, k: FieldKey) => fld(v, k).value === null && !fld(v, k).confirmed;
 /** R5-2: what the Claimant did to a confirmed value is always said, at rest too, so focus moves nothing. */
-const noted = (v: V, k: FieldKey) => disp(v.b, k, v.ctx.bills) === "confirmed" && (fld(v, k).differs || fld(v, k).placed || fld(v, k).marked);
-const r2On = (v: V, k: FieldKey) => isStop(v.b, k, v.ctx) || (v.ui.focus === k && noVal(v, k)) || !!pend(v, k) || (fld(v, k).confirmed && conflict(v.b, k, v.ctx.bills)) || noted(v, k);
+const noted = (v: FieldView, k: FieldKey) => disp(v.b, k, v.ctx.bills) === "confirmed" && (fld(v, k).differs || fld(v, k).placed || fld(v, k).marked);
+const r2On = (v: FieldView, k: FieldKey) => isStop(v.b, k, v.ctx) || (v.ui.focus === k && noVal(v, k)) || !!pend(v, k) || (fld(v, k).confirmed && conflict(v.b, k, v.ctx.bills)) || noted(v, k);
 /** R5-14: an empty value already says "Nothing read". */
-const DetailR = ({ v, k }: { v: V; k: FieldKey }) => <Detail v={v} k={k} noState={valueText(v.b, k) === null} />;
-const cls = (v: V, k: FieldKey, base: string) => `${base} ft s-${disp(v.b, k, v.ctx.bills)}${isStop(v.b, k, v.ctx) ? " stop" : ""}${v.ui.focus === k ? " f" : ""}`;
+const DetailR = ({ v, k }: { v: FieldView; k: FieldKey }) => <Detail v={v} k={k} noState={valueText(v.b, k) === null} />;
+const cls = (v: FieldView, k: FieldKey, base: string) => `${base} ft s-${disp(v.b, k, v.ctx.bills)}${isStop(v.b, k, v.ctx) ? " stop" : ""}${v.ui.focus === k ? " f" : ""}`;
 
-export function Row({ v, k, title, ed }: { v: V; k: FieldKey; title?: boolean; ed: Ed }) {
+export function Row({ v, k, title, ed }: { v: FieldView; k: FieldKey; title?: boolean; ed: Ed }) {
   return (
     <div className={cls(v, k, title ? "row title" : "row")} data-key={k} data-hover={k} tabIndex={0} role="group" aria-label={groupLabel(v, k)}>
       <div className="r1">
@@ -260,7 +261,7 @@ export function Row({ v, k, title, ed }: { v: V; k: FieldKey; title?: boolean; e
   );
 }
 
-function HeroVal({ v, ed }: { v: V; ed: Ed }) {
+function HeroVal({ v, ed }: { v: FieldView; ed: Ed }) {
   const f = fld(v, "total");
   if (v.ui.editing === "total") return <Editor key={`${v.b.ref}:total`} v={v} k="total" big {...ed} />;
   if (reading(v, "total"))
@@ -285,7 +286,7 @@ function HeroVal({ v, ed }: { v: V; ed: Ed }) {
     </button>
   );
 }
-function Ev({ v, c = "" }: { v: V; c?: string }) {
+function Ev({ v, c = "" }: { v: FieldView; c?: string }) {
   const ds = disp(v.b, "total", v.ctx.bills);
   const diff = payRel(v.b, v.ctx.bills).k === "diff";
   return (
@@ -309,7 +310,7 @@ function Ev({ v, c = "" }: { v: V; c?: string }) {
 }
 
 /** The crop for a field, or the slot that stands for it (Q22). `act` opens the whole bill. */
-export function CropSlot({ v, k, h, cand, act, right }: { v: V; k: FieldKey; h: number; cand?: number; act?: "view"; right?: boolean }) {
+export function CropSlot({ v, k, h, cand, act, right }: { v: FieldView; k: FieldKey; h: number; cand?: number; act?: "view"; right?: boolean }) {
   const b = v.b;
   const f = fld(v, k);
   const place = b.pages ? cropPlace(b, k, cand) : null;
@@ -321,7 +322,7 @@ export function CropSlot({ v, k, h, cand, act, right }: { v: V; k: FieldKey; h: 
 }
 
 /** Laptop rail (comp 1069-1077): chips, vendor, hero, tally, date, bill number, GSTIN, Payment line, undo link. */
-export function Rail({ v, ed, canUndo }: { v: V; ed: Ed; canUndo: boolean }) {
+export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolean }) {
   const b = v.b;
   const stop = isStop(b, "total", v.ctx);
   return (
@@ -351,7 +352,7 @@ export function Rail({ v, ed, canUndo }: { v: V; ed: Ed; canUndo: boolean }) {
   );
 }
 
-export function Seg({ v }: { v: V }) {
+export function Seg({ v }: { v: FieldView }) {
   const b = v.b;
   if (!b.invoiceOf) return null;
   return (
@@ -364,7 +365,7 @@ export function Seg({ v }: { v: V }) {
     </div>
   );
 }
-export function Tally({ v }: { v: V }) {
+export function Tally({ v }: { v: FieldView }) {
   const b = v.b;
   if (!b.invoiceOf) return null;
   const vs = sameExpense(b, v.ctx.bills).map((m) => m.fields.total.value as Money | null);
@@ -388,7 +389,7 @@ export function Tally({ v }: { v: V }) {
     </div>
   );
 }
-export function Pay({ v, canUndo }: { v: V; canUndo: boolean }) {
+export function Pay({ v, canUndo }: { v: FieldView; canUndo: boolean }) {
   const p = v.b.payment;
   return (
     <>
@@ -404,7 +405,7 @@ export function Pay({ v, canUndo }: { v: V; canUndo: boolean }) {
   );
 }
 /** The status line, "Undo confirm" at its right on a confirmed bill, then the primary (comp 1038-1039). */
-export function Foot({ v, locked }: { v: V; locked: boolean }) {
+export function Foot({ v, locked }: { v: FieldView; locked: boolean }) {
   const p = primaryInfo(v.b, v.ctx, { focus: v.ui.focus, locating: v.ui.locating, done: v.ui.done });
   return (
     <>
@@ -428,7 +429,7 @@ export function Foot({ v, locked }: { v: V; locked: boolean }) {
 
 // ---------- phone (comp 1103-1122) ----------
 
-const edIn = (v: V, k: FieldKey) => {
+const edIn = (v: FieldView, k: FieldKey) => {
   const f = fld(v, k);
   return v.ui.focus === k && !isStop(v.b, k, v.ctx) && !f.confirmed && !pend(v, k) && !f.candidates && f.value !== null && v.ui.editing !== k ? (
     <button type="button" className="lnk ed-in" data-act="edit" data-key={k}>
@@ -437,7 +438,7 @@ const edIn = (v: V, k: FieldKey) => {
   ) : null;
 };
 
-function Cell({ v, k, ed }: { v: V; k: FieldKey; ed: Ed }) {
+function Cell({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
   const f = fld(v, k);
   const cands = !!(f.candidates && !f.confirmed);
   const groups: { i: number; n: number[]; pl: string }[] = [];
@@ -485,7 +486,7 @@ function Cell({ v, k, ed }: { v: V; k: FieldKey; ed: Ed }) {
 }
 
 /** The phone's column: vendor, chips, hero, tally, a crop per field, "View whole bill", Payment line, undo, the peek. */
-export function Column({ v, ed, canUndo, next, noText }: { v: V; ed: Ed; canUndo: boolean; next: ReviewBill | null; noText: boolean }) {
+export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed; canUndo: boolean; next: ReviewBill | null; noText: boolean }) {
   const b = v.b;
   const stop = isStop(b, "total", v.ctx);
   const vds = disp(b, "vendor", v.ctx.bills);

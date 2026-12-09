@@ -155,7 +155,7 @@ export function Slot({ bill, k, h, words, point }: { bill: ReviewBill; k: FieldK
           <b>{head}</b>
           {W.J}
           <u>{W.ACT.point}</u>
-          <span className="sr"> ({W.NAMEL[k]})</span>
+          <span className="sr"> ({W.NAMES_LOWER[k]})</span>
         </span>
       ) : (
         <span>

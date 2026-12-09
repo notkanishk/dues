@@ -6,7 +6,7 @@ import type { FieldKey, UndoEntry } from "@/src/review/bill-review";
 export const J = " · "; // the joiner (Q23)
 
 export const NAMES: Record<FieldKey, string> = { total: "Total", date: "Date", billNo: "Bill number", vendor: "Vendor", gstin: "GSTIN" };
-export const NAMEL: Record<FieldKey, string> = { total: "total", date: "date", billNo: "bill number", vendor: "vendor", gstin: "GSTIN" };
+export const NAMES_LOWER: Record<FieldKey, string> = { total: "total", date: "date", billNo: "bill number", vendor: "vendor", gstin: "GSTIN" };
 
 export const STATE = {
   located: "On the page",
@@ -53,11 +53,11 @@ export const PRIMARY = {
   done: "All bills reviewed",
   next: "Next bill",
   confirm: "Confirm bill",
-  type: (k: FieldKey) => `Type the ${NAMEL[k]}`,
+  type: (k: FieldKey) => `Type the ${NAMES_LOWER[k]}`,
   take: (text: string) => `Take 1${J}${text}`,
   usePage: (text: string) => `Use page value${J}${text}`,
-  confirmField: (k: FieldKey, v: string) => `Confirm ${NAMEL[k]}${J}${v}`,
-  check: (k: FieldKey) => `Check ${NAMEL[k]}`,
+  confirmField: (k: FieldKey, v: string) => `Confirm ${NAMES_LOWER[k]}${J}${v}`,
+  check: (k: FieldKey) => `Check ${NAMES_LOWER[k]}`,
   bill: (again: boolean, total: string, differs: boolean) => `Confirm ${again ? "again" : "bill"}${J}${total}${differs ? `${J}≠ Payment` : ""}`,
 };
 
@@ -88,7 +88,7 @@ export const UNDO_CONFIRM = "Undo confirm";
 
 /** An undo step's name, from its audit log entry: "date edit, B-432". */
 export function stepName(e: UndoEntry): string {
-  const f = e.field ? NAMEL[e.field] : "";
+  const f = e.field ? NAMES_LOWER[e.field] : "";
   const what = {
     "field-confirm": `${f} confirm`,
     "bill-confirm": "bill confirm",
@@ -130,9 +130,9 @@ export const payLine = (amount: string, date: string, method: string) => ["Payme
 
 // Pointing captions
 export const caption = {
-  opposite: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the opposite corner of the ${NAMEL[k]}`,
-  noText: (k: FieldKey, coarse: boolean) => `No text layer here. Drag around the ${NAMEL[k]}, or ${coarse ? "tap" : "click"} two corners, to mark it`,
-  text: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the ${NAMEL[k]} on the bill, or ${coarse ? "tap" : "click"} two corners around it`,
+  opposite: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the opposite corner of the ${NAMES_LOWER[k]}`,
+  noText: (k: FieldKey, coarse: boolean) => `No text layer here. Drag around the ${NAMES_LOWER[k]}, or ${coarse ? "tap" : "click"} two corners, to mark it`,
+  text: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the ${NAMES_LOWER[k]} on the bill, or ${coarse ? "tap" : "click"} two corners around it`,
   keys: `${J}arrows to move, Enter to take`,
   esc: `${J}Esc to cancel`,
 };
@@ -201,7 +201,7 @@ export const cmdZ = (mac: boolean) => (mac ? "⌘Z" : "Ctrl Z");
 export const SINGLE_KEYS = "Single-key shortcuts";
 
 // Phone
-export const PHONE = { view: "View whole bill", layer: "Whole bill", point: (k: FieldKey) => `Point to the ${NAMEL[k]}`, next: (ref: string) => `Next${J}${ref}` };
+export const PHONE = { view: "View whole bill", layer: "Whole bill", point: (k: FieldKey) => `Point to the ${NAMES_LOWER[k]}`, next: (ref: string) => `Next${J}${ref}` };
 
 // Names for assistive tech
 export const ARIA = {
