@@ -17,6 +17,8 @@ import {
   type ClaimState,
   type ClaimStatus,
   claimView,
+  closeChoices,
+  type CloseExpense,
   type Duplicate,
   isPayment,
   type CloseChoice,
@@ -214,10 +216,19 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [0, await expenseOf(tx, refunds, command.refundId)];
     case "CorrectExpense": // into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3)
       return [1, [command.expenseId]];
-    case "CloseExpense":
-      return [0, [command.expenseId]];
+    case "CloseExpense": {
+      // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may need a Fund's new draft (C3).
+      const moves = closeMoves(command);
+      return [moves.length, [command.expenseId, ...moves.map(([, to]) => to)]];
+    }
   }
 }
+
+/** A close's Move it choices (D2), as [billId, toExpenseId]; anything malformed is the core's to refuse. */
+const closeMoves = (command: CloseExpense) =>
+  Object.entries(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).flatMap(([billId, c]) =>
+    c?.choice === "move" && typeof c.toExpenseId === "string" ? [[billId, c.toExpenseId] as const] : [],
+  );
 
 /**
  * Whose lock a command takes (design D5): the owners of the Expenses it touches, in ID order, so two Claimants are
@@ -254,6 +265,8 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
       return [command.billId];
     case "CorrectExpense":
       return onDraftClaim(own(expenses, command.expenseId)?.bills ?? []).map((b) => b.id);
+    case "CloseExpense": // its moved Bills, as MoveBill's
+      return closeMoves(command).map(([billId]) => billId);
     default:
       return null;
   }
@@ -411,6 +424,7 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseLogged":
     case "ExpenseCorrected":
     case "ExpenseClosed":
+    case "ExpenseRemainderWrittenOff":
       return ["expense", event.expenseId];
     case "BillAdded":
     case "BillMoved":
@@ -568,6 +582,15 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.insert(writeOffs).values({
         expenseId: event.expenseId,
         billId: event.billId,
+        amountPaise: event.amount.paise,
+        currency: event.amount.currency,
+        createdAt: at,
+      });
+      return;
+    case "ExpenseRemainderWrittenOff":
+      await tx.insert(writeOffs).values({
+        expenseId: event.expenseId,
+        closeReason: event.reason,
         amountPaise: event.amount.paise,
         currency: event.amount.currency,
         createdAt: at,
@@ -950,6 +973,32 @@ export function createBooks({ db, now, enqueue }: Deps) {
             status: deriveRefund(r),
           })),
         },
+      };
+    },
+
+    /**
+     * The close sheet (expense-tracking "Closing an Expense", D2), so it renders without guessing: each Bill with a
+     * document, with its Reference, amount, status and the choices it may take (none preselected), and each expected
+     * Refund to answer; or the refusal CloseExpense would give now (locked on a submitted Claim, invalid_transition when
+     * closed or settled).
+     */
+    async closeChoices(actor: Actor, id: string) {
+      if (!mayEnter(actor)) return forbidden;
+      const [found] = await loadExpenses(db, actor, [id]);
+      if (!found) return notFound;
+      await auditRead(actor, "expense", found.row);
+      const read = closeChoices({ newIds: [], expenses: { [found.state.id]: found.state } }, found.state.id);
+      if (!read.ok) return read;
+      return {
+        ok: true as const,
+        bills: read.bills.map(({ billId, choices }) => {
+          const b = found.bills.find((x) => x.id === billId)!;
+          return { billId, reference: b.reference, amount: b.amount, status: deriveBill(b), choices };
+        }),
+        refunds: read.refunds.map((refundId) => {
+          const r = found.refunds.find((x) => x.id === refundId)!;
+          return { refundId, reference: r.reference, amount: r.amount };
+        }),
       };
     },
 

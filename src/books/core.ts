@@ -134,15 +134,23 @@ export type CorrectBill = {
 export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId: string };
 /**
  * Closes a draft or open Expense as personal, duplicate or written off (expense-tracking, Closing an Expense). The
- * Claimant answers for each expected Refund: it stays expected, or it is written off.
+ * Claimant answers for each expected Refund: it stays expected, or it is written off; and chooses for each Bill with a
+ * document (D2), with nothing preselected. Every other live Bill is cancelled, off any draft Claim first.
  */
 export type CloseExpense = {
   readonly type: "CloseExpense";
   readonly expenseId: string;
   readonly reason: CloseReason;
   readonly refunds: Readonly<Record<string, "expected" | "written_off">>;
+  /** One choice for each Bill with a document that is not cancelled (closeChoices lists them); omitted: none chosen. */
+  readonly bills?: Readonly<Record<string, BillCloseChoice>>;
 };
 export type CloseReason = "personal" | "duplicate" | "written_off";
+/**
+ * What becomes of one Bill with a document as its Expense closes (D2). keep: it stays where it is, and the Expense stays
+ * open with it. move: as MoveBill moves it. drop (Don't claim it): off any draft Claim, then cancelled.
+ */
+export type BillCloseChoice = { readonly choice: "keep" } | { readonly choice: "move"; readonly toExpenseId: string } | { readonly choice: "drop" };
 /**
  * "No more invoices" on an Order (W2.9), and "Close the order?" for a leftover under ₹10 (yes is not_claiming): the
  * expected Bill is closed out and its remainder becomes an expected Refund, a ready No bill, or written off.
@@ -320,6 +328,8 @@ export type Event =
   /** An expected Refund the Claimant will not get back: it leaves Σ Refunds and its amount joins Σ written off. */
   | { readonly type: "RefundWrittenOff"; readonly refundId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "ExpenseClosed"; readonly expenseId: string; readonly reason: CloseReason }
+  /** A close that keeps a Bill (D2): the part of the Payment nothing covers joins Σ written off, with the close reason. */
+  | { readonly type: "ExpenseRemainderWrittenOff"; readonly expenseId: string; readonly reason: CloseReason; readonly amount: Money }
   /** "No more invoices": the expected Bill stops waiting; amount is the remainder it held. */
   | { readonly type: "ExpectedBillClosedOut"; readonly billId: string; readonly expenseId: string; readonly choice: CloseChoice; readonly amount: Money }
   /** Not claiming: the closed-out remainder joins Σ written off. */
@@ -341,6 +351,7 @@ export type RejectionReason =
   | "blocked_duplicate"
   | "blocked_check"
   | "needs_description"
+  | "needs_choice"
   | "stale_form"
   | "idempotency_conflict"
   | "validation";
@@ -349,7 +360,8 @@ export type RejectionReason =
  * Payback link, or the same Bill of the same Claimant already on a Claim (or going on one with it).
  */
 export type Duplicate = "ledger" | "shared" | "on_claim";
-export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly blocker?: Duplicate };
+/** needs_choice: a close is missing a choice for these Bills (billIds, in the Expense's order), as nothing is preselected (D2). */
+export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly blocker?: Duplicate; readonly billIds?: readonly string[] };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
 export type BillKind = "invoice" | "informal" | "payment_proof" | "no_bill";
@@ -499,7 +511,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   return emptied.length ? ok([...decision.events, ...emptied], [...decision.jobs]) : decision;
 }
 
-function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): Decision {
+function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   switch (command.type) {
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
@@ -723,33 +735,60 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
       return ok([{ type: "DiffersConfirmed", billId: found.bill.id, expenseId: found.expense.id }]);
     }
     case "CloseExpense": {
-      const expense = own(slice.expenses, command.expenseId);
-      if (!expense) return reject("not_found");
-      const { status } = deriveExpense(expense);
-      if (status !== "draft" && status !== "open") return reject("invalid_transition");
-      // ponytail: the spec now asks per Bill with a document (D2) instead of refusing; built with task 4.2f.
-      if (onSubmittedClaim(expense)) return reject("locked");
+      const found = closable(slice, command.expenseId);
+      if (!found.ok) return found;
+      const { expense } = found;
       if (!CLOSE_REASONS.includes(command.reason)) return rejectField("reason");
       // One answer for each expected Refund Dues waits for, and nothing else: claimed in full is never written off (O4).
       const expected = expense.refunds.filter(awaited);
       const answers = command.refunds ?? {};
       const answered = expected.every((r) => answers[r.id] === "expected" || answers[r.id] === "written_off");
       if (!answered || Object.keys(answers).length !== expected.length) return rejectField("refunds");
+      // One choice for each Bill with a document, and nothing else; none is preselected, so a missing one is named (D2).
+      const choices = command.bills ?? {};
+      if (typeof choices !== "object" || choices === null || Array.isArray(choices)) return rejectField("bills");
+      const asking = asked(expense).map((b) => b.id);
+      if (Object.entries(choices).some(([id, c]) => !asking.includes(id) || !isBillChoice(c))) return rejectField("bills");
+      const missing = asking.filter((id) => !Object.hasOwn(choices, id));
+      if (missing.length) return { ok: false, reason: "needs_choice", billIds: missing };
+
+      let after = slice;
+      const events: Event[] = [];
+      const take = (more: readonly Event[]) => {
+        events.push(...more);
+        after = more.reduce(apply, after);
+      };
+      let used = 0; // new ids the moves took for the Fund drafts they made
+      for (const { id } of expense.bills.filter((b) => !b.cancelled)) {
+        const choice = own(choices, id);
+        if (choice?.choice === "keep") continue;
+        if (choice?.choice === "move") {
+          // MoveBill's own rules and events: the duplicate guard first, a draft follows its Fund, an open Check joins none.
+          const moved = decideOne({ ...after, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: id, toExpenseId: choice.toExpenseId }, actor, now);
+          if (!moved.ok) return moved;
+          used += moved.events.filter((e) => e.type === "ClaimCreated").length;
+          take(moved.events);
+          continue;
+        }
+        // Don't claim it, and every Bill without a document: off any draft Claim first, as a return does (O3), then cancelled.
+        const bill = after.expenses[expense.id]!.bills.find((b) => b.id === id)!;
+        take([...offDraft(expense.id, [bill]), { type: "BillCancelled", billId: id, expenseId: expense.id, reason: "cancelled" }]);
+      }
+      take(
+        expected
+          .filter((r) => answers[r.id] === "written_off")
+          .map((r): Event => ({ type: "RefundWrittenOff", refundId: r.id, expenseId: expense.id, amount: r.amount })),
+      );
+      // A kept Bill holds the Expense open (D2): only the part of the Payment nothing covers is written off, with the
+      // close reason. Its documents keep their tags. Unknown while an amount is blank: nothing is written off blind.
+      if (Object.values(choices).some((c) => c.choice === "keep")) {
+        const left = openAmount(after.expenses[expense.id]!);
+        if (!left) return rejectField("amount");
+        // ponytail: a kept Bill over the Payment leaves a mismatch; nothing below zero is written off.
+        return ok(left.paise > 0 ? [...events, { type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: command.reason, amount: left }] : events);
+      }
       return ok(
-        [
-          // Every live Bill is cancelled; one on a draft Claim comes off it first, as a return does (decision O3). A
-          // submitted one was refused above, so none is left on a Claim.
-          ...expense.bills
-            .filter((b) => !b.cancelled)
-            .flatMap((b): Event[] => [
-              ...offDraft(expense.id, [b]),
-              { type: "BillCancelled", billId: b.id, expenseId: expense.id, reason: "cancelled" },
-            ]),
-          ...expected
-            .filter((r) => answers[r.id] === "written_off")
-            .map((r): Event => ({ type: "RefundWrittenOff", refundId: r.id, expenseId: expense.id, amount: r.amount })),
-          { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason },
-        ],
+        [...events, { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason }],
         // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID.
         [
           {
@@ -820,9 +859,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, _now: Date): De
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       const { expense, bill } = found;
-      // Only a delivered Bill moves: the expected remainder is the Order's own, and cancelled is for good.
-      if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition");
-      if (stays(expense, bill)) return reject("invalid_transition");
+      if (!moves(expense, bill) || !bill.amount) return reject("invalid_transition");
       const out = moveExpected(expense, bill.amount.paise);
       if (!Array.isArray(out)) return out;
       if (command.type === "DetachBill") {
@@ -1095,6 +1132,11 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
 }
 
 /**
+ * Whether a Bill moves or detaches, on its own side (MoveBill, DetachBill, closeChoices): only a delivered Bill, as the
+ * expected remainder is the Order's own and cancelled is for good, and none that stays with its Expense.
+ */
+const moves = (expense: ExpenseState, bill: BillState) => !bill.cancelled && !!bill.fulfilledOn && !!bill.amount && !stays(expense, bill);
+/**
  * A Bill that is not returned, moved or detached: one with money back on it, whose partial Refunds stay with its Expense
  * (undecided, O4), or a shortfall's No bill, which stays with its Refund so the difference is claimed once (A3b).
  */
@@ -1293,6 +1335,10 @@ export function apply(slice: Slice, event: Event): Slice {
       const writtenOff = sum([expense.writtenOff, event.amount]);
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, refunds, writtenOff } } };
     }
+    case "ExpenseRemainderWrittenOff": {
+      const expense = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: sum([expense.writtenOff, event.amount]) } } };
+    }
     case "ExpenseClosed": {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, closedReason: event.reason } } };
@@ -1415,6 +1461,42 @@ export function deriveExpense(expense: ExpenseState): {
   const settled =
     open?.paise === 0 && bills.every((b) => b === "reimbursed" || b === "cancelled") && !expense.refunds.some(awaited);
   return settled ? at("settled") : at("open", whyOpen(expense, open));
+}
+
+/** The Bills a close asks about (D2): each with a document, not cancelled. */
+const asked = (expense: ExpenseState) => expense.bills.filter((b) => !b.cancelled && b.paperlessId !== null);
+const isBillChoice = (c: unknown): c is BillCloseChoice => {
+  const { choice, toExpenseId } = (typeof c === "object" && c !== null ? c : {}) as { choice?: unknown; toExpenseId?: unknown };
+  return choice === "keep" || choice === "drop" || (choice === "move" && typeof toExpenseId === "string");
+};
+/** The one rule for whether an Expense may be closed now, for CloseExpense and closeChoices: draft or open, nothing locked. */
+// ponytail: a Bill on a submitted or reimbursed Claim locks the close until recall (task 4.10) and Owed to university
+// (tasks 2.15c-owed, 2.15d-owed) are built; then it is asked about too (task 4.2f).
+function closable(slice: Slice, expenseId: string) {
+  const expense = own(slice.expenses, expenseId);
+  if (!expense) return reject("not_found");
+  const { status } = deriveExpense(expense);
+  if (status !== "draft" && status !== "open") return reject("invalid_transition");
+  if (onSubmittedClaim(expense)) return reject("locked");
+  return { ok: true as const, expense };
+}
+/**
+ * What the close sheet asks (D2), so it renders without guessing: each Bill with a document and the choices it may take
+ * (Move only where MoveBill would take it, on the Bill's side; its target is the sheet's to pick), and each expected Refund
+ * to answer. The refusal CloseExpense would give when the Expense can't be closed.
+ */
+export function closeChoices(slice: Slice, expenseId: string) {
+  const found = closable(slice, expenseId);
+  if (!found.ok) return found;
+  const { expense } = found;
+  return {
+    ok: true as const,
+    bills: asked(expense).map((b) => ({
+      billId: b.id,
+      choices: (!expense.draft && moves(expense, b) ? ["keep", "move", "drop"] : ["keep", "drop"]) as BillCloseChoice["choice"][],
+    })),
+    refunds: expense.refunds.filter(awaited).map((r) => r.id),
+  };
 }
 
 /**

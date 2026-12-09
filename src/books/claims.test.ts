@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claims, idempotencyKeys, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claims, idempotencyKeys, ledgerLines, writeOffs } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor, Command, Job } from "./core";
 
@@ -524,5 +524,105 @@ describe("Closing and returning while on a draft", () => {
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }], total: rupees(25000) } });
     // Cancelled for good: it cannot go back on the Claim.
     expect(await books.execute(mickey, { type: "AddBill", claimId, billId: b.billId })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+});
+
+// Closing per Bill with a document (D2; expense-tracking "Closing an Expense"; platform-foundations "Automatic changes are
+// shown"; tasks 4.2e, 4.2f). E-213: a ₹2,770.00 shop payment whose B-431 of ₹730.00 is an Invoice with its document.
+describe("Closing per Bill with a document", () => {
+  const e213 = async (actor: Actor) => {
+    const found = await invoice(actor, 277000, `GPB-${randomUUID().slice(0, 8)}`);
+    await db.update(bills).set({ amountPaise: 73000 }).where(eq(bills.id, found.billId));
+    return found;
+  };
+  const retag = (expenseId: string, add: string[]) => ({ name: "paperless.setTags", data: { expenseId, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add } });
+  type Close = Extract<Command, { type: "CloseExpense" }>;
+  const closeOf = (expenseId: string, bills?: Close["bills"], reason: Close["reason"] = "personal"): Close => ({ type: "CloseExpense", expenseId, reason, refunds: {}, ...(bills && { bills }) });
+  const writeOffsOf = (expenseId: string) =>
+    db.select({ refundId: writeOffs.refundId, billId: writeOffs.billId, closeReason: writeOffs.closeReason, amountPaise: writeOffs.amountPaise }).from(writeOffs).where(eq(writeOffs.expenseId, expenseId));
+
+  it("Nothing preselected: the choices read lists B-431 with all three, and a close without a choice is refused naming it, leaving no trace", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    const read = await books.closeChoices(mickey, a.expenseId);
+    expect(read).toEqual({ ok: true, bills: [{ billId: a.billId, reference: expect.stringMatching(/^B-[1-9]\d*$/), amount: rupees(73000), status: "ready", choices: ["keep", "move", "drop"] }], refunds: [] });
+    await refusedLeavesNoTrace(mickey, closeOf(a.expenseId), { ok: false, reason: "needs_choice", billIds: [a.billId] });
+    expect(await books.closeChoices(claimant(), a.expenseId)).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("Keep it: the ₹2,040.00 without a document is written off as personal in one write_offs row, B-431 stays ready, E-213 stays open", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    const jobs = enqueued.length;
+    // Listed before confirming (D1): the write-off, and no retag, before anything changes.
+    const close = closeOf(a.expenseId, { [a.billId]: { choice: "keep" } });
+    const listed = { ok: true, events: [{ type: "ExpenseRemainderWrittenOff", expenseId: a.expenseId, reason: "personal", amount: rupees(204000) }] };
+    expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [] });
+    expect(await writeOffsOf(a.expenseId)).toEqual([]);
+    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await writeOffsOf(a.expenseId)).toEqual([{ refundId: null, billId: null, closeReason: "personal", amountPaise: 204000 }]);
+    expect(enqueued).toHaveLength(jobs); // not closed: its documents keep their tags
+    expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "open", closedReason: null, openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: [{ status: "ready" }] } });
+    expect(await commandRows(mickey, "CloseExpense")).toMatchObject([{ event: "ExpenseRemainderWrittenOff", entity: "expense", entityId: a.expenseId, fromState: "open", toState: "open" }]);
+  });
+
+  it("Move it to another payment: B-431 moves to E-209 under both locks and E-213 is closed; preview lists it first and moves nothing", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    const e209 = (await entry(mickey, 6000)).expenseId;
+    const close = closeOf(a.expenseId, { [a.billId]: { choice: "move", toExpenseId: e209 } }, "duplicate");
+    const listed = {
+      ok: true,
+      events: [
+        { type: "BillMoved", billId: a.billId, fromExpenseId: a.expenseId, toExpenseId: e209 },
+        { type: "ExpenseClosed", expenseId: a.expenseId, reason: "duplicate" },
+      ],
+    };
+    expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["ready"]); // previewed, not moved
+    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await books.expense(mickey, e209)).toMatchObject({ ok: true, expense: { bills: [{ id: a.billId, status: "ready" }, { status: "ready" }] } }); // in the order made
+    expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "closed", bills: [] } });
+    // Another Claimant's Expense is not a target: not_found, as MoveBill.
+    const other = (await entry(claimant(), 6000)).expenseId;
+    const b = await e213(mickey);
+    expect(await books.execute(mickey, closeOf(b.expenseId, { [b.billId]: { choice: "move", toExpenseId: other } }))).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("Don't claim it, on a draft Claim: preview lists leaving the draft, cancelling, closing, the draft's removal and the retag; execute does exactly that", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    const close = closeOf(a.expenseId, { [a.billId]: { choice: "drop" } });
+    const listed = {
+      ok: true,
+      events: [
+        { type: "BillRemovedFromClaim", billId: a.billId, expenseId: a.expenseId },
+        { type: "BillCancelled", billId: a.billId, expenseId: a.expenseId, reason: "cancelled" },
+        { type: "ExpenseClosed", expenseId: a.expenseId, reason: "personal" },
+        { type: "DraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
+      ],
+    };
+    expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, ["personal"])] });
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]);
+    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["cancelled"]);
+    expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
+  });
+
+  it("On a submitted Claim: the choices read and the close are both refused as locked until recall and Owed to university (task 4.2f)", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    await db.update(claims).set({ status: "submitted" }).where(eq(claims.id, claimId)); // no command submits yet (task 4.10)
+    expect(await books.closeChoices(mickey, a.expenseId)).toEqual({ ok: false, reason: "locked" });
+    expect(await books.execute(mickey, closeOf(a.expenseId, { [a.billId]: { choice: "keep" } }))).toEqual({ ok: false, reason: "locked" });
+  });
+
+  it("the database holds a write-off to one thing: a close reason alone, or with a Refund, is refused", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "lost", amountPaise: 100 })).rejects.toThrow();
+    await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "personal", billId: a.billId, amountPaise: 100 })).rejects.toThrow();
   });
 });
