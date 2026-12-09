@@ -2,15 +2,16 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claims, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claims, idempotencyKeys, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
-import type { Actor, Command } from "./core";
+import type { Actor, Command, Job } from "./core";
 
 // Claim drafts through Books' Interface against a real Postgres (claims "Claim eligibility of Bills", "Building a draft
 // Claim", "Draft edits only"; tasks 4.1, 4.2). Fresh Claimants in every test; invented shops, numbers and amounts.
 
 const NOW = new Date("2026-11-20T10:00:00.000Z");
-const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
+const enqueued: Job[] = [];
+const books = createBooks({ db, now: () => NOW, enqueue: async (_, job) => void enqueued.push(job) });
 const fund = async (actor: Actor, name = "Travel grant") => {
   const event = ok(await books.execute(actor, { type: "CreateFund", name })).events[0];
   if (event?.type !== "FundCreated") throw new Error("expected FundCreated");
@@ -59,6 +60,14 @@ const statusOf = async (actor: Actor, expenseId: string) => {
 };
 const commandRows = (actor: Actor, command: string) =>
   db.select().from(auditLog).where(and(eq(auditLog.actorId, actor.claimantId), eq(auditLog.command, command))).orderBy(auditLog.id);
+/** A refused command writes nothing: no audit row, no idempotency row, no job. */
+const refusedLeavesNoTrace = async (actor: Actor, command: Command, refusal: Result) => {
+  const [key, jobs] = [randomUUID(), enqueued.length];
+  expect(await books.execute(actor, command, { idempotencyKey: key })).toEqual(refusal);
+  expect(await commandRows(actor, command.type)).toEqual([]);
+  expect(await db.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, key))).toEqual([]);
+  expect(enqueued).toHaveLength(jobs);
+};
 
 beforeAll(() => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
@@ -426,6 +435,26 @@ describe("Expense moved while its Bill is on a draft", () => {
     expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { lines: expect.arrayContaining([expect.objectContaining({ billId: a.billId })]) } });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
   });
+  it("MoveBill into another Fund that has a draft: the Bill goes on that draft beside another Expense's; the first keeps its other Bill", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    const [logged, t] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events;
+    if (logged?.type !== "ExpenseLogged" || t?.type !== "BillAdded") throw new Error("expected an entry");
+    const travelDraft = claimIdOf(await books.execute(mickey, create(t.billId)));
+    const target = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(9000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Train", fundId: travel })).events[0];
+    if (target?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+    const a = await entry(mickey, 6000);
+    const b = await entry(mickey, 4000);
+    const first = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    const events = ok(await books.execute(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: target.expenseId })).events;
+    expect(events.map((e) => e.type)).not.toContain("ClaimCreated");
+    expect(await books.claim(mickey, travelDraft)).toMatchObject({
+      ok: true,
+      claim: { lines: expect.arrayContaining([expect.objectContaining({ billId: t.billId, expenseId: logged.expenseId }), expect.objectContaining({ billId: a.billId, expenseId: target.expenseId })]) },
+    });
+    expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
+  });
+
   it("MoveBill into an Expense of another Fund: the Bill goes on that Fund's draft; a duplicate block refuses the move", async () => {
     const mickey = claimant();
     const travel = await fund(mickey);
@@ -437,7 +466,7 @@ describe("Expense moved while its Bill is on a draft", () => {
     const first = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
     // A Ledger line imported since: a's move is refused, and a stays where it was.
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo, amountPaise: 3000, source: "import" });
-    expect(await books.execute(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: t.expenseId })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    await refusedLeavesNoTrace(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: t.expenseId }, { ok: false, reason: "blocked_duplicate", blocker: "ledger" });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }, { billId: b.billId }] } });
     const events = ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: t.expenseId })).events;
     expect(events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMoved", "ClaimCreated", "BillAddedToClaim"]);
@@ -453,7 +482,7 @@ describe("Expense moved while its Bill is on a draft", () => {
     const first = claimIdOf(await books.execute(mickey, create(a.billId)));
     // A Ledger line imported since it went on the first draft.
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo, amountPaise: 118000, source: "import" });
-    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, fundId: travel })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    await refusedLeavesNoTrace(mickey, { type: "CorrectExpense", expenseId: a.expenseId, fundId: travel }, { ok: false, reason: "blocked_duplicate", blocker: "ledger" });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }] } });
   });
 });
