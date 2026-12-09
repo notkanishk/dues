@@ -185,6 +185,14 @@ function contract(name: string, s: Subject) {
       expect(await t.act({ type: "set", ref: "B-431", field: "gstin", value: "GSTIN:", from: "page", at: { page: 1, rect: [8, 11.4, 4, 2] } })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
       expect(fields(t.bill("B-431"))).toBe(was);
     });
+    it("an invalid refusal says whether a value or an action was refused", async () => {
+      const t = await start();
+      expect(await t.act({ type: "set", ref: "B-431", field: "date", value: "2026-02-31", from: "typed" })).toMatchObject({ refusal: { why: "invalid", field: "date", what: "value" } });
+      expect(await t.act({ type: "absent", ref: "B-432", field: "total" })).toMatchObject({ refusal: { why: "invalid", field: "total", what: "action" } });
+      expect(await t.act({ type: "mark", ref: "B-431", field: "total", at: { page: 9, rect: [10, 10, 10, 3] } })).toMatchObject({ refusal: { why: "invalid", what: "action" } });
+      expect(await t.act({ type: "confirm-field", ref: "B-432", field: "date" })).toMatchObject({ refusal: { why: "invalid", what: "action" } });
+      expect(await t.act({ type: "pick", ref: "B-432", field: "date", choice: 9 })).toMatchObject({ refusal: { why: "invalid", what: "action" } });
+    });
     it("a malformed command is refused as malformed and touches no prototype", async () => {
       const t = await start();
       const was = fields(t.bill("B-431"));

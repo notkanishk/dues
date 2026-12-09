@@ -59,7 +59,7 @@ describe("the one status line", () => {
 describe("the glossary in code", () => {
   it("names the undo history for what it is: a Ledger is the record of submitted Claim lines", async () => {
     const { readdirSync, readFileSync } = await import("node:fs");
-    const dirs = [new URL(".", import.meta.url)]; // this screen's code; src/review may speak of the Ledger it feeds
+    const dirs = [new URL(".", import.meta.url), new URL("../../../src/review/", import.meta.url)];
     const src = (d: URL) => readdirSync(d).filter((f) => !f.includes(".test."));
     const hits = dirs.flatMap((d) => src(d).filter((f) => /ledger/i.test(f) || /ledger/i.test(readFileSync(new URL(f, d), "utf8"))));
     expect(hits).toEqual([]);

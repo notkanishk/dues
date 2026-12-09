@@ -532,14 +532,14 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
   const k = "field" in cmd ? cmd.field : null;
   const f = k ? b.fields[k] : null;
   const shownF = k ? v.fields[k] : null;
-  const bad = (): Refusal => (k ? { why: "invalid", field: k } : { why: "malformed" });
+  const bad = (field: FieldKey, what: "value" | "action" = "action"): Refusal => ({ why: "invalid", field, what });
   switch (cmd.type) {
     case "set": {
-      if (!f || !validValue(cmd.field, cmd.value, cmd.from === "page")) return bad();
+      if (!f || !validValue(cmd.field, cmd.value, cmd.from === "page")) return bad(cmd.field, "value");
       if (v.reading === "reading" && cmd.field !== "total") return { why: "reading" };
       if (cmd.from === "page") {
         // finishLocate 835-837; and "Use the page value" (confirmField 767): same rules
-        if (!validPlace(b, cmd.at)) return bad();
+        if (!validPlace(b, cmd.at)) return bad(cmd.field);
         Object.assign(f, { value: cmd.value, box: cmd.at, labelWord: null, marked: false, placed: true, state: "located", confirmed: true, candidates: null });
         reopen(b, cmd.field);
         return { entry: "from-page", field: cmd.field };
@@ -565,25 +565,25 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
     }
     case "pick": {
       const cd = f?.candidates?.[cmd.choice - 1];
-      if (!f || !cd || (f.confirmed && !f.byBill)) return bad();
+      if (!f || !cd || (f.confirmed && !f.byBill)) return bad(cmd.field);
       Object.assign(f, { value: cd.value, box: cd.box, labelWord: cd.labelWord, state: "located", candidates: null, confirmed: true });
       reopen(b, cmd.field);
       return { entry: "field-confirm", field: cmd.field };
     }
     case "mark": {
-      if (!f || !validPlace(b, cmd.at)) return bad();
+      if (!f || !validPlace(b, cmd.at)) return bad(cmd.field);
       f.marked = true;
       f.box = cmd.at;
       reopen(b, cmd.field);
       return { entry: "mark", field: cmd.field };
     }
     case "absent": {
-      if (!f || shownF!.state !== "missing" || f.required) return bad();
+      if (!f || shownF!.state !== "missing" || f.required) return bad(cmd.field);
       Object.assign(f, { confirmed: true, absent: true, state: "missing", value: null });
       return { entry: "absent", field: cmd.field };
     }
     case "confirm-field": {
-      if (!f || (shownF!.candidates && !f.confirmed) || (shownF!.value === null && !f.absent)) return bad();
+      if (!f || (shownF!.candidates && !f.confirmed) || (shownF!.value === null && !f.absent)) return bad(cmd.field);
       f.confirmed = true;
       return { entry: "field-confirm", field: cmd.field };
     }

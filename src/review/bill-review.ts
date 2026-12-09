@@ -98,7 +98,7 @@ export type Refusal =
   | { readonly why: "stops"; readonly count: number }
   | { readonly why: "unseen" }
   | { readonly why: "reading" }
-  | { readonly why: "invalid"; readonly field: FieldKey }
+  | { readonly why: "invalid"; readonly field: FieldKey; readonly what: "value" | "action" } // a value it cannot take, or a step it cannot take
   | { readonly why: "malformed" } // the command itself did not parse
   | { readonly why: "nothing-to-undo" }
   | { readonly why: "gone" };
@@ -115,7 +115,7 @@ const own = (o: Obj, k: string) => (Object.hasOwn(o, k) ? o[k] : undefined);
 const int = (x: unknown, min: number): x is number => Number.isSafeInteger(x) && (x as number) >= min;
 /** Text no longer than `max`: a reference or a visit is short, a typed value a line at most. */
 const str = (x: unknown, max = 64): x is string => typeof x === "string" && x.length <= max;
-const VALUE_MAX = 200;
+export const VALUE_MAX = 200;
 function asMoney(x: unknown): Money | null {
   return isObj(x) && int(own(x, "paise"), Number.MIN_SAFE_INTEGER) && own(x, "currency") === "INR" ? { paise: own(x, "paise") as number, currency: "INR" } : null;
 }

@@ -3,7 +3,7 @@
 // The fields as the rail (laptop) and the column (phone) draw them: rows, the hero, details, editors, the foot
 // (comp 992-1039, 1069-1077, 1103-1122). Pure views of the store; every action is a data-act the shell delegates.
 import { useLayoutEffect, useRef } from "react";
-import type { FieldKey, ReviewBill } from "@/src/review/bill-review";
+import { type FieldKey, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
 import { formatRupees, type Money, sum } from "@/src/money/money";
 import { type Ctx, conflict, disp, type Focus, figures, isStop, parseAmount, payRel, pendingOf, sameExpense, stripCurrency } from "@/src/review/state";
 import { Glyph } from "./marks";
@@ -12,7 +12,7 @@ import { evText, fmtD, payText, primaryInfo, stateText, valueText } from "./text
 import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
-export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; cur: boolean; busy: boolean; hover: FieldKey | null };
+export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; editError: string; cur: boolean; busy: boolean; hover: FieldKey | null };
 /** What a field row draws from: the Bill, the batch around it, the screen. */
 type FieldView = { b: ReviewBill; ctx: Ctx; ui: UI };
 
@@ -92,67 +92,51 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
   };
   const c = big ? "ed big" : "ed";
   // a refused value: the reason sits beside the editor and is its description; the status line says it too
-  const err = v.ui.editing === k && v.ui.status ? v.ui.status : "";
+  const err = v.ui.editing === k ? v.ui.editError : "";
   const id = `ed-err-${k}`;
-  const inv = err ? { "aria-invalid": true, "aria-describedby": id } : {};
-  const why = err ? (
-    <span id={id} className="ed-err">
-      {err}
-    </span>
-  ) : null;
-  if (k === "total") {
-    const init = f.value !== null ? figures(f.value as Money) : "";
-    return (
-      <>
+  const common = { ref, readOnly: v.ui.busy, className: c, name: k, onKeyDown: onKey, ...(err ? { "aria-invalid": true, "aria-describedby": id } : {}) };
+  const init = k === "total" && f.value !== null ? figures(f.value as Money) : "";
+  const input =
+    k === "total" ? (
       <input
-        {...inv}
-        ref={ref}
-        readOnly={v.ui.busy}
-        className={c}
-        name="total"
+        {...common}
         type="text"
         inputMode="decimal"
         lang="en-IN"
+        maxLength={VALUE_MAX}
         aria-label={W.ARIA.totalEditor}
         autoComplete="off"
         defaultValue={init}
         placeholder={W.AMOUNT_PLACEHOLDER}
         style={{ "--n": Math.max(8, init.length + 1) } as React.CSSProperties}
         onInput={(e) => regroup(e.currentTarget)}
-        onKeyDown={onKey}
         onBlur={(e) => {
           const p = parseAmount(e.currentTarget.value);
           if (p) e.currentTarget.value = figures(p);
         }}
       />
-      {why}
-      </>
-    );
-  }
-  if (k === "date")
-    return (
-      <>
-        <input {...inv} ref={ref} readOnly={v.ui.busy} className={c} name="date" type="date" aria-label={W.ARIA.dateEditor} defaultValue={(f.value as string | null) ?? ""} onKeyDown={onKey} />
-        {why}
-      </>
+    ) : k === "date" ? (
+      <input {...common} type="date" aria-label={W.ARIA.dateEditor} defaultValue={(f.value as string | null) ?? ""} />
+    ) : (
+      <input
+        {...common}
+        type="text"
+        maxLength={VALUE_MAX}
+        spellCheck={false}
+        autoCapitalize={k === "gstin" ? "characters" : undefined}
+        aria-label={W.NAMES[k]}
+        autoComplete="off"
+        defaultValue={(f.value as string | null) ?? ""}
+      />
     );
   return (
     <>
-    <input
-      {...inv}
-      ref={ref}
-      readOnly={v.ui.busy}
-      className={c}
-      name={k}
-      type="text"
-      spellCheck={false}
-      autoCapitalize={k === "gstin" ? "characters" : undefined}
-      aria-label={W.NAMES[k]}
-      autoComplete="off"
-      defaultValue={(f.value as string | null) ?? ""}
-      onKeyDown={onKey}
-    />
-    {why}
+      {input}
+      {err && (
+        <span id={id} className="ed-err">
+          {err}
+        </span>
+      )}
     </>
   );
 }
@@ -255,8 +239,10 @@ function groupLabel(v: FieldView, k: FieldKey) {
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
   const r = k === "total" && conflict(v.b, k, v.ctx.bills) ? payRel(v.b, v.ctx.bills) : null;
-  const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less), disp(v.b, k, v.ctx.bills) === "conflict") : "";
-  return [W.NAMES[k], t, stateText(v.b, k, v.ctx.bills), pay].filter(Boolean).join(", ");
+  const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less)) : "";
+  // the gap line says "differs from Payment" itself, so the state words do not say it again
+  const state = pay && disp(v.b, k, v.ctx.bills) === "conflict" ? "" : stateText(v.b, k, v.ctx.bills);
+  return [W.NAMES[k], t, state, pay].filter(Boolean).join(", ");
 }
 /** D2: focus alone opens the detail line only when there is no value to click. */
 const noVal = (v: FieldView, k: FieldKey) => fld(v, k).value === null && !fld(v, k).confirmed;
@@ -538,7 +524,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
   );
   return (
     <>
-      <div className={`B-ven ft s-${vds}${isStop(b, "vendor", v.ctx) ? " stop" : ""}${v.ui.focus === "vendor" ? " f" : ""}`} data-key="vendor" data-hover="vendor" tabIndex={0} role="group" aria-label={groupLabel(v, "vendor")}>
+      <div className={cls(v, "vendor", "B-ven")} data-key="vendor" data-hover="vendor" tabIndex={0} role="group" aria-label={groupLabel(v, "vendor")}>
         <span className="vv B-val">
           <span className="B-vendor">
             <Val v={v} k="vendor" ed={ed} />

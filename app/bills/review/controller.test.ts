@@ -212,6 +212,30 @@ describe("typed input runs the page's validators", () => {
     expect(t.sent).toEqual([]);
     expect(t.get().status).toBe("That isn’t a GSTIN");
     expect(t.get().editing).toBe("gstin");
+    expect(t.get().editError).toBe("That isn’t a GSTIN");
+  });
+  it("only a refused value is the editor's error; a stale or failed save is not", async () => {
+    const t = await screen();
+    t.c.startEdit("billNo");
+    t.act.mockResolvedValueOnce({ ok: false, refusal: { why: "stale" }, bills: [] });
+    t.c.commitEdit("billNo", "INV-9");
+    await t.settle();
+    expect(t.get().status).toBe("This bill changed somewhere else. Check it again.");
+    expect(t.get().editError).toBe("");
+    t.act.mockResolvedValueOnce({ ok: false, refusal: { why: "invalid", field: "billNo", what: "value" }, bills: [] });
+    t.c.commitEdit("billNo", "INV-9");
+    await t.settle();
+    expect(t.get().editError).toBe("Nothing there");
+    t.c.cancelEdit();
+    expect(t.get().editError).toBe("");
+  });
+  it("a refused action is not called a bad value", async () => {
+    const t = await screen();
+    t.c.startLocate("total");
+    t.c.finishLocate("total", null, { page: 9, rect: [10, 10, 10, 3] }); // B-431 has no page 9
+    await t.settle();
+    expect(t.sent.at(-1)?.type).toBe("mark");
+    expect(t.get().status).toBe("Can’t do that to the total");
   });
 });
 
@@ -232,6 +256,29 @@ describe("undoing only the open choice, from another bill", () => {
     expect(t.get().pending).toBeNull();
     expect(t.get().toast).toBeNull();
     expect(t.get().status).toBe("Undone: total from the page, B-431");
+  });
+  it("keeps another bill's toast", async () => {
+    const t = await screen();
+    t.c.startLocate("total");
+    t.c.finishLocate("total", "4,998.00", { page: 1, rect: [82, 28.5, 4, 2] }); // B-431
+    t.c.go(1);
+    t.c.emit({ toast: { text: "Confirmed B-433", t: 1, ref: "B-433" } });
+    t.c.historyOpen();
+    t.c.historyApply();
+    expect(t.get().idx).toBe(0);
+    expect(t.get().toast?.ref).toBe("B-433");
+  });
+  it("after a reload that lost its bill, only drops the choice and stays put", async () => {
+    const t = await screen();
+    t.c.startLocate("total");
+    t.c.finishLocate("total", "4,998.00", { page: 1, rect: [82, 28.5, 4, 2] }); // B-431
+    t.c.go(1);
+    t.c.emit({ bills: t.get().bills.filter((b) => b.ref !== "B-431"), idx: 1 }); // on B-433
+    t.c.historyOpen();
+    t.c.historyApply();
+    expect(t.get().idx).toBe(1);
+    expect(t.get().pending).toBeNull();
+    expect(t.get().undoDialog).toBeNull();
   });
   it("a refused undo also drops the open choice", async () => {
     const t = await screen();

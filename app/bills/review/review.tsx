@@ -26,10 +26,10 @@ const subPhone = (f: () => void) => {
 const usePhone = () => useSyncExternalStore(subPhone, () => matchMedia(phoneQ).matches, () => false);
 
 /** The address bar: reset=1 has been applied by the server, so it goes; the bill on the bench, if given, goes in. */
-export function address(href: string, bill?: string) {
+export function address(href: string, ref?: string) {
   const u = new URL(href);
   u.searchParams.delete("reset");
-  if (bill) u.searchParams.set("bill", bill);
+  if (ref) u.searchParams.set("bill", ref);
   return u.toString();
 }
 
@@ -205,7 +205,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
 
   const b = s.bills[s.idx];
   const ctx = { bills: s.bills, pending: s.pending };
-  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, cur: true, busy: s.busy, hover: s.hover };
+  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, editError: s.editError, cur: true, busy: s.busy, hover: s.hover };
   const hooks: ViewHooks = {
     onBox: (k) => c.setFocus(k),
     onHover: (k) => c.setHover(k),

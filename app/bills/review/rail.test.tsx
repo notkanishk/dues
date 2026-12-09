@@ -10,7 +10,7 @@ async function bills() {
   fixtureReview.address?.(actor, { reset: true });
   return (await fixtureReview.load(actor)).bills;
 }
-const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", cur: true, busy, hover: null, ...more });
+const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", editError: "", cur: true, busy, hover: null, ...more });
 const ed = { commit() {}, cancel() {} };
 
 describe("in flight", () => {
@@ -40,6 +40,8 @@ describe("pointing at a value on the page", () => {
     expect(renderToStaticMarkup(<Rail v={v("total")} ed={ed} canUndo={false} />)).toMatch(/class="A-hero ft[^"]* h"/);
     const col = renderToStaticMarkup(<Column v={{ ...v("date"), ui: { ...v("date").ui, phone: true } }} ed={ed} canUndo={false} next={null} noText={false} />);
     expect(col).toMatch(/class="B-cell ft[^"]* h"[^>]*data-key="date"/);
+    const ven = renderToStaticMarkup(<Column v={{ ...v("date"), ui: { ...v("date").ui, phone: true, hover: "vendor" } }} ed={ed} canUndo={false} next={null} noText={false} />);
+    expect(ven).toMatch(/class="B-ven ft[^"]* h"[^>]*data-key="vendor"/);
     expect(renderToStaticMarkup(<Row v={v("total")} k="date" ed={ed} />)).not.toMatch(/ h"/);
   });
 });
@@ -47,12 +49,22 @@ describe("pointing at a value on the page", () => {
 describe("a refused edit", () => {
   it("marks the editor invalid and points it at the reason, shown beside it", async () => {
     const bs = await bills();
-    const v = (status: string) => ({ b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: "gstin", focus: "gstin", status }) });
+    const v = (status: string) => ({ b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: "gstin", focus: "gstin", status, editError: status }) });
     const html = renderToStaticMarkup(<Editor v={v("That isn’t a GSTIN")} k="gstin" {...ed} />);
     const id = /aria-describedby="([^"]+)"/.exec(html)?.[1];
     expect(html).toMatch(/aria-invalid="true"/);
     expect(html).toMatch(new RegExp(`id="${id}"[^>]*>That isn’t a GSTIN<`));
     expect(renderToStaticMarkup(<Editor v={v("")} k="gstin" {...ed} />)).not.toMatch(/aria-invalid|aria-describedby/);
+  });
+  it("is not marked invalid for a save that failed or went stale", async () => {
+    const bs = await bills();
+    const v = { b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: "gstin", focus: "gstin", status: "Couldn’t save that. Try again." }) };
+    expect(renderToStaticMarkup(<Editor v={v} k="gstin" {...ed} />)).not.toMatch(/aria-invalid|aria-describedby/);
+  });
+  it("takes no more than the 200 characters a value may have", async () => {
+    const bs = await bills();
+    for (const k of ["total", "billNo", "gstin", "vendor"] as const)
+      expect(renderToStaticMarkup(<Editor v={{ b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: k, focus: k }) }} k={k} {...ed} />)).toMatch(/maxLength="200"/i);
   });
 });
 
@@ -63,7 +75,7 @@ describe("a field's accessible name", () => {
     const html = renderToStaticMarkup(<Rail v={{ b: bs[2], ctx: { bills: bs }, ui: ui(false, { focus: null }) }} ed={ed} canUndo={false} />);
     const name = /<section class="A-hero[^"]*"[^>]*aria-label="([^"]+)"/.exec(html)![1];
     expect(name.match(/differs from Payment/gi)?.length).toBe(1);
-    expect(name).toMatch(/₹30\.00 less/);
+    expect(name).toMatch(/differs from Payment ₹[\d,]+\.\d\d · ₹30\.00 less/);
     expect(name).not.toMatch(/≠/);
   });
 });

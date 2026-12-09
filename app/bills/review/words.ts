@@ -84,6 +84,8 @@ export const STATUS = {
 };
 /** Why a value for this field was refused, typed or taken from the page. */
 export const NOT_VALID: Record<FieldKey, string> = { total: STATUS.notAmount, date: STATUS.notDate, gstin: STATUS.notGstin, vendor: STATUS.nothing, billNo: STATUS.nothing };
+/** A step on this field the bill no longer allows (a choice, a mark, a confirm): new, 10 Dec. */
+export const cantDo = (k: FieldKey) => `Can’t do that to the ${NAMES_LOWER[k]}`;
 export const setFromPage = (k: FieldKey, v: string, again: boolean) => `${NAMES[k]} set from the page: ${v}${again ? `${J}confirm again` : ""}`;
 export const skipped = (ref: string) => `Skipped ${ref} for later`;
 export const UNDO_CONFIRM = "Undo confirm";
@@ -220,8 +222,8 @@ export const ARIA = {
   pageAlt: (ref: string, n: number) => `Bill ${ref}, p.${n}`,
   chooseCandidates: "choose between candidates",
   nothingRead: "nothing read",
-  /** A total's Payment and the gap; "differs from" only when its state words have not said so already. */
-  payDiff: (payment: string, gap: string, said: boolean) => `${said ? "" : "differs from "}Payment ${payment}, ${gap}`,
+  /** A total's Payment and the gap: "differs from Payment ₹1,180.00 · ₹30.00 less". */
+  payDiff: (payment: string, gap: string) => `differs from Payment ${payment}${J}${gap}`,
   tag: { total: "Total", tick: "✓", you: "you" },
 };
 

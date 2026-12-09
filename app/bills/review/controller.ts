@@ -34,6 +34,8 @@ export type Store = {
   locating: FieldKey | null;
   zoom: "field" | "page";
   status: string;
+  /** The status, when it is the open editor's value being refused; the editor is marked invalid only for this. */
+  editError: string;
   statusN: number;
   arrive: string;
   steps: HistoryStep[]; // this visit's, oldest first
@@ -72,7 +74,7 @@ const refusalText = (r: Refusal) => {
     case "reading":
       return W.READING;
     case "invalid":
-      return W.NOT_VALID[r.field];
+      return r.what === "value" ? W.NOT_VALID[r.field] : W.cantDo(r.field);
     case "malformed":
       return W.STATUS.failed;
     case "nothing-to-undo":
@@ -91,7 +93,7 @@ export function initial(batch: ReviewBatch, start: string | null): Store {
   const ctx = { bills };
   const s: Store = {
     bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
-    status: "", statusN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
+    status: "", editError: "", statusN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
     busy: false, undoDialog: null, reason: "bill", tick: 0,
   };
   const b = bills[i];
@@ -125,6 +127,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     const o = get();
     const n = { ...o, ...patch, reason, tick: o.tick + 1 };
     if (patch.status) n.statusN = o.statusN + 1; // R3-8: every non-empty status is counted, so a repeat is said again
+    if ("status" in patch && !("editError" in patch)) n.editError = ""; // any other status is not the editor's error
     put(n);
   };
   const cur = () => get().bills[get().idx];
@@ -273,17 +276,17 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       let v: Money | string;
       if (k === "total") {
         const m = parseAmount(raw);
-        if (!m) return emit({ status: W.STATUS.badAmount }, "edit");
+        if (!m) return emit({ status: W.STATUS.badAmount, editError: W.STATUS.badAmount }, "edit");
         v = m;
       } else if (k === "date") {
-        if (!validIso(raw)) return emit({ status: W.STATUS.pickDate }, "edit");
+        if (!validIso(raw)) return emit({ status: W.STATUS.pickDate, editError: W.STATUS.pickDate }, "edit");
         v = raw;
       } else {
         v = raw.trim();
         if (!v) return c.cancelEdit();
         if (k === "gstin") {
           const g = asGstin(v);
-          if (!g) return emit({ status: W.NOT_VALID.gstin }, "edit");
+          if (!g) return emit({ status: W.NOT_VALID.gstin, editError: W.NOT_VALID.gstin }, "edit");
           v = g;
         }
       }
@@ -292,7 +295,8 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
         { type: "set", ...on(b), field: k, value: v, from: "typed" },
         () => emit({ editing: null, pending: get().pending?.ref === b.ref && get().pending?.key === k ? null : get().pending, ...settled(was) }),
         (r) => {
-          emit({ status: refusalText(r.refusal) }, "edit");
+          const t = refusalText(r.refusal);
+          emit({ status: t, editError: r.refusal.why === "invalid" && r.refusal.what === "value" ? t : "" }, "edit");
           return true;
         },
       );
@@ -374,9 +378,10 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const recorded = s.pending ? n - 1 : n; // the open choice was never recorded
       if (!recorded) {
         // only the open choice: back to its Bill, which loses it and its toast; nothing was recorded, so nothing is sent
+        // its Bill's toast goes with it (opened() drops it); another Bill's stays. A reload that lost the Bill: stay put.
         const i = s.bills.findIndex((b) => b.ref === s.pending!.ref);
-        if (i === s.idx) return emit({ pending: null, undoDialog: null, status }, "focus-back");
-        return openBill(i, { pending: null, undoDialog: null, toast: null, status });
+        if (i === s.idx || i < 0) return emit({ pending: null, undoDialog: null, status }, "focus-back");
+        return openBill(i, { pending: null, undoDialog: null, status });
       }
       send(
         { type: "undo-last", visit: s.visit, steps: recorded },
