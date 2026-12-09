@@ -403,6 +403,9 @@
 .review #end .endd .st { font: 500 14px/20px var(--f-t); font-variant-numeric: lining-nums tabular-nums; }
 .review #end .endq { color: var(--ink-2); }
 .review #end .endu { margin-top: 8px; position: relative; }
+/* the batch would not load (error.tsx): the end's ground and heading, one message and Try again */
+.review .fail { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 24px; padding: 24px; text-align: center; background: var(--bg); }
+.review .fail h1 { font: 500 28px/34px var(--f-n); letter-spacing: -.02em; text-wrap: balance; color: var(--ink); }
 .review #end .endst { margin: 0; justify-content: center; } /* the end's status line: always there, so nothing moves when it speaks */
 .review #toast { position: fixed; left: calc((100vw - clamp(360px, 38vw, 440px)) / 2); bottom: 16px; transform: translateX(-50%); background: var(--ink); color: var(--bg); border-radius: 14px; padding: 8px 8px 8px 16px; display: flex; gap: 12px; align-items: center; font: 500 14px/20px var(--f-t); z-index: 70; box-shadow: var(--shadow-sheet); max-width: calc(100vw - clamp(360px, 38vw, 440px) - 24px); }
 .review #toast span { white-space: nowrap; }
