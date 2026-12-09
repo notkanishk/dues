@@ -25,6 +25,8 @@ describe("compareBills", () => {
     // Warn rules
     ["Leading zeros", bill("SI-0042", 118000), bill("SI-42", 118000), "warn"],
     ["OCR look-alikes", bill("B0O8", 50000), bill("B008", 50000), "warn"],
+    ["Leading zeros after a look-alike letter (INV)", bill("INV0042", 118000), bill("INV42", 118000), "warn"],
+    ["Leading zeros after a look-alike letter (SI)", bill("SI0042", 118000), bill("SI42", 118000), "warn"],
     ["Short number from two shops, same amount", bill("12", 10000, DUCKBURG), bill("12", 10000, GIZMO), "warn"],
     ["Short number, 3 characters, sellers unknown: never a block", bill("A-12", 10000), bill("a12", 10000), "warn"],
     ["Revised invoice: same seller and number, amounts differ", bill("INV-2201", 45000, DUCKBURG), bill("INV-2201", 40000, DUCKBURG), "warn"],

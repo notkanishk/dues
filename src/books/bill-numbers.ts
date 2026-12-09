@@ -7,11 +7,18 @@ export type Match = "block" | "warn" | "none";
 /** A Bill number with case, spaces and the separators - / . _ # ignored. */
 export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(/[\s\-/._#]/g, "");
 
-// OCR look-alikes read as one: O and 0; I, l and 1; S and 5; B and 8; Z and 2.
-const LOOK_ALIKE: Record<string, string> = { o: "0", i: "1", l: "1", s: "5", b: "8", z: "2" };
-/** The number once look-alikes read as one and each run of digits loses its leading zeros. */
+// OCR look-alikes read as one: O and 0 (in loose); I, l and 1; S and 5; B and 8; Z and 2.
+const LOOK_ALIKE: Record<string, string> = { i: "1", l: "1", s: "5", b: "8", z: "2" };
+/**
+ * The number once each run of digits loses its leading zeros and look-alikes read as one, in that order, so a
+ * letter read as a digit (SI0042 → 510042) never shields the zeros after it. O is read as 0 before the zeros go,
+ * since it stands for a zero: B0O8 and B008 still meet.
+ */
 const loose = (billNo: string) =>
-  normaliseBillNo(billNo.toLowerCase().replace(/[oilsbz]/g, (c) => LOOK_ALIKE[c]!).replace(/(^|\D)0+(?=\d)/g, "$1"));
+  normaliseBillNo(billNo)
+    .replace(/o/g, "0")
+    .replace(/(^|\D)0+(?=\d)/g, "$1")
+    .replace(/[ilsbz]/g, (c) => LOOK_ALIKE[c]!);
 
 const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
 
