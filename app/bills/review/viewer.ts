@@ -333,7 +333,6 @@ export class Viewer {
       s.className = p.src ? "sheet" : "sheet miss";
       s.dataset.p = String(p.number);
       if (p.src) {
-        s.style.setProperty("--page", `url(${JSON.stringify(p.src)})`); // forced colours draw the page's ink from it (review.css)
         const img = document.createElement("img");
         img.src = p.src;
         img.width = p.width;
@@ -385,7 +384,7 @@ export class Viewer {
     this.L = L;
     this.doc.style.width = `${L.pw}px`;
     this.doc.style.height = `${L.H}px`;
-    this.sheets.forEach((s, i) => Object.assign(s.style, { top: `${L.tops[i]}px`, height: `${L.hs[i]}px` }));
+    this.sheets.forEach((s, i) => (s.style.cssText = `top:${L.tops[i]}px;height:${L.hs[i]}px`));
     this.placePills();
     this.go(false);
   }

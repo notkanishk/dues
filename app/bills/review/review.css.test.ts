@@ -82,14 +82,17 @@ describe("review.css", () => {
     expect(cand?.[1]).toMatch(/cursor:\s*progress/);
   });
 
-  it("forced colours: the page is Canvas and CanvasText, boxes stay drawn in Highlight, the word layer stays unseen, links that are buttons keep an edge", () => {
+  it("forced colours: the page is untouched, every box edge is a CanvasText ring inside a Canvas ring, the word layer stays unseen, links that are buttons keep an edge", () => {
     const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
-    expect(fc).toMatch(/\.bx[^{]*\{[^}]*forced-color-adjust:\s*none[^}]*border-color:\s*Highlight/);
+    expect(fc).toMatch(/\.sheet:not\(\.miss\) \{[^}]*forced-color-adjust:\s*none/);
+    expect(fc).not.toMatch(/--page|mask:/); // the document is never restyled
+    const bx = /:is\(\.bx[^{]*\{([^}]*)\}/.exec(fc)![1];
+    expect(bx).toMatch(/forced-color-adjust:\s*none/);
+    expect(bx).toMatch(/border-color:\s*CanvasText/);
+    expect(bx).toMatch(/border-width:\s*2px/);
+    expect(bx).toMatch(/box-shadow:\s*0 0 0 2px Canvas\b/);
+    expect(bx).toMatch(/mix-blend-mode:\s*normal/);
     expect(fc).toMatch(/\.sheet \.it[^{]*\{[^}]*forced-color-adjust:\s*none/);
-    // the page itself is Canvas paper with CanvasText ink, so Highlight pairs with it in a dark forced theme too
-    expect(fc).toMatch(/\.sheet:not\(\.miss\) \{[^}]*background:\s*CanvasText/);
-    expect(fc).toMatch(/\.bx[^{]*\{[^}]*mix-blend-mode:\s*normal/); // multiply on a dark Canvas would blacken the Highlight edge
-    expect(fc).toMatch(/\.sheet:not\(\.miss\)::before \{[^}]*background:\s*Canvas;[^}]*mask:\s*var\(--page\)[^}]*luminance/);
     expect(fc).toMatch(/button\.lnk[^{]*\{[^}]*border:\s*1px solid ButtonText/);
   });
 
