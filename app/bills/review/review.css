@@ -407,7 +407,9 @@
 /* the batch would not load (error.tsx): the end's ground and heading, one message and Try again */
 .review .fail { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 24px; padding: 24px; text-align: center; background: var(--bg); }
 .review .fail h1 { font: 500 28px/1.214 var(--f-n); letter-spacing: -.02em; text-wrap: balance; color: var(--ink); }
-.review #end .endst { margin: 0; justify-content: center; } /* the end's status line: always there, so nothing moves when it speaks */
+.review #end .endw { position: relative; display: grid; justify-items: center; }
+/* the end's status line: always there, so nothing moves when it speaks; out of the column's flow, so the column centres as the comp's */
+.review #end .endst { position: absolute; top: calc(100% + 12px); left: 50%; translate: -50% 0; width: min(400px, calc(100vw - 48px)); margin: 0; justify-content: center; text-align: center; }
 .review #toast { position: fixed; left: calc((100vw - clamp(360px, 38vw, 440px)) / 2); bottom: 16px; transform: translateX(-50%); background: var(--ink); color: var(--bg); border-radius: 14px; padding: 8px 8px 8px 16px; display: flex; gap: 12px; align-items: center; font: 500 14px/1.429 var(--f-t); z-index: 70; box-shadow: var(--shadow-sheet); max-width: calc(100vw - clamp(360px, 38vw, 440px) - 24px); }
 .review #toast span { white-space: nowrap; }
 @media (max-width: 719px) { .review #toast { left: 50%; max-width: calc(100% - 24px); bottom: calc(168px + env(safe-area-inset-bottom)); } }
@@ -507,7 +509,7 @@
   .review .ts:is(.r, .f) { background: none; box-shadow: inset 0 0 0 1px CanvasText; }
   .review .pages button[aria-current="true"] { border: 2px solid Highlight; }
   /* the page keeps its own colours; the boxes on it are drawn in Highlight and the word layer stays unseen */
-  .review .bx { forced-color-adjust: none; border-color: Highlight; }
+  .review :is(.bx, .bx.f, .bx.bad) { forced-color-adjust: none; border-color: Highlight; } /* :is() outranks .bx.total and its kin */
   .review .sheet .it { forced-color-adjust: none; }
   /* "Point to it", "Edit" and the other text buttons keep a button's edge */
   .review button.lnk { border: 1px solid ButtonText; border-radius: 4px; padding-inline: 4px; }

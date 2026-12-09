@@ -97,4 +97,10 @@ describe("review.css", () => {
     const edge = page * (1 - a) + 20 * a;
     expect((lin(page) + 0.05) / (lin(edge) + 0.05)).toBeGreaterThanOrEqual(3);
   });
+
+  it("the end's status line takes no room from the centred column, so the heading sits where the comp puts it", () => {
+    const body = rules(css).find(([sel]) => sel === ".review #end .endst")![1];
+    expect(body).toMatch(/position: absolute/);
+    expect(rules(css).find(([sel]) => sel === ".review #end .endw")![1]).toMatch(/position: relative/);
+  });
 });

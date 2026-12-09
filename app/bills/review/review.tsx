@@ -535,10 +535,12 @@ export function End({ s, segs, say }: { s: Store; segs: ReturnType<typeof benchM
         </div>
       )}
       <Docket ready={n} />
-      <button type="button" className="lnk endq endu" data-act="undo">
-        {W.UNDO_LAST}
-      </button>
-      <p className="stat endst">{s.status}</p>
+      <div className="endw">
+        <button type="button" className="lnk endq endu" data-act="undo">
+          {W.UNDO_LAST}
+        </button>
+        <p className="stat endst">{s.status}</p>
+      </div>
     </main>
   );
 }
