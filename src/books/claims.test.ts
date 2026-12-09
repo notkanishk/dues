@@ -310,6 +310,25 @@ describe("Draft edits", () => {
     expect(ok(await books.execute(mickey, create(a.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 
+  it("Listed before confirming (D1): preview names the draft's removal for its last Bill, and changes and audits nothing", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 6000);
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    const audited = (await db.select().from(auditLog).where(eq(auditLog.actorId, mickey.claimantId))).length;
+    expect(await books.preview(mickey, { type: "RemoveBill", billId: a.billId })).toEqual({
+      ok: true,
+      events: [
+        { type: "BillRemovedFromClaim", billId: a.billId, expenseId: a.expenseId },
+        { type: "DraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
+      ],
+    });
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "draft", lines: [{ billId: a.billId }] } });
+    expect(await db.select().from(auditLog).where(eq(auditLog.actorId, mickey.claimantId))).toHaveLength(audited);
+    // The same gates as execute: a refusal is the refusal execute would give, and no role, no entry.
+    expect(await books.preview(mickey, { type: "RemoveBill", billId: randomUUID() })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.preview({ ...mickey, roles: [] }, { type: "RemoveBill", billId: a.billId })).toEqual({ ok: false, reason: "forbidden" });
+  });
+
   it("a draft with a Bill of another Expense left keeps going: Books loads every Bill on the draft before it decides", async () => {
     const mickey = claimant();
     const a = await entry(mickey, 25000);

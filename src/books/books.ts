@@ -696,10 +696,24 @@ export function createBooks({ db, now, enqueue }: Deps) {
     await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: read.claimantId, command: query, event: "Read", entity, entityId: read.id });
   };
 
+  const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
+    isFundCommand(command)
+      ? stageFund(tx, actor, command, at)
+      : isPurposeCommand(command)
+        ? stagePurpose(tx, actor, command, at)
+        : isPaymentMethodCommand(command)
+          ? stagePaymentMethod(tx, actor, command, at)
+          : stageExpense(tx, actor, command, owners, at, enqueue);
+  /** The owners' locks, taken in order (design D5): what is read under them is what a write would decide on. */
+  const locked = async (tx: Tx, actor: Actor, command: AnyCommand) => {
+    const owners = await ownersFor(tx, actor, command);
+    for (const owner of owners) await lockClaimant(tx, owner);
+    return owners;
+  };
+
   async function attempt(actor: Actor, command: AnyCommand, key: string | undefined): Promise<Result> {
     return db.transaction(async (tx) => {
-      const owners = await ownersFor(tx, actor, command);
-      for (const owner of owners) await lockClaimant(tx, owner);
+      const owners = await locked(tx, actor, command);
 
       // A key is the requester's (the Actor's), not the owner's: the same key from anyone else is a conflict.
       if (key !== undefined) {
@@ -711,13 +725,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       }
 
       const at = now();
-      const staged = isFundCommand(command)
-        ? await stageFund(tx, actor, command, at)
-        : isPurposeCommand(command)
-          ? await stagePurpose(tx, actor, command, at)
-          : isPaymentMethodCommand(command)
-            ? await stagePaymentMethod(tx, actor, command, at)
-            : await stageExpense(tx, actor, command, owners, at, enqueue);
+      const staged = await stage(tx, actor, command, owners, at);
       if (!staged.ok) return staged; // a rejected command changes nothing
 
       // Audit rows first (design D2). The audit log holds a key once (schema), so the command's first entry carries it.
@@ -748,6 +756,19 @@ export function createBooks({ db, now, enqueue }: Deps) {
           throw e;
         }
       }
+    },
+
+    /**
+     * What a command would do, before the Claimant confirms (platform-foundations "Automatic changes are shown", D1): the
+     * same decide over the same slice as execute, returning its events or its refusal. Writes nothing and audits nothing;
+     * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.
+     */
+    async preview(actor: Actor, command: AnyCommand): Promise<Result> {
+      if (!mayEnter(actor)) return forbidden;
+      return db.transaction(async (tx) => {
+        const staged = await stage(tx, actor, command, await locked(tx, actor, command), now());
+        return staged.ok ? { ok: true, events: staged.events } : staged;
+      });
     },
 
     /** Settings → Funds: every Fund the Actor can use (an admin's: every Fund), in their order, with the team version, theirs and what is in effect. */
