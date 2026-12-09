@@ -16,7 +16,7 @@ import {
   stops,
   validIso,
 } from "@/src/review/state";
-import { clamp, hasText } from "./page-view";
+import { clamp, hasText } from "./viewer";
 import { arrival, blockedText, shown, valueText } from "./text";
 import * as W from "./words";
 
