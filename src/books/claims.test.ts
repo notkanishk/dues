@@ -544,10 +544,10 @@ describe("Closing per Bill with a document", () => {
   it("Nothing preselected: the choices read lists B-431 with all three, and a close without a choice is refused naming it, leaving no trace", async () => {
     const mickey = claimant();
     const a = await e213(mickey);
-    const read = await books.closeChoices(mickey, a.expenseId);
-    expect(read).toEqual({ ok: true, bills: [{ billId: a.billId, reference: expect.stringMatching(/^B-[1-9]\d*$/), amount: rupees(73000), status: "ready", choices: ["keep", "move", "drop"] }], refunds: [] });
+    const read = await books.closeChoices(mickey, a.expenseId, "personal");
+    expect(read).toEqual({ ok: true, bills: [{ billId: a.billId, reference: expect.stringMatching(/^B-[1-9]\d*$/), amount: rupees(73000), status: "ready", choices: ["keep", "move", "drop"] }], keepAtMost: rupees(277000), refunds: [] });
     await refusedLeavesNoTrace(mickey, closeOf(a.expenseId), { ok: false, reason: "needs_choice", billIds: [a.billId] });
-    expect(await books.closeChoices(claimant(), a.expenseId)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.closeChoices(claimant(), a.expenseId, "personal")).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("Keep it: the ₹2,040.00 without a document is written off as personal in one write_offs row, B-431 stays ready, E-213 stays open", async () => {
@@ -564,6 +564,21 @@ describe("Closing per Bill with a document", () => {
     expect(enqueued).toHaveLength(jobs); // not closed: its documents keep their tags
     expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "open", closedReason: null, openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: [{ status: "ready" }] } });
     expect(await commandRows(mickey, "CloseExpense")).toMatchObject([{ event: "ExpenseRemainderWrittenOff", entity: "expense", entityId: a.expenseId, fromState: "open", toState: "open" }]);
+  });
+
+  it("Keep one, Don't claim another: the dropped Bill's document is retagged on its own, listed by preview and enqueued by execute", async () => {
+    const mickey = claimant();
+    const a = await e213(mickey);
+    const b = await invoice(mickey, 50000, `GPB-${randomUUID().slice(0, 8)}`);
+    ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId }));
+    await db.update(bills).set({ paperlessId: 8 }).where(eq(bills.id, b.billId));
+    const close = closeOf(a.expenseId, { [a.billId]: { choice: "keep" }, [b.billId]: { choice: "drop" } });
+    const job = { name: "paperless.setTags", data: { billId: b.billId, paperlessId: 8, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add: ["personal"] } };
+    expect(await books.preview(mickey, close)).toMatchObject({ ok: true, jobs: [job] });
+    const jobs = enqueued.length;
+    ok(await books.execute(mickey, close));
+    expect(enqueued.slice(jobs)).toEqual([job]);
+    expect(await statusOf(mickey, a.expenseId)).toEqual(["ready", "cancelled"]);
   });
 
   it("Move it to another payment: B-431 moves to E-209 under both locks and E-213 is closed; preview lists it first and moves nothing", async () => {
@@ -615,7 +630,7 @@ describe("Closing per Bill with a document", () => {
     const a = await e213(mickey);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     await db.update(claims).set({ status: "submitted" }).where(eq(claims.id, claimId)); // no command submits yet (task 4.10)
-    expect(await books.closeChoices(mickey, a.expenseId)).toEqual({ ok: false, reason: "locked" });
+    expect(await books.closeChoices(mickey, a.expenseId, "personal")).toEqual({ ok: false, reason: "locked" });
     expect(await books.execute(mickey, closeOf(a.expenseId, { [a.billId]: { choice: "keep" } }))).toEqual({ ok: false, reason: "locked" });
   });
 

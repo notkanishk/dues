@@ -20,6 +20,7 @@ import {
   closeChoices,
   type CloseExpense,
   type Duplicate,
+  isBillChoice,
   isPayment,
   type CloseChoice,
   type CloseReason,
@@ -224,10 +225,13 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
   }
 }
 
-/** A close's Move it choices (D2), as [billId, toExpenseId]; anything malformed is the core's to refuse. */
+/**
+ * A close's Move it choices (expense-tracking "Closing an Expense" (D2)), as [billId, toExpenseId], by the core's own shape
+ * check; anything malformed is the core's to refuse.
+ */
 const closeMoves = (command: CloseExpense) =>
   Object.entries(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).flatMap(([billId, c]) =>
-    c?.choice === "move" && typeof c.toExpenseId === "string" ? [[billId, c.toExpenseId] as const] : [],
+    isBillChoice(c) && c.choice === "move" ? [[billId, c.toExpenseId] as const] : [],
   );
 
 /**
@@ -977,17 +981,17 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
-     * The close sheet (expense-tracking "Closing an Expense", D2), so it renders without guessing: each Bill with a
-     * document, with its Reference, amount, status and the choices it may take (none preselected), and each expected
-     * Refund to answer; or the refusal CloseExpense would give now (locked on a submitted Claim, invalid_transition when
-     * closed or settled).
+     * The close sheet (expense-tracking "Closing an Expense" (D2)), so it renders without guessing: for this close
+     * reason, each Bill with a document, with its Reference, amount, status and the choices it may take (none
+     * preselected), the most kept Bills may total, and each expected Refund to answer; or the refusal CloseExpense would
+     * give now (locked on a submitted Claim, invalid_transition when closed or settled).
      */
-    async closeChoices(actor: Actor, id: string) {
+    async closeChoices(actor: Actor, id: string, reason: CloseReason) {
       if (!mayEnter(actor)) return forbidden;
       const [found] = await loadExpenses(db, actor, [id]);
       if (!found) return notFound;
       await auditRead(actor, "expense", found.row);
-      const read = closeChoices({ newIds: [], expenses: { [found.state.id]: found.state } }, found.state.id);
+      const read = closeChoices({ newIds: [], expenses: { [found.state.id]: found.state } }, found.state.id, reason);
       if (!read.ok) return read;
       return {
         ok: true as const,
@@ -995,6 +999,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           const b = found.bills.find((x) => x.id === billId)!;
           return { billId, reference: b.reference, amount: b.amount, status: deriveBill(b), choices };
         }),
+        keepAtMost: read.keepAtMost,
         refunds: read.refunds.map((refundId) => {
           const r = found.refunds.find((x) => x.id === refundId)!;
           return { refundId, reference: r.reference, amount: r.amount };
