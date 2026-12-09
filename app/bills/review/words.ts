@@ -200,6 +200,7 @@ export const KEY_ROWS: readonly (readonly [string, string])[] = [
   ["Esc", "Cancel edit, leave locate, zoom out"],
 ];
 export const cmdZ = (mac: boolean) => (mac ? "⌘Z" : "Ctrl Z");
+export const cmdZSpoken = (mac: boolean) => (mac ? "Command Z" : "Control Z");
 export const SINGLE_KEYS = "Single-key shortcuts";
 
 // Phone
@@ -219,7 +220,8 @@ export const ARIA = {
   pageAlt: (ref: string, n: number) => `Bill ${ref}, p.${n}`,
   chooseCandidates: "choose between candidates",
   nothingRead: "nothing read",
-  differsFrom: "differs from",
+  /** A total's Payment and the gap; "differs from" only when its state words have not said so already. */
+  payDiff: (payment: string, gap: string, said: boolean) => `${said ? "" : "differs from "}Payment ${payment}, ${gap}`,
   tag: { total: "Total", tick: "✓", you: "you" },
 };
 

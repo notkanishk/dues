@@ -25,6 +25,14 @@ const subPhone = (f: () => void) => {
 };
 const usePhone = () => useSyncExternalStore(subPhone, () => matchMedia(phoneQ).matches, () => false);
 
+/** The address bar: reset=1 has been applied by the server, so it goes; the bill on the bench, if given, goes in. */
+export function address(href: string, bill?: string) {
+  const u = new URL(href);
+  u.searchParams.delete("reset");
+  if (bill) u.searchParams.set("bill", bill);
+  return u.toString();
+}
+
 // ---------- the shell ----------
 
 export function Review({ batch, start }: { batch: ReviewBatch; start: string | null }) {
@@ -57,9 +65,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
         say,
         phone: () => phoneRef.current,
         showBill(ref) {
-          const u = new URL(location.href);
-          u.searchParams.set("bill", ref);
-          history.replaceState(history.state, "", u);
+          history.replaceState(history.state, "", address(location.href, ref));
         },
       },
     );
@@ -67,6 +73,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   const viaPtr = useRef(false);
 
   useEffect(() => {
+    if (address(location.href) !== location.href) history.replaceState(history.state, "", address(location.href));
     const v = localStorage.getItem(SINGLE_KEYS_STORAGE);
     if (v === "0") c.emit({ singleKeys: false }, "none");
   }, [c]);
@@ -576,7 +583,7 @@ function ToastView({ s, c, phone }: { s: Store; c: Controller; phone: boolean })
   );
 }
 
-function Keys({ s, c }: { s: Store; c: Controller }) {
+export function Keys({ s, c }: { s: Store; c: Controller }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current!;
@@ -586,7 +593,7 @@ function Keys({ s, c }: { s: Store; c: Controller }) {
     <dialog
       id="help"
       ref={ref}
-      aria-label={W.BAR.keys}
+      aria-labelledby="help-h"
       onCancel={(e) => {
         e.preventDefault();
         c.emit({ help: false }, "focus-back");
@@ -605,7 +612,7 @@ function Keys({ s, c }: { s: Store; c: Controller }) {
       }}
     >
       <div className="hh">
-        <h2>{W.KEYS_TITLE}</h2>
+        <h2 id="help-h">{W.KEYS_TITLE}</h2>
         <button type="button" className="btn sm" onClick={() => c.emit({ help: false }, "focus-back")}>
           {W.UNDO_HISTORY.close} <span className="kh" aria-hidden="true">{W.KEY.esc}</span>
         </button>

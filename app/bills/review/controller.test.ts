@@ -81,6 +81,19 @@ describe("the undo dialog", () => {
     expect(canUndo(t.get())).toBe(false);
   });
 
+  it("Esc closes it and sends nothing", async () => {
+    const t = await screen();
+    t.c.confirmBill();
+    await t.settle();
+    const sent = t.sent.length;
+    t.c.historyOpen();
+    t.c.historyClose(); // the dialog's cancel event, which Esc fires
+    await t.settle();
+    expect(t.get().undoDialog).toBeNull();
+    expect(t.sent.length).toBe(sent);
+    expect(t.get().bills[0].confirmed).toBe(true);
+  });
+
   it("Enter on a button inside the dialog is the button's, not an undo", () => {
     expect(historyKey({ ...key("Enter"), onButton: true }, 1, 2)).toBeNull();
   });

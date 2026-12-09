@@ -34,3 +34,23 @@ describe("the end screen's status line", () => {
     expect(html).toMatch(/Undo the last change<\/button><p class="stat endst">Nothing to undo<\/p>/);
   });
 });
+
+describe("the Keys dialog", () => {
+  it("is named by its Keys heading", async () => {
+    const { Keys } = await import("./review");
+    const st = await done();
+    const c = controller(() => st, () => {}, { act: vi.fn(), reload: vi.fn(), say: () => {}, phone: () => false, showBill: () => {} });
+    const html = renderToStaticMarkup(<Keys s={st} c={c} />);
+    const id = /<dialog[^>]*aria-labelledby="([^"]+)"/.exec(html)?.[1];
+    expect(html).toMatch(new RegExp(`<h2 id="${id}">Keys</h2>`));
+    expect(html).not.toMatch(/<dialog[^>]*aria-label=/);
+  });
+});
+
+describe("the address", () => {
+  it("drops reset=1 once applied, so a reload does not start over; the bill on the bench goes in", async () => {
+    const { address } = await import("./review");
+    expect(address("https://dues.example.org/bills/review?reset=1&batch=pages")).toBe("https://dues.example.org/bills/review?batch=pages");
+    expect(address("https://dues.example.org/bills/review?reset=1&bill=B-431", "B-432")).toBe("https://dues.example.org/bills/review?bill=B-432");
+  });
+});

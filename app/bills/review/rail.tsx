@@ -254,7 +254,9 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
 function groupLabel(v: FieldView, k: FieldKey) {
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
-  return `${W.NAMES[k]}, ${t}, ${stateText(v.b, k, v.ctx.bills)}` + (k === "total" && conflict(v.b, k, v.ctx.bills) ? `, ${payText(v.b, v.ctx.bills).replace("≠", W.ARIA.differsFrom)}` : "");
+  const r = k === "total" && conflict(v.b, k, v.ctx.bills) ? payRel(v.b, v.ctx.bills) : null;
+  const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less), disp(v.b, k, v.ctx.bills) === "conflict") : "";
+  return [W.NAMES[k], t, stateText(v.b, k, v.ctx.bills), pay].filter(Boolean).join(", ");
 }
 /** D2: focus alone opens the detail line only when there is no value to click. */
 const noVal = (v: FieldView, k: FieldKey) => fld(v, k).value === null && !fld(v, k).confirmed;

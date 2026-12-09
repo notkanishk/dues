@@ -55,3 +55,15 @@ describe("a refused edit", () => {
     expect(renderToStaticMarkup(<Editor v={v("")} k="gstin" {...ed} />)).not.toMatch(/aria-invalid|aria-describedby/);
   });
 });
+
+describe("a field's accessible name", () => {
+  it("says a total differs from its Payment once, with the Payment and the gap", async () => {
+    const { Rail } = await import("./rail");
+    const bs = await bills();
+    const html = renderToStaticMarkup(<Rail v={{ b: bs[2], ctx: { bills: bs }, ui: ui(false, { focus: null }) }} ed={ed} canUndo={false} />);
+    const name = /<section class="A-hero[^"]*"[^>]*aria-label="([^"]+)"/.exec(html)![1];
+    expect(name.match(/differs from Payment/gi)?.length).toBe(1);
+    expect(name).toMatch(/₹30\.00 less/);
+    expect(name).not.toMatch(/≠/);
+  });
+});

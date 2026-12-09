@@ -8,7 +8,7 @@ import { spoken } from "./words";
 // Spec test 10 (the parts that are not the dialog itself): a step's lines say what undoing it does, in the screen's words.
 let n = 0;
 async function start() {
-  const actor: Actor = { claimantId: `ledger-${n++}`, roles: ["claimant"], via: "session" };
+  const actor: Actor = { claimantId: `undo-${n++}`, roles: ["claimant"], via: "session" };
   fixtureAddress(actor, { reset: true });
   const { visit, bills } = await fixtureReview.load(actor);
   return { actor, visit, bills: [...bills] as ReviewBill[] };
@@ -59,7 +59,7 @@ describe("the one status line", () => {
 describe("the glossary in code", () => {
   it("names the undo history for what it is: a Ledger is the record of submitted Claim lines", async () => {
     const { readdirSync, readFileSync } = await import("node:fs");
-    const dirs = [new URL(".", import.meta.url), new URL("../../../src/review/", import.meta.url)];
+    const dirs = [new URL(".", import.meta.url)]; // this screen's code; src/review may speak of the Ledger it feeds
     const src = (d: URL) => readdirSync(d).filter((f) => !f.includes(".test."));
     const hits = dirs.flatMap((d) => src(d).filter((f) => /ledger/i.test(f) || /ledger/i.test(readFileSync(new URL(f, d), "utf8"))));
     expect(hits).toEqual([]);
@@ -77,5 +77,21 @@ describe("effects that must run before paint, in order", () => {
   });
   it("the shell's viewer ref is set after the viewer exists, not while rendering", () => {
     expect(src("review.tsx")).not.toMatch(/\n {2}vwRef\.current = /);
+  });
+});
+
+describe("the undo dialog's words", () => {
+  it("names its primary by the count chosen, and its hint keeps the key for screen readers", async () => {
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { UndoHistory } = await import("./undo-history");
+    const { actor, visit, bills } = await start();
+    const r = await fixtureReview.act(actor, { type: "confirm-bill", ref: "B-431", version: bills[0].version, visit });
+    if (!r.ok || !r.step) throw new Error("refused");
+    const html = renderToStaticMarkup(
+      createElement(UndoHistory, { steps: [r.step, r.step], bills, n: 2, phone: false, busy: false, onChoose() {}, onApply() {}, onClose() {} }),
+    );
+    expect(html).toMatch(/<button[^>]*class="btn pri wide hp"[^>]*><span>Undo 2 changes<\/span>/);
+    expect(html).toMatch(/<span class="sr">(Command|Control) Z<\/span> again goes one further back/);
   });
 });

@@ -170,6 +170,7 @@ export function UndoHistory(p: {
               <span className="kh" aria-hidden="true">
                 {W.cmdZ(mac())}
               </span>
+              <span className="sr">{W.cmdZSpoken(mac())}</span>
               {W.UNDO_HISTORY.again}
             </span>
           )}
