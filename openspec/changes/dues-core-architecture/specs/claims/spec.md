@@ -5,7 +5,7 @@ The system SHALL record each Claim with an id, owning Claimant, the one Fund it 
 
 #### Scenario: One draft per Fund
 - **WHEN** a Claimant who has a draft Claim of the Makerspace Fund starts another Claim of the Makerspace Fund
-- **THEN** the system refuses, and the Bills go on the existing draft instead
+- **THEN** no second draft is made: the Bills go on the existing draft
 - **AND** a draft Claim of the Fund "Travel grant" may be started beside it
 
 #### Scenario: Owner only

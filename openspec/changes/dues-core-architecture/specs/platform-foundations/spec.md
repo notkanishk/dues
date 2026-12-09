@@ -99,8 +99,8 @@ The system SHALL write an audit entry (who, what, when, from-state, to-state) be
 When one action of a Claimant changes other things too (a Bill leaves a draft Claim, a draft Claim is removed, money is written off, paperless-ngx tags change), the system SHALL list each of those changes in plain words before the Claimant confirms, and SHALL list what happened in the action's result, with Undo. Nothing MUST change that the list did not name. This holds on every screen and for every path into Books, so each command's result names every change it made.
 
 #### Scenario: Listed before confirming
-- **WHEN** a Claimant is about to close E-213 as personal while its B-431 of ₹730.00 is on the Makerspace draft
-- **THEN** the confirm step lists taking B-431 off the draft, cancelling it, and retagging its documents before anything changes
+- **WHEN** a Claimant is about to remove B-431, the only Bill on the Makerspace draft
+- **THEN** the confirm step lists that the draft has no Bills left and is removed, before anything changes
 
 #### Scenario: Named in the result
 - **WHEN** a Claimant removes the last Bill from the Makerspace draft
