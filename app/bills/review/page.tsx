@@ -1,9 +1,8 @@
 import type { Viewport } from "next";
-import { headers } from "next/headers";
-import { notFound, redirect } from "next/navigation";
-import { appConfig, claimants } from "@/src/claimants";
+import { redirect } from "next/navigation";
 import { billReview } from "@/src/review/bill-review";
 import { fixtureAddress } from "@/src/review/fixture";
+import { reviewActor } from "./gate";
 import { Review } from "./review";
 import "./review.css";
 
@@ -21,9 +20,7 @@ type Query = { bill?: string; batch?: string; sim?: string; reset?: string };
 
 /** Bill review. Slice A answers from the in-memory fixture, so it exists only where the demo sign-in does (Q14). */
 export default async function BillReviewPage({ searchParams }: { searchParams: Promise<Query> }) {
-  if (appConfig().oidc !== null) notFound();
-  const actor = await claimants().authenticate({ headers: await headers() });
-  if (typeof actor === "string") redirect(actor === "forbidden" ? "/login?refused=1" : "/login");
+  const actor = await reviewActor();
   const q = await searchParams;
   fixtureAddress(actor, { batch: q.batch, sim: q.sim, reset: q.reset === "1", bill: q.bill });
   const batch = await billReview().load(actor);

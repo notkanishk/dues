@@ -52,4 +52,16 @@ describe("/bills/review", () => {
     state.actor = "unauthenticated";
     await expect(act({ type: "undo-last", visit, steps: 1 })).rejects.toThrow("redirect:/login");
   });
+
+  it("the actions keep the route's gate: 404 with the gate off, the refused to the login's refusal", async () => {
+    const { act, reload } = await import("./actions");
+    const cmd = { type: "undo-last", visit: "v", steps: 1 } as const;
+    state.oidc = { issuer: "https://auth.example.edu" };
+    await expect(act(cmd)).rejects.toThrow("notFound");
+    await expect(reload("v")).rejects.toThrow("notFound");
+    state.oidc = null;
+    state.actor = "forbidden";
+    await expect(act(cmd)).rejects.toThrow("redirect:/login?refused=1");
+    await expect(reload("v")).rejects.toThrow("redirect:/login?refused=1");
+  });
 });
