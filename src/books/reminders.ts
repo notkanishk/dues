@@ -1,6 +1,7 @@
 // Reminders' rules (design §8, reminders spec): pure, a snapshot of one Claimant's books and the clock in, attention
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import type { Money } from "@/src/money/money";
+import type { DuplicateWarning } from "./duplicates";
 import { awaited, type ClaimState, deriveBill, deriveExpense, described, type ExpenseState, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
@@ -16,6 +17,8 @@ export type AttentionSnapshot = {
   readonly claims: readonly (ClaimState & { readonly submittedOn: string | null })[];
   /** Their Owed to university records. */
   readonly owed: readonly OwedState[];
+  /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
+  readonly duplicates?: readonly DuplicateWarning[];
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -26,7 +29,8 @@ export type AttentionItem =
   | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string }
   | { readonly rule: "needs_description"; readonly title: string; readonly expenseIds: readonly string[] }
   | { readonly rule: "owed_to_university"; readonly title: "Owed to university"; readonly owedId: string; readonly billId: string; readonly claimId: string; readonly amount: Money }
-  | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number };
+  | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
+  | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">);
 
 /**
  * In Waiting for invoice (expense-tracking "Home lists and the Advance block"): an open Expense with no Bill document yet,
@@ -78,6 +82,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     const days = c.submittedOn ? daysFrom(c.submittedOn, today) : 0;
     if (c.status === "submitted" && days > 45) items.push({ rule: "claim_unpaid", title: "Claim unpaid", claimId: c.id, days });
   }
+  // "Same thing or different?", asked once per warning until it is resolved (duplicate-guard "Resolving a warning").
+  for (const { billId, otherId, otherClaimantId } of snapshot.duplicates ?? []) items.push({ rule: "possible_duplicate", title: "Possible duplicate", billId, otherId, otherClaimantId });
   return items;
 }
 

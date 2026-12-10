@@ -442,3 +442,16 @@ export const ledgerLines = pgTable(
     uniqueIndex("ledger_lines_bill_id_unique").on(t.billId).where(sql`${t.billId} is not null`),
   ],
 );
+
+// "Different", remembered per pair forever (duplicate-guard "Resolving a warning"): a Bill and another Bill or a Ledger
+// line, stored once whichever way round it was named (a < b), so (a, b) and (b, a) are one pair. Each warning itself is
+// computed on read (duplicates.ts). No foreign keys: either side may be a Bill or a Ledger line.
+export const duplicatePairs = pgTable(
+  "duplicate_pairs",
+  {
+    a: uuid("a").notNull(),
+    b: uuid("b").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.a, t.b] }), check("duplicate_pairs_ordered", sql`${t.a} < ${t.b}`)],
+);

@@ -155,6 +155,13 @@
       "when": 1796876458081,
       "tag": "0021_claimant_profile",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796891857909,
+      "tag": "0022_duplicate_pairs",
+      "breakpoints": true
     }
   ]
 }

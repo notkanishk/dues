@@ -5,6 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, type ResolveDuplicate, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
 import { type Money, money, sum } from "@/src/money/money";
 import {
@@ -68,7 +69,7 @@ import {
 } from "./payment-methods";
 
 export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
-export type Result = { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent)[] } | Rejected;
+export type Result = { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent)[] } | Rejected;
 /** What preview lists (D1): the events and the follow-up jobs (as a paperless-ngx tag change) a command would make. */
 export type Preview = (Extract<Result, { ok: true }> & { readonly jobs: readonly Job[] }) | Rejected;
 export type Deps = {
@@ -381,8 +382,8 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
  * the number rules block on, another Claimant's live Bill they block on (no Payback link exists yet, so every such Bill
  * is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
- * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" waits for
- * Possible duplicate attention items (task 5.2). Unscoped on purpose (design D6); only which rule matched leaves here.
+ * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" is a
+ * Possible duplicate attention item, read on its own (duplicates.ts). Unscoped on purpose (design D6); only which rule matched leaves here.
  */
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
@@ -489,6 +490,7 @@ const SUBJECT = {
   check_match: "billId",
   owed_to_university: "owedId",
   claim_unpaid: "claimId",
+  possible_duplicate: "billId",
 } as const satisfies { [R in Exclude<AttentionItem["rule"], "needs_description">]: keyof Extract<AttentionItem, { rule: R }> };
 const subjectOf = (item: Exclude<AttentionItem, { rule: "needs_description" }>) => (item as Record<string, unknown>)[SUBJECT[item.rule]] as string;
 
@@ -788,7 +790,7 @@ const isKeyRace = (e: unknown) => {
 type Staged =
   | {
       readonly ok: true;
-      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent)[];
+      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent)[];
       readonly entries: readonly Omit<typeof auditLog.$inferInsert, "at" | "actorId" | "command" | "idempotencyKey">[];
       readonly jobs: readonly Job[]; // only an Expense command makes any
       readonly commit: () => Promise<void>;
@@ -877,15 +879,32 @@ async function stagePaymentMethod(tx: Tx, actor: Actor, command: PaymentMethodCo
   };
 }
 
-type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand;
+async function stageDuplicate(tx: Tx, actor: Actor, command: ResolveDuplicate, at: Date): Promise<Staged> {
+  const slice = await loadDuplicateSlice(tx, actor, command);
+  const decision = decideDuplicate(slice, command);
+  if (!decision.ok) return decision;
+  return {
+    ok: true,
+    events: decision.events,
+    entries: duplicateEntries(decision.events, slice.other),
+    jobs: [],
+    commit: async () => {
+      for (const event of decision.events) await writeDuplicate(tx, event, at);
+    },
+  };
+}
+
+type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate;
 const ownersFor = (tx: Tx, actor: Actor, command: AnyCommand) =>
-  isFundCommand(command)
-    ? fundOwners(tx, actor, command)
-    : isPurposeCommand(command)
-      ? purposeOwners(tx, actor, command)
-      : isPaymentMethodCommand(command)
-        ? paymentMethodOwners(tx, actor, command)
-        : ownersOf(tx, actor, command);
+  isDuplicateCommand(command)
+    ? duplicateOwners(tx, actor, command)
+    : isFundCommand(command)
+      ? fundOwners(tx, actor, command)
+      : isPurposeCommand(command)
+        ? purposeOwners(tx, actor, command)
+        : isPaymentMethodCommand(command)
+          ? paymentMethodOwners(tx, actor, command)
+          : ownersOf(tx, actor, command);
 
 export function createBooks({ db, now, enqueue }: Deps) {
   /**
@@ -902,13 +921,15 @@ export function createBooks({ db, now, enqueue }: Deps) {
   };
 
   const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
-    isFundCommand(command)
-      ? stageFund(tx, actor, command, at)
-      : isPurposeCommand(command)
-        ? stagePurpose(tx, actor, command, at)
-        : isPaymentMethodCommand(command)
-          ? stagePaymentMethod(tx, actor, command, at)
-          : stageExpense(tx, actor, command, owners, at, enqueue);
+    isDuplicateCommand(command)
+      ? stageDuplicate(tx, actor, command, at)
+      : isFundCommand(command)
+        ? stageFund(tx, actor, command, at)
+        : isPurposeCommand(command)
+          ? stagePurpose(tx, actor, command, at)
+          : isPaymentMethodCommand(command)
+            ? stagePaymentMethod(tx, actor, command, at)
+            : stageExpense(tx, actor, command, owners, at, enqueue);
   /** The owners' locks, taken in order (design D5): what is read under them is what a write would decide on. */
   const lockOwners = async (tx: Tx, actor: Actor, command: AnyCommand) => {
     const owners = await ownersFor(tx, actor, command);
@@ -1088,15 +1109,27 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * The attention list (reminders spec; design §8 `items(actor, now)`): every item whose condition holds at `now`, each
      * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
      * description: each Expense's). The Actor's own; an admin's by session: every Claimant's (D6). Nothing is stored.
+     * A Possible duplicate names what its Bill meets: by its Reference (a Ledger line: its Claim's name) when it is the
+     * same Claimant's, else only by whom it is already claimed (duplicate-guard "Cross-Claimant disclosure").
      */
     async items(actor: Actor, now: Date) {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
+      // ponytail: reads every Claimant's open Bills and every Ledger line on each call; index by amount and number form if it slows.
+      const { warnings, claimNames } = await openWarnings(db);
+      const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
+      const others = [...new Set(warnings.map((w) => w.otherClaimantId))];
+      const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
       const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
-        attentionItems(snapshot, now, zone).map((item) =>
+        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [] }, now, zone).map((item) =>
           item.rule === "needs_description"
             ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
-            : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
+            : item.rule === "possible_duplicate"
+              ? item.otherClaimantId === claimantId
+                ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
+                : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
+                  { rule: item.rule, title: item.title, billId: item.billId, otherId: item.otherId, claimantId, reference: referenceOf(item.billId), claimedBy: names.get(item.otherClaimantId) ?? null }
+              : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
       return { ok: true as const, items };

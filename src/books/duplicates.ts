@@ -1,0 +1,257 @@
+// The duplicate guard's warnings (duplicate-guard "Warn rules", "Resolving a warning"): computed on read, as Reminders'
+// items are. Nothing is stored per warning; a warning exists while its pair matches and is not remembered as different.
+// Pure rules first, then the shell's loads, the ResolveDuplicate command and its write, as for Payment methods.
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { bills, claims, duplicatePairs, expenses, ledgerLines } from "@/src/db/schema";
+import { billNoForms, compareBills, normaliseBillNo } from "./bill-numbers";
+import type { Tx } from "./books";
+import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
+import { isUuid } from "./funds";
+
+/** The warn rules' thresholds, named in one place (design §1 Config). */
+export const DUPLICATES = {
+  /** Same amount and a similar vendor this many days apart or fewer, with no number to compare: a Possible duplicate. */
+  windowDays: 7,
+} as const;
+const DAY = 86_400_000;
+
+/** A Bill or a Ledger line as the warn rules see it. */
+export type Seen = {
+  readonly id: string;
+  readonly kind: "bill" | "ledger";
+  readonly claimantId: string;
+  /** A Bill's Expense, or a Ledger line's Bill's; null for a Ledger line with no Bill behind it. */
+  readonly expenseId: string | null;
+  /** The Bill it is (a Bill) or records (a Ledger line; null for imported history). */
+  readonly of: string | null;
+  readonly billNo: string | null;
+  readonly paise: number;
+  /** Its business date (a Bill: its bill date, else its Expense's paid-on); null: unknown. */
+  readonly date: string | null;
+  /** Who was paid, as written (a Ledger line: its Bill's Expense's); null: unknown (as on imported Ledger lines). */
+  readonly vendor: string | null;
+};
+/** One Bill's Possible duplicate: the Bill it is about (always the Claimant's own) and the Bill or Ledger line it meets. */
+export type DuplicateWarning = { readonly billId: string; readonly claimantId: string; readonly otherId: string; readonly otherClaimantId: string };
+
+/** A pair stored once, whichever way round it is named: (a, b) and (b, a) are one key. */
+export const pairKey = (a: string, b: string) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+
+// Words a vendor's name may carry or drop without naming another vendor.
+const SUFFIXES = new Set(["pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "and", "the"]);
+/** A vendor's name as compared: lower case, letters and digits only, the SUFFIXES words dropped, no spaces. */
+const vendorKey = (vendor: string) =>
+  vendor
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w && !SUFFIXES.has(w))
+    .join("");
+/**
+ * "Similar vendor" (duplicate-guard "Warn rules"; proposed 10 Dec 2026, for the owner to confirm): the two names are
+ * the same once case, spaces, punctuation and the words in SUFFIXES (Pvt Ltd, & Co…) are dropped, or one contains the
+ * other and is 4 or more characters long. Unknown on either side is not similar (owner, 10 Dec 2026: "Ledger covered"
+ * matches by vendor), so a vendor left out never learns of another Claimant's payment of that amount.
+ */
+export function similarVendor(a: string | null, b: string | null) {
+  const [x, y] = [vendorKey(a ?? ""), vendorKey(b ?? "")].sort((p, q) => p.length - q.length) as [string, string];
+  if (!x) return false;
+  return x === y || (x.length >= 4 && y.includes(x));
+}
+
+const numbered = (s: Seen) => normaliseBillNo(s.billNo ?? "") !== "";
+const withinWindow = (a: string | null, b: string | null) => !!a && !!b && Math.abs(Date.parse(a) - Date.parse(b)) <= DUPLICATES.windowDays * DAY;
+/**
+ * Whether two items warn: by the number rules when both have a number ("warn" only: a block refuses where the check
+ * runs, never as an item), else by the ±7-day rule (an empty or separator-only number is no number).
+ * ponytail: no seller is stored yet (Phase 2), so the vendor stands in for it: two known vendors are the same seller when
+ * similar, else two different sellers ("No match" needs both known and different); an unknown vendor is an unknown
+ * seller, which may be the same one, as in the block rules.
+ */
+function warns(a: Seen, b: Seen) {
+  if (numbered(a) && numbered(b)) {
+    const known = !!vendorKey(a.vendor ?? "") && !!vendorKey(b.vendor ?? "");
+    const same = similarVendor(a.vendor, b.vendor);
+    const sellerProxy = (s: Seen) => (!known ? null : same ? "same" : s.id);
+    return compareBills({ ...a, seller: sellerProxy(a) }, { ...b, seller: sellerProxy(b) }) === "warn";
+  }
+  return a.paise === b.paise && withinWindow(a.date, b.date) && similarVendor(a.vendor, b.vendor);
+}
+
+/**
+ * Every open warning among these Bills and Ledger lines, across all Claimants, but the pairs remembered as different.
+ * Each is about a Bill: a Bill and a Ledger line warn on the Bill; two Bills of one Claimant warn once, on the newer
+ * (the larger UUIDv7); two Claimants' Bills warn each Claimant on their own. Two Ledger lines warn nobody (no Bill to be
+ * about: history is nobody's to resolve); never two Bills of one Expense, or a Bill and its own Ledger line.
+ */
+export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet<string>): DuplicateWarning[] {
+  // Only candidates are compared: a warning needs the same amount (the ±7-day rule) or a shared form of the number (the
+  // number rules). ponytail: still every pair within one amount, fine while no amount recurs thousands of times.
+  const buckets = new Map<string, number[]>();
+  const put = (key: string, i: number) => (buckets.get(key) ?? buckets.set(key, []).get(key)!).push(i);
+  seen.forEach((s, i) => {
+    put(`paise:${s.paise}`, i);
+    for (const form of billNoForms(s.billNo)) put(`no:${form}`, i);
+  });
+  const candidates = new Set<number>();
+  for (const at of buckets.values()) for (const [k, i] of at.entries()) for (const j of at.slice(k + 1)) candidates.add(i * seen.length + j);
+  const out: DuplicateWarning[] = [];
+  for (const pair of [...candidates].sort((x, y) => x - y)) {
+    const [a, b] = [seen[Math.floor(pair / seen.length)]!, seen[pair % seen.length]!];
+    if (a.kind === "ledger" && b.kind === "ledger") continue; // two Ledger lines warn nobody
+    if ((a.of && a.of === b.of) || (a.expenseId && a.expenseId === b.expenseId)) continue;
+    if (different.has(pairKey(a.id, b.id)) || !warns(a, b)) continue;
+    const bills = [a, b].filter((s) => s.kind === "bill");
+    const about = bills.length === 2 && a.claimantId === b.claimantId ? [a.id > b.id ? a : b] : bills;
+    for (const s of about) {
+      const other = s === a ? b : a;
+      out.push({ billId: s.id, claimantId: s.claimantId, otherId: other.id, otherClaimantId: other.claimantId });
+    }
+  }
+  return out;
+}
+
+/**
+ * "Different" (duplicate-guard "Resolving a warning"): the pair never warns again, for either Claimant. "Same thing" has
+ * no command of its own: closing one Expense with reason duplicate (CloseExpense) ends the warning, as that Expense's Bills
+ * are no longer read, even one it leaves on its submitted Claim. Not CancelBill, which would expect a Refund; no merge of
+ * Bills is built. billId: a Bill the Actor reaches; otherId:
+ * the Bill or Ledger line it meets, anyone's.
+ */
+export type ResolveDuplicate = { readonly type: "ResolveDuplicate"; readonly billId: string; readonly otherId: string; readonly as: "different" };
+export const isDuplicateCommand = (command: { type: string }): command is ResolveDuplicate => command.type === "ResolveDuplicate";
+/** claimantId: the Bill's, whoever resolved it. */
+export type DuplicateEvent = { readonly type: "DuplicateResolved"; readonly as: "different"; readonly billId: string; readonly otherId: string; readonly claimantId: string };
+/** The Bill named, if the Actor reaches it (absent = not_found, so existence does not leak), and whether its pair warns now. */
+export type DuplicateSlice = {
+  readonly bill: { readonly id: string; readonly claimantId: string } | null;
+  readonly warned: boolean;
+  /** The other side's Claimant and what it is, when the pair warns: their audit entry names it (D6). */
+  readonly other?: { readonly claimantId: string; readonly entity: "bill" | "ledger_line" };
+};
+
+/** Pure: refusals first, so a refused command writes nothing. */
+export function decideDuplicate(slice: DuplicateSlice, command: ResolveDuplicate): { readonly ok: true; readonly events: readonly DuplicateEvent[] } | Rejected {
+  if (!slice.bill) return reject("not_found");
+  if (command.as !== "different") return rejectField("as");
+  if (!slice.warned) return reject("invalid_transition"); // no warning, or one already resolved
+  return { ok: true, events: [{ type: "DuplicateResolved", as: "different", billId: slice.bill.id, otherId: command.otherId, claimantId: slice.bill.claimantId }] };
+}
+
+// ---- Shell ---------------------------------------------------------------------------------------------------------
+
+type Q = Pick<NodePgDatabase, "select">;
+
+/**
+ * Every open warning now, across all Claimants (design D6: the guard's own read, never returned whole; only what a
+ * warning names leaves Books): each Bill with an amount on a confirmed Expense that is not closed (or left on its submitted
+ * Claim by a close other than as a duplicate), neither cancelled nor reimbursed (its Ledger line stands for it then), and
+ * every Ledger line; less the pairs remembered as different. With
+ * each Ledger line's Claim name, which names it to its own Claimant.
+ */
+export async function openWarnings(q: Q) {
+  const billRows = await q
+    .select({
+      id: bills.id,
+      expenseId: bills.expenseId,
+      claimantId: expenses.claimantId,
+      billNo: bills.billNo,
+      paise: bills.amountPaise,
+      date: sql<string | null>`coalesce(${bills.billDate}, ${expenses.paidOn})::text`,
+      vendor: sql<string | null>`coalesce(${expenses.vendor}, ${expenses.payee})`,
+    })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .leftJoin(claims, eq(bills.claimId, claims.id))
+    .where(
+      and(
+        isNull(bills.cancelledAt),
+        isNotNull(bills.amountPaise),
+        eq(expenses.draft, false),
+        // A Bill a close left on its submitted Claim is still claimed, so still checked; but not one closed as a duplicate:
+        // that close is "same thing", which ends the warning (duplicate-guard "Resolving a warning").
+        or(isNull(expenses.closedReason), and(isNotNull(bills.leftOnClaim), ne(bills.leftOnClaim, "duplicate"))),
+        or(isNull(claims.status), ne(claims.status, "reimbursed")),
+      ),
+    );
+  // A Ledger line of a Bill is dated and named as that Bill's Expense is when it stores no bill date (reimbursement copies
+  // only what was read); one with no Bill behind it (imported history) keeps what it stores, so its vendor is unknown.
+  const lines = await q
+    .select({
+      id: ledgerLines.id,
+      claimantId: ledgerLines.claimantId,
+      claimName: ledgerLines.claimName,
+      expenseId: bills.expenseId,
+      of: ledgerLines.billId,
+      billNo: ledgerLines.billNo,
+      paise: ledgerLines.amountPaise,
+      date: sql<string | null>`coalesce(${ledgerLines.billDate}, ${expenses.paidOn})::text`,
+      vendor: sql<string | null>`coalesce(${expenses.vendor}, ${expenses.payee})`,
+    })
+    .from(ledgerLines)
+    .leftJoin(bills, eq(ledgerLines.billId, bills.id))
+    .leftJoin(expenses, eq(bills.expenseId, expenses.id));
+  const pairs = await q.select({ a: duplicatePairs.a, b: duplicatePairs.b }).from(duplicatePairs);
+  const seen: Seen[] = [
+    ...billRows.map((r): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise! })),
+    ...lines.map(({ claimName: _, ...l }): Seen => ({ ...l, kind: "ledger" })),
+  ];
+  return {
+    warnings: possibleDuplicates(seen, new Set(pairs.map((p) => pairKey(p.a, p.b)))),
+    claimNames: new Map(lines.map((l) => [l.id, l.claimName])),
+  };
+}
+
+/** The Bill, with its Claimant, if the Actor reaches it: their own, or any for an admin by session (D6). */
+async function reachedBill(q: Q, actor: Actor, billId: string) {
+  if (!isUuid(billId)) return null;
+  const [row] = await q
+    .select({ id: bills.id, claimantId: expenses.claimantId })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .where(and(eq(bills.id, billId), isAdmin(actor) ? undefined : eq(expenses.claimantId, actor.claimantId)));
+  return row ?? null;
+}
+
+/**
+ * Whose locks (D5): the Bill's Claimant and the other side's, in ID order (design: cross-Claimant duplicate resolution
+ * takes both). The other side is read unscoped, only to lock; nothing about it is returned.
+ */
+export async function duplicateOwners(tx: Tx, actor: Actor, command: ResolveDuplicate): Promise<string[]> {
+  const bill = await reachedBill(tx, actor, command.billId);
+  if (!bill) return [actor.claimantId];
+  const other = isUuid(command.otherId)
+    ? ((await tx.select({ id: expenses.claimantId }).from(bills).innerJoin(expenses, eq(bills.expenseId, expenses.id)).where(eq(bills.id, command.otherId)))[0] ??
+      (await tx.select({ id: ledgerLines.claimantId }).from(ledgerLines).where(eq(ledgerLines.id, command.otherId)))[0])
+    : undefined;
+  return [...new Set([bill.claimantId, ...(other ? [other.id] : [])])].sort();
+}
+
+export async function loadDuplicateSlice(tx: Tx, actor: Actor, command: ResolveDuplicate): Promise<DuplicateSlice> {
+  const bill = await reachedBill(tx, actor, command.billId);
+  if (!bill) return { bill: null, warned: false };
+  const { warnings, claimNames } = await openWarnings(tx);
+  const w = warnings.find((w) => pairKey(w.billId, w.otherId) === pairKey(bill.id, command.otherId));
+  if (!w) return { bill, warned: false };
+  const other = { claimantId: w.billId === bill.id ? w.otherClaimantId : w.claimantId, entity: claimNames.has(command.otherId) ? ("ledger_line" as const) : ("bill" as const) };
+  return { bill, warned: true, other };
+}
+
+/**
+ * Audit entries (D2): the Bill's Claimant owns it, whoever acts. A pair across two Claimants is also the other's: a second
+ * entry, on their Bill or Ledger line, owned by them, with the same actor (D6).
+ */
+export const duplicateEntries = (events: readonly DuplicateEvent[], other: DuplicateSlice["other"]) =>
+  events.flatMap((event) => {
+    const entry = { event: event.type, fromState: "possible_duplicate", toState: event.as, payload: event };
+    return [
+      { ...entry, ownerId: event.claimantId, entity: "bill", entityId: event.billId },
+      ...(other && other.claimantId !== event.claimantId ? [{ ...entry, ownerId: other.claimantId, entity: other.entity, entityId: event.otherId }] : []),
+    ];
+  });
+
+export async function writeDuplicate(tx: Tx, event: DuplicateEvent, at: Date) {
+  const [a, b] = [event.billId, event.otherId].sort() as [string, string];
+  await tx.insert(duplicatePairs).values({ a, b, createdAt: at });
+}
