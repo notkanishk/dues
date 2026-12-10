@@ -273,17 +273,17 @@ The body is flat. Depth is tonal: a tone step, hairlines between regions, tints 
 **The Three Marks Rule.** Only the Docket, a milled recess and a lit edge break the flat body, each where it is named above. Only lifted parts cast a shadow: the paper, a dialog, a sheet, the toast and the Docket. The two quiet marks, recess and lit edge, carry no colour and no motion.
 **The Stays Flat Rule.** Rows, stops, chips, tags, marks, crops, empty slots, full-screen layers and every button that is a step inside a screen ("Confirm bill", "Undo 2 changes", "Close", "Point to it") never take a mark. The toast is lifted by its ink fill and its shadow and takes no lit edge. The login's pill is flat, and its tube is drawn art.
 **The Whole Docket Rule.** A key is seated only in a pocket, and a pocket is cut only into a Docket's plate. Never two Dockets on a screen, and never on a control pressed more than once in a sitting.
-**The Soft Edge Rule.** A dialog's edge is a hairline, not an outline. In the dark theme it is 1.6:1 against the scrimmed screen; the dialog is held by its shadow, its tone step and the scrim. Owner, 11 Dec 2026.
+**The Soft Edge Rule.** A dialog's edge is a hairline, not an outline. In the dark theme (Graphite) it is 1.55:1 against the scrimmed screen, 2.06:1 with the lit top edge; the dialog is held by its shadow, its tone step and the scrim. Owner-accepted, 11 Dec 2026.
 **The Paper Stays Paper Rule.** In dark mode the page keeps its own colours at `brightness(.92)` with a hairline edge. It is never inverted, and it never takes a mark.
 
 ## Shapes
 
-Small radii, stepped by role: 3px for boxes on the page, 6px for controls and rows, 10px for cards, sheets and dialogs, a full pill only for floating chips. Borders are 1px hairlines; controls use the stronger outline. Dashes mean "one of several candidates"; a diagonal hatch means "nothing was found here". Neither is used decoratively.
+Small radii, stepped by role: 2px for boxes and crops on the page, 4px for key hints, 10px for rows, cards and slots, 12px for the editor recess, 14px for the toast, 22px for dialogs and buttons (16px for small buttons, 28px for the phone primary), a full pill only for floating chips. Borders are 1px hairlines; controls use the stronger outline. Dashes mean "one of several candidates"; a flat empty slot means "nothing was found here". There is no hatching. Neither is used decoratively.
 
 ## Components
 
 ### Buttons
-- **Shape:** 6px radius, 44px tall (primary 56px full-width on phone).
+- **Shape:** 22px radius, 44px tall (primary 56px full-width on phone, 28px radius).
 - **Primary:** Ledger Blue fill, `on-accent` text, label states the exact action and value ("Confirm bill · ₹18,643.42", "Take 1 · 6 Nov 2026"), with the `↵` key hint outlined in the text colour. When the total disagrees with the Payment the label ends "· ≠ Payment" ("Confirm bill · ₹1,150.00 · ≠ Payment"); a long label grows the button rather than squeezing two lines into 44px. The action is fixed by the field the label names and is the same from `Enter`, a click, a tap and `Tab` While pointing, the label is "Cancel pointing" (R3-3). An open choice is a stop: the primary resolves it ("Use page value · ₹15,799.50") before it can confirm the bill. A reopened bill reads "Confirm again · ₹…".
 - **Secondary:** Sheet fill, Outline border; hover Sheet Shade.
 - **Link action:** Action type in Ledger Blue with its key hint ("Point to it L", "Edit E"); 44px tall on phone.
@@ -302,7 +302,7 @@ Small radii, stepped by role: 3px for boxes on the page, 6px for controls and ro
 Rounded rectangle outline = On the page · diamond with `?` = Check this · dotted circle = Not found on page · dash in a dotted pill = Nothing read · circled `≠` = Differs from Payment · tick = Confirmed. Each always travels with its words on a stop.
 
 ### Hero proof strip (signature)
-A 72px crop of the document around the printed total and its printed label, with the total's box drawn inside, sitting directly above the 56px read total. Printed digits and read digits are a few millimetres apart. The crop is scaled to fit both the width and the height of its frame, so the box is always whole; it shows only its own box, and only the `TOTAL` tag. A crop stays on the page; where it cannot, the gap is Sheet Shade, never white. The strip and the read total share their right edges (the printed box ends 12px inside the frame's right edge); both are left-aligned only when the slot is hatched or the bill has no text layer. After the Claimant types a total that is not on the page, the strip keeps the printed total with a `box-ink` box at 45% and no `TOTAL` tag, with no "Point to it" and no leader; the line reads "Confirmed · differs from the document". When the total was not located, the slot is a dashed, hatched placeholder with a page thumbnail and "Not found on the page · Point to it". The absence is as visible as the evidence would have been. The placeholder is a button whose only action is Point to it, with its own focus ring and a name that starts with its visible words (R3-2).
+A 72px crop of the document around the printed total and its printed label, with the total's box drawn inside, sitting directly above the 56px read total. Printed digits and read digits are a few millimetres apart. The crop is scaled to fit both the width and the height of its frame, so the box is always whole; it shows only its own box, and only the `TOTAL` tag. A crop stays on the page; where it cannot, the gap is Sheet Shade, never white. The strip and the read total share their right edges (the printed box ends 12px inside the frame's right edge); both are left-aligned only when the slot is empty or the bill has no text layer. After the Claimant types a total that is not on the page, the strip keeps the printed total with a `box-ink` box at 45% and no `TOTAL` tag, with no "Point to it" and no leader; the line reads "Confirmed · differs from the document". When the total was not located, the slot is a dashed, hatched placeholder with a page thumbnail and "Not found on the page · Point to it". The absence is as visible as the evidence would have been. The placeholder is a button whose only action is Point to it, with its own focus ring and a name that starts with its visible words (R3-2).
 
 **Evidence line.** Under the total: glyph and words ("On the page · equals Payment 14 Nov, UPI"). A confirmed total that still disagrees with the Payment shows two lines: tick "Confirmed", then the circled `≠` and "≠ Payment ₹1,180.00 · ₹30.00 less" in Brick. A place the Claimant marked reads "marked by you", before and after confirming (R3-20). "Differs from the document" is said only when the page has a text layer and the Claimant did not mark the place.
 
@@ -346,19 +346,19 @@ Hover, tint and glyph changes 120ms ease-out. Camera 240ms `cubic-bezier(.2,.8,.
 
 ### Do:
 - **Do** give every state a glyph and two or three plain words: "On the page", "Check this", "Not found on page", "Nothing read", "Differs from Payment", "Confirmed".
-- **Do** show absence as an absence: the hatched slot, the camera at fit, no box.
+- **Do** show absence as an absence: the empty slot, the camera at fit, no box.
 - **Do** keep a total's disagreement with the Payment visible in glyph and words after the value is confirmed: on the evidence line, on the primary button, in the field's accessible name and on the end screen (R3-9). A confirmed date far from the Payment keeps its Brick line on the row.
 - **Do** make every control do what its label says from key, click and tap alike.
 - **Do** keep every tag beside the value it names, and every floating layer off the primary button.
 - **Do** make the primary button's label the literal next action with its value.
 - **Do** keep the document light in both themes and the box colours fixed.
-- **Do** right-align amounts in columns and the read total with the strip above it; left-align the hero only when the slot is hatched or the bill has no text layer.
+- **Do** right-align amounts in columns and the read total with the strip above it; left-align the hero only when the slot is empty or the bill has no text layer.
 
 ### Don't:
 - **Don't** say "confidence", "AI", "verified" or show a percentage.
 - **Don't** draw a box, crop or leader for a value that was not located, or shade a box to mean "less sure".
 - **Don't** add green, a second accent, a filled key hint, a bevel or a specular highlight.
-- **Don't** add a shadow, an inner shadow or a lit edge anywhere outside the three milled marks; seat a key without a Docket's plate; or mill a button.
+- **Don't** add a shadow, an inner shadow used as depth or a lit edge anywhere outside the three milled marks (1px inset rings stay allowed); seat a key without a Docket's plate; or mill a button.
 - **Don't** colour a value by its state, or carry any state by colour alone.
 - **Don't** set anything but the total in Hero type.
 - **Don't** let a tag or label sit on top of printed text the Claimant has to read.

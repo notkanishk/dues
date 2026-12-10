@@ -176,6 +176,7 @@ describe("review.css", () => {
   it("round 3: one ring: a control inside a ringed field takes the ring from it", () => {
     expect(ruleOf(".review .ft.f:has(:focus-visible:not(input))")).toMatch(/outline-color: transparent/);
   });
+  // The Milled guards below catch deletion of a rule, not a later rule that overrides it by cascade.
   it("Milled: --edge and --mill are declared once per theme with the Docket's values; --key is not declared", () => {
     const decl = (k: string) => [...noComments(css).matchAll(new RegExp(`${k}\\s*:`, "g"))].length;
     expect(decl("--edge")).toBe(2);
