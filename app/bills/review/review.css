@@ -364,16 +364,17 @@
    for the tick. Laptop: the width of the document pane; phone and the end: the whole screen. Its right edge runs out
    to the screen's at the end (--t-settle) and back in on an undo from there. */
 .review .runs { flex: none; height: var(--strip-h); }
-.review .runw { position: absolute; left: 0; top: var(--bar-h); width: 100%; height: var(--strip-h); padding: 6px 24px 0; isolation: isolate; pointer-events: none; transition: width var(--t-settle) var(--e-settle); }
+.review .runw { position: absolute; left: 0; top: var(--bar-h); width: 100%; height: var(--strip-h); padding: 6px 24px 0; isolation: isolate; pointer-events: none; } /* its width snaps; the slot below runs out by transform (bench.tsx) */
 @media (min-width: 720px) { .review .runw:not(.end) { width: calc(100% - var(--rail-w)); } }
 .review .runw.under { visibility: hidden; } /* the phone's whole-bill layer is over it */
 .review .tube { position: relative; height: 8px; display: flex; }
-.review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); box-shadow: var(--mill); }
+.review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); box-shadow: var(--mill); transform-origin: 0 50%; }
 /* first paint: flex items in proportion; once laid out, whole pixels */
 .review .tube .ts { position: relative; min-width: 8px; margin-left: var(--g); }
 .review .tube.laid .ts { position: absolute; top: 0; bottom: 0; left: 0; margin-left: 0; } /* placed by translateX (round 3) */
-.review .ts { border-radius: 999px; pointer-events: auto; transition: transform var(--t-settle) var(--e-settle), width var(--t-settle) var(--e-settle), background-color var(--t-fold) var(--e-settle), box-shadow var(--t-fold) var(--e-settle); }
-.review .ts.lit { transition-duration: var(--t-settle), var(--t-settle), var(--t-strike), var(--t-strike); }
+/* a segment's place and length move by transform alone, played by bench.tsx from where it was (FLIP) */
+.review .ts { border-radius: 999px; pointer-events: auto; transform-origin: 0 50%; transition: background-color var(--t-fold) var(--e-settle), box-shadow var(--t-fold) var(--e-settle); }
+.review .ts.lit { transition-duration: var(--t-strike), var(--t-strike); }
 .review .ts.ready { background: var(--seg-half); box-shadow: inset 0 0 0 1px var(--seg); }  /* ready: half tone */
 .review .ts.stops { box-shadow: inset 0 0 0 1px var(--seg); }                              /* has stops: empty */
 .review .ts.lit { background: var(--lit); }

@@ -8,6 +8,7 @@ import type { Money } from "@/src/money/money";
 import type { ReviewBill } from "@/src/review/bill-review";
 import { formatRupees } from "@/src/money/money";
 import { type Ctx, sameExpense, stops } from "@/src/review/state";
+import { reduced } from "./viewer";
 import * as W from "./words";
 
 /** confirmed: lit and still · current: the Bill on the bench, unconfirmed, the one glow · ready: half tone · stops: empty. */
@@ -110,6 +111,8 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
   const key = JSON.stringify([o.done, o.phone, o.segs.map((s) => [s.k, s.v, s.c, s.g, s.cur])]);
   const draw = useRef<(still: boolean, onResize?: boolean) => void>(() => {});
   const laidW = useRef(0);
+  const slotW = useRef(0);
+  const slotRun = useRef<Animation | null>(null);
   draw.current = (still: boolean, onResize = false) => {
     const root = o.root.current;
     const tube = o.tube.current;
@@ -128,13 +131,29 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
       runw.classList.add("still");
       room.classList.add("still");
     }
+    // FLIP: each segment and the slot jump to where they are going, then play from where they were by transform alone,
+    // so nothing is laid out per frame. Under reduced motion they are simply there.
+    const css = getComputedStyle(runw);
+    const dur = css.getPropertyValue("--t-settle").trim(); // "260ms" as written; the built CSS may say ".26s"
+    const motion = !still && !reduced() && { duration: (Number.parseFloat(dur) || 0) * (dur.endsWith("ms") ? 1 : 1000), easing: css.getPropertyValue("--e-settle").trim() || "ease" };
+    const t0 = tube.getBoundingClientRect();
+    const tw = t0.width + 6; // the slot (.tube::before) runs 3px past the tube on either side
+    const els = laid.map((p) => tube.querySelector<HTMLElement>(`[data-k="${p.k}"]`));
+    const was = els.map((e) => (e?.style.width ? e.getBoundingClientRect() : null)); // all reads before any write, mid-flight included
+    slotRun.current?.cancel();
+    slotRun.current = motion && slotW.current && slotW.current !== tw ? tube.animate([{ transform: `scaleX(${slotW.current / tw})` }, { transform: "none" }], { ...motion, pseudoElement: "::before" }) : null;
+    slotW.current = tw;
     tube.classList.add("laid");
-    for (const p of laid) {
-      const e = tube.querySelector<HTMLElement>(`[data-k="${p.k}"]`);
-      if (!e) continue;
+    laid.forEach((p, i) => {
+      const e = els[i], r = was[i];
+      if (!e) return;
+      for (const a of e.getAnimations()) if (a.constructor === Animation) a.cancel(); // ours only: its tone keeps its CSS transition
       e.style.transform = `translateX(${p.l}px)`;
       e.style.width = `${p.w}px`;
-    }
+      if (!motion || !r || r.width <= 0) return;
+      const x = r.left - t0.left;
+      if (Math.abs(x - p.l) > 0.5 || Math.abs(r.width - p.w) > 0.5) e.animate([{ transform: `translateX(${x}px) scaleX(${r.width / p.w})` }, { transform: `translateX(${p.l}px)` }], motion);
+    });
     const tick = tickAt(laid);
     const ct = tube.querySelector<HTMLElement>(".ct");
     if (ct && tick !== null) ct.style.transform = `translateX(${tick}px)`;
