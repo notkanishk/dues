@@ -25,7 +25,7 @@ export type MailClaim = { readonly claimant: string; readonly claimName: string;
  */
 export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | Unknown {
   const total = claimTotal(claim.lines);
-  // ponytail: {date_range}, {purpose}, {breakdown} wait for their formats (owner); until then they refuse like unknowns.
+  // {date_range}, {purpose}, {breakdown} wait for their formats (open owner question, tasks.md 4.8e); until then they refuse like unknowns.
   const values = {
     claimant: claim.claimant,
     claim_name: claim.claimName,
@@ -132,16 +132,24 @@ export type ClaimPackage = {
   readonly total: Money;
   readonly totalInWords: string;
   readonly mail: Mail | null;
+  /** Edited file names that making them safe changed, for the filing review to show (platform-foundations "Automatic changes are shown"). */
+  readonly renamed: readonly Renamed[];
 };
 /** design §6 `template_invalid`: the file-name pattern or the mail names a variable Dues does not fill. */
 export type TemplateInvalid = { readonly ok: false; readonly code: "template_invalid"; readonly unknown: readonly string[] };
-/** Two names edited at the filing review are the same file name (case ignored); the Claimant fixes one there. */
+/** design §6 `missing_profile_field`: a profile field the form prints is blank; the Claimant fills it in. */
+export type MissingProfileField = { readonly ok: false; readonly code: "missing_profile_field"; readonly fields: readonly (keyof ClaimantProfile)[] };
+/** design §6 `file_name_clash`: two names edited at the filing review are one file name (case and Unicode form ignored); the Claimant fixes one there. */
 export type FileNameClash = { readonly ok: false; readonly code: "file_name_clash"; readonly lines: readonly string[] };
+/** An edited file name as typed and as used, when making it safe changed it. */
+export type Renamed = { readonly billId: string; readonly typed: string; readonly used: string };
+/** One line's file in the package: a No bill has none. */
+export type FileName = { readonly file: null } | { readonly name: string };
 
 /** {kind} in a file name (claims "File names from the Fund's pattern"); a No bill has no file. */
 const FILE_KIND = { invoice: "Invoice", informal: "Bill", payment_proof: "Payment", no_bill: null } as const;
 const FILE_VARIABLES = ["purpose", "what", "vendor", "person", "n", "kind"];
-// ponytail: a Fund with no file-name pattern names files as Makerspace does (owner question: is that the default?).
+// A Fund with no file-name pattern names files as Makerspace does: open owner question, tasks.md 4.8j.
 const DEFAULT_FILE_NAME = "{purpose} - {what} {kind}";
 const BRACKETS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
 
@@ -173,81 +181,99 @@ function fillName(pattern: string, values: Readonly<Record<string, string>>): st
   return kept && filled[parts.length - 2] ? out + parts[parts.length - 1] : out;
 }
 
-/** A name every file system takes: no separators, Windows/macOS-illegal or control characters, leading dots, trailing dots or spaces, runs of spaces. */
-const safeName = (name: string) =>
+const MAX_NAME = 120;
+/** NFC; path separators, Windows/macOS-illegal and C0 control characters become spaces; C1 and bidi controls go; single spaces; no leading dots, no trailing dots or spaces. */
+const clean = (name: string) =>
   name
-    .replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, "")
+    .normalize("NFC")
+    .replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, " ")
+    .replace(/[\x80-\x9f‪-‮⁦-⁩]/g, "")
     .replace(/ {2,}/g, " ")
     .replace(/^[. ]+|[. ]+$/g, "");
+/** A Windows reserved base name (CON, PRN, AUX, NUL, COM1–9, LPT1–9, any case) gets " file". */
+const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i, "$1 file");
+/** A name every file system takes: clean, cut to 120 characters (never inside a character) and re-trimmed, not reserved. */
+const safeName = (name: string) => unreserved(clean(Array.from(clean(name)).slice(0, MAX_NAME).join("")));
+
+/**
+ * Every line's file name in the package (claims "File names from the Fund's pattern"): none for a No bill; an edited
+ * name kept, made safe; otherwise the pattern filled and made safe, the kind word if that leaves nothing. Names are unique
+ * in a Claim, case and Unicode form ignored (the Claimant's file system may ignore them): edited names are reserved first,
+ * two that clash refuse; a generated name meeting another, or an edited one, takes the next free number, in one style:
+ * where the pattern puts {n}, else after the name. Also lists every edited name that came out different.
+ */
+export function fileNames(lines: readonly ClaimLine[], pattern: string): { readonly ok: true; readonly names: readonly FileName[]; readonly renamed: readonly Renamed[] } | FileNameClash {
+  const key = (name: string) => name.normalize("NFC").toLowerCase();
+  const slots = lines.map((line) => {
+    const kind = FILE_KIND[line.kind];
+    if (kind === null) return null;
+    const values = { purpose: line.purpose ?? "", what: line.what, vendor: line.vendor ?? "", person: line.person ?? "", kind };
+    const made = safeName(line.fileName ?? fillName(pattern, { ...values, n: "" }));
+    // An edited name made empty is the kind word, not the pattern: the Claimant chose not to have the pattern's name.
+    return { line, values, name: made || kind, edited: line.fileName !== null && made !== "", numberInPattern: line.fileName === null && made !== "" && pattern.includes("{n}") };
+  });
+  const withFile = slots.filter((s) => s !== null);
+  const edited = Map.groupBy(
+    withFile.filter((s) => s.edited),
+    (s) => key(s.name),
+  );
+  const clashing = [...edited.values()].filter((same) => same.length > 1).flatMap((same) => same.map((s) => s.line.billId));
+  if (clashing.length) return { ok: false, code: "file_name_clash", lines: clashing };
+  const generated = withFile.filter((s) => !s.edited);
+  const shared = new Set([...Map.groupBy(generated, (s) => key(s.name))].filter(([, same]) => same.length > 1).map(([k]) => k));
+  const needsNumber = (name: string) => shared.has(key(name)) || edited.has(key(name));
+  const taken = new Set([...edited.keys(), ...generated.filter((s) => !needsNumber(s.name)).map((s) => key(s.name))]);
+  const next = new Map<string, number>();
+  const names = slots.map((s): FileName => {
+    if (s === null) return { file: null };
+    if (s.edited || !needsNumber(s.name)) return { name: s.name };
+    // Steps one number at a time past taken names: O(lines²) at worst, fine for a Claim's few dozen Bills.
+    for (let n = next.get(key(s.name)) ?? 1; ; n++) {
+      // Where the pattern puts {n}, unless that runs past 120 characters; then after the name, which is already cut.
+      const inPattern = s.numberInPattern ? clean(fillName(pattern, { ...s.values, n: String(n) })) : "";
+      const name = inPattern && Array.from(inPattern).length <= MAX_NAME ? unreserved(inPattern) : `${s.name} ${n}`;
+      if (taken.has(key(name))) continue;
+      taken.add(key(name));
+      next.set(key(s.name), n + 1);
+      return { name };
+    }
+  });
+  const renamed = lines.flatMap((l, i) => {
+    const file = names[i];
+    return l.fileName !== null && "name" in file && file.name !== l.fileName.normalize("NFC") ? [{ billId: l.billId, typed: l.fileName, used: file.name }] : [];
+  });
+  return { ok: true, names, renamed };
+}
 
 /**
  * The package's data, built from a Claim, the Claimant's effective templates and profile (design §6 `build`, without the
  * PDF): the profile for the form; the lines grouped by Purpose for the form and the mail breakdown, each with its file
- * name (none for a No bill); the total rounded up and in words; the filled mail (null when the Fund has none). Refused,
- * naming each, when the file-name pattern or the mail names a variable Dues does not fill, or when two edited file names
- * are the same. Stores nothing.
+ * name (none for a No bill); the total rounded up and in words; the filled mail (null when the Fund has none); the edited
+ * file names that making them safe changed. Refused, naming each, when the file-name pattern or the mail names a variable
+ * Dues does not fill, when a profile field the form prints is blank, or when two edited file names are the same. Stores nothing.
  */
 export function build(
   claim: PackageClaim,
   templates: Pick<FundTemplates, "mail" | "fileNamePattern">,
   profile: ClaimantProfile,
-): ClaimPackage | TemplateInvalid | FileNameClash {
+): ClaimPackage | TemplateInvalid | MissingProfileField | FileNameClash {
   const pattern = templates.fileNamePattern ?? DEFAULT_FILE_NAME;
   const unknownFile = [...pattern.matchAll(VARIABLE)].map((m) => m[1]).filter((v) => !FILE_VARIABLES.includes(v));
   const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines.map((l) => l.amount) });
   const unknown = [...new Set([...unknownFile, ...(mail && !mail.ok ? mail.unknown : [])])];
   if (unknown.length) return { ok: false, code: "template_invalid", unknown };
-
-  // File names are unique in a Claim, case ignored (the Claimant's file system may ignore it). Edited names are kept
-  // and reserved first; then generated names used as they are; a generated name meeting another, or an edited one,
-  // takes the next free number, in one style: where the pattern puts {n}, else after the name. A name made empty
-  // becomes the kind word.
-  const key = (name: string) => name.toLowerCase();
-  const kindOf = (l: ClaimLine) => FILE_KIND[l.kind] ?? "Bill";
-  const numberedPattern = pattern.includes("{n}") ? pattern : `${pattern} {n}`;
-  const valuesOf = (l: ClaimLine, n: string) => ({ purpose: l.purpose ?? "", what: l.what, vendor: l.vendor ?? "", person: l.person ?? "", n, kind: FILE_KIND[l.kind] ?? "" });
-  const edited = claim.lines.map((l) => (FILE_KIND[l.kind] !== null && l.fileName !== null ? safeName(l.fileName) : ""));
-  // An edited name made empty is the kind word, not the pattern: the Claimant chose not to have the pattern's name.
-  const generated = claim.lines.map((l) => (l.fileName === null ? safeName(fillName(pattern, valuesOf(l, ""))) : ""));
-  const plain = claim.lines.map((l, i) => (FILE_KIND[l.kind] === null || edited[i] ? null : generated[i] || kindOf(l)));
-  const editedBy = new Map<string, string[]>();
-  edited.forEach((name, i) => {
-    if (!name) return;
-    const ids = editedBy.get(key(name));
-    if (ids) ids.push(claim.lines[i].billId);
-    else editedBy.set(key(name), [claim.lines[i].billId]);
-  });
-  const clashing = [...editedBy.values()].filter((ids) => ids.length > 1).flat();
-  if (clashing.length) return { ok: false, code: "file_name_clash", lines: clashing };
-  const uses = new Map<string, number>();
-  for (const name of plain) if (name !== null) uses.set(key(name), (uses.get(key(name)) ?? 0) + 1);
-  const needsNumber = (name: string) => uses.get(key(name))! > 1 || editedBy.has(key(name));
-  const taken = new Set([...editedBy.keys(), ...plain.filter((n): n is string => n !== null && !needsNumber(n)).map(key)]);
-  const next = new Map<string, number>();
-  const files = claim.lines.map((l, i) => {
-    const name = plain[i];
-    if (name === null) return FILE_KIND[l.kind] === null ? null : edited[i];
-    if (!needsNumber(name)) return name;
-    // ponytail: steps one number at a time past taken names; O(lines²) at worst, fine for a Claim's few dozen Bills.
-    for (let n = next.get(key(name)) ?? 1; ; n++) {
-      const numbered = !generated[i] ? `${kindOf(l)} ${n}` : safeName(fillName(numberedPattern, valuesOf(l, String(n))));
-      if (taken.has(key(numbered))) continue;
-      taken.add(key(numbered));
-      next.set(key(name), n + 1);
-      return numbered;
-    }
-  });
+  const blank = (["fullName", "employeeCode", "designation"] as const).filter((field) => !profile[field].trim());
+  if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
+  const files = fileNames(claim.lines, pattern);
+  if (!files.ok) return files;
 
   // Grouped by Purpose in the order first met, the lines of no Purpose together (owner question: where that group goes).
-  const groups = new Map<string | null, { purpose: string | null; lines: FormLine[] }>();
-  claim.lines.forEach((l, i) => {
-    let group = groups.get(l.purpose);
-    if (!group) {
-      group = { purpose: l.purpose, lines: [] };
-      groups.set(l.purpose, group);
-    }
-    group.lines.push({ billId: l.billId, date: l.billDate, billNo: l.billNo, what: l.what, amount: l.amount, remark: l.remark, noBill: l.kind === "no_bill", file: files[i] });
+  const formLines = claim.lines.map((l, i) => {
+    const file = files.names[i];
+    const line: FormLine = { billId: l.billId, date: l.billDate, billNo: l.billNo, what: l.what, amount: l.amount, remark: l.remark, noBill: l.kind === "no_bill", file: "name" in file ? file.name : null };
+    return { purpose: l.purpose, line };
   });
+  const groups = [...Map.groupBy(formLines, (f) => f.purpose)].map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) }));
   const total = claimTotal(claim.lines.map((l) => l.amount));
-  return { ok: true, profile, groups: [...groups.values()], total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null };
+  return { ok: true, profile, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
 }

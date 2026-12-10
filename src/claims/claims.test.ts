@@ -166,7 +166,7 @@ describe("Claim naming", () => {
 describe("Claim package build", () => {
   const MAKERSPACE_FILES = "{purpose} - {what} {kind}";
   let made = 0;
-  const PROFILE: ClaimantProfile = { fullName: "Dexter Labworth", employeeCode: "LAB-0042", designation: "Junior Research Fellow" };
+  const PROFILE: ClaimantProfile = { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" };
   const line = (over: Partial<ClaimLine> = {}): ClaimLine => ({
     billId: `b${++made}`,
     kind: "invoice",
@@ -266,8 +266,8 @@ describe("Claim package build", () => {
       });
     });
 
-    it("Safe names: path separators, characters illegal on Windows or macOS and control characters go; leading dots, trailing dots and spaces go; runs of spaces collapse", () => {
-      expect(files([line({ what: '..a/b\\c:d*e?f"g<h>i|j\u0007k  l. ' })], "{what}")).toEqual(["abcdefghijk l"]);
+    it("Safe names: path separators, characters illegal on Windows or macOS and control characters become spaces; leading dots, trailing dots and spaces go; runs of spaces collapse", () => {
+      expect(files([line({ what: '..a/b\\c:d*e?f"g<h>i|j\u0007k  l. ' })], "{what}")).toEqual(["a b c d e f g h i j k l"]);
     });
 
     it("Safe names apply to edited names too", () => {
@@ -281,6 +281,70 @@ describe("Claim package build", () => {
 
     it("An empty part in brackets goes with its brackets: \"({vendor}) {what}\" with no vendor is the description alone", () => {
       expect(files([line({ vendor: null }), line({ what: "Rivets" })], "({vendor}) {what}")).toEqual(["Solder", "(Gizmo Parts Bazaar) Rivets"]);
+    });
+
+    it("Clash with {n} in the pattern: a generated name meeting an edited one takes the number where {n} is", () => {
+      expect(files([line({ fileName: "Solder Invoice" }), line()], "{what} {n} {kind}")).toEqual(["Solder Invoice", "Solder 1 Invoice"]);
+    });
+
+    it("Unicode form ignored: generated \"Café\" composed and decomposed are one name, numbered, both written composed", () => {
+      expect(files([line({ what: "Café" }), line({ what: "Café" })], "{what}")).toEqual(["Café 1", "Café 2"]);
+    });
+
+    it("Unicode form ignored: two edited \"Café\", composed and decomposed, refuse the build naming both lines", () => {
+      const lines = [line({ billId: "b-cafe-1", fileName: "Café" }), line({ billId: "b-cafe-2", fileName: "CAFÉ" })];
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({
+        ok: false,
+        code: "file_name_clash",
+        lines: ["b-cafe-1", "b-cafe-2"],
+      });
+    });
+
+    it("Safe names: an illegal character becomes a space, so \"a/b\" is \"a b\"", () => {
+      expect(files([line({ what: "a/b" }), line({ what: "Solder:flux" })], "{what}")).toEqual(["a b", "Solder flux"]);
+    });
+
+    it("Safe names: C1 and bidi control characters go", () => {
+      expect(files([line({ what: "Sol\u0085der‮ Inv⁦oice\u0080" })], "{what}")).toEqual(["Solder Invoice"]);
+    });
+
+    it("Safe names: a Windows reserved name, whatever the case, gets \" file\"", () => {
+      expect(files([line({ what: "CON" }), line({ what: "nul" }), line({ what: "Com7" }), line({ what: "lpt1." }), line({ what: "CONSOLE" })], "{what}")).toEqual([
+        "CON file",
+        "nul file",
+        "Com7 file",
+        "lpt1 file",
+        "CONSOLE",
+      ]);
+      expect(files([line({ fileName: "aux" })])).toEqual(["aux file"]);
+    });
+
+    it("Safe names: a name is cut to 120 characters, re-trimmed, before it is numbered", () => {
+      const long = `${"a".repeat(119)} bcd`;
+      expect(files([line({ what: long }), line({ what: long })], "{what}")).toEqual([`${"a".repeat(119)} 1`, `${"a".repeat(119)} 2`]);
+      // With {n} in the pattern, a number that would land past 120 characters goes after the cut name instead.
+      const longer = "a".repeat(200);
+      expect(files([line({ what: longer }), line({ what: longer })], "{what} {n} {kind}")).toEqual([`${"a".repeat(120)} 1`, `${"a".repeat(120)} 2`]);
+      // Cut at a character boundary: an emoji is never split into half a surrogate pair.
+      expect(files([line({ what: `${"a".repeat(119)}\u{1F600}x` })], "{what}")).toEqual([`${"a".repeat(119)}\u{1F600}`]);
+    });
+
+    it("Edited names changed by making them safe are listed with what was typed and what is used; others are not", () => {
+      const lines = [
+        line({ billId: "b-flux", fileName: "Solder: flux" }),
+        line({ billId: "b-kept", fileName: "Rivets" }),
+        line({ billId: "b-cafe", fileName: "Café" }),
+        line({ billId: "b-none", fileName: "///" }),
+        line({ billId: "b-gen" }),
+      ];
+      const built = build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
+      expect(built).toMatchObject({
+        ok: true,
+        renamed: [
+          { billId: "b-flux", typed: "Solder: flux", used: "Solder flux" },
+          { billId: "b-none", typed: "///", used: "Invoice" },
+        ],
+      });
     });
   });
 
@@ -356,9 +420,20 @@ describe("Claim package build", () => {
       const mail: Mail = { to: [], cc: [], subject: "Claim from {claimant}", body: "" };
       expect(built([line()], mail)).toMatchObject({
         ok: true,
-        profile: { fullName: "Dexter Labworth", employeeCode: "LAB-0042", designation: "Junior Research Fellow" },
-        mail: { subject: "Claim from Dexter Labworth" },
+        profile: { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" },
+        mail: { subject: "Claim from Johnny Bravo" },
       });
+    });
+
+    it("A profile with a blank full name, employee code or designation refuses the build, naming each blank field", () => {
+      const lines = { claimName: "2026/November1", lines: [line()] };
+      const templates = { mail: null, fileNamePattern: MAKERSPACE_FILES };
+      expect(build(lines, templates, { fullName: "  ", employeeCode: "LAB-0042", designation: "" })).toEqual({
+        ok: false,
+        code: "missing_profile_field",
+        fields: ["fullName", "designation"],
+      });
+      expect(build(lines, templates, { ...PROFILE, employeeCode: "\t" })).toEqual({ ok: false, code: "missing_profile_field", fields: ["employeeCode"] });
     });
   });
 });
