@@ -66,8 +66,5 @@ describe("compareBills", () => {
     expect(compareBills(a, b)).toBe(expected);
     expect(compareBills(b, a)).toBe(expected); // symmetric
   });
-
-  // ponytail: "warn" has nowhere to go until Possible duplicate attention items exist (Phase 5, task 5.2).
-  it.todo("a warn match raises one Possible duplicate attention item, asking \"same thing or different?\" once");
-  it.todo("Inside the window: same amount within ±7 days and a similar vendor, no number to compare → warn (\"similar vendor\" is not defined yet; owner to decide)");
+  // A "warn" becomes a Possible duplicate item, and the ±7-day rule covers Bills with no number: duplicates.test.ts.
 });

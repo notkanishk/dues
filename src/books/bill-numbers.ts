@@ -42,6 +42,11 @@ const forms = (normal: string) => {
   const [zeros, digits] = [dropZeros(normal), asDigits(normal)];
   return new Set([normal, zeros, digits, dropZeros(digits), asDigits(zeros)]);
 };
+/** Every form a Bill number may stand for (none for no number): two numbers meet only if they share one. */
+export const billNoForms = (billNo: string | null): ReadonlySet<string> => {
+  const normal = normaliseBillNo(billNo ?? "");
+  return normal ? forms(normal) : new Set();
+};
 const meet = (na: string, nb: string) => {
   const fb = forms(nb);
   return [...forms(na)].some((f) => fb.has(f));

@@ -180,12 +180,16 @@ describe("Owed to university, Check match and Claim unpaid", () => {
   it("a Claim submitted 45 days ago, or one reimbursed, raises nothing", () => {
     expect(itemsFor({ claims: [submitted("2026-10-26"), { ...submitted("2026-09-01"), id: "c-2", status: "reimbursed" }] })).toEqual([]);
   });
+
+  it("Possible duplicate: an open duplicate-guard warning raises Possible duplicate", () => {
+    const warning = { billId: "b-1", claimantId: owed.claimantId, otherId: "b-0", otherClaimantId: owed.claimantId };
+    expect(itemsFor({ duplicates: [warning] })).toEqual([{ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-1", otherId: "b-0", otherClaimantId: owed.claimantId }]);
+  });
 });
 
 describe("Rules whose data Dues does not hold yet", () => {
   it.todo("Couldn't read: a Payment proof with no extracted amount raises Couldn't read (needs Intake's payment-proof Expenses and their flag, document-intake \"Couldn't read this payment\")");
   it.todo("Link as payback: two Claimants holding the same Bill with no link raise Link as payback? for both (needs Payback links, tasks 5.5 and 5.6)");
-  it.todo("Possible duplicate: an open duplicate-guard warning raises Possible duplicate (needs the warn rule and remembered pairs, tasks 5.3 and 5.4)");
 });
 
 describe("Home lists", () => {

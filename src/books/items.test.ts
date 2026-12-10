@@ -33,10 +33,14 @@ const inZone = async (timeZone: string) => {
   await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name: "Dexter", email: "dexter@example.org", timeZone });
   return actor;
 };
+/**
+ * Every item but Possible duplicate: these tests log the same ₹250.00 shop payment for many Claimants, which the duplicate
+ * guard rightly warns about across Claimants; its own tests (possible-duplicates.test.ts) give each Claimant an amount of their own.
+ */
 const itemsOf = async (actor: Actor, now: Date) => {
   const read = await books.items(actor, now);
   if (!read.ok) throw new Error(`expected items, got ${JSON.stringify(read)}`);
-  return read.items;
+  return read.items.filter((i) => i.rule !== "possible_duplicate");
 };
 
 beforeAll(() => {
