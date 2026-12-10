@@ -97,11 +97,11 @@ typography:
     letterSpacing: "0.05em"
 rounded:
   tag: "2px"
-  page-box: "3px"
   hint: "4px"
-  control: "6px"
-  toast: "8px"
   card: "10px"
+  editor: "12px"
+  toast: "14px"
+  control: "22px"
   pill: "999px"
 spacing:
   "1": "4px"
@@ -131,7 +131,7 @@ components:
   field-row:
     textColor: "{colors.ink}"
     typography: "{typography.value}"
-    rounded: "{rounded.control}"
+    rounded: "{rounded.card}"
     padding: "8px 12px"
     height: "40px"
   field-row-focus:
@@ -152,7 +152,7 @@ components:
     backgroundColor: "{colors.box-warn-ink}"
     textColor: "#FFFFFF"
     typography: "{typography.tag}"
-    rounded: "{rounded.tag}"
+    rounded: "{rounded.hint}"
     padding: "3px 5px"
   key-hint:
     textColor: "{colors.ink-2}"
@@ -167,7 +167,7 @@ components:
   dialog:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.ink}"
-    rounded: "{rounded.card}"
+    rounded: "{rounded.control}"
     padding: "20px 24px"
     width: "460px"
 ---
@@ -319,13 +319,13 @@ A 72px crop of the document around the printed total and its printed label, with
 A 1px curve in the theme's Ledger Blue (`accent`, so it holds on the dark desk) from the focused row to its box, ending in a 2.5px dot; at rest the total's leader shows at 40%. It ends at the box, or at the right edge of a right-hand tag, and carries a 3px `bg` casing so it reads over the paper in dark and over a dark photograph in light. It fades in 120ms after the camera and the page have settled, and it leaves at once: it is never on screen while the page or the camera moves. Laptop only.
 
 ### Candidates
-Full-width outlined buttons (44px min, 6px radius), a two-column grid: the key hint spans both lines; the value in Value type stays on one line (ellipsis if it must); the printed label sits beneath in Micro and may wrap. `Enter` takes 1.
+Full-width outlined buttons (44px min, 22px radius), a two-column grid: the key hint spans both lines; the value in Value type stays on one line (ellipsis if it must); the printed label sits beneath in Micro and may wrap. `Enter` takes 1.
 
 ### Key hints
 Micro text in a 1px Outline rounded rectangle (4px radius), never filled. Hidden on touch devices, except the numbers on candidates, which also label the crops.
 
 ### Toast
-Ink fill, Desk text, 8px radius, 6 seconds: "Confirmed B-431" and an outlined "Undo" button with no key hint (44px tall on phone). Its Undo is bound to its own bill: it reopens that bill and leaves the current one alone. On laptop it sits at the bottom centre of the document pane; on phone in space the pinned footer makes for it, above the primary. It never covers the primary button or a candidate. It appears at once, waits while hovered or focused, and its Undo ring is drawn in `bg`. Its text is also sent to the live region.
+Ink fill, Desk text, 14px radius, 6 seconds: "Confirmed B-431" and an outlined "Undo" button with no key hint (44px tall on phone). Its Undo is bound to its own bill: it reopens that bill and leaves the current one alone. On laptop it sits at the bottom centre of the document pane; on phone in space the pinned footer makes for it, above the primary. It never covers the primary button or a candidate. It appears at once, waits while hovered or focused, and its Undo ring is drawn in `bg`. Its text is also sent to the live region.
 
 ### Top bar
 48px, hairline below: the Dues wordmark, which is the link Home ("Dues, Home"; hidden on phone, where the browser's back is the way out), "Bills N of M" as plain text, one mark per bill (hollow circle to review, diamond has stops, filled circle confirmed; current on `accent-bg`; 26×36, 36×44 on phone; on phone the row scrolls and keeps the current mark in view), References right-aligned (Bill and Expense on laptop, the Bill alone on phone), `?` for keys (28px circle with a 44px hit area on phone).
