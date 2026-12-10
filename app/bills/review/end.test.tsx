@@ -30,7 +30,7 @@ describe("the end screen's status line", () => {
   it("shows the status under the undo link", async () => {
     const { End } = await import("./review");
     const st = { ...(await done()), status: "Nothing to undo" };
-    const html = renderToStaticMarkup(<End s={st} segs={[]} say={() => {}} />);
+    const html = renderToStaticMarkup(<End s={st} say={() => {}} />);
     expect(html).toMatch(/Undo the last change<\/button><p class="stat endst">Nothing to undo<\/p>/);
   });
 });

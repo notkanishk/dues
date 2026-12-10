@@ -223,21 +223,27 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   };
   const ed = { commit: c.commitEdit, cancel: c.cancelEdit };
   const segs = benchModel(s.bills, ctx, s.idx, s.done);
+  const tube = useRef<HTMLDivElement>(null);
+  const room = useRef<HTMLDivElement>(null);
+  useBench({ root, tube, room, segs, done: s.done });
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: delegation for the controls inside, as the comp's document listeners
     <div className="review" ref={root} onClick={onClick} onFocus={onFocusIn} onMouseOver={onOver}>
+      <Room roomRef={room} />
       {s.done ? (
-        <End s={s} segs={segs} say={say} />
+        <End s={s} say={say} />
       ) : (
         <div id="vroot">
           {phone ? (
-            <Phone s={s} b={b} ctx={ctx} ui={ui} hooks={hooks} ed={ed} segs={segs} vwRef={vwRef} />
+            <Phone s={s} b={b} ctx={ctx} ui={ui} hooks={hooks} ed={ed} vwRef={vwRef} />
           ) : (
-            <Laptop s={s} b={b} ctx={ctx} ui={ui} hooks={hooks} ed={ed} segs={segs} vwRef={vwRef} />
+            <Laptop s={s} b={b} ctx={ctx} ui={ui} hooks={hooks} ed={ed} vwRef={vwRef} />
           )}
         </div>
       )}
+      {/* after the screen, so it paints over the strip's empty cell; under the phone's whole-bill layer it is hidden */}
+      <Tube segs={segs} tubeRef={tube} end={s.done} under={phone && s.viewOpen && !s.done} />
       {s.toast && !s.done && <ToastView s={s} c={c} phone={phone} />}
       {s.help && <Keys s={s} c={c} />}
       {s.undoDialog && (
@@ -380,18 +386,15 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
 
 // ---------- laptop ----------
 
-type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: { commit(k: FieldKey, raw: string): void; cancel(): void }; segs: ReturnType<typeof benchModel>; vwRef: React.RefObject<Viewer | null> };
+type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: { commit(k: FieldKey, raw: string): void; cancel(): void }; vwRef: React.RefObject<Viewer | null> };
 
 const viewerReason = (s: Store) => (["busy", "none", "help", "focus-back"].includes(s.reason) ? "none" : s.reason);
 
-function Laptop({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
+function Laptop({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
   const A = useRef<HTMLDivElement>(null);
-  const bar = useRef<HTMLElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
-  const tube = useRef<HTMLDivElement>(null);
-  const room = useRef<HTMLDivElement>(null);
   const lead = useLeader();
   const leadNow = useRef<(d?: number) => void>(() => {});
   const vst: ViewState = { bill: b, ctx, focus: s.focus, hover: s.hover, locating: s.locating, zoom: s.zoom };
@@ -413,15 +416,13 @@ function Laptop({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
     if (s.reason === "none" || s.reason === "busy") return;
     leadNow.current(s.reason === "hover" ? 0 : 280);
   }, [s.tick, s.reason]);
-  useBench({ root: A, top: bar, tube, room, segs, done: false, strike: false });
   return (
     <div className="A" ref={A}>
-      <Room roomRef={room} />
-      <header className="bar" ref={bar}>
+      <header className="bar">
         <Bar s={s} phone={false} />
       </header>
       <main className="A-main">
-        <Tube segs={segs} tubeRef={tube} />
+        <div className="runs" />
         <div className="A-pane" ref={pane} />
         <section className="A-rail" aria-label={W.ARIA.rail}>
           <div className="A-scroll" ref={scroll} onScroll={() => leadNow.current(0)}>
@@ -439,11 +440,7 @@ function Laptop({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
 
 // ---------- phone ----------
 
-function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
-  const B = useRef<HTMLDivElement>(null);
-  const bar = useRef<HTMLElement>(null);
-  const tube = useRef<HTMLDivElement>(null);
-  const room = useRef<HTMLDivElement>(null);
+function Phone({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
   const inline = useRef<HTMLDivElement>(null);
   const ovl = useRef<HTMLDivElement>(null);
   const col = useRef<HTMLDivElement>(null);
@@ -459,7 +456,6 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
       vwRef.current = null;
     };
   });
-  useBench({ root: B, top: bar, tube, room, segs, done: false, strike: false });
   // a new bill's column rises (8px, --t-arrive) and starts at its top
   useLayoutEffect(() => {
     if (s.reason !== "bill") return;
@@ -473,12 +469,11 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
   const next = s.bills[s.idx + 1] ?? null;
   const p = { b, ctx, ui };
   return (
-    <div className="B" ref={B}>
-      <Room roomRef={room} />
-      <header className="bar" ref={bar} inert={s.viewOpen}>
+    <div className="B">
+      <header className="bar" inert={s.viewOpen}>
         <Bar s={s} phone />
       </header>
-      <Tube segs={segs} tubeRef={tube} />
+      <div className="runs" />
       <main className="B-scroll" ref={scroll} inert={s.viewOpen}>
         <div className="B-page" ref={inline} hidden={!noText} />
         <div className="B-col" ref={col}>
@@ -504,11 +499,8 @@ function Phone({ s, b, ctx, ui, hooks, ed, segs, vwRef }: LayoutProps) {
 
 // ---------- the end of the batch (B2; Docket) ----------
 
-export function End({ s, segs, say }: { s: Store; segs: ReturnType<typeof benchModel>; say(t: string): void }) {
+export function End({ s, say }: { s: Store; say(t: string): void }) {
   const end = useRef<HTMLElement>(null);
-  const tube = useRef<HTMLDivElement>(null);
-  const room = useRef<HTMLDivElement>(null);
-  useBench({ root: end, top: null, tube, room, segs, done: true, strike: true });
   const ctx = { bills: s.bills };
   const d = s.bills.filter((b) => b.confirmed && payRel(b, ctx.bills).k === "diff");
   const n = s.bills.filter((b) => b.confirmed).length;
@@ -525,8 +517,6 @@ export function End({ s, segs, say }: { s: Store; segs: ReturnType<typeof benchM
   }, []);
   return (
     <main id="end" ref={end}>
-      <Room roomRef={room} />
-      <Tube segs={segs} tubeRef={tube} end />
       <h1 tabIndex={-1}>{W.END.heading}</h1>
       {differs && (
         <div className="endd">

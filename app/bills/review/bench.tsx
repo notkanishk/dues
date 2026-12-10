@@ -1,7 +1,7 @@
 "use client";
 
-// The bench: one tube over the document pane, a segment per Bill to scale by its total, and the room (wash, mat,
-// grain) whose pool of light falls under the Bill on the bench (comp 1481-1518, variant a · Lamp only).
+// The bench (b · Settle): one tube, a segment per Bill to scale by its total, a tick under the Bill on the bench, and
+// the room (wash, mat, grain) sized from the lit length, so it fills as Bills are confirmed (comp 1481-1518, variant b).
 // Everything here is aria-hidden: the bar's marks, the rail and the live region say the same facts in words.
 import { type CSSProperties, type RefObject, useLayoutEffect, useRef } from "react";
 import type { Money } from "@/src/money/money";
@@ -10,20 +10,24 @@ import { formatRupees } from "@/src/money/money";
 import { type Ctx, sameExpense, stops } from "@/src/review/state";
 import * as W from "./words";
 
-export type Seg = { k: string; v: number; c: "lit" | "w" | "r" | "f"; g: number; t: string };
+export type Seg = { k: string; v: number; c: "lit set" | "lit" | "r" | "f"; g: number; t: string; cur: boolean };
 export type Laid = Seg & { l: number; w: number };
 
-/** lit: the Bill on the bench, or every Bill once the batch is done · w: confirmed · r: ready · f: has stops. Never red. */
+/**
+ * lit set: confirmed, lit and still · lit: the Bill on the bench, unconfirmed, the one glow · r: ready, half tone ·
+ * f: has stops, empty. `cur` is the Bill on the bench, for the tick; none once the batch is done. Never red.
+ */
 export function benchModel(bills: readonly ReviewBill[], ctx: Ctx, idx: number, done: boolean): Seg[] {
   let prev: string | null = null;
   return bills.map((b, i) => {
     const v = (b.fields.total.value as Money | null)?.paise ?? null;
+    const cur = !done && i === idx;
     const st = b.confirmed ? "done" : stops(b, ctx).length ? "stop" : "clean";
-    const c = done || i === idx ? "lit" : st === "done" ? "w" : st === "clean" ? "r" : "f";
+    const c = st === "done" ? "lit set" : cur ? "lit" : st === "clean" ? "r" : "f";
     const g = i === 0 ? 0 : prev === b.expenseRef ? 2 : 6;
     prev = b.expenseRef;
     const word = b.confirmed ? W.billWord.confirmed : st === "clean" ? W.billWord.review : W.billWord.stops;
-    return { k: b.ref, v: v ?? Math.round(b.payment.amount.paise / sameExpense(b, bills).length), c, g, t: W.segTitle(b.ref, v === null ? null : formatRupees({ paise: v, currency: "INR" }), word) };
+    return { k: b.ref, v: v ?? Math.round(b.payment.amount.paise / sameExpense(b, bills).length), c, g, cur, t: W.segTitle(b.ref, v === null ? null : formatRupees({ paise: v, currency: "INR" }), word) };
   });
 }
 
@@ -42,27 +46,41 @@ export function layBench(ps: readonly Seg[], width: number): Laid[] {
   });
 }
 
-/** The pool: one size that travels with the lamp, or the end's, which grows with the lit length. */
-export function poolFor(laid: readonly Laid[], width: number, x0: number, cy: number, done: boolean) {
-  const lit = laid.filter((p) => p.c === "lit");
+/** The tick: the whole pixel nearest the middle of the Bill on the bench (comp 1497); null once the batch is done. */
+export function tickAt(laid: readonly Laid[]) {
+  const p = laid.find((x) => x.cur);
+  return p ? Math.round(p.l + p.w / 2) : null;
+}
+
+/**
+ * The wash, from the lit length L (every lit segment, settled or glowing; comp 1502). At the end it takes the wider of
+ * the working form and the end's own, so the last confirm never draws the room in. Centred on the lit run, weighted by
+ * width; its centre 16% of its height below the tube's centre line. x0, cy: the tube's left and centre line in the room.
+ */
+export function poolFor(laid: readonly Laid[], x0: number, cy: number, done: boolean) {
+  const lit = laid.filter((p) => p.c !== "r" && p.c !== "f");
   const L = lit.reduce((n, p) => n + p.w, 0);
   if (!L) return null;
   const cx = x0 + lit.reduce((n, p) => n + (p.l + p.w / 2) * p.w, 0) / L;
-  const lamp = Math.min(820, width * 0.9 + 140);
-  const ww = Math.round(done ? L * 1.15 + 260 : lamp);
-  const wh = Math.round(done ? L * 0.3 + 340 : lamp * 0.62);
+  const ww = Math.round(done ? Math.max(380 + 1.05 * L, 1.15 * L + 260) : 380 + 1.05 * L);
+  const wh = Math.round(done ? 0.3 * L + 340 : 300 + 0.3 * L);
   const lift = -0.16;
   return { ww, wh, wl: Math.round(cx - ww / 2), wt: Math.round(cy - wh / 2 - wh * lift), mx: Math.round(x0), my: Math.floor(cy) };
 }
 
-/** First paint: flex items in proportion, so the tube is there before script runs; the layout effect sets whole pixels. */
-export function Tube({ segs, tubeRef, end }: { segs: readonly Seg[]; tubeRef: RefObject<HTMLDivElement | null>; end?: boolean }) {
+/**
+ * One tube for the whole visit: the bench's and the end's are the same elements (S1), so nothing that was lit goes dark
+ * at the end. First paint: flex items in proportion, so the tube is there before script runs; the layout effect sets
+ * whole pixels and places the tick.
+ */
+export function Tube({ segs, tubeRef, end, under }: { segs: readonly Seg[]; tubeRef: RefObject<HTMLDivElement | null>; end: boolean; under?: boolean }) {
   return (
-    <div className={end ? "runw end" : "runw"} aria-hidden="true">
+    <div className={`runw${end ? " end" : ""}${under ? " under" : ""}`} aria-hidden="true">
       <div className="tube" ref={tubeRef}>
         {segs.map((s) => (
           <b key={s.k} data-k={s.k} className={`ts ${s.c}`} title={s.t} style={{ flex: `${s.v} 0 0`, "--g": `${s.g}px` } as CSSProperties} />
         ))}
+        {segs.some((s) => s.cur) && <i className="ct" />}
       </div>
     </div>
   );
@@ -78,31 +96,28 @@ export function Room({ roomRef }: { roomRef: RefObject<HTMLDivElement | null> })
 }
 
 /**
- * Lays the tube and lights the room under the lit segment. A level change (`key`) lets the light travel; a resize or the
- * first set never animates (the build's one difference from the comp's resize, line 1518). `strike` plays once.
+ * Lays the tube, places the tick and lights the room from the lit length. A level change (`key`) lets the light move;
+ * a resize or the first set never animates (the build's one difference from the comp's resize, line 1518). The tube's
+ * width is read from where it is going, not where it is: the strip's `.runs` cell in the layout, or the whole screen at
+ * the end, so the segments land where the strip's edge runs to.
  */
-export function useBench(o: {
-  root: RefObject<HTMLElement | null>;
-  top: RefObject<HTMLElement | null> | null; // the bar: the room starts under it
-  tube: RefObject<HTMLDivElement | null>;
-  room: RefObject<HTMLDivElement | null>;
-  segs: readonly Seg[];
-  done: boolean;
-  strike: boolean;
-}) {
+export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObject<HTMLDivElement | null>; room: RefObject<HTMLDivElement | null>; segs: readonly Seg[]; done: boolean }) {
   const first = useRef(true);
-  const key = JSON.stringify(o.segs.map((s) => [s.k, s.v, s.c, s.g]));
+  const key = JSON.stringify([o.done, o.segs.map((s) => [s.k, s.v, s.c, s.g, s.cur])]);
   const draw = useRef<(still: boolean) => void>(() => {});
   draw.current = (still: boolean) => {
     const root = o.root.current;
     const tube = o.tube.current;
     const room = o.room.current;
-    if (!root || !tube || !room) return;
-    const W = tube.clientWidth;
-    if (!W) return;
+    const runw = tube?.parentElement;
+    if (!root || !tube || !room || !runw) return;
+    const pad = Number.parseFloat(getComputedStyle(runw).paddingLeft) || 0;
+    const slot = o.done ? null : root.querySelector<HTMLElement>(".runs");
+    const W = (slot ? slot.clientWidth : root.clientWidth) - 2 * pad;
+    if (W <= 0) return;
     const laid = layBench(o.segs, W);
     if (still) {
-      tube.classList.add("still");
+      runw.classList.add("still");
       room.classList.add("still");
     }
     tube.classList.add("laid");
@@ -112,33 +127,30 @@ export function useBench(o: {
       e.style.left = `${p.l}px`;
       e.style.width = `${p.w}px`;
     }
+    const tick = tickAt(laid);
+    const ct = tube.querySelector<HTMLElement>(".ct");
+    if (ct && tick !== null) ct.style.left = `${tick}px`;
     const a = root.getBoundingClientRect();
+    const r = runw.getBoundingClientRect();
     const t = tube.getBoundingClientRect();
-    const top = o.top?.current ? o.top.current.getBoundingClientRect().bottom - a.top : 0;
-    room.style.top = `${top}px`;
-    room.style.height = `${a.height - top}px`;
-    const pool = poolFor(laid, W, t.left - a.left, t.top - a.top - top + t.height / 2, o.done);
+    const pool = poolFor(laid, r.left - a.left + pad, t.top - a.top + tube.offsetHeight / 2, o.done);
     if (!pool) room.classList.remove("on");
     else {
       for (const [k, v] of Object.entries(pool)) room.style.setProperty(`--${k}`, `${v}px`);
       room.classList.add("on");
     }
     if (still) {
-      void tube.offsetWidth;
+      void runw.offsetWidth;
       requestAnimationFrame(() => {
-        tube.classList.remove("still");
+        runw.classList.remove("still");
         room.classList.remove("still");
       });
     }
   };
   useLayoutEffect(() => {
     draw.current(first.current);
-    if (first.current && o.strike) {
-      o.tube.current?.classList.add("strike");
-      o.room.current?.classList.add("strike");
-    }
     first.current = false;
-  }, [key, o.done, o.strike, o.tube, o.room]);
+  }, [key]);
   useLayoutEffect(() => {
     const el = o.root.current;
     if (!el) return;

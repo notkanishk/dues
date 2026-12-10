@@ -277,7 +277,7 @@
 /* ---------- laptop: page left, rail right ---------- */
 .review :is(.A, .B) { height: 100%; display: flex; flex-direction: column; position: relative; isolation: isolate; }
 .review .A-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 38%, 440px); grid-template-rows: auto minmax(0, 1fr); }
-.review .A-main > .runw { grid-area: 1 / 1; }
+.review .A-main > .runs { grid-area: 1 / 1; }
 .review .A-main > .A-pane { grid-area: 2 / 1; min-height: 0; }
 .review .A-main > .A-rail { grid-area: 1 / 2 / 3 / 3; }
 .review .A-rail { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); }
@@ -349,7 +349,13 @@
 }
 
 /* ---------- the tube, the wash, the cutting mat (Argon 6.1 to 6.3) ---------- */
-.review .runw { flex: none; padding: 6px 24px; position: relative; isolation: isolate; }
+/* One strip for the whole visit (S1), laid over the layout's empty `.runs` cell: 6px of air, the 8px tube, 18px beneath
+   for the tick. Laptop: the width of the document pane; phone and the end: the whole screen. Its right edge runs out
+   to the screen's at the end (--t-settle) and back in on an undo from there. */
+.review .runs { flex: none; height: 32px; }
+.review .runw { position: absolute; left: 0; top: 48px; width: 100%; padding: 6px 24px 18px; isolation: isolate; pointer-events: none; transition: width var(--t-settle) var(--e-settle); }
+@media (min-width: 720px) { .review .runw:not(.end) { width: calc(100% - clamp(360px, 38%, 440px)); } }
+.review .runw.under { visibility: hidden; } /* the phone's whole-bill layer is over it */
 .review .tube { position: relative; height: 8px; display: flex; }
 .review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); }
 /* first paint: flex items in proportion; once laid out, whole pixels */
@@ -357,15 +363,19 @@
 .review .tube.laid .ts { position: absolute; top: 0; bottom: 0; margin-left: 0; }
 .review .ts { border-radius: 999px; pointer-events: auto; transition: left var(--t-settle) var(--e-settle), width var(--t-settle) var(--e-settle), background-color var(--t-fold) var(--e-settle), box-shadow var(--t-fold) var(--e-settle); }
 .review .ts.lit { transition-duration: var(--t-settle), var(--t-settle), var(--t-strike), var(--t-strike); }
-.review .ts.w { background: var(--seg); }                                                /* confirmed: solid */
 .review .ts.r { background: var(--seg-half); box-shadow: inset 0 0 0 1px var(--seg); }  /* ready: half tone */
 .review .ts.f { box-shadow: inset 0 0 0 1px var(--seg); }                              /* has stops: empty */
 .review .ts.lit { background: var(--lit); }
 .review .ts::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--lit); filter: blur(10px); opacity: 0; transition: opacity var(--t-fold) var(--e-settle); }
 .review .ts.lit::after { opacity: calc(.55 * var(--hw)); transition-duration: var(--t-strike); }
-.review .tube.still .ts, .review .tube.still .ts::after { transition: none; }
+/* b · Settle: a confirmed Bill is lit and still; only the Bill on the bench glows, and its glow folds on a confirm */
+.review .ts.lit.set::after { opacity: 0; transition-duration: var(--t-fold); }
+/* the tick: the Bill on the bench, 6px under the tube */
+.review .ct { position: absolute; top: 14px; width: 1px; height: 8px; background: var(--ink); transition: left var(--t-settle) var(--e-settle); }
+.review .tube:not(.laid) .ct { visibility: hidden; }
+.review .runw.still, .review .runw.still :is(.ts, .ts::after, .ct) { transition: none; }
 /* the room: one clip box behind the content; the wash, then the mat (only inside the light), then the grain */
-.review .room { position: absolute; left: 0; top: 0; width: 100%; overflow: hidden; pointer-events: none; z-index: -1; background: var(--bg); opacity: 0; contain: layout paint; transition: opacity var(--t-fold) var(--e-settle); }
+.review .room { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; z-index: -1; background: var(--bg); opacity: 0; contain: layout paint; transition: opacity var(--t-fold) var(--e-settle); }
 .review .room.on { opacity: 1; }
 .review .room i { position: absolute; display: block; }
 .review .room .wash { left: var(--wl); top: var(--wt); width: var(--ww); height: var(--wh); --kk: calc(var(--k) * var(--hw));
@@ -387,16 +397,11 @@
 /* a level change: the wash and the mat's window settle together; the grid itself never slides */
 .review .room.live:not(.still) :is(.wash, .gr) { transition: left var(--t-wash) var(--e-settle), top var(--t-wash) var(--e-settle), width var(--t-wash) var(--e-settle), height var(--t-wash) var(--e-settle); }
 .review .room.live:not(.still) .mat { transition: -webkit-mask-position var(--t-wash) var(--e-settle), -webkit-mask-size var(--t-wash) var(--e-settle), mask-position var(--t-wash) var(--e-settle), mask-size var(--t-wash) var(--e-settle); }
-/* the end of the batch: the tube strikes once; the wash follows */
-@keyframes review-strike { from { opacity: 0; } }
-.review .tube.strike .ts.lit { animation: review-strike var(--t-strike) var(--e-settle) both; }
-.review .room.strike { animation: review-strike var(--t-wash) var(--e-settle) both; }
-@media (max-width: 719px) { .review .runw { padding: 6px 12px; } }
+@media (max-width: 719px) { .review .runw { padding: 6px 12px 18px; } }
 
 /* ---------- end, toast, keys ---------- */
-.review #end { isolation: isolate; display: grid; place-content: center; justify-items: center; text-align: center; gap: 12px; padding: 24px; background: var(--bg); }
-.review #end > .room { top: 0; height: 100%; }
-.review .runw.end { position: absolute; left: 0; right: 0; top: 48px; }
+/* the end stands in the same room under the same tube: no ground of its own */
+.review #end { isolation: isolate; display: grid; place-content: center; justify-items: center; text-align: center; gap: 12px; padding: 24px; }
 .review #end h1 { font: 500 40px/1.1 var(--f-n); letter-spacing: -.02em; text-wrap: balance; }
 .review #end h1:focus-visible { outline: 0; } /* R5-8: focus stays on the heading for screen readers; no ring */
 .review #end .endd { display: flex; gap: 8px; justify-content: center; align-items: flex-start; }
@@ -469,16 +474,16 @@
   .review #hist .hf .stat:empty { display: none; }
 }
 
-/* ---------- the Docket (Q4 · round 4, option 1 · Capsule, pending the owner's pick) ----------
- * Swapping the pick touches only this block and docket.tsx. Slice A ships it not yet a control: no fill, no shadow,
- * no disc, no hover, no press; a 1px --line edge in its shape; the words keep their colours. */
-.review .dk { background: none; font: inherit; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; width: min(400px, calc(100vw - 48px)); margin-top: 20px; min-height: 76px; padding: 13px 13px 13px 31px; border-radius: 38px; text-align: left; color: var(--ink); border: 1px solid var(--line); }
+/* ---------- the Docket (Q4 · round 4, 2 · Milled; S4, S5) ----------
+ * Slice A ships it not yet a control (S4): Milled's shape, 424 × 84 at radius 22, as a 1px --line hairline. No fill, no
+ * lit edge, no shadow, no pocket, no key, no hover, no press; 27px either side of the words, which keep their colours.
+ * The live plate (--edge, --mill, --key, its gradient and --shadow-paper) comes with the Claim screen. */
+.review .dk { background: none; font: inherit; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; width: min(424px, calc(100vw - 48px)); margin-top: 20px; min-height: 84px; padding: 13px 13px 13px 27px; border-radius: 22px; text-align: left; color: var(--ink); border: 1px solid var(--line); }
 .review .dk-x { display: grid; min-width: 0; }
-.review .dk-t { font: 500 20px/1.3 var(--f-n); letter-spacing: -.01em; }
+.review .dk-t { font: 500 22px/1.273 var(--f-n); letter-spacing: -.01em; }
 .review .dk-c { font: 400 13px/1.538 var(--f-t); color: var(--ink-2); font-variant-numeric: lining-nums tabular-nums; }
-.review .dk[aria-disabled="true"] { cursor: default; padding-right: 31px; }
+.review .dk[aria-disabled="true"] { cursor: default; padding-right: 27px; }
 .review .dk-n { font: 400 13px/1.538 var(--f-t); color: var(--ink-2); position: relative; }
-@media (max-width: 719px) { .review .dk { width: calc(100vw - 48px); } }
 
 @media (max-width: 719px), (pointer: coarse) {
   .review .mk { width: 36px; height: 44px; }
@@ -504,8 +509,9 @@
   .review .room { display: none; }
   .review :is(.tube, .hl) { forced-color-adjust: none; }
   .review .ts::after, .review .hsg::after { display: none; }
+  /* a lit segment, settled or on the bench, is Highlight; the glow is not drawn; the tick says which bill is on the bench */
   .review .ts.lit, .review .hs.on .hsg { background: Highlight; }
-  .review .ts.w, .review .hsg { background: CanvasText; }
+  .review .hsg, .review .ct { background: CanvasText; }
   .review .ts:is(.r, .f) { background: none; box-shadow: inset 0 0 0 1px CanvasText; }
   .review .pages button[aria-current="true"] { border: 2px solid Highlight; }
   /* the page is never restyled: it keeps its own paper and ink. Every box edge is a double ring, CanvasText inside

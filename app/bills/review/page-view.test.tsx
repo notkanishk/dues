@@ -6,7 +6,7 @@ import { Crop } from "./page-view";
 import { clampCam, fitCam, focusCam, pageInView, pageTurn, pillsHtml, runLayout, wheelCam } from "./viewer";
 
 // Spec test 9 (Run), on B-437 in ?batch=pages, at the Viewer's arithmetic: the same functions the pane runs, fed the
-// pane's measured size, so no browser is needed. A real pane at 1000 × 832 was checked by hand against these numbers.
+// pane's measured size, so no browser is needed. Settle's 32px strip leaves the pane 1000 × 820 at 1440 × 900.
 async function pages() {
   const actor: Actor = { claimantId: "run-test", roles: ["claimant"], via: "session" };
   fixtureReview.address?.(actor, { reset: true, batch: "pages" });
@@ -15,19 +15,19 @@ async function pages() {
 }
 const PAD = 16;
 
-describe("Run, B-437 at 1000 × 832", () => {
-  it("a page is 546 × 772 with its top at 16, and the next page's top shows above the pane's foot", async () => {
+describe("Run, B-437 at 1000 × 820", () => {
+  it("a page is 537 × 760 with its top at 16, and the next page's top shows above the pane's foot", async () => {
     const { b437 } = await pages();
-    const L = runLayout(1000, 832, b437.pages!, PAD)!;
-    expect([Math.round(L.pw), Math.round(L.hs[0])]).toEqual([546, 772]);
+    const L = runLayout(1000, 820, b437.pages!, PAD)!;
+    expect([Math.round(L.pw), Math.round(L.hs[0])]).toEqual([537, 760]);
     const cam = fitCam(L, 0, PAD);
     expect(cam).toMatchObject({ s: 1, ty: 16 });
-    expect(cam.ty + L.tops[1]).toBeLessThan(832);
+    expect(cam.ty + L.tops[1]).toBeLessThan(820);
   });
 
   it("focusing the total puts the camera on page 3; the p.3 pill is both the page in view and the tinted one", async () => {
     const { b437, bills } = await pages();
-    const L = runLayout(1000, 832, b437.pages!, PAD)!;
+    const L = runLayout(1000, 820, b437.pages!, PAD)!;
     const f = focusCam(L, b437, "total")!;
     expect(f.pg).toBe(2);
     expect(pageInView(L, clampCam(L, f.cam))).toBe(2);
@@ -38,7 +38,7 @@ describe("Run, B-437 at 1000 × 832", () => {
 
   it("PageDown from page 1 fits page 2; PageUp at page 1 and PageDown at the last do nothing", async () => {
     const { b437 } = await pages();
-    const L = runLayout(1000, 832, b437.pages!, PAD)!;
+    const L = runLayout(1000, 820, b437.pages!, PAD)!;
     expect(pageTurn(0, 1, 3)).toBe(1);
     const cam = fitCam(L, 1, PAD);
     expect(cam.ty + L.tops[1]).toBe(16);

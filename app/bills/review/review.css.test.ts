@@ -59,6 +59,25 @@ describe("review.css", () => {
     expect(css).not.toMatch(/repeating-linear-gradient/);
   });
 
+  it("Settle: a confirmed segment is lit and still, no solid confirmed rung, a tick under the bench, and nothing strikes", () => {
+    const body = (sel: string) => rules(css).find(([s]) => s === sel)?.[1] ?? "";
+    expect(body(".review .ts.lit.set::after")).toMatch(/opacity:\s*0;/);
+    expect(body(".review .ts.lit.set::after")).toMatch(/transition-duration:\s*var\(--t-fold\)/);
+    for (const [sel] of rules(css)) expect(sel).not.toMatch(/\.ts\.w\b/);
+    for (const [sel, b] of rules(css)) if (/\.ts\b|\.room\b|\.tube\b|\.runw\b/.test(sel)) expect(`${sel} ${b}`).not.toMatch(/animation:\s*(?!none)/);
+    expect(body(".review .ct")).toMatch(/top:\s*14px;.*width:\s*1px;.*height:\s*8px;.*background:\s*var\(--ink\)/);
+    expect(body(".review .runw")).toMatch(/padding:\s*6px 24px 18px/);
+  });
+
+  it("the not-yet Docket has Milled's shape: 424 wide, 84 tall, radius 22, 27px either side of the words", () => {
+    const dk = rules(css).find(([sel]) => sel === ".review .dk")![1];
+    expect(dk).toMatch(/width:\s*min\(424px, calc\(100vw - 48px\)\)/);
+    expect(dk).toMatch(/min-height:\s*84px/);
+    expect(dk).toMatch(/border-radius:\s*22px/);
+    expect(dk).toMatch(/padding:\s*13px 13px 13px 27px/);
+    expect(rules(css).find(([sel]) => sel === '.review .dk[aria-disabled="true"]')![1]).toMatch(/padding-right:\s*27px/);
+  });
+
   it("the not-yet Docket has no fill, no shadow and no hover or press", () => {
     for (const [sel, body] of rules(css)) {
       if (!/\.dk\b/.test(sel)) continue;
