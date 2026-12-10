@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { type Money, money, sum } from "@/src/money/money";
@@ -43,6 +43,7 @@ import {
   type OwedState,
   type CorrectBill,
   type CorrectExpense,
+  DEFAULT_TIME_ZONE,
   NO_LINKS,
   onDraftClaim,
   own,
@@ -328,6 +329,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   } else if (command.type === "CorrectExpense") {
     const owner = own(expenses, command.expenseId)?.claimantId;
     if (owner) links = await linksFor(tx, owner, command);
+  } else if (command.type === "DetachBill") {
+    // The new Expense's paid-on is the Bill's date: judged in its owner's zone, as a Payment is.
+    const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
+    if (owner) links = { ...NO_LINKS, timeZone: await zoneOf(tx, owner) };
   }
   return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
 }
@@ -429,7 +434,14 @@ async function linksFor(tx: Tx, claimantId: string, command: LogExpense | LogNoB
     purposes: purpose ? { [purpose.id]: { fundId: purpose.fundId } } : {},
     paymentMethods: method ? { [method.id]: { archived: method.archived } } : {},
     fallback,
+    timeZone: await zoneOf(tx, claimantId),
   };
+}
+
+/** Their "today" is in their zone; a Claimant with no row (Books tests' Actors) has the default. */
+async function zoneOf(tx: Tx, claimantId: string): Promise<string> {
+  const [zone] = await tx.select({ timeZone: claimantsTable.timeZone }).from(claimantsTable).where(eq(claimantsTable.id, claimantId));
+  return zone?.timeZone ?? DEFAULT_TIME_ZONE;
 }
 
 /** The Expenses holding Bills on these Claims. Unscoped, as expenseOf: loadExpenses applies the Actor's scope next. */

@@ -501,3 +501,10 @@ describe("No send path", () => {
   it.todo("No send path: when any step of building, drafting or downloading a Claim completes, no mail has left the system by Dues");
   it.todo("\"Sent it?\": yes marks the Claim submitted; anything else leaves it a draft");
 });
+
+describe("plainLine", () => {
+  it("controls, line and paragraph separators and bidi controls become one space; zero-width characters go; spaces collapse; ends trimmed", () => {
+    expect(claims.plainLine("Hi\r\n\u0085Bcc:\u2028 x\u202E  y\u200Bz\uFEFF ")).toBe("Hi Bcc: x yz");
+    expect(claims.plainLine("\u200B\u2060")).toBe("");
+  });
+});

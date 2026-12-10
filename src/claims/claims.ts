@@ -123,6 +123,15 @@ export type FormLine = {
 export type PackageClaim = { readonly claimName: string; readonly lines: readonly ClaimLine[] };
 /** What the form prints of the Claimant (claims "Profile data used"); the caller supplies it. */
 export type ClaimantProfile = { readonly fullName: string; readonly employeeCode: string; readonly designation: string };
+/** The profile fields the Claim form prints, and the one rule for a complete profile: none of them blank. */
+/** Control characters (C0, C1), line and paragraph separators and bidi controls (each a space); zero-width characters (dropped). */
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const ZERO_WIDTH = /[\u200b-\u200d\u2060\ufeff]/g;
+/** Text that prints on one line (Claim form, mail headers, profile): each control a space, zero-width gone, single spaces, trimmed. */
+export const plainLine = (s: string) => s.replace(ZERO_WIDTH, "").replace(CONTROLS, " ").replace(/ {2,}/g, " ").trim();
+export const PROFILE_FIELDS = ["fullName", "employeeCode", "designation"] as const satisfies readonly (keyof ClaimantProfile)[];
+export const blankProfileFields = (profile: Partial<Record<(typeof PROFILE_FIELDS)[number], string | null>>) => PROFILE_FIELDS.filter((field) => !profile[field]?.trim());
+export const profileComplete = (profile: Parameters<typeof blankProfileFields>[0]) => blankProfileFields(profile).length === 0;
 /** One Purpose's lines on the form and in the breakdown; purpose null: the lines of no Purpose. */
 export type FormGroup = { readonly purpose: string | null; readonly lines: readonly FormLine[] };
 export type ClaimPackage = {
@@ -276,7 +285,7 @@ export function build(
   const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines.map((l) => l.amount) });
   const unknown = [...new Set([...unknownFile, ...(mail && !mail.ok ? mail.unknown : [])])];
   if (unknown.length) return { ok: false, code: "template_invalid", unknown };
-  const blank = (["fullName", "employeeCode", "designation"] as const).filter((field) => !profile[field].trim());
+  const blank = blankProfileFields(profile);
   if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
   const files = fileNames(claim.lines, pattern);
   if (!files.ok) return files;

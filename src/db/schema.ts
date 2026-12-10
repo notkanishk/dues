@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
-import { CLOSE_REASONS } from "../books/core";
+import { CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -343,6 +343,8 @@ export const paymentMethods = pgTable(
 
 // Claimants (identity-access "Sign-in through Zitadel"): one row per person who signed in with the `claimant` role, keyed
 // on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
+// Full name, employee code and designation are the Claimant's own (identity-access "Claimant profile"); null until entered,
+// never written by sign-in.
 // ponytail: Books' claimant_id columns, those above and claims.claimant_id and ledger_lines.claimant_id below, stay
 // without a foreign key: every Books test makes Actors with random Claimant IDs and no row behind them. Add the FKs
 // once those tests create their Claimants here.
@@ -351,7 +353,10 @@ export const claimants = pgTable("claimants", {
   sub: text("sub").notNull().unique(),
   name: text("name").notNull(),
   email: text("email").notNull(),
-  timeZone: text("time_zone").notNull().default("Asia/Kolkata"),
+  timeZone: text("time_zone").notNull().default(DEFAULT_TIME_ZONE),
+  fullName: text("full_name"),
+  employeeCode: text("employee_code"),
+  designation: text("designation"),
   createdAt: createdAt(),
 });
 

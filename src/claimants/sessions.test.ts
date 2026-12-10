@@ -62,7 +62,7 @@ describe("demo login", () => {
     expect(cookie).toMatch(/^dues_session=/); // so the plain name, not __Host-
     const actor = await actorOf(token);
     expect(actor).toEqual({ claimantId: expect.any(String), roles: ["claimant"], via: "session" });
-    expect(await demo.profile(actor)).toEqual({ name: "Dexter", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
+    expect(await demo.profile(actor)).toMatchObject({ name: "Dexter", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
   });
 
   it("Mickey is a claimant and an admin", async () => {
