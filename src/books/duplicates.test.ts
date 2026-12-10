@@ -112,6 +112,17 @@ describe("Warn rules: the number rules", () => {
 });
 
 describe("Who a warning is about", () => {
+  it("the warnings come out in one order (by Bill, then what it meets), whatever order the rows were read in", () => {
+    const rows = [bill("b-3"), bill("b-1"), bill("b-2")];
+    const want = [
+      { billId: "b-2", claimantId: MICKEY, otherId: "b-1", otherClaimantId: MICKEY },
+      { billId: "b-3", claimantId: MICKEY, otherId: "b-1", otherClaimantId: MICKEY },
+      { billId: "b-3", claimantId: MICKEY, otherId: "b-2", otherClaimantId: MICKEY },
+    ];
+    expect(possibleDuplicates(rows, none)).toEqual(want);
+    expect(possibleDuplicates([...rows].reverse(), none)).toEqual(want);
+  });
+
   it("two Bills of one Claimant warn once, on the newer", () => {
     expect(possibleDuplicates([bill("b-2"), bill("b-1")], none)).toEqual([{ billId: "b-2", claimantId: MICKEY, otherId: "b-1", otherClaimantId: MICKEY }]);
   });
