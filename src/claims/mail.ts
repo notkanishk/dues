@@ -1,7 +1,7 @@
 // The mail paths that need no Gmail: a zip and an .eml the Claimant sends themselves (design §6 Claim package; claims
 // "Dues never sends mail"). Pure: bytes in, bytes out. Nothing here sends, and nothing may.
 import PizZip from "pizzip";
-import type { ClaimPackage, FileNameClash } from "./claims";
+import { type ClaimPackage, type FileNameClash, plainLine } from "./claims";
 import { ZIP_DATE } from "./form";
 
 /** One Bill's file as stored: what the Claimant uploaded or Paperless holds. */
@@ -67,7 +67,7 @@ const BOUNDARY = "=_dues-claim-mail";
 /** Base64 in lines of 76 characters. */
 const base64 = (bytes: Uint8Array) => (Buffer.from(bytes).toString("base64").match(/.{1,76}/g) ?? []).join(CRLF);
 /** A header value on one line: no line break can start another header. */
-const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").trim();
+const oneLine = plainLine;
 const ascii = (s: string) => /^[\x20-\x7e]*$/.test(s);
 /** A header line break: CRLF and one space, which a reader unfolds to that space. */
 const FOLD = `${CRLF} `;

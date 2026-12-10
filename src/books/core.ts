@@ -425,7 +425,7 @@ export type Duplicate = "ledger" | "shared" | "on_claim";
  * needs_choice: a close is missing a choice for these Bills (billIds, in the Expense's order), as nothing is preselected
  * (D2).
  */
-export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly detail?: string; readonly blocker?: Duplicate; readonly billIds?: readonly string[] };
+export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; /** "future": a date after today in the Claimant's zone (S3); absent: malformed or missing. */ readonly detail?: "future"; readonly blocker?: Duplicate; readonly billIds?: readonly string[] };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
 export type BillKind = "invoice" | "informal" | "payment_proof" | "no_bill";
@@ -1495,7 +1495,7 @@ function moveExpected(expense: ExpenseState, by: number): Event[] | Rejected {
   return [{ type: by < 0 ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId: bill.id, expenseId: expense.id, amount }];
 }
 
-export const rejectField = (field: string, detail?: string): Rejected => ({ ok: false, reason: "validation", field, ...(detail && { detail }) });
+export const rejectField = (field: string, detail?: Rejected["detail"]): Rejected => ({ ok: false, reason: "validation", field, ...(detail && { detail }) });
 
 export function apply(slice: Slice, event: Event): Slice {
   switch (event.type) {

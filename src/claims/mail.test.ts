@@ -59,6 +59,11 @@ describe("mail zip", () => {
     expect(head).toHaveLength(3);
     expect(head.map((l) => l.split(":")[0])).toEqual(["To", "CC", "Subject"]);
   });
+  it("mail.txt headers hold no NEL, line or paragraph separator, or bidi control", () => {
+    const evil = packageOf(LINES, { ...MAIL, to: ["a@example.org\u0085Bcc: x@example.org"], cc: ["c@example.org\u2029"], subject: "Hi\u0085Bcc: y\u202E" });
+    const head = new PizZip(must(mailZip(evil, FORM, FILES)).zip).file("mail.txt")!.asText().split("\n\n")[0];
+    expect(head).not.toMatch(/[\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+  });
   it("is byte-identical for the same input", () => {
     expect(must(mailZip(pkg, FORM, FILES)).zip).toEqual(must(mailZip(packageOf(LINES), FORM, [...FILES])).zip);
   });

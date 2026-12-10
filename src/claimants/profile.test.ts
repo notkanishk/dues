@@ -82,6 +82,8 @@ describe("Claimant profile", () => {
     expect(await claimants.profile(dexter)).toMatchObject({ fullName: "Dexter Bcc: x Lab", employeeCode: "EMP 42", designation: "Research Scholar" });
     expect(await claimants.updateProfile(dexter, { fullName: "\u202E\n" })).toEqual({ ok: true });
     expect((await claimants.profile(dexter)).fullName).toBe("");
+    await claimants.updateProfile(dexter, { fullName: "\u200B\uFEFF" });
+    expect(await claimants.profile(dexter)).toMatchObject({ fullName: "", complete: false });
   });
 
   it("full name, employee code and designation hold at most 120 characters; a longer one is refused, naming the field", async () => {
@@ -118,7 +120,7 @@ describe("Claimant profile", () => {
   });
 
   it("each change is audited in its transaction, with the Claimant as actor and owner; no change writes nothing", async () => {
-    const entries = () => db.select().from(auditLog).where(and(eq(auditLog.entityId, dexter.claimantId), eq(auditLog.event, "ProfileUpdated")));
+    const entries = () => db.select().from(auditLog).where(and(eq(auditLog.entityId, dexter.claimantId), eq(auditLog.event, "ProfileUpdated"))).orderBy(auditLog.at, auditLog.id);
     const before = (await entries()).length;
     await claimants.updateProfile(dexter, { employeeCode: "EMP 7" });
     const after = await entries();

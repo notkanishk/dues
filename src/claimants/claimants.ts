@@ -4,7 +4,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
-import { PROFILE_FIELDS, profileComplete } from "@/src/claims/claims";
+import { PROFILE_FIELDS, plainLine, profileComplete } from "@/src/claims/claims";
 import { auditLog, claimants, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
 import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
@@ -53,11 +53,7 @@ export type ProfileChanges = {
   readonly designation?: string | null;
   readonly timeZone?: string;
 };
-/** Control characters (C0, C1), line and paragraph separators and bidi controls: none stays in text the Claim form and mail print. */
-const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 const TEXT_MAX = 120;
-/** Each control is a space; runs of spaces collapse to one; the ends are trimmed. */
-const cleanText = (s: string) => s.replace(CONTROLS, " ").replace(/ {2,}/g, " ").trim();
 
 const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
@@ -212,7 +208,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         const value = changes[field];
         if (value === undefined) continue;
         if (value !== null && typeof value !== "string") return { ok: false, reason: "validation", field };
-        const text = value === null ? "" : cleanText(value);
+        const text = value === null ? "" : plainLine(value);
         if ([...text].length > TEXT_MAX) return { ok: false, reason: "validation", field };
         set[field] = text || null;
       }
