@@ -186,7 +186,7 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
   await Bun.sleep(900);
   {
     const r = await evaluate<{ live: string; names: string[] }>(`({ live: document.querySelector("#live").textContent.trim(), names: [...document.querySelectorAll("#vroot .ft[role=group]")].map((e) => e.getAttribute("aria-label")) })`);
-    ok("R3-2", "1440 ?sim=reading: \"Bill B-431, Reading the bill…\"; every field named as being read", r.live === "Bill B-431, Reading the bill…" && r.names.length === 5 && r.names.every((n) => n.endsWith(", Reading the bill…")), r);
+    ok("R3-2", "1440 ?sim=reading: \"Bill B-431, reading the bill\"; every field named as being read, mid-sentence in lower case", r.live === "Bill B-431, reading the bill" && r.names.length === 5 && r.names.every((n) => n.endsWith(", reading the bill")), r);
   }
   // 6: Shift+Tab from the Bill number row lands on candidate 2 inside the Date row
   await fresh(LAPTOP, "bill=B-432");
