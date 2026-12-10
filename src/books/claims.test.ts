@@ -925,3 +925,80 @@ describe("Submitting, recall and Reimbursement", () => {
     await expect(db.update(bills).set({ billNo: `SI-${tail}` }).where(eq(bills.id, loser))).rejects.toMatchObject({ cause: { constraint: "bills_on_claim_number" } });
   });
 });
+
+// Checks through Books' Interface, with the Check stored (bill-matching "Anything else raises a Check", claims "Open Check",
+// reminders "Check match"; tasks 3.9, 3.10). Intake will raise them (3.7, 3.8); here RaiseCheck stands in for it.
+describe("Checks (tasks 3.9, 3.10)", () => {
+  const no = () => `GPB-${randomUUID().slice(0, 8)}`;
+  /** Mickey's Invoice attached to the better fit, with a Check that it could also be a second ₹1,180.00 Expense. */
+  const checked = async (actor: Actor) => {
+    const [fit, other] = [await invoice(actor, 118000, no()), await invoice(actor, 118000, no())];
+    ok(await books.execute(actor, { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [other.expenseId] }));
+    return { ...fit, other };
+  };
+  const checkItems = async (actor: Actor) => {
+    const read = await books.items(actor, NOW);
+    if (!read.ok) throw new Error("expected items");
+    return read.items.filter((i) => i.rule === "check_match");
+  };
+
+  it("Open Check (3.9): a Bill with a stored Check cannot go on a Claim, by CreateClaim or AddBill, until it is confirmed", async () => {
+    const mickey = claimant();
+    const { billId, other } = await checked(mickey);
+    await refusedLeavesNoTrace(mickey, create(billId), { ok: false, reason: "blocked_check" });
+    const claimId = claimIdOf(await books.execute(mickey, create(other.billId)));
+    await refusedLeavesNoTrace(mickey, { type: "AddBill", claimId, billId }, { ok: false, reason: "blocked_check" });
+    expect(ok(await books.execute(mickey, { type: "ConfirmMatch", billId })).events).toEqual([{ type: "CheckCleared", billId, expenseId: expect.any(String), by: "confirmed" }]);
+    expect(ok(await books.execute(mickey, { type: "AddBill", claimId, billId })).events).toMatchObject([{ type: "BillAddedToClaim", billId, claimId }]);
+  });
+
+  it("Move: moved to the Expense the Check names, the Bill belongs to it, the Check is cleared and the Bill can be claimed", async () => {
+    const mickey = claimant();
+    const { billId, other } = await checked(mickey);
+    ok(await books.execute(mickey, { type: "MoveBill", billId, toExpenseId: other.expenseId }));
+    expect((await expenseOf(mickey, other.expenseId)).bills.map((b) => b.id)).toContain(billId);
+    expect(await db.select({ couldAlsoBe: bills.couldAlsoBe }).from(bills).where(eq(bills.id, billId))).toEqual([{ couldAlsoBe: null }]);
+    expect(ok(await books.execute(mickey, create(billId))).events).toMatchObject([{ type: "ClaimCreated" }, { type: "BillAddedToClaim", billId }]);
+  });
+
+  it("Check match: raised from the stored Check, naming the Bill, and gone once the Check is confirmed", async () => {
+    const mickey = claimant();
+    const { billId, expenseId } = await checked(mickey);
+    expect(await checkItems(mickey)).toEqual([{ rule: "check_match", title: "Check match", expenseId, billId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/) }]);
+    ok(await books.execute(mickey, { type: "ConfirmMatch", billId }));
+    expect(await checkItems(mickey)).toEqual([]);
+  });
+
+  it("raising and confirming are audited on the Bill in the command's transaction; the Check stores the Expenses in Matching's order", async () => {
+    const mickey = claimant();
+    const [fit, second, third] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
+    ok(await books.execute(mickey, { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [third.expenseId, second.expenseId] }));
+    expect(await db.select({ couldAlsoBe: bills.couldAlsoBe }).from(bills).where(eq(bills.id, fit.billId))).toEqual([{ couldAlsoBe: [third.expenseId, second.expenseId] }]);
+    ok(await books.execute(mickey, { type: "ConfirmMatch", billId: fit.billId }));
+    const rows = [...(await commandRows(mickey, "RaiseCheck")), ...(await commandRows(mickey, "ConfirmMatch"))];
+    expect(rows.map((r) => [r.event, r.entity, r.entityId, r.ownerId])).toEqual([
+      ["CheckRaised", "bill", fit.billId, mickey.claimantId],
+      ["CheckCleared", "bill", fit.billId, mickey.claimantId],
+    ]);
+  });
+
+  it("another Claimant's Bill, or a Check naming their Expense, is not_found and writes nothing; an admin by session confirms it", async () => {
+    const [mickey, dexter, minnie] = [claimant(), claimant(), admin()];
+    const { billId } = await checked(mickey);
+    const theirs = await invoice(dexter, 118000, no());
+    await refusedLeavesNoTrace(dexter, { type: "ConfirmMatch", billId }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(dexter, { type: "RaiseCheck", billId, couldAlsoBe: [theirs.expenseId] }, { ok: false, reason: "not_found" });
+    const mine = await invoice(mickey, 118000, no());
+    await refusedLeavesNoTrace(mickey, { type: "RaiseCheck", billId: mine.billId, couldAlsoBe: [theirs.expenseId] }, { ok: false, reason: "not_found" });
+    ok(await books.execute(minnie, { type: "ConfirmMatch", billId }));
+    expect(await checkItems(mickey)).toEqual([]);
+  });
+
+  it("A Bill on a submitted Claim never moves, and takes no Check", async () => {
+    const mickey = claimant();
+    const [sent, other] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
+    await sentClaim(mickey, sent.billId);
+    await refusedLeavesNoTrace(mickey, { type: "RaiseCheck", billId: sent.billId, couldAlsoBe: [other.expenseId] }, { ok: false, reason: "locked" });
+    await refusedLeavesNoTrace(mickey, { type: "MoveBill", billId: sent.billId, toExpenseId: other.expenseId }, { ok: false, reason: "locked" });
+  });
+});

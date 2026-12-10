@@ -167,7 +167,7 @@ describe("Owed to university, Check match and Claim unpaid", () => {
   });
 
   it("Check match: a Bill with an unconfirmed Check raises Check match", () => {
-    const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, openCheck: true })] });
+    const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, couldAlsoBe: ["e-2"] })] });
     expect(itemsFor({ expenses: [checked] })).toEqual([{ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1" }]);
   });
 
@@ -211,6 +211,11 @@ describe("Home lists", () => {
       { fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-3"] },
       { fundId: FUND, billIds: ["b-e-2"] },
     ]);
+  });
+
+  it("Ready to file leaves out a Bill with an open Check: filing it would refuse the whole File (claims \"Open Check\")", () => {
+    const checked = expense({ id: "e-2", kind: "shop", bills: [bill({ id: "b-e-2", kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)", couldAlsoBe: ["e-1"] })] });
+    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"] }]);
   });
 
   it("Filed awaiting money lists submitted Claims not yet reimbursed", () => {

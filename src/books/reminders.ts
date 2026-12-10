@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import type { Money } from "@/src/money/money";
 import type { DuplicateWarning } from "./duplicates";
-import { awaited, type ClaimState, deriveBill, deriveExpense, described, type ExpenseState, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, deriveBill, deriveExpense, described, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -57,7 +57,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     const paidDays = e.paidOn ? daysFrom(e.paidOn, today) : null;
     if (!described(e.whatFor)) undescribed.push(e.id);
     for (const b of e.bills) {
-      if (b.openCheck && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id });
+      if (openCheck(b) && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id });
       // Expected: goods not yet arrived. A Fulfilled Bill with no document is Invoice waiting's, never its own item.
       if (!b.cancelled && !b.fulfilledOn && paidDays !== null && paidDays > 7) items.push({ rule: "goods_late", title: "Goods late", expenseId: e.id, billId: b.id, days: paidDays });
     }
@@ -96,7 +96,7 @@ export function homeLists(snapshot: AttentionSnapshot) {
   const files = new Map<string, string[]>();
   for (const e of snapshot.expenses) {
     if (e.draft) continue;
-    for (const b of e.bills) if (deriveBill(b) === "ready") files.set(e.fundId, [...(files.get(e.fundId) ?? []), b.id]);
+    for (const b of e.bills) if (deriveBill(b) === "ready" && !openCheck(b)) files.set(e.fundId, [...(files.get(e.fundId) ?? []), b.id]);
   }
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),

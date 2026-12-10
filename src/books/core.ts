@@ -175,6 +175,14 @@ export type UndoCloseOrder = { readonly type: "UndoCloseOrder"; readonly billId:
 export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string };
 /** "Detach" (W2.9): a Fulfilled Bill becomes its own invoice-only Expense, as an unmatched Invoice would (W4). */
 export type DetachBill = { readonly type: "DetachBill"; readonly billId: string };
+/**
+ * A Check on a Bill attached to its best candidate (bill-matching "Anything else raises a Check"): couldAlsoBe names the
+ * Claimant's other Expenses it could also be, in Matching's order (attachWithCheck's others). Intake raises it as it
+ * attaches the Bill (tasks 3.7, 3.8); until then the Bill is kept off every Claim.
+ */
+export type RaiseCheck = { readonly type: "RaiseCheck"; readonly billId: string; readonly couldAlsoBe: readonly string[] };
+/** The Claimant confirms the Bill belongs where it is: its Check is cleared. A move to an Expense the Check names clears it too (MoveBill). */
+export type ConfirmMatch = { readonly type: "ConfirmMatch"; readonly billId: string };
 /** A leftover under this is offered "₹1 left. Close the order?"; from it up, the three-way question (decision 55). */
 export const LEFTOVER_QUESTION_FROM: Money = { paise: 1000, currency: "INR" };
 /** The Home Advance block (expense-tracking "Home lists and the Advance block"): red below this much left… */
@@ -251,6 +259,8 @@ export type Command =
   | UndoCloseOrder
   | MoveBill
   | DetachBill
+  | RaiseCheck
+  | ConfirmMatch
   | CreateClaim
   | AddBill
   | RemoveBill
@@ -369,6 +379,9 @@ export type Event =
       readonly differs: boolean;
     }
   | { readonly type: "DiffersConfirmed"; readonly billId: string; readonly expenseId: string }
+  | { readonly type: "CheckRaised"; readonly billId: string; readonly expenseId: string; readonly couldAlsoBe: readonly string[] }
+  /** Confirmed where it is, or moved to an Expense the Check named. */
+  | { readonly type: "CheckCleared"; readonly billId: string; readonly expenseId: string; readonly by: "confirmed" | "moved" }
   /** An expected Refund the Claimant will not get back: it leaves Σ Refunds and its amount joins Σ written off. */
   | { readonly type: "RefundWrittenOff"; readonly refundId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "ExpenseClosed"; readonly expenseId: string; readonly reason: CloseReason }
@@ -453,8 +466,11 @@ export type BillState = {
   claim: ClaimStatus | null;
   /** The Claim it is on; absent or null when on none. */
   claimId?: string | null;
-  /** An open Check (bill-matching "Anything else raises a Check") keeps it off every Claim until confirmed or moved. */
-  openCheck?: boolean;
+  /**
+   * An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's order.
+   * It keeps the Bill off every Claim until confirmed or moved to one of them. Absent or null: no open Check.
+   */
+  couldAlsoBe?: readonly string[] | null;
   /**
    * Left on its submitted Claim by a close (Don't claim it): that close's reason, so a recall that cancels it writes off
    * what it covered with it. Owed to university once reimbursed. Absent or null: not left.
@@ -1021,12 +1037,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: expenseId },
         ]);
       }
-      const target = own(slice.expenses, command.toExpenseId);
-      if (!target) return reject("not_found"); // the loader scoped it: another Claimant's Expense is absent
-      if (target.id === expense.id || target.draft || target.closedReason) return reject("invalid_transition");
-      // ponytail: a Bill never moves between two Claimants, an admin's move included; no spec allows it (D5 names only
-      // Payback and duplicate resolution). invalid_transition, not forbidden: the Actor may act on both, the move is what is refused.
-      if (target.claimantId !== expense.claimantId) return reject("invalid_transition");
+      const target = moveTarget(slice, expense, command.toExpenseId);
+      if ("ok" in target) return target;
       // A Bill equal to what the target still expects fulfils its expected Bill: cancelled, with no Refund (W4.3).
       const waiting = target.bills.find(isExpected);
       const into: Event[] | Rejected =
@@ -1041,7 +1053,32 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const off = misfit ? offDraft(expense.id, [bill]) : [];
       const onto = misfit === "fund" ? moveOntoDraft(slice, target.claimantId, target.fundId, target.id, [bill]) : [];
       if (!Array.isArray(onto)) return onto;
-      return ok([...off, ...out, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into, ...onto]);
+      // Moved to an Expense its Check names, the Check is answered; moved anywhere else, it stays open (claims "Moved to another
+      // Fund with an open Check").
+      const answered: Event[] = bill.couldAlsoBe?.includes(target.id) ? [{ type: "CheckCleared", billId: bill.id, expenseId: expense.id, by: "moved" }] : [];
+      return ok([...off, ...out, ...answered, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into, ...onto]);
+    }
+    case "RaiseCheck": {
+      const others = command.couldAlsoBe;
+      if (!Array.isArray(others) || others.length === 0 || !others.every((id) => typeof id === "string") || new Set(others).size !== others.length) return rejectField("couldAlsoBe");
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      const { expense, bill } = found;
+      if (others.includes(expense.id)) return rejectField("couldAlsoBe");
+      // Only a Bill the Check can be answered for: one that can move (MoveBill's own rule), off every Claim, with no Check yet.
+      if (!movable(expense, bill) || bill.claim || openCheck(bill)) return reject("invalid_transition");
+      // Each must be a target MoveBill takes, so the one-tap move never fails.
+      for (const id of others) {
+        const other = moveTarget(slice, expense, id);
+        if ("ok" in other) return other;
+      }
+      return ok([{ type: "CheckRaised", billId: bill.id, expenseId: expense.id, couldAlsoBe: [...others] }]);
+    }
+    case "ConfirmMatch": {
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      if (!openCheck(found.bill)) return reject("invalid_transition");
+      return ok([{ type: "CheckCleared", billId: found.bill.id, expenseId: found.expense.id, by: "confirmed" }]);
     }
     case "MarkRefundReceived": {
       // Not refused on a closed Expense: closing may leave a Refund still expected (FUNCTIONAL §3.1).
@@ -1221,7 +1258,7 @@ function claimableBill(slice: Slice, billId: string, fundId: string | undefined)
   if (!found.ok) return found;
   const { expense, bill } = found;
   if (deriveBill(bill) !== "ready") return reject("invalid_transition"); // already on a Claim is claimed, not ready
-  if (bill.openCheck) return reject("blocked_check");
+  if (openCheck(bill)) return reject("blocked_check");
   const duplicate = duplicateOf(slice, bill.id);
   if (duplicate) return duplicate;
   const misfit = draftMisfit(expense, fundId ?? expense.fundId);
@@ -1341,7 +1378,7 @@ export const onDraftClaim = (bills: readonly BillState[]) => bills.filter((b) =>
  * Check joins no draft (claims "Claim eligibility of Bills"): it leaves its old one and waits for the Check.
  */
 const moveOntoDraft = (slice: Slice, claimantId: string, fundId: string, expenseId: string, bills: readonly BillState[]) => {
-  const joining = onDraftClaim(bills).filter((b) => !b.openCheck);
+  const joining = onDraftClaim(bills).filter((b) => !openCheck(b));
   for (const b of joining) {
     const duplicate = duplicateOf(slice, b.id);
     if (duplicate) return duplicate;
@@ -1358,6 +1395,20 @@ const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
  */
 // ponytail: reimbursed counts as submitted; the spec names only submitted.
 const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim === "reimbursed";
+/** A Bill with an open Check (bill-matching "Anything else raises a Check"). */
+export const openCheck = (bill: BillState) => !!bill.couldAlsoBe?.length;
+/**
+ * Where a Bill of `from` may move (MoveBill, and every Expense a Check names): an Expense in the Actor's slice (else
+ * not_found: the loader scoped it, another Claimant's is absent), not `from`, not a draft, not closed, the same Claimant's.
+ * ponytail: a Bill never moves between two Claimants, an admin's move included; no spec allows it (D5 names only Payback
+ * and duplicate resolution). invalid_transition, not forbidden: the Actor may act on both, the move is what is refused.
+ */
+function moveTarget(slice: Slice, from: ExpenseState, id: string): ExpenseState | Rejected {
+  const target = own(slice.expenses, id);
+  if (!target) return reject("not_found");
+  if (target.id === from.id || target.draft || target.closedReason || target.claimantId !== from.claimantId) return reject("invalid_transition");
+  return target;
+}
 const onSubmittedClaim = (expense: ExpenseState) => expense.bills.some(locked);
 
 /**
@@ -1598,6 +1649,10 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { ...after(event.changes), differs: event.differs });
     case "DiffersConfirmed":
       return updateBill(slice, event.expenseId, event.billId, { differs: false });
+    case "CheckRaised":
+      return updateBill(slice, event.expenseId, event.billId, { couldAlsoBe: event.couldAlsoBe });
+    case "CheckCleared":
+      return updateBill(slice, event.expenseId, event.billId, { couldAlsoBe: null });
     case "RefundWrittenOff": {
       const expense = slice.expenses[event.expenseId]!;
       const refunds = expense.refunds.map((r) => (r.id === event.refundId ? { ...r, writtenOff: true } : r));

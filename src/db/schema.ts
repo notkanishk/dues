@@ -116,6 +116,9 @@ export const bills = pgTable(
     // Don't claim it, left on its submitted Claim by a close: that close's reason (a recall that cancels it writes off what
     // it covered with it); Owed to university once that Claim is reimbursed. Null: not left.
     leftOnClaim: text("left_on_claim"),
+    // An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's
+    // order. Null: none open. Kept off every Claim until confirmed or moved to one of them.
+    couldAlsoBe: uuid("could_also_be").array(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -124,6 +127,7 @@ export const bills = pgTable(
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
+    check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)

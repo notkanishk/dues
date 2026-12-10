@@ -146,8 +146,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         fromRefundId: b.fromRefundId,
         claim: claimStatus as ClaimStatus | null, // the claims_status check keeps it one of these
         claimId: b.claimId,
-        // ponytail: no Check is stored until LogDocument raises them (tasks 3.9, 3.10); none is open until then.
-        openCheck: false,
+        couldAlsoBe: b.couldAlsoBe,
         leftOnClaim: b.leftOnClaim as CloseReason | null, // the bills_left_on_claim check keeps it one of these
       }));
     const ownRefunds = refundRows
@@ -227,7 +226,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "CorrectBill":
     case "ConfirmDiffers":
     case "UndoCloseOrder":
+    case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
+    case "RaiseCheck": // the Expenses it names load under their owners' locks, as MoveBill's target does
+      return [0, [...(await expenseOf(tx, bills, command.billId)), ...(Array.isArray(command.couldAlsoBe) ? command.couldAlsoBe : [])]];
     case "ClaimRefundShortfall":
       return [1, await expenseOf(tx, refunds, command.refundId)];
     case "MarkRefundReceived":
@@ -539,6 +541,8 @@ function entityOf(event: Event): [Entity, string] {
     case "BillCancelled":
     case "BillCorrected":
     case "DiffersConfirmed":
+    case "CheckRaised":
+    case "CheckCleared":
     case "ExpectedBillClosedOut":
     case "ExpectedBillReopened":
     case "RemainderWrittenOff":
@@ -712,6 +716,12 @@ async function write(tx: Tx, event: Event, at: Date) {
     }
     case "DiffersConfirmed":
       await tx.update(bills).set({ differsFromDocument: false }).where(eq(bills.id, event.billId));
+      return;
+    case "CheckRaised":
+      await tx.update(bills).set({ couldAlsoBe: [...event.couldAlsoBe] }).where(eq(bills.id, event.billId));
+      return;
+    case "CheckCleared":
+      await tx.update(bills).set({ couldAlsoBe: null }).where(eq(bills.id, event.billId));
       return;
     case "RefundWrittenOff":
       await tx.insert(writeOffs).values({
