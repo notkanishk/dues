@@ -109,7 +109,8 @@ export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet
       out.push({ billId: s.id, claimantId: s.claimantId, otherId: other.id, otherClaimantId: other.claimantId });
     }
   }
-  return out;
+  // Rows arrive in no fixed order: sort, so the same books give the same list.
+  return out.sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
 }
 
 /**
