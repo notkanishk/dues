@@ -181,19 +181,28 @@ function fillName(pattern: string, values: Readonly<Record<string, string>>): st
   return kept && filled[parts.length - 2] ? out + parts[parts.length - 1] : out;
 }
 
-const MAX_NAME = 120;
+const MAX_CHARS = 120;
+const MAX_BYTES = 200; // under the 255-byte name limit of ext4 and APFS, with room for a number and an extension
+/** Within both caps: 120 characters and 200 UTF-8 bytes (a Devanagari letter is 3 bytes). */
+const fits = (name: string) => Array.from(name).length <= MAX_CHARS && Buffer.byteLength(name) <= MAX_BYTES;
+/** The longest start of the name that fits, cut between characters (never inside one). */
+const cut = (name: string) => {
+  const chars = Array.from(name);
+  while (!fits(chars.join(""))) chars.pop();
+  return chars.join("");
+};
 /** NFC; path separators, Windows/macOS-illegal and C0 control characters become spaces; C1 and bidi controls go; single spaces; no leading dots, no trailing dots or spaces. */
 const clean = (name: string) =>
   name
     .normalize("NFC")
     .replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, " ")
-    .replace(/[\x80-\x9f‪-‮⁦-⁩]/g, "")
+    .replace(/[\x80-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/ {2,}/g, " ")
     .replace(/^[. ]+|[. ]+$/g, "");
 /** A Windows reserved base name (CON, PRN, AUX, NUL, COM1–9, LPT1–9, any case) gets " file". */
 const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i, "$1 file");
-/** A name every file system takes: clean, cut to 120 characters (never inside a character) and re-trimmed, not reserved. */
-const safeName = (name: string) => unreserved(clean(Array.from(clean(name)).slice(0, MAX_NAME).join("")));
+/** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, not reserved. */
+const safeName = (name: string) => unreserved(clean(cut(clean(name))));
 
 /**
  * Every line's file name in the package (claims "File names from the Fund's pattern"): none for a No bill; an edited
@@ -229,9 +238,9 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string): { reado
     if (s.edited || !needsNumber(s.name)) return { name: s.name };
     // Steps one number at a time past taken names: O(lines²) at worst, fine for a Claim's few dozen Bills.
     for (let n = next.get(key(s.name)) ?? 1; ; n++) {
-      // Where the pattern puts {n}, unless that runs past 120 characters; then after the name, which is already cut.
+      // Where the pattern puts {n}, unless that no longer fits; then after the name, which is already cut.
       const inPattern = s.numberInPattern ? clean(fillName(pattern, { ...s.values, n: String(n) })) : "";
-      const name = inPattern && Array.from(inPattern).length <= MAX_NAME ? unreserved(inPattern) : `${s.name} ${n}`;
+      const name = inPattern && fits(inPattern) ? unreserved(inPattern) : `${s.name} ${n}`;
       if (taken.has(key(name))) continue;
       taken.add(key(name));
       next.set(key(s.name), n + 1);

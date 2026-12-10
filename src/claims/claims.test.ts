@@ -329,6 +329,16 @@ describe("Claim package build", () => {
       expect(files([line({ what: `${"a".repeat(119)}\u{1F600}x` })], "{what}")).toEqual([`${"a".repeat(119)}\u{1F600}`]);
     });
 
+    it("Safe names: a name is also cut to 200 UTF-8 bytes, so non-Latin names fit a 255-byte file system", () => {
+      const hindi = "क".repeat(120); // 3 bytes each: 360 bytes in 120 characters
+      const [name] = files([line({ what: hindi })], "{what}");
+      expect(name).toBe("क".repeat(66));
+      expect(Buffer.byteLength(name!)).toBeLessThanOrEqual(200);
+      // Numbered with {n} in the pattern: the number goes after the cut name rather than past the byte cap.
+      const both = files([line({ what: hindi }), line({ what: hindi })], "{what} {n}");
+      expect(both).toEqual([`${"क".repeat(66)} 1`, `${"क".repeat(66)} 2`]);
+    });
+
     it("Edited names changed by making them safe are listed with what was typed and what is used; others are not", () => {
       const lines = [
         line({ billId: "b-flux", fileName: "Solder: flux" }),
