@@ -72,6 +72,17 @@
 /* The laptop frame's scale: the whole frame fits the window; it never grows past its drawn size. */
 .login .frame { --fit: min(1, tan(atan2(100cqw, 1440px)), tan(atan2(100cqh, 900px))); }
 .login .frame { position: relative; isolation: isolate; overflow: hidden; width: 1440px; height: 900px; zoom: var(--fit); background: var(--bg); text-wrap: pretty; --loop: 1480.2; }
+/* The light runs past the frame into the page (the same --bg), so the frame never shows as a box. The grid, the grain
+ * and the room's blurred glow are drawn frame-sized, so they fade out before the frame's edges: --edge and --edge-y. */
+.login .frame { --fx: 140px; --fy: 140px;
+  --edge: linear-gradient(90deg, transparent, #000 var(--fx), #000 calc(100% - var(--fx)), transparent);
+  --edge-y: linear-gradient(transparent, #000 var(--fy), #000 calc(100% - var(--fy)), transparent); }
+.login .room > svg { mask-image: var(--edge), var(--edge-y); mask-composite: intersect; }
+/* Where the frame is sure to fit the window, the page never scrolls, so it clips and the frame may let its light out. */
+@supports (zoom: 1) and (width: calc(1cqw * tan(atan2(1px, 1px)))) {
+  .login { overflow: clip; }
+  .login .frame { overflow: visible; }
+}
 .login .art.lap { display: contents; }
 .login .art.ph { display: none; }
 
@@ -134,7 +145,7 @@
 
 /* ---------- phone and narrow portrait windows: the R2 phone frame ---------- */
 @media (max-width: 599px), (max-width: 899px) and (orientation: portrait) {
-  .login .frame { --fit: min(1, tan(atan2(100cqw, 390px)), tan(atan2(100cqh, 844px))); width: 390px; height: 844px; --loop: 781.1; }
+  .login .frame { --fit: min(1, tan(atan2(100cqw, 390px)), tan(atan2(100cqh, 844px))); width: 390px; height: 844px; --loop: 781.1; --fx: 40px; --fy: 80px; }
   .login .art.lap { display: none; }
   .login .art.ph { display: contents; }
   .login .lgo { left: 68px; top: 262px; }
