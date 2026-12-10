@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Contingency Reimbursement Form</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Name of the Employee: </w:t></w:r><w:r><w:t xml:space="preserve">Johnny Bravo</w:t></w:r><w:r><w:t xml:space="preserve">        Date of Submission: </w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Employee Code: </w:t></w:r><w:r><w:t xml:space="preserve">LAB-0042</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Designation: </w:t></w:r><w:r><w:t xml:space="preserve">Junior Research Fellow</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblW w:w="10466" w:type="dxa"/><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:left w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:right w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="000000"/></w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="720"/><w:gridCol w:w="1150"/><w:gridCol w:w="1500"/><w:gridCol w:w="2850"/><w:gridCol w:w="1400"/><w:gridCol w:w="1150"/><w:gridCol w:w="1696"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">S.No</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Date</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Bill No</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Description/ Nature of Expense/ Details</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Amount Rs.</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Receipt Attached Y/N</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Remarks</w:t></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="9746" w:type="dxa"/><w:gridSpan w:val="6"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Robotics club</w:t></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">1</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">03/11/26</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">GPB-1042</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Servo motors MG996R</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">1180.25/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">2</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">09/11/26</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">GPB-1077</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Wheels</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">240.50/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">3</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">04/11/26</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">CC-77</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Solder wire 0.8 mm</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">180.00/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">₹20.00 refunded</w:t></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="9746" w:type="dxa"/><w:gridSpan w:val="6"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">O-week</w:t></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">4</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">05/11/26</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">PP/2026/118</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Banner print</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">1000.00/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">5</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Auto to hardware market</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">60.00/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">N</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">No bill (cash)</w:t></w:r></w:p>
+</w:tc></w:tr>
+<w:tr><w:tc><w:tcPr><w:tcW w:w="6220" w:type="dxa"/><w:gridSpan w:val="4"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Total</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">2661.00/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2846" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p></w:p>
+</w:tc></w:tr>
+</w:tbl><w:p><w:r><w:t xml:space="preserve">Total Amount in Words: </w:t></w:r><w:r><w:t xml:space="preserve">Two Thousand Six Hundred Sixty-One Rupees Only</w:t></w:r></w:p>
+<w:p></w:p>
+<w:p><w:r><w:t xml:space="preserve">Employee Signature:                Checked by:                Approved by:                Accounts:</w:t></w:r></w:p>
+<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="720" w:bottom="1080" w:left="720" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>
