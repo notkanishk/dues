@@ -38,6 +38,7 @@ import {
   isClaimEvent,
   type ExpenseState,
   type ExpenseStatus,
+  fileBlock,
   type Job,
   type Links,
   type LogExpense,
@@ -390,19 +391,19 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
 // unknown; the other block rules (Amazon shipment, file checksum) and Payback links arrive with tasks 5.2 and 5.6.
-async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
+async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   for (const expense of loaded) {
     for (const bill of expense.bills) {
       if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
       const seen = { billNo: bill.billNo, paise: bill.amount.paise, seller: null };
       const blocks = (billNo: string | null) => compareBills(seen, { billNo, paise: seen.paise, seller: null }) === "block";
-      const ledger = await tx
+      const ledger = await q
         .select({ billNo: ledgerLines.billNo })
         .from(ledgerLines)
         .where(and(eq(ledgerLines.amountPaise, seen.paise), isNotNull(ledgerLines.billNo)));
       const others = (
-        await tx
+        await q
           .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
           .from(bills)
           .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -417,6 +418,20 @@ async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: re
     }
   }
   return out;
+}
+
+/**
+ * What the duplicate guard blocks each Bill of every Fund's File on, asked as filing that File asks it: duplicatesOf on
+ * the Bills its CreateClaim would send (Ready to file's billIds), as loadSlice does. Those are the Bills fileBlock passes
+ * before the guard, less what the guard blocks; leaving those out lifts no block on the rest, since a block only lifts
+ * as Bills leave (on_claim counts the others going on), so one question per Fund gives filing's answer.
+ */
+async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) {
+  const slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.id, e])) };
+  const ready = loaded.flatMap((e) => e.bills.filter((b) => fileBlock(slice, b.id) === null).map((b) => ({ fundId: e.fundId, billId: b.id })));
+  const blockers: Record<string, Duplicate[]> = {};
+  for (const [, group] of Map.groupBy(ready, (r) => r.fundId)) Object.assign(blockers, await duplicatesOf(q, loaded, group.map((r) => r.billId)));
+  return blockers;
 }
 
 /** The Fund, Purpose and Payment method the command names, if the Expense's Claimant has them (else absent: not_found), and the default. */
@@ -1152,11 +1167,15 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async home(actor: Actor) {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
-      const lists = snapshots.map(({ claimantId, snapshot }) => ({ claimantId, ...homeLists(snapshot) }));
+      const lists = [];
+      for (const { claimantId, snapshot } of snapshots) {
+        // ponytail: two queries per numbered fileable Bill on each read; one batched query by amount if Home slows.
+        lists.push({ claimantId, ...homeLists({ ...snapshot, blockers: await fileBlockers(db, snapshot.expenses) }) });
+      }
       return {
         ok: true as const,
         waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),
-        readyToFile: lists.flatMap((l) => l.readyToFile.map((f) => ({ ...f, claimantId: l.claimantId, references: f.billIds.map(referenceOf) }))),
+        readyToFile: lists.flatMap((l) => l.readyToFile.map((f) => ({ ...f, claimantId: l.claimantId, bills: f.bills.map((b) => ({ ...b, reference: referenceOf(b.billId) })) }))),
         filedAwaitingMoney: lists.flatMap((l) => l.filedAwaitingMoney.map((c) => ({ ...c, claimantId: l.claimantId, label: referenceOf(c.claimId) }))),
       };
     },

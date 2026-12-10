@@ -354,6 +354,11 @@ Web process and worker process from the same image (Debian slim, since the worke
 16. ~~Which Fund a new Purpose starts on~~ **Resolved (owner, 2026-11-27), decision F3:** a new Purpose starts on the Fund currently preselected on the prompt (expense-tracking, Purpose).
 17. Registering Dues with Google for Gmail drafts (OAuth client, verification): parked, owner: later.
 18. ~~Approvers list in the profile~~ **Resolved (owner, 2026-11-22), decision 54:** removed. Each Fund keeps its own To and CC; a personal version of a Fund can change them.
+19. Filing (tasks 4.8a/4.8b, 11 Dec 2026), asked of the owner; each recommendation is today's or the planned behaviour:
+   - **FL1.** When the amount received differs from the Claim total, store it and change nothing else (Ledger lines, Bills and Open amount stay; the Advance left uses the amount received; the Claim reads "received ₹2,300.00 of ₹2,361.00")? Recommended: yes (today's behaviour).
+   - **FL2.** Accept, store and show an amount received above the Claim total? Recommended: yes (today's behaviour).
+   - **FL3.** A Fund's File total includes the lines of that Fund's draft Claim (filing adds onto it, C3)? Today it covers only the ready Bills. Recommended: yes.
+   - **FL4.** A draft Claim shows on Home, merged into its Fund's File? Today it is on none of the Home lists. Recommended: yes.
 
 ## Verification
 
