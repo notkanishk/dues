@@ -204,7 +204,7 @@ describe("the callback", () => {
 
     const actor = await actorOf(response);
     expect(actor.roles).toEqual(["claimant"]);
-    expect(await live.profile(actor)).toEqual({ name: "Dexter Lab", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
+    expect(await live.profile(actor)).toMatchObject({ name: "Dexter Lab", email: "dexter@example.org", timeZone: "Asia/Kolkata" });
   });
 
   it("the verifier sent to the token endpoint is the one behind the code_challenge", async () => {

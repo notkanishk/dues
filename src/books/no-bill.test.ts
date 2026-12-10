@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, expenses } from "@/src/db/schema";
+import { auditLog, bills, claimants, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, MAKERSPACE } from "./core";
 
@@ -172,5 +172,41 @@ describe("Entry without a bill", () => {
 
   it("a role-less Actor is forbidden", async () => {
     expect(await add({ ...claimant(), roles: [] })).toEqual({ ok: false, reason: "forbidden" });
+  });
+});
+
+// tasks 2.7a/2.7b, decision S3: Books reads "today" in the Expense's Claimant's stored zone. 01:00 IST on 1 December is
+// 19:30 UTC on 30 November.
+describe("Payment dated in the future, in the Claimant's stored zone", () => {
+  const night = createBooks({ db, now: () => new Date("2026-11-30T19:30:00.000Z"), enqueue: async () => {} });
+  const inZone = async (timeZone: string) => {
+    const actor = claimant();
+    await db.insert(claimants).values({ id: actor.claimantId, sub: `test:${actor.claimantId}`, name: "Dexter", email: "dexter@example.org", timeZone });
+    return actor;
+  };
+  const log = (actor: Actor, paidOn: string) => night.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(25000), paidOn });
+  const future = { ok: false, reason: "validation", field: "paidOn" };
+
+  it("a Claimant in Asia/Kolkata logs 1 December at 01:00 IST; 2 December is refused, on log, entry and correction, and nothing is written", async () => {
+    const dexter = await inZone("Asia/Kolkata");
+    const [logged] = ok(await log(dexter, "2026-12-01")).events;
+    if (logged?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+    expect(await log(dexter, "2026-12-02")).toEqual(future);
+    expect(await night.execute(dexter, { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-12-02" })).toEqual(future);
+    expect(await night.execute(dexter, { type: "CorrectExpense", expenseId: logged.expenseId, paidOn: "2026-12-02" })).toEqual(future);
+    expect((await read(dexter, logged.expenseId)).paidOn).toBe("2026-12-01");
+    expect(await db.select().from(expenses).where(eq(expenses.claimantId, dexter.claimantId))).toHaveLength(1);
+  });
+
+  it("the stored zone decides: a Claimant in UTC is refused 1 December at the same instant", async () => {
+    expect(await log(await inZone("UTC"), "2026-12-01")).toEqual(future);
+  });
+
+  it("an admin's correction is judged in the Expense's Claimant's zone, not the admin's", async () => {
+    const dexter = await inZone("Asia/Kolkata");
+    const mickey = { ...(await inZone("UTC")), roles: ["claimant", "admin"] };
+    const [logged] = ok(await log(dexter, "2026-11-29")).events;
+    if (logged?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+    ok(await night.execute(mickey, { type: "CorrectExpense", expenseId: logged.expenseId, paidOn: "2026-12-01" }));
   });
 });

@@ -3,8 +3,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import type { Actor } from "@/src/books/core";
-import { claimants, sessions } from "@/src/db/schema";
+import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
+import { auditLog, claimants, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
 import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
 
@@ -31,7 +31,28 @@ export type LoginState = {
   readonly next: string;
 };
 
-export type Profile = { readonly name: string; readonly email: string; readonly timeZone: string };
+/**
+ * A Claimant's profile (identity-access "Claimant profile", "Claimant time zone"): name and email from Zitadel; full name,
+ * employee code and designation as the Claimant entered them ("" until then), the three the Claim form prints; complete
+ * once none of those is blank. Fits `build`'s ClaimantProfile as it is.
+ */
+export type Profile = {
+  readonly name: string;
+  readonly email: string;
+  readonly fullName: string;
+  readonly employeeCode: string;
+  readonly designation: string;
+  readonly timeZone: string;
+  readonly complete: boolean;
+};
+/** What updateProfile changes: only the fields given. Text is trimmed; blank or null clears a form field. A time zone is an IANA name. */
+export type ProfileChanges = {
+  readonly fullName?: string | null;
+  readonly employeeCode?: string | null;
+  readonly designation?: string | null;
+  readonly timeZone?: string;
+};
+const FORM_FIELDS = ["fullName", "employeeCode", "designation"] as const;
 
 const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
@@ -132,6 +153,20 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
     return keys;
   }
 
+  /** The Actor's own profile, or, for an admin by session, another Claimant's (identity-access "Role gate"). */
+  async function profile(actor: Actor): Promise<Profile>;
+  async function profile(actor: Actor, claimantId: string): Promise<Profile | Rejected>;
+  async function profile(actor: Actor, claimantId = actor.claimantId): Promise<Profile | Rejected> {
+    if (claimantId !== actor.claimantId && !isAdmin(actor)) return { ok: false, reason: "not_found" };
+    const [row] = await db.select().from(claimants).where(eq(claimants.id, claimantId));
+    if (!row) {
+      if (claimantId === actor.claimantId) throw new Error("profile: no Claimant for this Actor");
+      return { ok: false, reason: "not_found" };
+    }
+    const form = { fullName: row.fullName ?? "", employeeCode: row.employeeCode ?? "", designation: row.designation ?? "" };
+    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, complete: FORM_FIELDS.every((f) => form[f] !== "") };
+  }
+
   return {
     /**
      * The Actor behind a request's session cookie, or why there is none. One read checks the session's limits; its
@@ -159,13 +194,46 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       return { claimantId: session.claimantId, roles: session.roles, via: "session" };
     },
 
-    async profile(actor: Actor): Promise<Profile> {
-      const [row] = await db
-        .select({ name: claimants.name, email: claimants.email, timeZone: claimants.timeZone })
-        .from(claimants)
-        .where(eq(claimants.id, actor.claimantId));
-      if (!row) throw new Error("profile: no Claimant for this Actor");
-      return row;
+    profile,
+
+    /**
+     * Sets the Actor's own profile fields, or, for an admin by session, another Claimant's (identity-access "Role gate"):
+     * only the fields given change. Refused before any write; one audit entry, in the same transaction, when anything changed.
+     */
+    async updateProfile(actor: Actor, changes: ProfileChanges, claimantId = actor.claimantId): Promise<{ readonly ok: true } | Rejected> {
+      if (claimantId !== actor.claimantId && !isAdmin(actor)) return { ok: false, reason: "not_found" };
+      const set: Partial<Record<(typeof FORM_FIELDS)[number] | "timeZone", string | null>> = {};
+      for (const field of FORM_FIELDS) {
+        const value = changes[field];
+        if (value === undefined) continue;
+        if (value !== null && typeof value !== "string") return { ok: false, reason: "validation", field };
+        set[field] = value?.trim() || null;
+      }
+      if (changes.timeZone !== undefined) {
+        if (!isTimeZone(changes.timeZone)) return { ok: false, reason: "validation", field: "timeZone" };
+        set.timeZone = changes.timeZone.trim();
+      }
+      return db.transaction(async (tx) => {
+        const [was] = await tx.select().from(claimants).where(eq(claimants.id, claimantId)).for("update");
+        if (!was) return { ok: false as const, reason: "not_found" as const };
+        const changed = Object.fromEntries(Object.entries(set).filter(([field, value]) => was[field as keyof typeof set] !== value));
+        if (!Object.keys(changed).length) return { ok: true as const }; // nothing changed writes nothing
+        const state = (row: Record<string, unknown>) => (FORM_FIELDS.every((f) => row[f]) ? "complete" : "incomplete");
+        await tx.insert(auditLog).values({
+          at: now(),
+          actorId: actor.claimantId,
+          ownerId: claimantId,
+          command: "UpdateProfile",
+          event: "ProfileUpdated",
+          entity: "claimant",
+          entityId: claimantId,
+          fromState: state(was),
+          toState: state({ ...was, ...changed }),
+          payload: changed,
+        });
+        await tx.update(claimants).set(changed).where(eq(claimants.id, claimantId));
+        return { ok: true as const };
+      });
     },
 
     /**
@@ -335,6 +403,17 @@ const causeOf = (error: unknown) => (error instanceof Error ? error.message : da
 function databaseCause(error: unknown): string {
   const code = (error as { code?: unknown })?.code ?? (error as { cause?: { code?: unknown } })?.cause?.code;
   return typeof code === "string" ? code : "database error";
+}
+/** An IANA zone name the runtime knows, e.g. "Asia/Kolkata" or "UTC"; never an offset such as "+05:30". */
+// ponytail: Intl.DateTimeFormat, not Intl.supportedValuesOf: Bun lists Asia/Calcutta there and not Asia/Kolkata.
+export function isTimeZone(value: unknown): value is string {
+  if (typeof value !== "string" || !/^[A-Za-z][\w+-]*(\/[\w+-]+)*$/.test(value.trim())) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value.trim() });
+    return true;
+  } catch {
+    return false;
+  }
 }
 const random = () => randomBytes(32).toString("base64url");
 const equal = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());

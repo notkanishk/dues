@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { type Money, money, sum } from "@/src/money/money";
@@ -43,6 +43,7 @@ import {
   type OwedState,
   type CorrectBill,
   type CorrectExpense,
+  DEFAULT_TIME_ZONE,
   NO_LINKS,
   onDraftClaim,
   own,
@@ -424,11 +425,14 @@ async function linksFor(tx: Tx, claimantId: string, command: LogExpense | LogNoB
         .from(paymentMethods)
         .where(and(eq(paymentMethods.id, command.paymentMethodId), eq(paymentMethods.claimantId, claimantId)))
     : [];
+  // Their "today" is in their zone; a Claimant with no row (Books tests' Actors) has the default.
+  const [zone] = await tx.select({ timeZone: claimantsTable.timeZone }).from(claimantsTable).where(eq(claimantsTable.id, claimantId));
   return {
     funds: fund ? { [fund.id]: true } : {},
     purposes: purpose ? { [purpose.id]: { fundId: purpose.fundId } } : {},
     paymentMethods: method ? { [method.id]: { archived: method.archived } } : {},
     fallback,
+    timeZone: zone?.timeZone ?? DEFAULT_TIME_ZONE,
   };
 }
 

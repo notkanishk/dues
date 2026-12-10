@@ -246,7 +246,7 @@ describe("apply and derivation", () => {
   // Property-style (design §1): for every valid LogExpense, folding apply over its events gives the state the shell stores.
   it("folding apply over the emitted events reproduces the stored state, for any valid LogExpense", () => {
     const kinds = ["online", "shop", "service"] as const;
-    const dates = ["2024-02-29", "2026-01-01", "2026-11-19", "2026-12-31"];
+    const dates = ["2024-02-29", "2026-01-01", "2026-11-19", "2026-11-20"]; // the last is today: a later date is refused (S3)
     const amounts = [1, 99, 25000, 129900, 9_999_999_99];
     for (const kind of kinds)
       for (const paidOn of dates)
@@ -3783,3 +3783,42 @@ describe("Claim drafts", () => {
   });
 });
 
+
+// A Payment dated after today in the Claimant's zone is refused (expense-tracking "Expense ownership and fields", decision S3;
+// tasks 2.7a/2.7b). 01:00 IST on 1 December is 19:30 UTC on 30 November.
+describe("Payment dated in the future", () => {
+  const at = new Date("2026-11-30T19:30:00Z");
+  const zoned = (timeZone?: string): Slice => ({ ...fresh, links: { ...NO_LINKS, ...(timeZone && { timeZone }) } });
+  const log = (paidOn: string) => ({ ...logExpense("shop", 25000), paidOn });
+  const noBill = (paidOn: string) => ({ type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn }) as const;
+  const future = { ok: false, reason: "validation", field: "paidOn" };
+
+  it("Today in the Claimant's zone: a Payment dated 1 December is accepted at 01:00 IST, still 30 November in UTC", () => {
+    expect(decide(zoned("Asia/Kolkata"), log("2026-12-01"), mickey, at).ok).toBe(true);
+    expect(decide(zoned("Asia/Kolkata"), noBill("2026-12-01"), mickey, at).ok).toBe(true);
+  });
+
+  it("Payment dated in the future: tomorrow in Asia/Kolkata is refused, on log and on an entry without a bill", () => {
+    expect(decide(zoned("Asia/Kolkata"), log("2026-12-02"), mickey, at)).toEqual(future);
+    expect(decide(zoned("Asia/Kolkata"), noBill("2026-12-02"), mickey, at)).toEqual(future);
+  });
+
+  it("the zone decides: the same instant and date are refused for a Claimant in UTC", () => {
+    expect(decide(zoned("UTC"), log("2026-12-01"), mickey, at)).toEqual(future);
+    expect(decide(zoned("UTC"), log("2026-11-30"), mickey, at).ok).toBe(true);
+  });
+
+  it("with no zone given, the Claimant's is Asia/Kolkata (identity-access \"Default zone\")", () => {
+    expect(decide(zoned(), log("2026-12-01"), mickey, at).ok).toBe(true);
+    expect(decide(zoned(), log("2026-12-02"), mickey, at)).toEqual(future);
+  });
+
+  it("on correction: moving the date to tomorrow in the Claimant's zone is refused; to today, accepted", () => {
+    const logged = decide(zoned("Asia/Kolkata"), log("2026-11-29"), mickey, at);
+    if (!logged.ok) throw new Error("expected Ok");
+    const slice = logged.events.reduce(apply, zoned("Asia/Kolkata"));
+    const correct = (paidOn: string) => ({ type: "CorrectExpense", expenseId: "e-1", paidOn }) as const;
+    expect(decide(slice, correct("2026-12-02"), mickey, at)).toEqual(future);
+    expect(decide(slice, correct("2026-12-01"), mickey, at).ok).toBe(true);
+  });
+});
