@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims } from "@/src/db/schema";
+import { bills, claimants, claims, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, MAKERSPACE } from "./core";
 
@@ -55,6 +55,13 @@ describe("items(actor, now)", () => {
     ]);
   });
 
+  it("Goods late carries the expected Bill's Reference, not the Expense's", async () => {
+    const mickey = claimant();
+    const [, added] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(80000), paidOn: "2026-11-25", whatFor: "Servo" })).events;
+    if (added?.type !== "BillAdded") throw new Error("expected a Bill");
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 8 * DAY))).toMatchObject([{ rule: "goods_late", billId: added.billId, days: 8, reference: expect.stringMatching(/^B-\d+$/) }]);
+  });
+
   it("ages in the Claimant's own zone: 00:30 on 10 Dec in Kolkata is 15 days after paid-on, but 14 in UTC", async () => {
     const [kolkata, utc] = [await inZone("Asia/Kolkata"), await inZone("UTC")];
     await shop(kolkata);
@@ -93,7 +100,7 @@ describe("items(actor, now)", () => {
   it("Draft waiting from when the draft was logged", async () => {
     const mickey = claimant();
     const { expenseId } = await shop(mickey);
-    await db.execute(`update expenses set draft = true where id = '${expenseId}'`); // drafts come from Intake (Phase 2)
+    await db.update(expenses).set({ draft: true }).where(eq(expenses.id, expenseId)); // drafts come from Intake (Phase 2)
     expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 20 * 3_600_000))).toEqual([]);
     expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 25 * 3_600_000))).toMatchObject([{ rule: "draft_waiting", expenseId }]);
   });

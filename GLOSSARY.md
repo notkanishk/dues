@@ -154,3 +154,9 @@ _Avoid_: Transaction, entry
 **Back-fill**:
 Recording Expenses after the fact from a bank or card statement, for payments that were never logged when they happened.
 _Avoid_: Retro upload, reconciliation, import
+
+## Attention
+
+**Attention item**:
+Something in a Claimant's books that needs them now, such as goods late, a refund owed or a Claim unpaid. It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
+_Avoid_: Notification, alert, task, to-do

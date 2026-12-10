@@ -5,7 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
-import { type AttentionExpense, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
+import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
 import { type Money, money, sum } from "@/src/money/money";
 import {
   type Actor,
@@ -452,7 +452,8 @@ const owedScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(owedToUnive
 /**
  * What Reminders reads (design §8 "attentionSnapshot"): one snapshot per Claimant in the Actor's scope, in the order their
  * first Expense, Claim or record was made, with that Claimant's zone, and every id's Reference (a Claim's: its label).
- * ponytail: loads all of the scope's Expenses on each read; an admin's is every Claimant's. Narrow to open ones if it slows.
+ * ponytail: loads all of the scope's Expenses on each read (an admin's: every Claimant's) in one `inArray`, which Postgres caps
+ * at 65,535 ids. Narrow to open ones, or page, before that or if it slows.
  */
 async function attentionSnapshots(q: NodePgDatabase, actor: Actor) {
   const ids = (await q.select({ id: expenses.id }).from(expenses).where(scope(actor))).map((r) => r.id);
@@ -464,21 +465,32 @@ async function attentionSnapshots(q: NodePgDatabase, actor: Actor) {
   for (const r of claimRows) references.set(r.id, claimLabel(r.name));
   for (const r of owedRows) references.set(r.id, r.reference);
   const claimantIds = [...new Set([...loaded.map((e) => e.state.claimantId), ...claimRows.map((r) => r.claimantId), ...owedRows.map((r) => r.claimantId)])];
-  const snapshots = await Promise.all(
-    claimantIds.map(async (claimantId) => {
-      const snapshot: AttentionSnapshot = {
-        expenses: loaded.filter((e) => e.state.claimantId === claimantId).map((e): AttentionExpense => ({ ...e.state, refunds: e.refunds, loggedAt: e.row.createdAt })),
-        claims: claimRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...claimStateOf(r), submittedOn: r.submittedOn })),
-        owed: owedRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...r, amount: money(r.amountPaise, r.currency)! })),
-      };
-      return { claimantId, zone: await zoneOf(q, claimantId), snapshot };
-    }),
+  const zones = new Map(
+    claimantIds.length ? (await q.select({ id: claimantsTable.id, timeZone: claimantsTable.timeZone }).from(claimantsTable).where(inArray(claimantsTable.id, claimantIds))).map((r) => [r.id, r.timeZone]) : [],
   );
+  const snapshots = claimantIds.map((claimantId) => {
+    const snapshot: AttentionSnapshot = {
+      expenses: loaded.filter((e) => e.state.claimantId === claimantId).map((e): AttentionExpense => ({ ...e.state, refunds: e.refunds, loggedAt: e.row.createdAt })),
+      claims: claimRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...claimStateOf(r), submittedOn: r.submittedOn })),
+      owed: owedRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...r, amount: money(r.amountPaise, r.currency)! })),
+    };
+    return { claimantId, zone: zones.get(claimantId) ?? DEFAULT_TIME_ZONE, snapshot };
+  });
   return { snapshots, referenceOf: (id: string) => references.get(id)! };
 }
 
-/** What an attention item is about: the most specific id it names. */
-const subjectOf = (item: Record<string, unknown>) => (["refundId", "owedId", "claimId", "billId", "expenseId"].map((k) => item[k]).find((id) => typeof id === "string") as string);
+/** What each rule's item is about: the id whose Reference it carries. A new rule must name one here. */
+const SUBJECT = {
+  draft_waiting: "expenseId",
+  goods_late: "billId",
+  refund_owed: "refundId",
+  invoice_waiting: "expenseId",
+  mismatch: "expenseId",
+  check_match: "billId",
+  owed_to_university: "owedId",
+  claim_unpaid: "claimId",
+} as const satisfies { [R in Exclude<AttentionItem["rule"], "needs_description">]: keyof Extract<AttentionItem, { rule: R }> };
+const subjectOf = (item: Exclude<AttentionItem, { rule: "needs_description" }>) => (item as Record<string, unknown>)[SUBJECT[item.rule]] as string;
 
 /** The Expenses holding Bills on these Claims. Unscoped, as expenseOf: loadExpenses applies the Actor's scope next. */
 async function expensesOn(q: NodePgDatabase | Tx, claimIds: readonly string[]) {
