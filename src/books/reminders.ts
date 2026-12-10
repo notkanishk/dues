@@ -1,8 +1,8 @@
 // Reminders' rules (design §8, reminders spec): pure, a snapshot of one Claimant's books and the clock in, attention
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
-import type { Money } from "@/src/money/money";
+import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning } from "./duplicates";
-import { awaited, type ClaimState, deriveBill, deriveExpense, described, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveBill, deriveExpense, described, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -89,18 +89,27 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
 
 /**
  * Home's three lists as data (expense-tracking "Home lists and the Advance block"): Waiting for invoice; Ready to file,
- * ready Bills with one File per Claim that would be built, so one per Fund (claims "Filing by Fund"), in the order first
- * met; Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
+ * ready Bills with one File per Claim that would be built, so one per Fund with its own total (claims "One Claim per
+ * Fund"), in the order first met; Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
-  const files = new Map<string, string[]>();
+  const files = new Map<string, { billIds: string[]; amounts: (Money | null)[] }>();
   for (const e of snapshot.expenses) {
     if (e.draft) continue;
-    for (const b of e.bills) if (deriveBill(b) === "ready" && !openCheck(b)) files.set(e.fundId, [...(files.get(e.fundId) ?? []), b.id]);
+    for (const b of e.bills) {
+      if (deriveBill(b) !== "ready" || openCheck(b)) continue;
+      const file = files.get(e.fundId) ?? { billIds: [], amounts: [] };
+      files.set(e.fundId, { billIds: [...file.billIds, b.id], amounts: [...file.amounts, claimable(e, b.id).amount] });
+    }
   }
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
-    readyToFile: [...files].map(([fundId, billIds]) => ({ fundId, billIds })),
+    // Each File's own total, as its Claim's would be (claims "Total rounded up"); null while a Bill's amount is blank.
+    readyToFile: [...files].map(([fundId, { billIds, amounts }]) => ({
+      fundId,
+      billIds,
+      total: amounts.every((a) => a !== null) ? claimTotal(amounts as Money[]) : null,
+    })),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
   };
 }

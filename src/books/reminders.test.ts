@@ -208,14 +208,29 @@ describe("Home lists", () => {
   it("Ready to file lists ready Bills with one File per Fund, in the order first met", () => {
     const lists = homeLists(snapshot({ expenses: [entry("e-1"), entry("e-2", FUND), entry("e-3"), expense({ id: "e-4" })] }));
     expect(lists.readyToFile).toEqual([
-      { fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-3"] },
-      { fundId: FUND, billIds: ["b-e-2"] },
+      { fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-3"], total: rupees(100000) },
+      { fundId: FUND, billIds: ["b-e-2"], total: rupees(50000) },
     ]);
+  });
+
+  it("Ready to file: each Fund's File has its own total, its Bills summed and rounded up to the rupee (claims \"One Claim per Fund\", \"Total rounded up\")", () => {
+    const of = (id: string, paise: number, fundId = MAKERSPACE) => {
+      const e = entry(id, fundId);
+      return { ...e, amount: rupees(paise), bills: [{ ...e.bills[0]!, amount: rupees(paise) }] };
+    };
+    // ₹2,360.00 + ₹0.25 = ₹2,360.25 → ₹2,361.00; the other Fund's ₹410.40 → ₹411.00, never summed with it.
+    expect(homeLists(snapshot({ expenses: [of("e-1", 236000), of("e-2", 41040, FUND), of("e-3", 25)] })).readyToFile).toEqual([
+      { fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-3"], total: rupees(236100) },
+      { fundId: FUND, billIds: ["b-e-2"], total: rupees(41100) },
+    ]);
+    // A ready Bill whose amount could not be read: no total is shown rather than one that leaves it out.
+    const blank = { ...entry("e-4"), bills: [{ ...entry("e-4").bills[0]!, amount: null }] };
+    expect(homeLists(snapshot({ expenses: [of("e-1", 236000), blank] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-4"], total: null }]);
   });
 
   it("Ready to file leaves out a Bill with an open Check: filing it would refuse the whole File (claims \"Open Check\")", () => {
     const checked = expense({ id: "e-2", kind: "shop", bills: [bill({ id: "b-e-2", kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)", couldAlsoBe: ["e-1"] })] });
-    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"] }]);
+    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"], total: rupees(50000) }]);
   });
 
   it("Filed awaiting money lists submitted Claims not yet reimbursed", () => {

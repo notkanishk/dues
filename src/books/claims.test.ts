@@ -213,6 +213,72 @@ describe("Building a draft Claim", () => {
   });
 });
 
+// Task 4.8a through Books on Postgres (claims "Building a draft Claim", "Total rounded up", "Reimbursement completes a
+// Claim"): each Fund files as its own Claim from its own File in Ready to file. The form and breakdown grouped by Purpose
+// are the pure build's (src/claims/claims.test.ts "Form and breakdown"); the review screen is UI.
+describe("Filing by Fund", () => {
+  const filed = async (actor: Actor, paise: number, extra: { fundId?: string; purposeId?: string } = {}) => {
+    const [logged, added] = ok(
+      await books.execute(actor, { type: "LogNoBillEntry", kind: "service", amount: rupees(paise), paidOn: "2026-11-19", whatFor: "Bus to the robotics meet", ...extra }),
+    ).events;
+    if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an entry");
+    return added.billId;
+  };
+  const filesOf = async (actor: Actor) => {
+    const home = await books.home(actor);
+    if (!home.ok) throw new Error("expected Home");
+    return home.readyToFile;
+  };
+
+  it("One Claim per Fund: Ready to file has one File per Fund with its own total, rounded up; each File makes its own Claim of that Fund at that total; the two never share one", async () => {
+    const mickey = claimant();
+    const travel = await fund(mickey);
+    const a = await filed(mickey, 236000);
+    const b = await filed(mickey, 25);
+    const c = await filed(mickey, 41040, { fundId: travel });
+    const files = await filesOf(mickey);
+    expect(files).toMatchObject([
+      { fundId: MAKERSPACE_ID, billIds: [a, b], total: rupees(236100) }, // ₹2,360.25 → ₹2,361.00
+      { fundId: travel, billIds: [c], total: rupees(41100) }, // ₹410.40 → ₹411.00, every Fund
+    ]);
+    await refusedLeavesNoTrace(mickey, create(a, c), { ok: false, reason: "invalid_transition" });
+    for (const file of files) {
+      const claimId = claimIdOf(await books.execute(mickey, create(...file.billIds)));
+      expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { fundId: file.fundId, status: "draft", total: file.total, lines: file.billIds.map((billId) => ({ billId })) } });
+    }
+    expect(await filesOf(mickey)).toEqual([]);
+  });
+
+  it("Purposes group inside a Fund's Claim: Bills under two Purposes and under none file as one Claim, each line keeping its Purpose", async () => {
+    const mickey = claimant();
+    const purposeOf = async (name: string) => {
+      const event = ok(await books.execute(mickey, { type: "CreatePurpose", name, fundId: MAKERSPACE_ID })).events[0];
+      if (event?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
+      return event.purposeId;
+    };
+    const robotics = await purposeOf("Robotics club");
+    const oweek = await purposeOf("O-week");
+    const billIds = [await filed(mickey, 10000, { purposeId: robotics }), await filed(mickey, 20000), await filed(mickey, 30000, { purposeId: oweek })];
+    const [file, ...others] = await filesOf(mickey);
+    expect(others).toEqual([]);
+    expect(file).toMatchObject({ fundId: MAKERSPACE_ID, billIds, total: rupees(60000) });
+    const claimId = claimIdOf(await books.execute(mickey, create(...file!.billIds)));
+    expect(await books.claim(mickey, claimId)).toMatchObject({
+      ok: true,
+      claim: { lines: [{ billId: billIds[0], purposeId: robotics }, { billId: billIds[1], purposeId: null }, { billId: billIds[2], purposeId: oweek }] },
+    });
+  });
+
+  it("A Claim records the amount actually received: ₹2,300.00 received on a ₹2,361.00 Claim is stored as received, the total stays ₹2,361.00 and each Ledger line its exact paise", async () => {
+    const mickey = claimant();
+    const billId = await filed(mickey, 236025);
+    const claimId = await sentClaim(mickey, billId);
+    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20", amount: rupees(230000) }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "reimbursed", total: rupees(236100), received: rupees(230000) } });
+    expect(await db.select({ amountPaise: ledgerLines.amountPaise }).from(ledgerLines).where(eq(ledgerLines.billId, billId))).toEqual([{ amountPaise: 236025 }]);
+  });
+});
+
 describe("Claim eligibility", () => {
   it("Not ready: an expected Bill is refused and nothing is written", async () => {
     const mickey = claimant();
