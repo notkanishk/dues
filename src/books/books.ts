@@ -1115,6 +1115,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async items(actor: Actor, now: Date) {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
+      // ponytail: reads every Claimant's open Bills and every Ledger line on each call; index by amount and number form if it slows.
       const { warnings, claimNames } = await openWarnings(db);
       const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
       const others = [...new Set(warnings.map((w) => w.otherClaimantId))];

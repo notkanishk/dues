@@ -76,13 +76,18 @@ describe("Warn rules: the number rules", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toHaveLength(1);
   });
 
-  it("Revised invoice needs the same seller: with a vendor unknown, or two not similar, it raises nothing", () => {
-    expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173", vendor: null }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toEqual([]);
+  it("No match only for two known, different sellers: a revised invoice from two not-similar vendors raises nothing", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000, vendor: "Duckburg Components" })], none)).toEqual([]);
   });
 
-  it("Leading zeros need the same seller too: with a vendor unknown it raises nothing", () => {
-    expect(possibleDuplicates([bill("b-1", { billNo: "SI-0042", vendor: null }), bill("b-2", { billNo: "SI-42" })], none)).toEqual([]);
+  it("An unknown seller may be the same seller: number warns still fire when a vendor is unknown", () => {
+    expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173", vendor: null }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toHaveLength(1);
+    expect(possibleDuplicates([bill("b-1", { billNo: "SI-0042", vendor: null }), bill("b-2", { billNo: "SI-42", vendor: null })], none)).toHaveLength(1);
+  });
+
+  it("number warns reach imported history (Ledger lines with no vendor): leading zeros and a revised invoice", () => {
+    expect(possibleDuplicates([bill("b-1", { billNo: "SI-42", paise: 118000, vendor: "Duckburg Components" }), ledger("l-1", { billNo: "SI-0042", paise: 118000 })], none)).toHaveLength(1);
+    expect(possibleDuplicates([bill("b-1", { billNo: "SI-0042", paise: 120000, vendor: "Duckburg Components" }), ledger("l-1", { billNo: "SI-0042", paise: 118000 })], none)).toHaveLength(1);
   });
 
   it("Same number and amount from two known sellers (not similar) raises Possible duplicate", () => {

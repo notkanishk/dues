@@ -230,6 +230,21 @@ describe("Resolving a warning", () => {
     expect(rows[0]!.idempotencyKey).toBeNull();
   });
 
+  it("a pair of a Bill and another Claimant's Ledger line, resolved as different: audited for each, the Ledger line's under its Claimant", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const paise = unique();
+    const line = await reimbursed(dexter, await shop(dexter, paise, "2026-11-01"));
+    const mine = await shop(mickey, paise, "2026-11-03");
+    expect(await duplicatesOf(mickey)).toMatchObject([{ billId: mine, otherId: line.id }]);
+    ok(await books.execute(mickey, different(mine, line.id)));
+    expect(await duplicatesOf(mickey)).toEqual([]);
+    const rows = await db.select().from(auditLog).where(eq(auditLog.command, "ResolveDuplicate")).then((r) => r.filter((e) => [mine, line.id].includes(e.entityId)).sort((x, y) => Number(x.ownerId !== mickey.claimantId) - Number(y.ownerId !== mickey.claimantId)));
+    expect(rows.map(({ actorId, ownerId, entity, entityId }) => ({ actorId, ownerId, entity, entityId }))).toEqual([
+      { actorId: mickey.claimantId, ownerId: mickey.claimantId, entity: "bill", entityId: mine },
+      { actorId: mickey.claimantId, ownerId: dexter.claimantId, entity: "ledger_line", entityId: line.id },
+    ]);
+  });
+
   it("refuses before any write: another Claimant's Bill is not_found, a pair that does not warn (or no longer does) invalid_transition, \"same\" validation", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const paise = unique();

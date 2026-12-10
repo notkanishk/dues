@@ -65,17 +65,16 @@ const withinWindow = (a: string | null, b: string | null) => !!a && !!b && Math.
 /**
  * Whether two items warn: by the number rules when both have a number ("warn" only: a block refuses where the check
  * runs, never as an item), else by the ±7-day rule (an empty or separator-only number is no number).
- * ponytail: no seller is stored yet (Phase 2), so the vendor stands in for it (owner, 10 Dec 2026): the same seller only
- * when both vendors are known and similar. The same number and amount keep the block rule's reading, an unknown seller
- * the same (a block, no item), so only the short-number and two-known-sellers cases warn there.
+ * ponytail: no seller is stored yet (Phase 2), so the vendor stands in for it: two known vendors are the same seller when
+ * similar, else two different sellers ("No match" needs both known and different); an unknown vendor is an unknown
+ * seller, which may be the same one, as in the block rules.
  */
 function warns(a: Seen, b: Seen) {
   if (numbered(a) && numbered(b)) {
-    const same = similarVendor(a.vendor, b.vendor);
     const known = !!vendorKey(a.vendor ?? "") && !!vendorKey(b.vendor ?? "");
-    const exact = normaliseBillNo(a.billNo!) === normaliseBillNo(b.billNo!) && a.paise === b.paise;
-    const seller = (s: Seen) => (exact && !known ? null : same ? "same" : s.id);
-    return compareBills({ ...a, seller: seller(a) }, { ...b, seller: seller(b) }) === "warn";
+    const same = similarVendor(a.vendor, b.vendor);
+    const sellerProxy = (s: Seen) => (!known ? null : same ? "same" : s.id);
+    return compareBills({ ...a, seller: sellerProxy(a) }, { ...b, seller: sellerProxy(b) }) === "warn";
   }
   return a.paise === b.paise && withinWindow(a.date, b.date) && similarVendor(a.vendor, b.vendor);
 }
