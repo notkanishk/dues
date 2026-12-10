@@ -361,7 +361,7 @@ describe("Claim package build", () => {
   describe("Form and breakdown", () => {
     const built = (lines: ClaimLine[], mail: Mail | null = null) => build({ claimName: "2026/November1", lines }, { mail, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
 
-    it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together; the rounded total and its words", () => {
+    it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together and first; the rounded total and its words", () => {
       const lines = [
         line({ billId: "b-robo-1", purpose: "Robotics club", what: "Servo", amount: rs("1,180.25") }),
         line({ billId: "b-none-1", what: "Solder", amount: rs("180.00") }),
@@ -371,8 +371,8 @@ describe("Claim package build", () => {
       const result = built(lines);
       if (!result.ok) throw new Error("expected a package");
       expect(result.groups.map((g) => [g.purpose, g.lines.map((l) => l.billId)])).toEqual([
+        [null, ["b-none-1"]], // no Purpose first, with no heading; then Purposes in the order first met
         ["Robotics club", ["b-robo-1", "b-robo-2"]],
-        [null, ["b-none-1"]],
         ["O-week", ["b-week-1"]],
       ]);
       expect(formatRupees(result.total)).toBe("₹2,361.00");

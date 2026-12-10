@@ -34,4 +34,23 @@ describe("Gotenberg Adapter", () => {
     expect(await gotenberg({ baseUrl: url, timeoutMs: 50 }).convert(DOCX)).toEqual({ ok: false, code: "converter_unavailable" });
     server.closeAllConnections();
   });
+
+  it("A redirect is never followed (the .docx goes only to the configured host); it is an Adapter bug, thrown", async () => {
+    let elsewhere = 0;
+    const other = createServer((req, res) => (elsewhere++, req.resume(), res.writeHead(200).end("%PDF"))).listen(0, "127.0.0.1");
+    await new Promise((resolve) => other.once("listening", resolve));
+    const target = `http://127.0.0.1:${(other.address() as AddressInfo).port}/`;
+    server = createServer((req, res) => req.resume().on("end", () => res.writeHead(307, { location: target }).end()));
+    const url = await new Promise<string>((resolve) => server!.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server!.address() as AddressInfo).port}`)));
+    await expect(gotenberg({ baseUrl: url }).convert(DOCX)).rejects.toThrow("unexpected status 307");
+    await new Promise<void>((resolve) => other.close(() => resolve()));
+    expect(elsewhere).toBe(0);
+  });
+
+  it("A PDF over the size cap: converter_unavailable", async () => {
+    server = createServer((req, res) => req.resume().on("end", () => res.writeHead(200).end("x".repeat(100)))); // chunked: no content-length
+    const url = await new Promise<string>((resolve) => server!.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server!.address() as AddressInfo).port}`)));
+    expect(await gotenberg({ baseUrl: url, maxBytes: 50 }).convert(DOCX)).toEqual({ ok: false, code: "converter_unavailable" });
+    expect(await gotenberg({ baseUrl: url, maxBytes: 100 }).convert(DOCX)).toMatchObject({ ok: true });
+  });
 });

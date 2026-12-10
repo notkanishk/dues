@@ -1,5 +1,8 @@
 // Claim form .docx and PDF (design §6 Claim package; tasks 4.7, 4.8). Fictional data, Cartoon Network names.
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import Docxtemplater from "docxtemplater";
 import PizZip from "pizzip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
@@ -9,13 +12,13 @@ import { build, type ClaimLine, type ClaimPackage } from "./claims";
 import { fillForm, renderForm, type PdfConverter } from "./form";
 
 const TEMPLATE = new Uint8Array(readFileSync(new URL("./claim-form.docx", import.meta.url)));
-const rs = (text: string): Money => parseRupees(text) ?? (() => { throw new Error(text); })();
-let made = 0;
+const rupees = (text: string): Money => parseRupees(text) ?? (() => { throw new Error(text); })();
+let billCount = 0;
 const line = (over: Partial<ClaimLine> = {}): ClaimLine => ({
-  billId: `b${++made}`,
+  billId: `b${++billCount}`,
   kind: "invoice",
   what: "Solder",
-  amount: rs("180.00"),
+  amount: rupees("180.00"),
   remark: null,
   billNo: "GPB-1042",
   billDate: "2026-11-12",
@@ -30,13 +33,13 @@ const packageOf = (lines: ClaimLine[]): ClaimPackage => {
   if (!built.ok) throw new Error(JSON.stringify(built));
   return built;
 };
-/** The Claim of the golden tests: two Purposes, a line of no Purpose between them, a No bill, a refund remark. */
+/** The Claim of the golden tests: two Purposes, a line of no Purpose between them (it prints first), a No bill, a refund remark. */
 const GOLDEN_LINES = (): ClaimLine[] => [
-  line({ billId: "g1", purpose: "Robotics club", what: "Servo motors MG996R", amount: rs("1,180.25"), billNo: "GPB-1042", billDate: "2026-11-03" }),
-  line({ billId: "g2", what: "Solder wire 0.8 mm", amount: rs("180.00"), billNo: "CC-77", billDate: "2026-11-04", remark: "₹20.00 refunded" }),
-  line({ billId: "g3", purpose: "O-week", what: "Banner print", amount: rs("1,000.00"), billNo: "PP/2026/118", billDate: "2026-11-05" }),
-  line({ billId: "g4", purpose: "Robotics club", what: "Wheels", amount: rs("240.50"), billNo: "GPB-1077", billDate: "2026-11-09" }),
-  line({ billId: "g5", kind: "no_bill", purpose: "O-week", what: "Auto to hardware market", amount: rs("60.00"), billNo: null, billDate: null, remark: "No bill (cash)" }),
+  line({ billId: "g1", purpose: "Robotics club", what: "Servo motors MG996R", amount: rupees("1,180.25"), billNo: "GPB-1042", billDate: "2026-11-03" }),
+  line({ billId: "g2", what: "Solder wire 0.8 mm", amount: rupees("180.00"), billNo: "CC-77", billDate: "2026-11-04", remark: "₹20.00 refunded" }),
+  line({ billId: "g3", purpose: "O-week", what: "Banner print", amount: rupees("1,000.00"), billNo: "PP/2026/118", billDate: "2026-11-05" }),
+  line({ billId: "g4", purpose: "Robotics club", what: "Wheels", amount: rupees("240.50"), billNo: "GPB-1077", billDate: "2026-11-09" }),
+  line({ billId: "g5", kind: "no_bill", purpose: "O-week", what: "Auto to hardware market", amount: rupees("60.00"), billNo: null, billDate: null, remark: "No bill (cash)" }),
 ];
 
 const xmlOf = (docx: Uint8Array) => new PizZip(docx).file("word/document.xml")!.asText();
@@ -70,10 +73,10 @@ describe("Claim form .docx", () => {
       "Employee Code: LAB-0042",
       "Designation: Junior Research Fellow",
       "S.No | Date | Bill No | Description/ Nature of Expense/ Details | Amount Rs. | Receipt Attached Y/N | Remarks",
+      "1 | 04/11/26 | CC-77 | Solder wire 0.8 mm | 180.00/- | Y | ₹20.00 refunded",
       " | Robotics club",
-      "1 | 03/11/26 | GPB-1042 | Servo motors MG996R | 1180.25/- | Y | ",
-      "2 | 09/11/26 | GPB-1077 | Wheels | 240.50/- | Y | ",
-      "3 | 04/11/26 | CC-77 | Solder wire 0.8 mm | 180.00/- | Y | ₹20.00 refunded",
+      "2 | 03/11/26 | GPB-1042 | Servo motors MG996R | 1180.25/- | Y | ",
+      "3 | 09/11/26 | GPB-1077 | Wheels | 240.50/- | Y | ",
       " | O-week",
       "4 | 05/11/26 | PP/2026/118 | Banner print | 1000.00/- | Y | ",
       "5 | - | - | Auto to hardware market | 60.00/- | N | No bill (cash)",
@@ -84,7 +87,7 @@ describe("Claim form .docx", () => {
   });
 
   it("A Claim with no Purpose has no heading row", () => {
-    const text = textOf(filled(packageOf([line({ what: "Flux pen", amount: rs("99.99") })])));
+    const text = textOf(filled(packageOf([line({ what: "Flux pen", amount: rupees("99.99") })])));
     expect(text.filter((l) => l.startsWith(" | "))).toEqual([]);
     expect(text).toContain("1 | 12/11/26 | GPB-1042 | Flux pen | 99.99/- | Y | ");
     expect(text).toContain("Total | 100.00/- | ");
@@ -104,6 +107,17 @@ describe("Claim form .docx", () => {
     expect(Buffer.from(second).equals(Buffer.from(first))).toBe(true);
   });
 
+  it("Same input, byte-identical .docx in any time zone (zip dates are local time)", () => {
+    const hashIn = (TZ: string) => {
+      const run = spawnSync("bun", [fileURLToPath(new URL("../../test/form-hash.ts", import.meta.url))], { env: { ...process.env, TZ }, encoding: "utf8" });
+      if (run.status !== 0) throw new Error(run.stderr);
+      return run.stdout.trim();
+    };
+    const hashes = ["UTC", "Asia/Kolkata", "America/New_York"].map(hashIn);
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set(hashes).size).toBe(1);
+  });
+
   it("A template naming a tag Dues does not fill refuses the fill (template_invalid), naming it", () => {
     const zip = new PizZip(TEMPLATE);
     zip.file("word/document.xml", xmlOf(TEMPLATE).replace("Designation: ", "Approver: {approver} Designation: "));
@@ -115,6 +129,15 @@ describe("Claim form .docx", () => {
     zip.file("word/document.xml", xmlOf(TEMPLATE).replace("{fullName}", "{fullName"));
     expect(fillForm(packageOf([line()]), zip.generate({ type: "uint8array" }))).toMatchObject({ ok: false, code: "template_invalid" });
     expect(fillForm(packageOf([line()]), new Uint8Array([1, 2, 3]))).toMatchObject({ ok: false, code: "template_invalid" });
+  });
+});
+
+describe("Claim form .docx failures", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("An error that is not the template's is thrown, never reported as template_invalid", () => {
+    vi.spyOn(Docxtemplater.prototype, "render").mockImplementation(() => { throw new RangeError("a bug"); });
+    expect(() => fillForm(packageOf([line()]), TEMPLATE)).toThrow("a bug");
   });
 });
 
@@ -179,10 +202,10 @@ describe.skipIf(!process.env.GOTENBERG_URL)("Claim form PDF through real Gotenbe
     expect(
       notInOrder(text, [
         "Johnny Bravo", "LAB-0042", "Junior Research Fellow",
+        "1", "04/11/26", "CC-77", "Solder wire 0.8 mm", "180.00/-", "Y", "₹20.00 refunded",
         "Robotics club",
-        "1", "03/11/26", "GPB-1042", "Servo motors MG996R", "1180.25/-", "Y",
-        "2", "09/11/26", "GPB-1077", "Wheels", "240.50/-", "Y",
-        "3", "04/11/26", "CC-77", "Solder wire 0.8 mm", "180.00/-", "Y", "₹20.00 refunded",
+        "2", "03/11/26", "GPB-1042", "Servo motors MG996R", "1180.25/-", "Y",
+        "3", "09/11/26", "GPB-1077", "Wheels", "240.50/-", "Y",
         "O-week",
         "4", "05/11/26", "PP/2026/118", "Banner print", "1000.00/-", "Y",
         "5", "-", "-", "Auto to hardware market", "60.00/-", "N", "No bill (cash)",
@@ -194,7 +217,7 @@ describe.skipIf(!process.env.GOTENBERG_URL)("Claim form PDF through real Gotenbe
 
   it("Eighteen rows with long descriptions: two pages, no row cut across them, every field in order", async () => {
     const lines = Array.from({ length: 18 }, (_, i) =>
-      line({ billId: `l${i}`, what: `Laser-cut acrylic panel set ${i + 1}, 3 mm clear, with mounting hardware and spare standoffs for the robot chassis`, amount: rs(`${100 + i}.${String(i).padStart(2, "0")}`), billNo: `AC-${300 + i}`, billDate: `2026-11-${String(i + 1).padStart(2, "0")}` }),
+      line({ billId: `l${i}`, what: `Laser-cut acrylic panel set ${i + 1}, 3 mm clear, with mounting hardware and spare standoffs for the robot chassis`, amount: rupees(`${100 + i}.${String(i).padStart(2, "0")}`), billNo: `AC-${300 + i}`, billDate: `2026-11-${String(i + 1).padStart(2, "0")}` }),
     );
     const { pages, text } = await rendered(lines);
     expect(pages).toBe(2);

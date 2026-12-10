@@ -12,8 +12,15 @@ export type ConverterUnavailable = { readonly ok: false; readonly code: "convert
  */
 export type PdfConverter = { convert(docx: Uint8Array): Promise<{ readonly ok: true; readonly pdf: Uint8Array } | ConverterUnavailable> };
 
-/** Every part of the filled .docx is dated this, so the same input gives the same bytes (zip entries carry a time). */
-const ZIP_DATE = new Date(Date.UTC(1980, 0, 1));
+/**
+ * Every part of the filled .docx is dated this, so the same input gives the same bytes (zip entries carry a time).
+ * Local midnight, not UTC: pizzip writes the date's local fields, and UTC 1980-01-01 is before the DOS epoch west of UTC.
+ */
+const ZIP_DATE = new Date(1980, 0, 1);
+
+/** A docxtemplater error carries `properties`; pizzip's, for a file that is not a zip, says so in its message. */
+const isTemplateError = (error: unknown) =>
+  typeof error === "object" && error !== null && ("properties" in error || /zip|central directory/i.test((error as Error).message));
 
 /** "2026-11-03" as the form prints it, "03/11/26" (the spike's form); a blank as "-". */
 const formDate = (iso: string | null) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}` : "-");
@@ -57,6 +64,8 @@ export function fillForm(pkg: ClaimPackage, template: Uint8Array): { readonly ok
     return { ok: true, docx: zip.generate({ type: "uint8array", compression: "DEFLATE" }) };
   } catch (error) {
     // A template that does not parse: docxtemplater names each broken tag; a file that is not a .docx names none.
+    // Anything else is a bug here, and is thrown.
+    if (!isTemplateError(error)) throw error;
     const errors: { properties?: { xtag?: string } }[] = (error as { properties?: { errors?: [] } }).properties?.errors ?? [];
     return { ok: false, code: "template_invalid", unknown: [...new Set(errors.flatMap((e) => e.properties?.xtag ?? []))] };
   }

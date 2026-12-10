@@ -276,13 +276,14 @@ export function build(
   const files = fileNames(claim.lines, pattern);
   if (!files.ok) return files;
 
-  // Grouped by Purpose in the order first met, the lines of no Purpose together (owner question: where that group goes).
+  // The lines of no Purpose together and first, with no heading; then each Purpose in the order first met (spec claims, Claim form).
   const formLines = claim.lines.map((l, i) => {
     const file = files.names[i];
     const line: FormLine = { billId: l.billId, date: l.billDate, billNo: l.billNo, what: l.what, amount: l.amount, remark: l.remark, noBill: l.kind === "no_bill", file: "name" in file ? file.name : null };
     return { purpose: l.purpose, line };
   });
-  const groups = [...Map.groupBy(formLines, (f) => f.purpose)].map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) }));
+  const byPurpose = Map.groupBy(formLines, (f) => f.purpose);
+  const groups = [...byPurpose].map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) })).sort((a, b) => Number(b.purpose === null) - Number(a.purpose === null)); // stable: Purposes keep first-met order
   const total = claimTotal(claim.lines.map((l) => l.amount));
   return { ok: true, profile, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
 }

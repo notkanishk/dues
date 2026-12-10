@@ -11,10 +11,18 @@
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Receipt Attached Y/N</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Remarks</w:t></w:r></w:p>
 </w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">1</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">04/11/26</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">CC-77</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Solder wire 0.8 mm</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">180.00/-</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">₹20.00 refunded</w:t></w:r></w:p>
+</w:tc></w:tr>
 <w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="9746" w:type="dxa"/><w:gridSpan w:val="6"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Robotics club</w:t></w:r></w:p>
 </w:tc></w:tr>
-<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">1</w:t></w:r></w:p>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">2</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">03/11/26</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">GPB-1042</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Servo motors MG996R</w:t></w:r></w:p>
@@ -22,21 +30,13 @@
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
 </w:tc></w:tr>
-<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">2</w:t></w:r></w:p>
+<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">3</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">09/11/26</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">GPB-1077</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Wheels</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">240.50/-</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
-</w:tc></w:tr>
-<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">3</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">04/11/26</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">CC-77</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="2850" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Solder wire 0.8 mm</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="1400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">180.00/-</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="1150" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">Y</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="1696" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">₹20.00 refunded</w:t></w:r></w:p>
 </w:tc></w:tr>
 <w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="720" w:type="dxa"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p>
 </w:tc><w:tc><w:tcPr><w:tcW w:w="9746" w:type="dxa"/><w:gridSpan w:val="6"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">O-week</w:t></w:r></w:p>
