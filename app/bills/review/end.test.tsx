@@ -56,14 +56,18 @@ describe("the address", () => {
 });
 
 describe("the bar (question A, 11 Dec)", () => {
-  it("has no back link: the position reads “Bills 1 of 5” as plain text", async () => {
+  it("has no back link: the position reads “Bills 1 of 5” as plain text; the one link is the wordmark, Home, first", async () => {
     const { Review } = await import("./review");
     const actor: Actor = { claimantId: "bar-a", roles: ["claimant"], via: "session" };
     fixtureReview.address?.(actor, { reset: true });
     const html = renderToStaticMarkup(<Review batch={await fixtureReview.load(actor)} start={null} />);
     const bar = html.slice(html.indexOf('<header class="bar"'), html.indexOf("</header>"));
     expect(bar).toContain('<span class="cnt">Bills 1 of 5</span>');
-    expect(bar).not.toMatch(/<a\b|class="[^"]*\bbk\b|>Home</);
+    expect(bar).not.toMatch(/class="[^"]*\bbk\b|>Home</);
+    expect(bar.match(/<a\b[^>]*>/g)).toEqual(['<a class="brand" aria-label="Dues, Home" href="/">']);
+    expect(bar.indexOf("<a ")).toBeLessThan(bar.search(/<button\b/)); // the first Tab stop in the bar
+    // BR2: the Expense rides in its own span, which the phone hides; the laptop reads both
+    expect(bar).toContain('<span class="ids id">B-431<span class="exp"> · E-213</span></span>');
   });
 });
 

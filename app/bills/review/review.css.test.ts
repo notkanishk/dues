@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -69,11 +69,17 @@ describe("review.css", () => {
     expect(body(".review .runw")).toMatch(/padding:\s*6px 24px 0;/);
   });
 
-  it("a confirmed Bill is \"confirmed\", never \"settled\" or \"set\" (GLOSSARY: settled is an Expense's word)", () => {
-    for (const f of ["review.css", "bench.tsx"]) {
-      const src = readFileSync(join(__dirname, f), "utf8");
-      expect(src).not.toMatch(/\bsettled\b|\blit set\b|\.set\b/);
-    }
+  it("a confirmed Bill is \"confirmed\", never \"settled\" (GLOSSARY: settled is an Expense's word)", () => {
+    // scope: every source file of the screen (its tests excluded, they quote the word) and the walk scripts. The
+    // walk's "Settle:" is the option's name, not a state, and does not match. The bench's classes are never "set".
+    const walks = join(__dirname, "../../../scripts");
+    const files = [
+      ...readdirSync(__dirname).filter((f) => /\.(tsx?|css)$/.test(f) && !/\.test\./.test(f)).map((f) => join(__dirname, f)),
+      ...readdirSync(walks).filter((f) => f.startsWith("review-walk")).map((f) => join(walks, f)),
+    ];
+    expect(files.length).toBeGreaterThan(15);
+    for (const f of files) expect([f, readFileSync(f, "utf8").match(/\bsettled\b/gi)]).toEqual([f, null]);
+    for (const f of ["review.css", "bench.tsx"]) expect(readFileSync(join(__dirname, f), "utf8")).not.toMatch(/\blit set\b|\.set\b/);
   });
 
   it("the bar's height, the strip's height and the rail's width each have one source", () => {
@@ -81,7 +87,7 @@ describe("review.css", () => {
     const body = (sel: string) => rules(css).find(([x]) => x === sel)?.[1] ?? "";
     expect(mine.dark.get("--bar-h")).toBe("48px");
     expect(mine.dark.get("--strip-h")).toBe("32px");
-    expect(mine.dark.get("--rail")).toBe("clamp(360px, 38%, 440px)");
+    expect(mine.dark.get("--rail-w")).toBe("clamp(360px, 38%, 440px)");
     expect(body(".review .bar")).toMatch(/height:\s*var\(--bar-h\)/);
     expect(body(".review .runs")).toMatch(/height:\s*var\(--strip-h\)/);
     expect(body(".review .runw")).toMatch(/top:\s*var\(--bar-h\);.*height:\s*var\(--strip-h\)/);

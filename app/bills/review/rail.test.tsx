@@ -79,3 +79,16 @@ describe("a field's accessible name", () => {
     expect(name).not.toMatch(/≠/);
   });
 });
+
+describe("a field with nothing read (PH9)", () => {
+  it("is a slot that points on the phone, and plain words while pointing or on the next Bill's peek", async () => {
+    const { CropSlot } = await import("./rail");
+    const bs = await bills();
+    const v = (more: Partial<UI>) => ({ b: bs[1], ctx: { bills: bs }, ui: ui(false, { phone: true, focus: null, ...more }) }); // B-432: no GSTIN read
+    const slot = (more: Partial<UI>) => renderToStaticMarkup(<CropSlot v={v(more)} k="gstin" h={44} />).replace(/<[^>]+>/g, "");
+    expect(renderToStaticMarkup(<CropSlot v={v({})} k="gstin" h={44} />)).toMatch(/^<button[^>]*data-act="locate"[^>]*data-key="gstin"/);
+    expect(slot({})).toBe("GSTIN · Point to it");
+    expect(slot({ locating: "total" })).toBe("Nothing read");
+    expect(slot({ cur: false })).toBe("Nothing read");
+  });
+});

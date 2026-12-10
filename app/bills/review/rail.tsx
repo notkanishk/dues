@@ -328,7 +328,7 @@ export function CropSlot({ v, k, h, cand, act, right }: { v: FieldView; k: Field
   const page = place && b.pages!.find((p) => p.number === place.box.page);
   const canPoint = v.ui.cur && !v.ui.locating && !!b.pages;
   if (!b.pages || (page && !page.src)) return <Slot bill={b} k={k} h={h} words="preview" />;
-  if (!place) return <Slot bill={b} k={k} h={h} words={f.state === "missing" ? "missing" : "notFound"} point={canPoint && f.state !== "missing"} />;
+  if (!place) return <Slot bill={b} k={k} h={h} words={f.state === "missing" ? "missing" : "notFound"} point={canPoint} />;
   return <Crop bill={b} bills={v.ctx.bills} k={k} o={{ h, cand }} right={right} act={act} />;
 }
 

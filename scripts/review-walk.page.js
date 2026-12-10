@@ -58,7 +58,7 @@ export async function laptop() {
     ok("A1", "arrives on B-431, clean: focus on the primary", idx() === 0 && focus() === "confirm" && document.activeElement === pri(), focus() + " / " + document.activeElement?.className);
     ok("A2", "primary says what Enter does", priT() === "Confirm bill · ₹18,643.42", priT());
     ok("A3", "hidden h1 names the bill", txt(".bar h1.sr") === "Review bill B-431", txt(".bar h1.sr"));
-    ok("A4", "top bar (question A): \"Bills 1 of 5\" as plain text, no back link; 5 marks, refs, keys button", txt(".bar .cnt") === "Bills 1 of 5" && !$(".bar a, .bar .bk") && $(".bar .cnt").tabIndex < 0 && $$(".bar .mk").length === 5 && txt(".bar .ids") === "B-431 · E-213" && !!$(".bar .q") && $(".bar .mk.cur")?.getAttribute("aria-current") === "true", txt(".bar .cnt") + " | " + $$(".bar .mk").length + " | " + txt(".bar .ids"));
+    ok("A4", "top bar (question A): \"Bills 1 of 5\" as plain text, no back link (the one link is the wordmark, Home); 5 marks, refs, keys button", txt(".bar .cnt") === "Bills 1 of 5" && $$(".bar a").map((a) => a.className).join() === "brand" && !$(".bar .bk") && $(".bar .cnt").tabIndex < 0 && $$(".bar .mk").length === 5 && txt(".bar .ids") === "B-431 · E-213" && !!$(".bar .q") && $(".bar .mk.cur")?.getAttribute("aria-current") === "true", txt(".bar .cnt") + " | " + $$(".bar .mk").length + " | " + txt(".bar .ids"));
     ok("A5", "rail order: vendor, hero (strip, total, evidence), date, bill number, GSTIN, Payment line", $$(".A-scroll .ft").map((e) => e.dataset.key).join() === "vendor,total,date,billNo,gstin" && !!$(".A-hero .strip .crop") && !!$(".A-scroll .pay"), $$(".A-scroll .ft").map((e) => e.dataset.key).join());
     ok("A6", "proof strip 72px over the read total; evidence line", $(".A-hero .strip .crop")?.clientHeight === 72 && txt(".A-hero .ev") === "On the page · equals Payment 14 Nov, UPI", $(".A-hero .strip .crop")?.clientHeight + " | " + txt(".A-hero .ev"));
     {
@@ -335,7 +335,8 @@ export async function phone() {
       const h = $(".B-hero .hero").getBoundingClientRect();
       ok("PH3", "the total sits right, under its printed twin", getComputedStyle($(".B-hero .B-read")).textAlign === "right" && Math.abs(c.right - bx.right - 12) <= 3 && Math.abs(bx.right - h.right) <= 4, `strip-box ${Math.round(c.right - bx.right)} box-total ${Math.round(bx.right - h.right)}`);
     }
-    const fits = () => [".cnt", ".marks", ".ids", ".q"].every((s) => { const r = $(".bar " + s).getBoundingClientRect(), b = $(".bar").getBoundingClientRect(); return r.left >= b.left && r.right <= b.right && r.height <= 44 && r.top >= b.top; });
+    // the bar's parts are clipped by its overflow, so their rects can lie: measure the overflow itself (round 2)
+    const fits = () => $(".bar").scrollWidth <= $(".bar").clientWidth && $(".bar .marks").scrollWidth <= $(".bar .marks").clientWidth && [".cnt", ".ids", ".q"].every((s) => { const r = $(".bar " + s).getBoundingClientRect(), b = $(".bar").getBoundingClientRect(); return r.left >= b.left && r.right <= b.right && r.height <= 44 && r.top >= b.top; });
     ok("PH4", "top bar fits (question A): \"Bills 1 of 5\" in one line, no back link, marks 36x44, refs, keys", txt(".bar .cnt") === "Bills 1 of 5" && $(".bar .cnt").getClientRects().length === 1 && !$(".bar a, .bar .bk") && fits() && $(".bar .mk").offsetWidth === 36 && $(".bar .mk").offsetHeight === 44 && $(".bar .q").getBoundingClientRect().right <= innerWidth && $(".bar").scrollWidth <= $(".bar").clientWidth + 1, `${txt(".bar .cnt")} fits ${fits()} mk ${$(".bar .mk").offsetWidth}x${$(".bar .mk").offsetHeight} q.right ${Math.round($(".bar .q").getBoundingClientRect().right)} bar ${$(".bar").scrollWidth}/${$(".bar").clientWidth}`);
     $('.B-cell[data-key="date"] .crop').click();
     await wait(500);
@@ -350,7 +351,7 @@ export async function phone() {
     await wait(900);
     // the build's grid is one column at every phone width, so the comp's `.wide` has no rule to carry: measured instead
     ok("PH8", "a Check field: one crop for the one place, two candidates, the cell spans the column", $('.B-cell[data-key="date"]').matches(".stop.s-check") && $('.B-cell[data-key="date"]').offsetWidth === $(".B-grid").clientWidth && $$('.B-cell[data-key="date"] .crop').length === 1 && $('.B-cell[data-key="date"] .crop').clientHeight === 56 && $$('.B-cell[data-key="date"] .cand').length === 2, [$('.B-cell[data-key="date"]').className, $$('.B-cell[data-key="date"] .crop').length, $('.B-cell[data-key="date"] .crop')?.clientHeight, $$('.B-cell[data-key="date"] .cand').length].join(" | "));
-    ok("PH9", "R3-2: a field with nothing located is a named slot", txt('.B-cell[data-key="gstin"] .crop.slot > span') === "GSTIN · Point to it", txt('.B-cell[data-key="gstin"] .crop.slot > span'));
+    ok("PH9", "R3-2: a field with nothing read or located is a named slot that points", txt('.B-cell[data-key="gstin"] .crop.slot > span') === "GSTIN · Point to it", txt('.B-cell[data-key="gstin"] .crop.slot > span'));
     ok("PH10", "the primary names the next action", txt(".B-pin .btn.pri span") === "Take 1 · 6 Nov 2026" && live() === "Bill B-432, 1 to check", txt(".B-pin .btn.pri span") + " | " + live());
     key("j");
     await wait(900);
@@ -373,6 +374,52 @@ export async function phone() {
     ok("ERR", "the walk threw", false, e.message + " @ after " + (out.at(-1)?.id || "start"));
   }
   return out;
+}
+
+/** The phone's bar at 390 (round 2, P2): every mark 36 × 44 and unsquashed, "Bills N of M" whole, the Bill ref alone,
+ *  nothing overflowing the bar. With twelve Bills the marks row scrolls, and walking to the last keeps its mark in view. */
+export async function phoneBar() {
+  const out = [];
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => [...document.querySelectorAll(s)];
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const key = (k) => (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  const ok = (id, name, pass, got) => out.push({ id, name, pass: !!pass, got: String(got ?? "").slice(0, 160) });
+  const bar = $(".bar"), marks = $(".bar .marks"), n = $$(".bar .mk").length;
+  const cnt = $(".bar .cnt");
+  const sizes = [...new Set($$(".bar .mk").map((m) => `${m.offsetWidth}x${m.offsetHeight}`))];
+  const ids = $(".bar .ids");
+  const shown = (e) => !!e && getComputedStyle(e).display !== "none" && e.getClientRects().length > 0;
+  ok(`BAR1 ${n}`, `every mark 36x44, "Bills 1 of ${n}" whole on one line, the bar does not overflow`, sizes.join() === "36x44" && cnt.textContent === `Bills 1 of ${n}` && cnt.getClientRects().length === 1 && cnt.scrollWidth <= cnt.clientWidth && bar.scrollWidth <= bar.clientWidth, `${sizes} | ${cnt.textContent} ${cnt.scrollWidth}/${cnt.clientWidth} | bar ${bar.scrollWidth}/${bar.clientWidth}`);
+  ok(`BAR2 ${n}`, "BR2: the bar names the Bill alone; its Expense is hidden", ids.innerText.trim() === $(".bar .mk.cur").dataset.ref && !shown($(".bar .ids .exp")), JSON.stringify(ids.innerText));
+  if (n > 5) {
+    // read afresh each time: the bar is drawn anew as the Bill on the bench changes
+    const cur = () => $(".bar .mk.cur");
+    const inView = () => { const m = cur().getBoundingClientRect(), r = $(".bar .marks").getBoundingClientRect(); return m.left >= r.left - 0.5 && m.right <= r.right + 0.5; };
+    const seen = [];
+    for (let i = 1; i < n; i++) {
+      const was = cur().dataset.ref;
+      key("j");
+      for (let t = 0; t < 40 && cur().dataset.ref === was; t++) await wait(50);
+      await wait(100);
+      seen.push(inView());
+    }
+    const m = $(".bar .marks");
+    ok("BAR3", `${n} Bills: the marks row scrolls, and the current mark stays in view to the last`, m.scrollWidth > m.clientWidth && m.scrollLeft > 0 && seen.every(Boolean) && cur().dataset.ref === $$(".bar .mk").at(-1).dataset.ref && $(".bar").scrollWidth <= $(".bar").clientWidth, `marks ${m.scrollWidth}/${m.clientWidth} left ${m.scrollLeft} | ${seen.map(Number).join("")} | cur ${cur().dataset.ref}`);
+  }
+  return out;
+}
+
+/** Where the Expense ref shows on the phone, besides the bar: the visible elements whose own text names it. */
+export function expenseElsewhere(exp) {
+  return [...document.querySelectorAll("body *")]
+    .filter((e) => !e.closest(".bar") && e.getClientRects().length && getComputedStyle(e).visibility !== "hidden" && [...e.childNodes].some((c) => c.nodeType === 3 && c.textContent.includes(exp)))
+    .map((e) => `${e.tagName.toLowerCase()}.${e.className}: ${e.textContent.trim().slice(0, 60)}`);
+}
+
+/** The bar's parts, where they sit: to tell that focusing the wordmark moves nothing. */
+export function barRects() {
+  return [...document.querySelectorAll(".bar > *")].map((e) => { const r = e.getBoundingClientRect(); return `${e.className}:${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}x${Math.round(r.height)}`; }).join(" ");
 }
 
 /** Confirms every bill from the current one on, by Enter: the walk to "late in the batch" and to the end. */

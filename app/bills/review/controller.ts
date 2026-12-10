@@ -181,7 +181,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
   }
   const on = (b: ReviewBill) => ({ ref: b.ref, version: b.version, visit: get().visit });
   /** After a change: the next stop, else the primary; a confirmed Bill that changed is back to review (ADR 0009 rule 1). */
-  function settled(wasConfirmed: boolean, status = ""): Partial<Store> {
+  function afterChange(wasConfirmed: boolean, status = ""): Partial<Store> {
     const b = cur();
     const reopened = wasConfirmed && !b.confirmed;
     return {
@@ -210,12 +210,12 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const f = b.fields[k];
       const p = get().pending?.ref === b.ref && get().pending?.key === k ? get().pending! : null;
       const was = b.confirmed;
-      if (f.candidates && !f.confirmed) return send({ type: "pick", ...on(b), field: k, choice: choice || 1 }, () => emit(settled(was)));
+      if (f.candidates && !f.confirmed) return send({ type: "pick", ...on(b), field: k, choice: choice || 1 }, () => emit(afterChange(was)));
       if (p) {
-        if (choice === 2) return send({ type: "confirm-field", ...on(b), field: k }, () => emit({ pending: null, ...settled(was) }));
-        return send({ type: "set", ...on(b), field: k, value: p.value, from: "page", at: p.at }, () => emit({ pending: null, ...settled(was) }));
+        if (choice === 2) return send({ type: "confirm-field", ...on(b), field: k }, () => emit({ pending: null, ...afterChange(was) }));
+        return send({ type: "set", ...on(b), field: k, value: p.value, from: "page", at: p.at }, () => emit({ pending: null, ...afterChange(was) }));
       }
-      return send({ type: "confirm-field", ...on(b), field: k }, () => emit(settled(was)));
+      return send({ type: "confirm-field", ...on(b), field: k }, () => emit(afterChange(was)));
     },
     confirmBill() {
       const b = cur();
@@ -293,7 +293,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const was = b.confirmed;
       send(
         { type: "set", ...on(b), field: k, value: v, from: "typed" },
-        () => emit({ editing: null, pending: get().pending?.ref === b.ref && get().pending?.key === k ? null : get().pending, ...settled(was) }),
+        () => emit({ editing: null, pending: get().pending?.ref === b.ref && get().pending?.key === k ? null : get().pending, ...afterChange(was) }),
         (r) => {
           const t = refusalText(r.refusal);
           emit({ status: t, editError: r.refusal.why === "invalid" && r.refusal.what === "value" ? t : "" }, "edit");
@@ -329,12 +329,12 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const f = b.fields[k];
       const was = b.confirmed;
       c.endLocate({ zoom: "field" });
-      if (text === null) return send({ type: "mark", ...on(b), field: k, at }, () => emit({ ...settled(was, ""), focus: get().focus, status: was && !cur().confirmed ? W.STATUS.reopened : W.STATUS.marked }));
+      if (text === null) return send({ type: "mark", ...on(b), field: k, at }, () => emit({ ...afterChange(was, ""), focus: get().focus, status: was && !cur().confirmed ? W.STATUS.reopened : W.STATUS.marked }));
       const v: Money | string | null = k === "total" ? parseAmount(text) : k === "date" ? parseDateText(text) : k === "gstin" ? asGstin(text) : text.trim() || null;
       if (v === null) return emit({ status: W.NOT_VALID[k] });
       if (f.value === null || sameValue(f.value, v))
         return send({ type: "set", ...on(b), field: k, value: v, from: "page", at }, () => {
-          const s = settled(was);
+          const s = afterChange(was);
           emit({ ...s, status: W.setFromPage(k, valueText(cur(), k) ?? "", was) }); // R6-3: say what was taken
         });
       emit({ pending: { ref: b.ref, key: k, value: v, text: shown(k, v), at, readerText: valueText(b, k) ?? "" }, focus: k, status: W.STATUS.disagree, zoom: "field" });

@@ -75,6 +75,12 @@ async function shot(name: string) {
   const { data } = await send("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(shots, `${name}.png`), Buffer.from(data, "base64"));
 }
+/** A real key press, through the browser's input pipeline: Tab moves focus and Enter follows a link, as a person's would. */
+async function press(k: "Tab" | "Enter") {
+  const code = { Tab: 9, Enter: 13 }[k];
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code: k, windowsVirtualKeyCode: code, ...(k === "Enter" ? { text: "\r" } : {}) });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: code });
+}
 const key = (k: string, o: object = {}) => evaluate(`(document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true, ...${JSON.stringify(o)} }))`);
 
 // ---------- sign in as the demo Claimant ----------
@@ -99,6 +105,35 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
   report.push({ title: "7 · laptop walk (1440 × 900)", rows });
   await fresh(PHONE);
   report.push({ title: "7 · phone walk (390 × 844)", rows: await run<Row[]>(walk.phone) });
+}
+
+// the bar (round 2): the wordmark is the way Home on the laptop; on the phone the bar fits, both themes, 5 and 12 Bills
+{
+  const rows: Row[] = [];
+  await fresh(LAPTOP);
+  const before = await run<string>(walk.barRects);
+  // a click on the bar's empty left edge sets where Tab starts, as it does for a person; then a real Tab
+  for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: 4, y: 24, button: "left", clickCount: 1 });
+  await press("Tab");
+  const first = await evaluate<{ cls: string; name: string; href: string; ring: string; inBar: boolean }>(`(() => { const a = document.activeElement, s = getComputedStyle(a); return { cls: a.className, name: a.getAttribute("aria-label"), href: a.getAttribute("href"), ring: s.outlineStyle + " " + s.outlineWidth + " " + s.outlineOffset, inBar: !!a.closest(".bar") }; })()`);
+  const after = await run<string>(walk.barRects);
+  rows.push({ id: "HOME1", name: "the first Tab stop in the laptop bar is the wordmark, Home, with its ring", pass: first.inBar && first.cls === "brand" && first.name === "Dues, Home" && first.href === "/" && first.ring === "solid 2px 3px", got: JSON.stringify(first) });
+  rows.push({ id: "HOME2", name: "focusing it moves nothing in the bar", pass: before === after, got: before === after ? "same" : `${before} -> ${after}` });
+  await press("Enter");
+  let path = "";
+  for (let i = 0; i < 50 && path !== "/"; i++) {
+    await Bun.sleep(100);
+    path = await evaluate<string>("location.pathname").catch(() => "");
+  }
+  rows.push({ id: "HOME3", name: "Enter on it lands on /", pass: path === "/", got: path });
+  for (const theme of ["dark", "light"] as const) {
+    await fresh({ ...PHONE, theme });
+    rows.push(...(await run<Row[]>(walk.phoneBar)).map((r) => ({ ...r, id: `${r.id} ${theme}` })));
+    if (theme === "dark") console.log(`info: E-213 on the phone outside the bar: ${JSON.stringify(await run<string[]>(walk.expenseElsewhere, "E-213"))}`);
+    await fresh({ ...PHONE, theme }, "batch=many&bill=B-431");
+    rows.push(...(await run<Row[]>(walk.phoneBar)).map((r) => ({ ...r, id: `${r.id} ${theme}` })));
+  }
+  report.push({ title: "the bar (round 2)", rows });
 }
 
 // 13 (S1): the last confirm keeps the tube and the room, lit throughout; with reduced motion the end is simply there

@@ -353,7 +353,7 @@ function seeds(): Seed[] {
       vendor: loc("Dexter Robotics Supply LLP", at(p, [8, 5.9, 44, 2.5])),
       gstin: loc("00AAGFD7350Q1ZB", at(p, [15, 11.1, 13, 1.6]), `${p === 2 ? "p2_" : ""}gstinL`),
     });
-  return [
+  const list: Seed[] = [
     {
       ref: "B-431", expenseRef: "E-213", invoiceOf: null, reading: "ready",
       payment: { amount: rs(1864342), date: "2026-11-14", method: "UPI · Savings account" },
@@ -430,10 +430,13 @@ function seeds(): Seed[] {
       }),
     },
   ];
+  // ponytail: the long batch's last five are B-431 again under their own refs; enough for the phone's scrolling marks
+  return [...list, ...MANY.map((ref, i) => ({ ...copy(list[0]), ref, expenseRef: `E-${219 + i}` }))];
 }
+const MANY = ["B-438", "B-439", "B-440", "B-441", "B-442"] as const;
 let SEEDS: Seed[] | undefined; // built on first use: bill-review.ts and this module import each other
-const sourceOf: Record<string, number> = { "B-431": 431, "B-432": 432, "B-433": 433, "B-434": 434, "B-435": 434, "B-436": 436, "B-437": 437 };
-const BATCHES = { default: ["B-431", "B-432", "B-433", "B-434", "B-435"], pages: ["B-431", "B-436", "B-437"] } as const;
+const sourceOf: Record<string, number> = { "B-431": 431, "B-432": 432, "B-433": 433, "B-434": 434, "B-435": 434, "B-436": 436, "B-437": 437, ...Object.fromEntries(MANY.map((r) => [r, 431])) };
+const BATCHES = { default: ["B-431", "B-432", "B-433", "B-434", "B-435"], pages: ["B-431", "B-436", "B-437"], many: ["B-431", "B-432", "B-433", "B-434", "B-435", "B-436", "B-437", ...MANY] } as const;
 
 // ---------- the store: one copy per Claimant ----------
 
@@ -480,7 +483,7 @@ const sameSnap = (a: BillSnap, b: BillSnap) => JSON.stringify(a) === JSON.string
 
 /** Fixture only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. */
 export function fixtureAddress(actor: Actor, q: { batch?: string; sim?: string; reset?: boolean; bill?: string }) {
-  const batch = q.batch === "pages" ? "pages" : "default";
+  const batch = q.batch === "pages" || q.batch === "many" ? q.batch : "default";
   let c = claimOf(actor);
   if (q.reset || c.batch !== batch) claims.set(actor.claimantId, (c = fresh(batch)));
   const kind = (["reading", "failed", "noPreview", "noPage2"] as const).find((s) => s === q.sim);

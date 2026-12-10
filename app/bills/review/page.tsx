@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { billReview } from "@/src/review/bill-review";
+import { initial } from "./controller";
 import { reviewActor } from "./gate";
 import { Review } from "./review";
 import * as W from "./words";
@@ -21,23 +22,22 @@ type Query = { bill?: string; batch?: string; sim?: string; reset?: string };
 
 /** The batch the address asks for, behind the route's gate. Once per request: the title and the page share it, so
  *  ?reset=1 is applied once and both read the same batch. */
-const batchOf = cache(async (query: string) => {
-  const q = JSON.parse(query) as Query;
+const batchOf = cache(async (bill?: string, batch?: string, sim?: string, reset?: string) => {
   const actor = await reviewActor();
-  billReview().address?.(actor, { batch: q.batch, sim: q.sim, reset: q.reset === "1", bill: q.bill });
+  billReview().address?.(actor, { batch, sim, reset: reset === "1", bill });
   return billReview().load(actor);
 });
 async function batchFor(searchParams: Promise<Query>) {
   const q = await searchParams;
-  return { q, batch: await batchOf(JSON.stringify({ bill: q.bill, batch: q.batch, sim: q.sim, reset: q.reset })) };
+  return { q, batch: await batchOf(q.bill, q.batch, q.sim, q.reset) };
 }
 
-/** The first load's tab title, as the screen then keeps it: the bill on the bench (the asked one, else the first). */
+/** The first load's tab title, as the screen then keeps it: the bill on the bench, chosen as the screen chooses it. */
 export async function generateMetadata({ searchParams }: { searchParams: Promise<Query> }): Promise<Metadata> {
   const { q, batch } = await batchFor(searchParams);
   if (!batch.bills.length) return {};
-  if (batch.bills.every((b) => b.confirmed)) return { title: W.TITLE_END };
-  return { title: W.TITLE((batch.bills.find((b) => b.ref === q.bill) ?? batch.bills[0]).ref) };
+  const s = initial(batch, q.bill ?? null);
+  return { title: s.done ? W.TITLE_END : W.TITLE(s.bills[s.idx].ref) };
 }
 
 /** Bill review. Slice A answers from the in-memory fixture, so it exists only where the demo sign-in does (Q14). */

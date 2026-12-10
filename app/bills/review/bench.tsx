@@ -12,7 +12,7 @@ import * as W from "./words";
 
 /** confirmed: lit and still · current: the Bill on the bench, unconfirmed, the one glow · ready: half tone · stops: empty. */
 export type SegState = "confirmed" | "current" | "ready" | "stops";
-const SEG_CLASS: Record<SegState, string> = { confirmed: "lit confirmed", current: "lit", ready: "r", stops: "f" };
+const SEG_STATE_CLASS: Record<SegState, string> = { confirmed: "lit confirmed", current: "lit", ready: "ready", stops: "stops" };
 export type Seg = { k: string; v: number; c: SegState; g: number; t: string; cur: boolean };
 export type Laid = Seg & { l: number; w: number };
 
@@ -79,7 +79,7 @@ export function Tube({ segs, tubeRef, end, under }: { segs: readonly Seg[]; tube
     <div className={`runw${end ? " end" : ""}${under ? " under" : ""}`} aria-hidden="true">
       <div className="tube" ref={tubeRef}>
         {segs.map((s) => (
-          <b key={s.k} data-k={s.k} className={`ts ${SEG_CLASS[s.c]}`} title={s.t} style={{ flex: `${s.v} 0 0`, "--g": `${s.g}px` } as CSSProperties} />
+          <b key={s.k} data-k={s.k} className={`ts ${SEG_STATE_CLASS[s.c]}`} title={s.t} style={{ flex: `${s.v} 0 0`, "--g": `${s.g}px` } as CSSProperties} />
         ))}
         {segs.some((s) => s.cur) && <i className="ct" />}
       </div>

@@ -13,7 +13,7 @@
   --mat: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='60'%20height='60'%20shape-rendering='crispEdges'%3E%3Cpath%20fill='rgb(255,255,255)'%20fill-opacity='.045'%20d='M12%201h1v59h-1zM24%201h1v59h-1zM36%201h1v59h-1zM48%201h1v59h-1zM1%2012h59v1h-59zM1%2024h59v1h-59zM1%2036h59v1h-59zM1%2048h59v1h-59z'/%3E%3Cpath%20fill='rgb(255,255,255)'%20fill-opacity='.085'%20d='M0%200h60v1h-60zM0%201h1v59h-1z'/%3E%3C/svg%3E");
   --hw: 1; --k: 24%; --grain: .2;
   /* the layout's measures, one source each: the bar, the strip under it, the laptop rail */
-  --bar-h: 48px; --strip-h: 32px; --rail: clamp(360px, 38%, 440px);
+  --bar-h: 48px; --strip-h: 32px; --rail-w: clamp(360px, 38%, 440px);
   /* Graphite: new to the app (docs/design-systems/9-argon/tokens.css) */
   --plate: #191C1A; --plate-2: #1F2320; --pocket: #0A0B0A; --line: rgba(255, 255, 255, .07);
   --seg-half: rgba(124, 130, 123, .45); --accent-text: #A48BFF;
@@ -170,14 +170,14 @@
 
 /* top bar + marks */
 .review .bar { height: var(--bar-h); flex: none; display: flex; align-items: center; gap: 16px; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--bg); font: 400 13px/1.45 var(--f-t); color: var(--ink-2); overflow: hidden; white-space: nowrap; }
-.review .brand { display: inline-flex; align-items: baseline; flex: none; font: 500 22px/1 var(--f-n); letter-spacing: -.03em; color: var(--ink); margin-right: 8px; }
+.review .brand { display: inline-flex; align-items: baseline; flex: none; font: 500 22px/1 var(--f-n); letter-spacing: -.03em; color: var(--ink); margin-right: 8px; text-decoration: none; border-radius: 6px; }
 .review .brand svg { display: block; margin-right: .5px; }
 .review .bar .cnt { color: var(--ink); font-weight: 600; font-variant-numeric: lining-nums tabular-nums; }
 .review .bar .ids { margin-left: auto; }
 .review .marks { display: flex; gap: 0; min-width: 0; overflow-x: auto; scrollbar-width: none; flex: 0 1 auto; }
 .review .bar :is(.ids, .q) { flex: none; }
 @media (max-width: 379px) { .review .bar .ids { display: none; } }
-.review .mk { width: 26px; height: 36px; border: 0; background: none; color: var(--ink-2); cursor: pointer; display: grid; place-items: center; border-radius: 999px; padding: 0; outline-offset: -2px; transition: background-color var(--t-tint) var(--e-tint); }
+.review .mk { flex: none; width: 26px; height: 36px; border: 0; background: none; color: var(--ink-2); cursor: pointer; display: grid; place-items: center; border-radius: 999px; padding: 0; outline-offset: -2px; transition: background-color var(--t-tint) var(--e-tint); }
 .review .mk:hover { background: var(--tint); }
 .review .mk.cur { color: var(--accent-text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
 .review .q { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); background: none; cursor: pointer; color: var(--ink-2); font: 600 13px/1 var(--f-t); flex: none; }
@@ -186,6 +186,7 @@
   .review .bar { padding: 0 12px; gap: 8px; }
   .review .bar .brand { display: none; }
   .review .bar .ids { font-size: 12.5px; font-stretch: 75%; } /* 75%: 87.5% squeezed the 36px marks at 390 */
+  .review .bar .ids .exp { display: none; } /* BR2: the phone shows the Bill ref only */
 }
 
 /* invoices in one file: chips, chosen and rest the same size */
@@ -278,7 +279,7 @@
 
 /* ---------- laptop: page left, rail right ---------- */
 .review :is(.A, .B) { height: 100%; display: flex; flex-direction: column; position: relative; isolation: isolate; }
-.review .A-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--rail); grid-template-rows: auto minmax(0, 1fr); }
+.review .A-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-w); grid-template-rows: auto minmax(0, 1fr); }
 .review .A-main > .runs { grid-area: 1 / 1; }
 .review .A-main > .A-pane { grid-area: 2 / 1; min-height: 0; }
 .review .A-main > .A-rail { grid-area: 1 / 2 / 3 / 3; }
@@ -356,7 +357,7 @@
    to the screen's at the end (--t-settle) and back in on an undo from there. */
 .review .runs { flex: none; height: var(--strip-h); }
 .review .runw { position: absolute; left: 0; top: var(--bar-h); width: 100%; height: var(--strip-h); padding: 6px 24px 0; isolation: isolate; pointer-events: none; transition: width var(--t-settle) var(--e-settle); }
-@media (min-width: 720px) { .review .runw:not(.end) { width: calc(100% - var(--rail)); } }
+@media (min-width: 720px) { .review .runw:not(.end) { width: calc(100% - var(--rail-w)); } }
 .review .runw.under { visibility: hidden; } /* the phone's whole-bill layer is over it */
 .review .tube { position: relative; height: 8px; display: flex; }
 .review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); }
@@ -365,8 +366,8 @@
 .review .tube.laid .ts { position: absolute; top: 0; bottom: 0; margin-left: 0; }
 .review .ts { border-radius: 999px; pointer-events: auto; transition: left var(--t-settle) var(--e-settle), width var(--t-settle) var(--e-settle), background-color var(--t-fold) var(--e-settle), box-shadow var(--t-fold) var(--e-settle); }
 .review .ts.lit { transition-duration: var(--t-settle), var(--t-settle), var(--t-strike), var(--t-strike); }
-.review .ts.r { background: var(--seg-half); box-shadow: inset 0 0 0 1px var(--seg); }  /* ready: half tone */
-.review .ts.f { box-shadow: inset 0 0 0 1px var(--seg); }                              /* has stops: empty */
+.review .ts.ready { background: var(--seg-half); box-shadow: inset 0 0 0 1px var(--seg); }  /* ready: half tone */
+.review .ts.stops { box-shadow: inset 0 0 0 1px var(--seg); }                              /* has stops: empty */
 .review .ts.lit { background: var(--lit); }
 .review .ts::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--lit); filter: blur(10px); opacity: 0; transition: opacity var(--t-fold) var(--e-settle); }
 .review .ts.lit::after { opacity: calc(.55 * var(--hw)); transition-duration: var(--t-strike); }
@@ -417,7 +418,7 @@
 .review #end .endw { position: relative; display: grid; justify-items: center; }
 /* the end's status line: always there, so nothing moves when it speaks; out of the column's flow, so the column centres as the comp's */
 .review #end .endst { position: absolute; top: calc(100% + 12px); left: 50%; translate: -50% 0; width: min(400px, calc(100vw - 48px)); margin: 0; justify-content: center; text-align: center; }
-.review #toast { position: fixed; left: calc((100vw - var(--rail)) / 2); bottom: 16px; transform: translateX(-50%); background: var(--ink); color: var(--bg); border-radius: 14px; padding: 8px 8px 8px 16px; display: flex; gap: 12px; align-items: center; font: 500 14px/1.429 var(--f-t); z-index: 70; box-shadow: var(--shadow-sheet); max-width: calc(100vw - var(--rail) - 24px); }
+.review #toast { position: fixed; left: calc((100vw - var(--rail-w)) / 2); bottom: 16px; transform: translateX(-50%); background: var(--ink); color: var(--bg); border-radius: 14px; padding: 8px 8px 8px 16px; display: flex; gap: 12px; align-items: center; font: 500 14px/1.429 var(--f-t); z-index: 70; box-shadow: var(--shadow-sheet); max-width: calc(100vw - var(--rail-w) - 24px); }
 .review #toast span { white-space: nowrap; }
 @media (max-width: 719px) { .review #toast { left: 50%; max-width: calc(100% - 24px); bottom: calc(168px + env(safe-area-inset-bottom)); } }
 .review #toast button { background: none; border: 1px solid currentColor; border-radius: 999px; color: inherit; padding: 4px 14px; cursor: pointer; font-weight: 600; white-space: nowrap; }
@@ -514,7 +515,7 @@
   /* a lit segment, confirmed or on the bench, is Highlight; the glow is not drawn; the tick says which bill is on the bench */
   .review .ts.lit, .review .hs.on .hsg { background: Highlight; }
   .review .hsg, .review .ct { background: CanvasText; }
-  .review .ts:is(.r, .f) { background: none; box-shadow: inset 0 0 0 1px CanvasText; }
+  .review .ts:is(.ready, .stops) { background: none; box-shadow: inset 0 0 0 1px CanvasText; }
   .review .pages button[aria-current="true"] { border: 2px solid Highlight; }
   /* the page is never restyled: it keeps its own paper and ink. Every box edge is a double ring, CanvasText inside
      Canvas, so one of the two reads on any page in either forced theme; the word layer stays unseen */

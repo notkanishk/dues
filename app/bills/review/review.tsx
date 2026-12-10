@@ -370,7 +370,13 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
           );
         })}
       </span>
-      <span className="ids id">{W.BAR.refs(b.ref, b.expenseRef)}</span>
+      <span className="ids id">
+        {b.ref}
+        <span className="exp">
+          {W.J}
+          {b.expenseRef}
+        </span>
+      </span>
       <button type="button" className="q" data-act="help" aria-label={W.BAR.keys}>
         {W.KEY.help}
       </button>

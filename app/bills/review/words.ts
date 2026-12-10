@@ -112,8 +112,8 @@ export const BAR = {
   review: (ref: string) => `Review bill ${ref}`,
   count: (i: number, n: number) => `Bills ${i} of ${n}`, // question A: plain text, no back link
   marks: "Bills",
+  home: "Dues, Home", // the wordmark is the way Home (P2, round 2)
   keys: "Keyboard shortcuts",
-  refs: (ref: string, exp: string) => `${ref}${J}${exp}`,
 };
 export const billWord = { confirmed: "confirmed", review: "to review", stops: "has things to check" } as const;
 export const markLabel = (ref: string, word: string) => `${ref}, ${word}`;

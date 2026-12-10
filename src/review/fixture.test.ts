@@ -277,6 +277,17 @@ describe("the fixture's data", () => {
   });
 });
 
+describe("the fixture's long batch", () => {
+  it("?batch=many has twelve Bills, each its own ref and Expense, so the phone's marks row has to scroll", async () => {
+    const actor: Actor = { claimantId: "many", roles: [], via: "session" };
+    fixtureAddress(actor, { reset: true, batch: "many" });
+    const bills = (await fixtureReview.load(actor)).bills;
+    expect(bills).toHaveLength(12);
+    expect(new Set(bills.map((b) => b.ref)).size).toBe(12);
+    expect(bills.slice(7).map((b) => `${b.ref} ${b.expenseRef}`)).toEqual(["B-438 E-219", "B-439 E-220", "B-440 E-221", "B-441 E-222", "B-442 E-223"]);
+  });
+});
+
 describe("the fixture's printed pages", () => {
   async function pages(batch?: "pages") {
     const actor: Actor = { claimantId: `pages-lettering-${batch ?? "five"}`, roles: ["claimant"], via: "session" };

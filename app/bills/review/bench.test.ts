@@ -113,7 +113,7 @@ describe("the bench", () => {
     const { bills } = await batch();
     const m = model(confirmed(bills, 1), 1);
     const html = renderToStaticMarkup(createElement(Tube, { segs: m, tubeRef: { current: null }, end: false }));
-    expect([...html.matchAll(/class="(ts [^"]+)"/g)].map((x) => x[1])).toEqual(["ts lit confirmed", "ts lit", "ts f", "ts r", "ts f"]);
+    expect([...html.matchAll(/class="(ts [^"]+)"/g)].map((x) => x[1])).toEqual(["ts lit confirmed", "ts lit", "ts stops", "ts ready", "ts stops"]);
   });
 
   it("the working wash is one formula, written once", () => {
