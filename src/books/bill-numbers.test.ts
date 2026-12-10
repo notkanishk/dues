@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { type BillSeen, compareBills, normaliseBillNo } from "./bill-numbers";
+import { BILL_NO_IGNORED, type BillSeen, compareBills, normaliseBillNo } from "./bill-numbers";
 
 // duplicate-guard "Block rules", "Warn rules", "No match": every example in the spec, invented shops and numbers.
 const bill = (billNo: string | null, paise: number, seller: string | null = null): BillSeen => ({ billNo, paise, seller });
@@ -14,7 +15,17 @@ describe("normaliseBillNo", () => {
     ["#A.17", "a17"],
     ["INV\u201024\u201125\u20130173", "inv24250173"], // hyphen, non-breaking hyphen, en dash
     ["SI\u20120042\u20140\u2015", "si00420"], // figure dash, em dash, horizontal bar
+    ["SI\u00a00042\u202f\ufeff\t", "si0042"], // no-break space, narrow no-break space, BOM, tab
   ])("%s → %s: case, spaces, - / . _ # and the dashes U+2010 to U+2015 are ignored", (raw, normal) => expect(normaliseBillNo(raw)).toBe(normal));
+
+  // The bills_on_claim_number index must ignore exactly what normaliseBillNo does (schema.ts builds it from the constant).
+  it("migration 0020's index ignores the same characters as normaliseBillNo, and every space \\s matches", () => {
+    const sql = readFileSync(new URL("../../drizzle/0020_claims_submit.sql", import.meta.url), "utf8");
+    const classes = [...sql.matchAll(/regexp_replace\("(?:bills"\.")?bill_no", '\[(.*?)\]'/g)].map((m) => m[1]);
+    expect(classes).toEqual([BILL_NO_IGNORED, BILL_NO_IGNORED]);
+    const spaces = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).filter((c) => /\s/.test(c));
+    expect(spaces.filter((c) => normaliseBillNo(`A${c}B`) !== "ab")).toEqual([]);
+  });
 });
 
 describe("compareBills", () => {

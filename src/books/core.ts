@@ -148,11 +148,17 @@ export type CloseExpense = {
 };
 export type CloseReason = "personal" | "duplicate" | "written_off";
 /**
- * What becomes of one Fulfilled Bill with a document as its Expense closes (D2). keep: it
- * stays where it is, and the Expense stays open with it. move: as MoveBill moves it. drop (Don't claim it): off any draft
- * Claim, then cancelled.
+ * What becomes of one Fulfilled Bill with a document, or any Bill on a submitted or reimbursed Claim, as its Expense
+ * closes (D2). keep: it stays where it is, and the Expense stays open with it. move: as MoveBill moves it. drop (Don't
+ * claim it): off any draft Claim, then cancelled; on a reimbursed Claim it stays and its amount is Owed to university;
+ * on a submitted Claim it is refused until that Claim is recalled. leave (Don't claim it, left on its submitted Claim):
+ * it stays there, and its amount becomes Owed to university once the Claim is reimbursed.
  */
-export type BillCloseChoice = { readonly choice: "keep" } | { readonly choice: "move"; readonly toExpenseId: string } | { readonly choice: "drop" };
+export type BillCloseChoice =
+  | { readonly choice: "keep" }
+  | { readonly choice: "move"; readonly toExpenseId: string }
+  | { readonly choice: "drop" }
+  | { readonly choice: "leave" };
 /**
  * "No more invoices" on an Order (W2.9), and "Close the order?" for a leftover under ₹10 (yes is not_claiming): the
  * expected Bill is closed out and its remainder becomes an expected Refund, a ready No bill, or written off.
@@ -198,7 +204,10 @@ export function advanceState(total: Money | null, left: Money | null): AdvanceSt
 }
 /** The remark a leftover's No bill starts with (FUNCTIONAL §2 Bill, W2.9); the Claimant can edit it. */
 export const NO_INVOICE_REMARK = "No invoice from seller";
-const CLOSE_REASONS: readonly string[] = ["personal", "duplicate", "written_off"] satisfies CloseReason[];
+/** The close reasons, for decide and for the database's checks of every column that stores one. */
+export const CLOSE_REASONS = ["personal", "duplicate", "written_off"] as const satisfies readonly CloseReason[];
+// Every CloseReason is listed: this line stops compiling when one is missing.
+const _everyCloseReason: readonly (typeof CLOSE_REASONS)[number][] = [] as CloseReason[];
 /**
  * Starts a draft Claim from ready Bills (claims "Building a draft Claim"). Its Fund is theirs: each Fund files as its own
  * Claim, so Bills of two Funds are refused together. The Claim is the Bills' Claimant's, whoever starts it (an admin too).
@@ -210,6 +219,20 @@ export type AddBill = { readonly type: "AddBill"; readonly claimId: string; read
 export type RemoveBill = { readonly type: "RemoveBill"; readonly billId: string };
 /** Discards a draft Claim: every Bill on it is ready again and the Claim is gone; the audit log keeps that it existed. */
 export type DiscardClaim = { readonly type: "DiscardClaim"; readonly claimId: string };
+/**
+ * "Sent it?" yes (claims "Submitting a Claim"): a named draft Claim becomes submitted on this date, its total stored and
+ * its name frozen. Unnamed (its package never built, claims "Claim naming") it is refused: the question follows the package.
+ */
+export type SubmitClaim = { readonly type: "SubmitClaim"; readonly claimId: string; readonly submittedOn: string };
+/** Back to draft for editing and resending (claims "Recall"); its name is kept. */
+export type RecallClaim = { readonly type: "RecallClaim"; readonly claimId: string };
+/**
+ * The Reimbursement came (claims "Reimbursement completes a Claim"): the amount actually received (default the total) and
+ * the date. Its Bills are reimbursed and its lines appended to the Ledger.
+ */
+export type MarkReimbursed = { readonly type: "MarkReimbursed"; readonly claimId: string; readonly reimbursedOn: string; readonly amount?: Money };
+/** An Owed to university record repaid on a date (expense-tracking "Return after submission creates Owed to university"). */
+export type MarkRepaid = { readonly type: "MarkRepaid"; readonly owedId: string; readonly repaidOn: string };
 export type Command =
   | LogExpense
   | LogNoBillEntry
@@ -231,17 +254,29 @@ export type Command =
   | CreateClaim
   | AddBill
   | RemoveBill
-  | DiscardClaim;
+  | DiscardClaim
+  | SubmitClaim
+  | RecallClaim
+  | MarkReimbursed
+  | MarkRepaid;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
 
 /**
- * The events about a Claim itself, each naming the same facts. DraftClaimRemoved: its last Bill left, by whatever
- * command took it (D3), as a draft Claim exists only while it holds a Bill.
+ * The events about a Claim itself, each naming the same facts (ClaimRef). DraftClaimRemoved: its last Bill left, by
+ * whatever command took it (D3), as a draft Claim exists only while it holds a Bill. Submitted (total stored, name
+ * frozen), recalled and reimbursed move its status.
  */
-export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved"] as const;
-export type ClaimEvent = { readonly type: (typeof CLAIM_EVENTS)[number]; readonly claimId: string; readonly claimantId: string; readonly fundId: string };
+export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved", "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"] as const;
+export type ClaimRef = { readonly claimId: string; readonly claimantId: string; readonly fundId: string };
+export type ClaimEvent = ClaimRef &
+  (
+    // Every other name in CLAIM_EVENTS carries ClaimRef alone, so the list and the union cannot drift apart.
+    | { readonly type: Exclude<(typeof CLAIM_EVENTS)[number], "ClaimSubmitted" | "ClaimReimbursed"> }
+    | { readonly type: "ClaimSubmitted"; readonly name: string; readonly submittedOn: string; readonly total: Money }
+    | { readonly type: "ClaimReimbursed"; readonly reimbursedOn: string; readonly received: Money }
+  );
 export const isClaimEvent = (event: Event): event is ClaimEvent => (CLAIM_EVENTS as readonly string[]).includes(event.type);
 
 export type Event =
@@ -285,6 +320,13 @@ export type Event =
   | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
   | ClaimEvent
+  /** Its Claim was reimbursed: its Claim line (amount) is appended to the Ledger, once per Bill (D9). */
+  | { readonly type: "BillReimbursed"; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly amount: Money }
+  /** Owed to university (expense-tracking "Return after submission creates Owed to university"): open until repaid. */
+  | { readonly type: "OwedToUniversityRecorded"; readonly owedId: string; readonly claimantId: string; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly amount: Money }
+  | { readonly type: "OwedToUniversityRepaid"; readonly owedId: string; readonly claimantId: string; readonly repaidOn: string }
+  /** Don't claim it, left on its submitted Claim by a close: its amount is Owed to university once that Claim is reimbursed. */
+  | { readonly type: "BillLeftOnClaim"; readonly billId: string; readonly expenseId: string; readonly reason: CloseReason }
   | { readonly type: "BillCancelled"; readonly billId: string; readonly expenseId: string; readonly reason: "cancelled" | "returned" }
   | {
       readonly type: "RefundExpected";
@@ -352,8 +394,14 @@ export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags }
  * (expenseId; the Reaction finds them), or one Bill's (billId, paperlessId).
  */
 export type SetTags = { readonly addTags: readonly string[]; readonly removeTags: readonly string[] } & (
-  | { readonly expenseId: string }
+  /** but those of exceptBillIds: left on their Claim by an earlier close, which keep the tags that close gave them */
+  | { readonly expenseId: string; readonly exceptBillIds?: readonly string[] }
   | { readonly billId: string; readonly paperlessId: number }
+  /**
+   * Every document of a Claim, its Bills' and its form's, in one call, but those of exceptBillIds (cancelled or left on
+   * it: not claimed); fields: custom fields to set (the Claim field).
+   */
+  | { readonly claimId: string; readonly fields?: Readonly<Record<string, string>>; readonly exceptBillIds?: readonly string[] }
 );
 
 export type RejectionReason =
@@ -383,6 +431,8 @@ export type Decision = { readonly ok: true; readonly events: readonly Event[]; r
 export type BillKind = "invoice" | "informal" | "payment_proof" | "no_bill";
 export type BillState = {
   id: string;
+  /** The Bill's description, which its Ledger line carries (else the Expense's What for); absent: none. */
+  description?: string | null;
   kind: BillKind | null;
   amount: Money | null;
   billNo: string | null;
@@ -405,9 +455,23 @@ export type BillState = {
   claimId?: string | null;
   /** An open Check (bill-matching "Anything else raises a Check") keeps it off every Claim until confirmed or moved. */
   openCheck?: boolean;
+  /**
+   * Left on its submitted Claim by a close (Don't claim it): that close's reason, so a recall that cancels it writes off
+   * what it covered with it. Owed to university once reimbursed. Absent or null: not left.
+   */
+  leftOnClaim?: CloseReason | null;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
-export type ClaimState = { id: string; claimantId: string; fundId: string; status: ClaimStatus };
+export type ClaimState = {
+  id: string;
+  claimantId: string;
+  fundId: string;
+  status: ClaimStatus;
+  /** Given when its package is built (claims "Claim naming"), frozen once submitted; absent or null: shown as "Draft". */
+  name?: string | null;
+};
+/** An Owed to university record: open until repaidOn is set. */
+export type OwedState = { id: string; claimantId: string; billId: string; claimId: string; amount: Money; repaidOn: string | null };
 export type RefundState = {
   id: string;
   /** The Bill it came from. */
@@ -453,6 +517,8 @@ export type Slice = {
   readonly claims?: Readonly<Record<string, ClaimState>>;
   /** For a Bill going onto a Claim: what the duplicate guard matched, across all Claimants (design D6: the shell's read). */
   readonly duplicates?: Readonly<Record<string, readonly Duplicate[]>>;
+  /** The Owed to university records of the Bills it loads. */
+  readonly owed?: Readonly<Record<string, OwedState>>;
 };
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
@@ -523,7 +589,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const held = new Set(Object.values(after.expenses).flatMap((e) => e.bills.map((b) => b.claimId)));
   const emptied = Object.values(after.claims ?? {})
     .filter((c) => c.status === "draft" && !held.has(c.id))
-    .map((c): Event => ({ type: "DraftClaimRemoved", claimId: c.id, claimantId: c.claimantId, fundId: c.fundId }));
+    .map((c): Event => ({ type: "DraftClaimRemoved", ...claimRef(c) }));
   return emptied.length ? ok([...decision.events, ...emptied], [...decision.jobs]) : decision;
 }
 
@@ -656,17 +722,19 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       ]);
     }
     case "ReturnBill": {
-      const found = findBill(slice, command.billId);
+      const found = findBill(slice, command.billId, "submitted");
       if (!found.ok) return found;
       const { expense, bill } = found;
       if (bill.cancelled) return reject("invalid_transition"); // cancelled is for good, even after a recall
       if (!bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // goods never came: cancel instead
       if (stays(expense, bill)) return reject("invalid_transition");
-      const [refundId] = slice.newIds as [string];
+      const [refundId, owedId] = slice.newIds as [string, string];
       return ok([
         ...offDraft(expense.id, [bill]),
+        // On a submitted Claim it stays on it, a line the university pays, and that amount is Owed to university.
         { type: "BillCancelled", billId: bill.id, expenseId: expense.id, reason: "returned" },
         { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: bill.amount, reason: "returned" },
+        ...(bill.claim === "submitted" ? owedRecorded(slice, expense, bill, owedId) : []),
       ]);
     }
     case "CorrectExpense": {
@@ -768,12 +836,23 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (Object.entries(choices).some(([id, c]) => !asked.some((b) => b.id === id) || !isBillChoice(c))) return rejectField("bills");
       const missing = asked.filter((b) => !Object.hasOwn(choices, b.id)).map((b) => b.id);
       if (missing.length) return { ok: false, reason: "needs_choice", billIds: missing };
+      // Left on its Claim only from a submitted one; nothing on a submitted or reimbursed Claim moves (bill-matching M6).
+      const choiceOf = (b: BillState) => own(choices, b.id)!.choice;
+      for (const b of asked) {
+        const c = choiceOf(b);
+        if ((c === "leave" && b.claim !== "submitted") || (c === "move" && locked(b))) return rejectField("bills");
+        if (c === "drop" && b.claim === "submitted") return reject("locked"); // recall that Claim first (closeChoices names it)
+      }
       // Keep it only where closeChoices offers it, and the kept Bills' claimable total within keepAtMost, else the amounts
       // are corrected first.
       const kept = asked.filter((b) => own(choices, b.id)?.choice === "keep");
       if (!kept.every((b) => keepOffered(command.reason, expense, b))) return rejectField("bills");
-      if (kept.length && sum(kept.map((b) => claimableOf(expense, b).amount!)).paise > keepAtMost(expense)!.paise) return rejectField("bills");
+      // Not kept but still covering the Payment: one this close leaves on its submitted Claim, and one dropped from a
+      // reimbursed Claim (one an earlier close left there keepAtMost already takes off).
+      const staying = asked.filter((b) => choiceOf(b) === "leave" || (choiceOf(b) === "drop" && b.claim === "reimbursed"));
+      if (kept.length && sum([...kept, ...staying].map((b) => claimableOf(expense, b).amount!)).paise > keepAtMost(expense)!.paise) return rejectField("bills");
 
+      const leftBefore = expense.bills.filter(stillLeftOnClaim).map((b) => b.id);
       let after = slice;
       const events: Event[] = [];
       const take = (more: readonly Event[]) => {
@@ -781,9 +860,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         after = more.reduce(apply, after);
       };
       let used = 0; // new ids the moves took for the Fund drafts they made
-      for (const { id } of expense.bills.filter((b) => !b.cancelled)) {
+      const owedIds = slice.newIds.slice(closeChoiceCount(command, "move")); // after those the moves may take
+      // One an earlier close left on its Claim stays as left: undoing that is a recall, so it is not touched here.
+      for (const { id } of expense.bills.filter((b) => !b.cancelled && !stillLeftOnClaim(b))) {
         const choice = own(choices, id);
         if (choice?.choice === "keep") continue;
+        if (choice?.choice === "leave") {
+          take([{ type: "BillLeftOnClaim", billId: id, expenseId: expense.id, reason: command.reason }]);
+          continue;
+        }
         if (choice?.choice === "move") {
           // MoveBill's own rules and events: the duplicate guard first, a draft follows its Fund, an open Check joins none.
           const moved = decideOne({ ...after, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: id, toExpenseId: choice.toExpenseId }, actor, now);
@@ -793,34 +878,29 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           continue;
         }
         // Don't claim it, and every Bill without a document: off any draft Claim first, as a return does (O3), then cancelled.
+        // On a reimbursed Claim the money came: the Bill stays, and its amount is Owed to university.
         const bill = after.expenses[expense.id]!.bills.find((b) => b.id === id)!;
-        take([...offDraft(expense.id, [bill]), { type: "BillCancelled", billId: id, expenseId: expense.id, reason: "cancelled" }]);
+        if (bill.claim === "reimbursed") take(owedRecorded(after, expense, bill, owedIds.shift()!));
+        else take([...offDraft(expense.id, [bill]), { type: "BillCancelled", billId: id, expenseId: expense.id, reason: "cancelled" }]);
       }
       take(
         expected
           .filter((r) => answers[r.id] === "written_off")
           .map((r): Event => ({ type: "RefundWrittenOff", refundId: r.id, expenseId: expense.id, amount: r.amount })),
       );
-      // A kept Bill holds the Expense open (D2): only the part of the Payment nothing
-      // covers is written off, with the close reason. Unknown while an amount is blank: nothing is written off blind.
+      // A kept Bill holds the Expense open (D2): only the part of the Payment nothing covers is written off, with the close
+      // reason, and each Bill cancelled here is retagged on its own. Its Open amount is never blank here: keepOffered needs
+      // the Payment and each kept claimable amount, and every other live Bill was cancelled or moved out above.
       if (kept.length) {
-        // Never null: keepOffered needs the Payment and each kept claimable amount, and every other live Bill was cancelled
-        // or moved out above.
-        const left = openAmount(after.expenses[expense.id]!)!;
-        // The Expense is not closed, so its documents are retagged one by one: each Bill cancelled here loses reimb:*.
-        const retags = expense.bills.flatMap(({ id, paperlessId }): Job[] =>
-          paperlessId !== null && events.some((e) => e.type === "BillCancelled" && e.billId === id)
-            ? [{ name: "paperless.setTags", data: { billId: id, paperlessId, ...closeTags(command.reason) } }]
-            : [],
-        );
-        return ok(left.paise > 0 ? [...events, { type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: command.reason, amount: left }] : events, retags);
+        const cancelledHere = expense.bills.filter(({ id }) => events.some((e) => e.type === "BillCancelled" && e.billId === id));
+        const writeOff = writtenOffAndRetagged(after.expenses[expense.id]!, [{ reason: command.reason, bills: cancelledHere }]);
+        return ok([...events, ...writeOff.events], writeOff.jobs);
       }
       return ok(
         [...events, { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason }],
-        // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID.
-        [
-          { name: "paperless.setTags", data: { expenseId: expense.id, ...closeTags(command.reason) } },
-        ],
+        // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID,
+        // but a Bill an earlier close left on its Claim keeps the tags that close gave it.
+        [{ name: "paperless.setTags", data: { expenseId: expense.id, ...closeTags(command.reason), ...(leftBefore.length && { exceptBillIds: leftBefore }) } }],
       );
     }
     case "CloseOrder": {
@@ -989,8 +1069,85 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         ...Object.values(slice.expenses).flatMap((e) =>
           e.bills.filter((b) => b.claimId === claim.id).map((b): Event => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id })),
         ),
-        { type: "ClaimDiscarded", claimId: claim.id, claimantId: claim.claimantId, fundId: claim.fundId },
+        { type: "ClaimDiscarded", ...claimRef(claim) },
       ]);
+    }
+    case "SubmitClaim": {
+      const claim = own(slice.claims ?? {}, command.claimId);
+      if (!claim) return reject("not_found");
+      // A draft whose package was built (named); a draft always holds a Bill (D3), so it always has a line.
+      if (claim.status !== "draft" || !claim.name) return reject("invalid_transition");
+      if (!isDate(command.submittedOn)) return rejectField("submittedOn");
+      const { total } = claimView(slice, claim.id)!;
+      return ok(
+        [{ type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
+        // One call: reimb:claimed and the Claim field on its Bills' documents and its form (claims "Submitting a Claim").
+        [claimTags(slice, claim.id, "reimb:claimed", { Claim: claim.name })],
+      );
+    }
+    case "RecallClaim": {
+      const claim = own(slice.claims ?? {}, command.claimId);
+      if (!claim) return reject("not_found");
+      if (claim.status !== "submitted") return reject("invalid_transition"); // a reimbursed Claim is refused
+      // ponytail: what a recall does to an Owed to university record of its Claim is not specified; refused until it is.
+      if (Object.values(slice.owed ?? {}).some((o) => o.claimId === claim.id)) return reject("invalid_transition");
+      const bills = Object.values(slice.expenses).flatMap((e) => e.bills.map((b) => ({ e, b })));
+      // One draft per Fund (C3): a draft of its Fund made since joins it, and goes once empty (D3).
+      // Its Bills join first and it goes before this one turns draft, so two drafts of one Fund never exist at once.
+      const other = Object.values(slice.claims ?? {}).find((c) => c.id !== claim.id && c.status === "draft" && c.claimantId === claim.claimantId && c.fundId === claim.fundId);
+      const leftBills = bills.filter(({ b }) => b.claimId === claim.id && stillLeftOnClaim(b));
+      const events: Event[] = [
+        ...bills.filter(({ b }) => other && b.claimId === other.id).map(({ e, b }): Event => ({ type: "BillAddedToClaim", billId: b.id, expenseId: e.id, claimId: claim.id })),
+        ...(other ? [{ type: "DraftClaimRemoved" as const, ...claimRef(other) }] : []),
+        { type: "ClaimRecalled", ...claimRef(claim) },
+        // A Bill left on it when its Expense closed (Don't claim it) is handled as on a draft: off it and cancelled.
+        ...leftBills.flatMap(({ e, b }): Event[] => [
+          { type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id },
+          { type: "BillCancelled", billId: b.id, expenseId: e.id, reason: "cancelled" },
+        ]),
+      ];
+      // On an Expense a close kept open (D2), each cancelled left Bill's part is written off with its own close's reason, as
+      // that close wrote off the rest, but never more than is open: a gap a later correction made stays a mismatch
+      // (expense-tracking "Keep it, then a gap reopens"). Each left Bill's document loses reimb:claimed as its close would
+      // have retagged it.
+      const after = events.reduce(apply, slice);
+      const writeOffs = [...new Set(leftBills.map(({ e }) => e.id))].map((id) =>
+        writtenOffAndRetagged(
+          after.expenses[id]!,
+          leftBills.filter(({ e }) => e.id === id).map(({ e, b }) => ({ reason: b.leftOnClaim!, upTo: claimableOf(e, b).amount!, bills: [b] })),
+        ),
+      );
+      return ok(
+        [...events, ...writeOffs.flatMap((w) => w.events)],
+        // Back to reimb:ready; the Claim field stays (claims "Recall").
+        [claimTags(slice, claim.id, "reimb:ready"), ...writeOffs.flatMap((w) => w.jobs)],
+      );
+    }
+    case "MarkReimbursed": {
+      const claim = own(slice.claims ?? {}, command.claimId);
+      if (!claim) return reject("not_found");
+      if (claim.status !== "submitted") return reject("invalid_transition");
+      if (!isDate(command.reimbursedOn)) return rejectField("reimbursedOn");
+      const { lines, total } = claimView(slice, claim.id)!;
+      if (command.amount !== undefined && (!isPayment(command.amount) || command.amount.currency !== total.currency)) return rejectField("amount");
+      const owedIds = [...slice.newIds];
+      const events: Event[] = [];
+      for (const line of lines) {
+        const expense = slice.expenses[line.expenseId]!;
+        const bill = expense.bills.find((b) => b.id === line.billId)!;
+        events.push({ type: "BillReimbursed", billId: bill.id, expenseId: expense.id, claimId: claim.id, amount: line.amount });
+        // Left on it when its Expense closed (Don't claim it): its amount is Owed to university now the money came.
+        if (stillLeftOnClaim(bill)) events.push(...owedRecorded(slice, expense, bill, owedIds.shift()!));
+      }
+      events.push({ type: "ClaimReimbursed", ...claimRef(claim), reimbursedOn: command.reimbursedOn, received: command.amount ?? total });
+      return ok(events, [claimTags(slice, claim.id, "reimb:reimbursed")]);
+    }
+    case "MarkRepaid": {
+      const owed = own(slice.owed ?? {}, command.owedId);
+      if (!owed) return reject("not_found"); // the loader scoped it
+      if (owed.repaidOn) return reject("invalid_transition");
+      if (!isDate(command.repaidOn)) return rejectField("repaidOn");
+      return ok([{ type: "OwedToUniversityRepaid", owedId: owed.id, claimantId: owed.claimantId, repaidOn: command.repaidOn }]);
     }
     case "ClaimRefundShortfall":
     case "UndoClaimRefundShortfall": {
@@ -1075,6 +1232,46 @@ export function claimView(slice: Slice, claimId: string) {
   return { lines, sum: sum(amounts), total: claimTotal(amounts) };
 }
 
+const claimRef = (claim: ClaimState): ClaimRef => ({ claimId: claim.id, claimantId: claim.claimantId, fundId: claim.fundId });
+/**
+ * A Claim's documents move to one reimb:* state, the others removed, in one call; never those of its Bills cancelled or
+ * left on it, which are not claimed.
+ */
+const claimTags = (slice: Slice, claimId: string, tag: string, fields?: Record<string, string>): Job => {
+  const except = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.claimId === claimId && (b.cancelled || b.leftOnClaim)).map((b) => b.id));
+  return {
+    name: "paperless.setTags",
+    data: {
+      claimId,
+      addTags: [tag],
+      removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"].filter((t) => t !== tag),
+      ...(fields && { fields }),
+      ...(except.length && { exceptBillIds: except }),
+    },
+  };
+};
+/**
+ * The one rule for Owed to university, on every path that records it: for a Bill whose Claim line the university pays or
+ * paid (its Claim, claimId, submitted or reimbursed), `amount` when given (what came back on a partial Refund), else the
+ * rest of that line; never more than the line less what is already Owed for the Bill, so a line is owed back once in all.
+ * The event recording it, or none when nothing is left to owe.
+ */
+const owedRecorded = (slice: Slice, expense: ExpenseState, bill: BillState, owedId: string, amount?: Money): Event[] => {
+  const already = Object.values(slice.owed ?? {}).filter((o) => o.billId === bill.id).map((o) => o.amount);
+  const owable = minus(claimableOf(expense, bill).amount!, sum(already));
+  const owed = amount && amount.paise < owable.paise ? amount : owable;
+  if (owed.paise <= 0) return [];
+  return [{ type: "OwedToUniversityRecorded", owedId, claimantId: expense.claimantId, billId: bill.id, expenseId: expense.id, claimId: bill.claimId!, amount: owed }];
+};
+/**
+ * How many of a close's Bills take this choice, for the core and the shell: its moves may take a new id each (one Fund
+ * draft), its drops one each after those (an Owed to university record).
+ */
+export const closeChoiceCount = (command: CloseExpense, choice: BillCloseChoice["choice"]) => closeBillChoices(command).filter(([, c]) => c.choice === choice).length;
+/** A close's well-formed Bill choices, as [billId, choice], for the core and the shell; anything malformed is decide's to refuse. */
+export const closeBillChoices = (command: CloseExpense) =>
+  Object.entries(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).filter((e): e is [string, BillCloseChoice] => isBillChoice(e[1]));
+
 /** The Refund and its Expense, or not_found when it is not in the Actor's slice (the loader scoped it). */
 function findRefund(slice: Slice, refundId: string) {
   for (const expense of Object.values(slice.expenses)) {
@@ -1127,20 +1324,21 @@ const moveOntoDraft = (slice: Slice, claimantId: string, fundId: string, expense
 const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
   onDraftClaim(bills).map((b) => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId }));
 
-/** A Bill on a submitted Claim locks it and its Expense's fields (design §1). Recalled to draft, it no longer does. */
-// ponytail: reimbursed counts as submitted; the spec names only submitted. Returning after submission (Owed to
-// university) arrives with Claims.
+/**
+ * A Bill on a submitted Claim locks it and its Expense's fields (design §1). Recalled to draft, it no longer does. Only a
+ * return and a partial Refund reach one on a submitted Claim (Owed to university), and a close asks about it.
+ */
+// ponytail: reimbursed counts as submitted; the spec names only submitted.
 const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim === "reimbursed";
 const onSubmittedClaim = (expense: ExpenseState) => expense.bills.some(locked);
 
 /**
  * Money back on a Fulfilled Bill (owner decision O4), less than what is left of it, claimed as the Claimant chooses. On
- * a submitted or reimbursed Claim it is locked, as findBill locks every command there.
+ * a submitted Claim the Bill stays claimed at what it was sent for, so the Refund is claimed in full ("net" is refused)
+ * and the money back is Owed to university (tasks 2.15c-owed, 2.15d-owed); on a reimbursed Claim it is locked.
  */
-// ponytail: on a submitted Claim the money back becomes Owed to university (O4); refused as locked until Claims store
-// that record (tasks 2.15c-owed, 2.15d-owed).
 function partialRefund(slice: Slice, command: ExpectRefund): Decision {
-  const found = findBill(slice, command.billId);
+  const found = findBill(slice, command.billId, "submitted");
   if (!found.ok) return found;
   const { expense, bill } = found;
   if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // Fulfilled Bills only
@@ -1148,8 +1346,13 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   if (command.claimAs !== undefined && !CLAIM_AS.includes(command.claimAs)) return rejectField("claimAs");
   // Less than what is left: all of it back is a Return (ReturnBill), not a partial Refund.
   if (!isPayment(command.amount) || !leaves(bill.amount, sum([refundedOf(expense, bill.id), command.amount]))) return rejectField("amount");
-  const [refundId] = slice.newIds as [string];
-  return ok([{ type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? "net" }]);
+  const sent = bill.claim === "submitted";
+  if (sent && command.claimAs === "net") return rejectField("claimAs");
+  const [refundId, owedId] = slice.newIds as [string, string];
+  return ok([
+    { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? (sent ? "full" : "net") },
+    ...(sent ? owedRecorded(slice, expense, bill, owedId, command.amount) : []),
+  ]);
 }
 
 /**
@@ -1215,14 +1418,14 @@ export const reject = (reason: Rejected["reason"]): Rejected => ({ ok: false, re
 
 /**
  * The Bill and its open Expense (not draft, not closed), or not_found when it is not in the Actor's slice (the loader
- * scoped it). A Bill on a submitted Claim is locked for every command (design §1).
+ * scoped it). A Bill on a submitted Claim is locked for every command (design §1) but those that allow "submitted".
  */
-function findBill(slice: Slice, billId: string) {
+function findBill(slice: Slice, billId: string, allow?: "submitted") {
   for (const expense of Object.values(slice.expenses)) {
     const bill = expense.bills.find((b) => b.id === billId);
     if (!bill) continue;
     if (expense.draft || expense.closedReason) return reject("invalid_transition");
-    if (locked(bill)) return reject("locked");
+    if (locked(bill) && !(allow && bill.claim === allow)) return reject("locked");
     return { ok: true as const, expense, bill };
   }
   return reject("not_found");
@@ -1319,8 +1522,25 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { claim: null, claimId: null });
     case "BillAddedToClaim":
       return updateBill(slice, event.expenseId, event.billId, { claim: "draft", claimId: event.claimId });
+    case "BillLeftOnClaim":
+      return updateBill(slice, event.expenseId, event.billId, { leftOnClaim: event.reason });
     case "ClaimCreated":
       return { ...slice, claims: { ...slice.claims, [event.claimId]: { id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, status: "draft" } } };
+    case "ClaimSubmitted":
+      return claimMoved({ ...slice, claims: { ...slice.claims, [event.claimId]: { ...slice.claims![event.claimId]!, name: event.name } } }, event.claimId, "submitted");
+    case "ClaimRecalled":
+      return claimMoved(slice, event.claimId, "draft");
+    case "ClaimReimbursed":
+      return claimMoved(slice, event.claimId, "reimbursed");
+    case "BillReimbursed":
+      return updateBill(slice, event.expenseId, event.billId, { claim: "reimbursed" });
+    case "OwedToUniversityRecorded":
+      return {
+        ...slice,
+        owed: { ...slice.owed, [event.owedId]: { id: event.owedId, claimantId: event.claimantId, billId: event.billId, claimId: event.claimId, amount: event.amount, repaidOn: null } },
+      };
+    case "OwedToUniversityRepaid":
+      return { ...slice, owed: { ...slice.owed, [event.owedId]: { ...slice.owed![event.owedId]!, repaidOn: event.repaidOn } } };
     case "ClaimDiscarded":
     case "DraftClaimRemoved": {
       const { [event.claimId]: _gone, ...claims } = slice.claims ?? {};
@@ -1402,6 +1622,15 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, bills } } };
     }
   }
+}
+
+/** A Claim and every Bill on it take this status. */
+function claimMoved(slice: Slice, claimId: string, status: ClaimStatus): Slice {
+  const claims = { ...slice.claims, [claimId]: { ...slice.claims![claimId]!, status } };
+  const expenses = Object.fromEntries(
+    Object.entries(slice.expenses).map(([id, e]) => [id, { ...e, bills: e.bills.map((b) => (b.claimId === claimId ? { ...b, claim: status } : b)) }]),
+  );
+  return { ...slice, claims, expenses };
 }
 
 /** Each corrected field's value after the change. */
@@ -1488,36 +1717,61 @@ export function deriveExpense(expense: ExpenseState): {
 }
 
 /**
- * The Bills a close asks about (D2): each Fulfilled one with a document, not cancelled. One not yet Fulfilled is
- * cancelled as before, so a Move in the same close finds no expected Bill that stays.
+ * The Bills a close asks about (D2): each Fulfilled one with a document, not cancelled, and any on a submitted or
+ * reimbursed Claim (a No bill too), but never one an earlier close left on its Claim (stillLeftOnClaim). One not yet
+ * Fulfilled is cancelled as before, so a Move in the same close finds no expected Bill that stays.
  */
-const billsAsked = (expense: ExpenseState) => expense.bills.filter((b) => !b.cancelled && !!b.fulfilledOn && b.paperlessId !== null);
+const billsAsked = (expense: ExpenseState) =>
+  expense.bills.filter((b) => !b.cancelled && !stillLeftOnClaim(b) && ((!!b.fulfilledOn && b.paperlessId !== null) || locked(b)));
+/**
+ * Left on its submitted Claim by a close (Leave on Claim) and not since cancelled: no later close asks about it again;
+ * only a recall of that Claim undoes it.
+ */
+const stillLeftOnClaim = (bill: BillState) => !!bill.leftOnClaim && !bill.cancelled;
+/**
+ * On an Expense a close keeps open (D2), the one rule for what Bills cancelled for a close no longer cover: each part
+ * writes off at most `upTo` (default all) of what is still open, with its own close reason, and retags its Bills'
+ * documents one by one as that close retags them. Nothing is written off on a closed Expense, nor blind while an amount
+ * is blank.
+ */
+const writtenOffAndRetagged = (expense: ExpenseState, byClose: readonly { reason: CloseReason; upTo?: Money; bills: readonly BillState[] }[]) => {
+  let open = expense.closedReason ? null : openAmount(expense);
+  const events: Event[] = [];
+  const jobs: Job[] = [];
+  for (const { reason, upTo, bills } of byClose) {
+    for (const { id, paperlessId } of bills) if (paperlessId !== null) jobs.push({ name: "paperless.setTags", data: { billId: id, paperlessId, ...closeTags(reason) } });
+    if (!open || open.paise <= 0) continue;
+    const amount = upTo && upTo.paise < open.paise ? upTo : open;
+    events.push({ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason, amount });
+    open = minus(open, amount);
+  }
+  return { events, jobs };
+};
 /** The one shape check for a Bill's close choice (D2), for the core and the shell. */
 export const isBillChoice = (c: unknown): c is BillCloseChoice => {
   const { choice, toExpenseId } = (typeof c === "object" && c !== null ? c : {}) as { choice?: unknown; toExpenseId?: unknown };
-  return choice === "keep" || choice === "drop" || (choice === "move" && typeof toExpenseId === "string");
+  return choice === "keep" || choice === "drop" || choice === "leave" || (choice === "move" && typeof toExpenseId === "string");
 };
-/** The one rule for whether an Expense may be closed now, for CloseExpense and closeChoices: draft or open, nothing locked. */
-// ponytail: a Bill on a submitted or reimbursed Claim locks the close until recall (task 4.10) and Owed to university
-// (tasks 2.15c-owed, 2.15d-owed) are built; then it is asked about too (task 4.2f).
+/** The one rule for whether an Expense may be closed now, for CloseExpense and closeChoices: draft or open. */
 function closable(slice: Slice, expenseId: string) {
   const expense = own(slice.expenses, expenseId);
   if (!expense) return reject("not_found");
   const { status } = deriveExpense(expense);
   if (status !== "draft" && status !== "open") return reject("invalid_transition");
-  if (onSubmittedClaim(expense)) return reject("locked");
   return { ok: true as const, expense };
 }
 /** A closed document loses its reimb:* tag; only personal adds one (FUNCTIONAL §3.1). */
 const closeTags = (reason: CloseReason) => ({ removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: reason === "personal" ? ["personal"] : [] });
 /**
  * keepAtMost: the most a close's kept Bills' claimable amounts may total, so its Open amount ends at ₹0.00, never below:
- * the Payment less the Refunds the Open amount counts and what is already written off, and ₹0.00 when those reach the
- * Payment. A Refund this close writes off still counts, as it moves into Σ written off. Null while the Payment is blank.
+ * the Payment less the Refunds the Open amount counts, what is already written off and the Bills an earlier close left on
+ * their Claim, and ₹0.00 when those reach the Payment. A Refund this close writes off still counts, as it moves into
+ * Σ written off. Null while the Payment is blank.
  */
 const keepAtMost = (expense: ExpenseState) => {
   if (!expense.amount) return null;
-  const left = minus(expense.amount, sum([...countedRefundAmounts(expense), expense.writtenOff]));
+  const leftOn = expense.bills.filter(stillLeftOnClaim).map((b) => claimableOf(expense, b).amount!);
+  const left = minus(expense.amount, sum([...countedRefundAmounts(expense), expense.writtenOff, ...leftOn]));
   return left.paise > 0 ? left : zero;
 };
 /**
@@ -1546,9 +1800,11 @@ export function closeChoices(slice: Slice, expenseId: string, reason: CloseReaso
       billId: b.id,
       choices: [
         ...(keepOffered(reason, expense, b) ? (["keep"] as const) : []),
-        ...(!expense.draft && movable(expense, b) ? (["move"] as const) : []),
-        "drop" as const,
+        ...(!expense.draft && !locked(b) && movable(expense, b) ? (["move"] as const) : []),
+        b.claim === "submitted" ? ("leave" as const) : ("drop" as const),
       ] as BillCloseChoice["choice"][],
+      // On a submitted Claim, Don't claim it is "recall that Claim first": RecallClaim, then drop.
+      ...(b.claim === "submitted" && { recallFirst: b.claimId! }),
     })),
     keepAtMost: keepAtMost(expense),
     refunds: expense.refunds.filter(awaited).map((r) => r.id),

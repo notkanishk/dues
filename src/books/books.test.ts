@@ -3,7 +3,7 @@ import { and, count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { retagJob } from "@/test/retag";
-import { auditLog, bills, expenses, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claims, expenses, refunds, writeOffs } from "@/src/db/schema";
 import { createBooks, lockClaimant, type Result } from "./books";
 import { type Actor, type Command, type LogExpense, MAKERSPACE } from "./core";
 
@@ -584,8 +584,7 @@ describe("Order flow", () => {
       expect(afterOrder.slice(0, before.length)).toEqual(before);
     });
 
-    // Refused as locked until then (core.test.ts); the loader fills Claim membership, the record and its attention item with Claims.
-    it.todo("with Claims: a partial Refund on a submitted Claim records Owed to university");
+    // With Claims, a partial Refund on a submitted Claim records Owed to university: claims.test.ts (2.15c-owed).
   });
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
@@ -1197,10 +1196,26 @@ describe("Authorization at the Actor Seam", () => {
       if (bill?.type !== "BillAdded") throw new Error("expected BillAdded");
       return bill.billId;
     };
+    // A draft of these Bills, named as its package build will name it (task 4.8): no command names one yet.
+    const draft = async (billIds: string[], name: string) => {
+      const created = ok(await books.execute(actor, { type: "CreateClaim", billIds })).events[0];
+      if (created?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
+      await db.update(claims).set({ name, nameMonth: "2026-11" }).where(eq(claims.id, created.claimId));
+      return created.claimId;
+    };
+    const sent = async (name: string) => {
+      const billId = await entry();
+      const claimId = await draft([billId], name);
+      ok(await books.execute(actor, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+      return { billId, claimId };
+    };
+    // A submitted Claim to recall or reimburse, and an Owed to university record from a return on another, to repay.
+    const sentClaimId = (await sent("2026/November1")).claimId;
+    const owed = ok(await books.execute(actor, { type: "ReturnBill", billId: (await sent("2026/November2")).billId })).events.find((e) => e.type === "OwedToUniversityRecorded");
+    if (owed?.type !== "OwedToUniversityRecorded") throw new Error("expected OwedToUniversityRecorded");
     const [claimedBillId, readyBillId] = [await entry(), await entry()];
-    const created = ok(await books.execute(actor, { type: "CreateClaim", billIds: [claimedBillId] })).events[0];
-    if (created?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
-    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId: created.claimId, claimedBillId, readyBillId };
+    const claimId = await draft([claimedBillId], "2026/November3");
+    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId, owedId: owed.owedId };
   };
   type Target = Awaited<ReturnType<typeof books3000>>;
 
@@ -1228,6 +1243,10 @@ describe("Authorization at the Actor Seam", () => {
     AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
     RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },
     DiscardClaim: { type: "DiscardClaim", claimId: t.claimId },
+    SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
+    RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
+    MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
+    MarkRepaid: { type: "MarkRepaid", owedId: t.owedId, repaidOn: "2026-12-01" },
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1269,7 +1288,7 @@ describe("Authorization at the Actor Seam", () => {
     expect(await books.expense(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.order(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await snapshot(mickey, t)).toEqual(before);
-  });
+  }, 15_000); // one round trip per command: 23 commands outrun the 5s default on a remote test database
 
   it("an admin over MCP or Intake carries only their own Claimant's scope: another Claimant's data is not_found", async () => {
     const mickey = claimant();
@@ -1424,8 +1443,7 @@ describe("Authorization at the Actor Seam", () => {
   it("an admin moving a Bill from one Claimant's Expense to another's is refused as invalid_transition and nothing changes", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const minnie = admin();
-    const from = await books3000(mickey);
-    const to = await books3000(dexter);
+    const [from, to] = await Promise.all([books3000(mickey), books3000(dexter)]);
     const before = [await snapshot(mickey, from), await snapshot(dexter, to)];
     expect(await books.execute(minnie, { type: "MoveBill", billId: from.fulfilledBillId, toExpenseId: to.expenseId })).toEqual({
       ok: false,
@@ -1560,7 +1578,7 @@ describe("Authorization at the Actor Seam", () => {
   // and a role-less Actor, trying the same command and reads on Mickey's books before each step, get not_found or
   // forbidden and change nothing: no entry is written with Mickey as owner, and the two worlds never drift apart.
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
-    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x" })) as Command["type"][];
+    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x", owedId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
     const same = (x: unknown) => JSON.stringify(x).replace(ids, "#");
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
@@ -1610,9 +1628,10 @@ describe("Authorization at the Actor Seam", () => {
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2).
+    const unreachable = ["CorrectBill", "ConfirmDiffers"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
-    expect(accepted).toEqual(names.filter((n) => n !== "CorrectBill" && n !== "ConfirmDiffers"));
-  }, 60_000);
+    expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
+  }, 120_000); // every command, four Actors each, against a remote test database
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();
@@ -1621,7 +1640,7 @@ describe("Authorization at the Actor Seam", () => {
     for (const id of ["constructor", "__proto__", "toString"]) {
       const all = everyCommand(t, id);
       const commands = [
-        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id })),
+        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id, sentClaimId: id, owedId: id })),
         all.MoveBill,
         { ...all.CloseExpense, refunds: { [id]: "expected" as const } },
         logExpense("shop", 100, { fundId: id }),

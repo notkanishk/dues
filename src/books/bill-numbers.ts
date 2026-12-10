@@ -4,8 +4,18 @@
 export type BillSeen = { readonly billNo: string | null; readonly paise: number; readonly seller: string | null };
 export type BillNoMatch = "block" | "warn" | "none";
 
-/** A Bill number with case, spaces and the separators - / . _ # and the dashes U+2010 to U+2015 ignored. */
-export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(/[\s\-/._#\u2010-\u2015]/g, "");
+/**
+ * The characters a Bill number ignores, as the inside of a regex bracket expression that JavaScript and Postgres read
+ * alike: every space JavaScript's \s matches (NBSP, U+202F and U+FEFF among them), the separators / . _ # and -, and the
+ * dashes U+2010 to U+2015. One list for normaliseBillNo and the bills_on_claim_number index (schema.ts, migration 0020).
+ */
+export const BILL_NO_IGNORED = String.raw`\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-`;
+const IGNORED = new RegExp(`[${BILL_NO_IGNORED}]`, "g");
+/**
+ * A Bill number with case and the ignored characters dropped. ponytail: case is folded by toLowerCase here and lower() in
+ * the index, which agree on ASCII letters only; Bill numbers are ASCII in practice.
+ */
+export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(IGNORED, "");
 
 // OCR look-alikes read as one: O and 0; I, l and 1; S and 5; B and 8; Z and 2.
 const LOOK_ALIKE: Record<string, string> = { i: "1", l: "1", s: "5", b: "8", z: "2" };

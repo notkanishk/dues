@@ -144,9 +144,9 @@ The system SHALL keep an Expense's amount, payee, date and Payment method editab
 ### Requirement: Closing an Expense
 The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off (never for a partial Refund claimed in full, which is not asked about and never written off), and SHALL cancel the Expense's Bills that have no document and are on no submitted or reimbursed Claim (expected, ready or on a draft), and every Bill still expected (not yet Fulfilled) with or without a document, taking any of them off a draft Claim first.
 
-For each Fulfilled Bill with a document, and each Bill without one (a No bill) on a submitted or reimbursed Claim, the system SHALL ask what to do with it, with nothing preselected, and MUST keep "Close" off until each such Bill has a choice:
-- **Keep it**: the Bill stays exactly where it is (ready, on a draft, on a submitted Claim or reimbursed); only the part of the Payment no kept Bill or counted Refund covers closes, written off with the close reason, and the Expense stays open with the Bill in it. Keep it is not offered, and is refused, when closing as duplicate: a duplicate's invoice belongs to another payment, so it is moved or not claimed. It is not offered, and is refused, while the Payment or the Bill's amount is blank, as what is left is unknown. A close whose kept Bills' claimable amounts total more than the Payment less its Refunds and what is already written off (as the Open amount counts them, "Open amount invariant"; a Refund this close writes off still counts) is refused on its Bills, to correct the amounts first, so the Open amount never ends below ₹0.00; the close sheet names that limit. When the Refunds and what is written off already reach the Payment, nothing is left to keep: Keep it is not offered, and is refused, the close sheet says to correct the amounts first, and the limit reads ₹0.00, never below.
-- **Move it to another payment**: the Bill moves to another of the Claimant's Expenses with its Claim state, then the Expense closes.
+For each Fulfilled Bill with a document, and each Bill without one (a No bill) on a submitted or reimbursed Claim, except a Bill an earlier close left on its Claim (Leave on Claim), which stays left on its Claim and is never asked about again (undoing it is a recall of that Claim), the system SHALL ask what to do with it, with nothing preselected, and MUST keep "Close" off until each such Bill has a choice:
+- **Keep it**: the Bill stays exactly where it is (ready, on a draft, on a submitted Claim or reimbursed); only the part of the Payment no kept Bill or counted Refund covers closes, written off with the close reason, and the Expense stays open with the Bill in it. Keep it is not offered, and is refused, when closing as duplicate: a duplicate's invoice belongs to another payment, so it is moved or not claimed. It is not offered, and is refused, while the Payment or the Bill's amount is blank, as what is left is unknown. A close whose kept Bills' claimable amounts total more than the Payment less its Refunds, what is already written off and Bills left on their Claim (as the Open amount counts them, "Open amount invariant"; a Refund this close writes off still counts) is refused on its Bills, to correct the amounts first, so the Open amount never ends below ₹0.00; the close sheet names that limit. When the Refunds and what is written off already reach the Payment, nothing is left to keep: Keep it is not offered, and is refused, the close sheet says to correct the amounts first, and the limit reads ₹0.00, never below.
+- **Move it to another payment**: the Bill moves to another of the Claimant's Expenses with its Claim state, then the Expense closes. Not offered for a Bill on a submitted or reimbursed Claim, which never moves (bill-matching).
 - **Don't claim it**: for a ready Bill or one on a draft Claim, the Bill comes off the draft and is cancelled; for a Bill on a submitted Claim not yet reimbursed, the system offers to recall that Claim first, after which the Bill is handled as on a draft, or the Claimant leaves it on the Claim and its amount becomes Owed to university once the Claim is reimbursed; for a Bill on a reimbursed Claim, an Owed to university record for its amount is made.
 
 The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Expense open: with the rest written off its Open amount is ₹0.00, so its reason follows "Why an Expense is open" (ready to file while a kept Bill is ready, in claim while one is claimed), and it settles once every kept Bill is reimbursed or cancelled. It is never closed on its own: a later change that reopens a gap (a corrected Payment or Bill) shows as a mismatch, as for any Expense. As it is not closed, kept and moved Bills keep their tags, and the document of each Bill the close cancels is retagged on its own, as on a close. A close that does not name a choice for each such Bill is refused as `needs_choice`, naming those Bills, and changes nothing.
@@ -167,6 +167,7 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 #### Scenario: Keep it, then a gap reopens
 - **WHEN** a Claimant has kept B-431 in closing E-213 and then corrects E-213's Payment from ₹2,770.00 to ₹2,800.00
 - **THEN** E-213 stays open with the reason mismatch of ₹30.00, and nothing more is written off
+- **AND** had that close also left B-432 of ₹500.00 on 2026/December1, and B-431 been corrected ₹30.00 lower, recalling 2026/December1 writes off only B-432's ₹500.00, and the mismatch of ₹30.00 stays
 
 #### Scenario: No Keep it for a duplicate
 - **WHEN** a Claimant closes E-213 as duplicate
@@ -205,6 +206,11 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** the system offers to recall 2026/December1 first, after which B-431 comes off it and is cancelled
 - **AND** if the Claimant leaves it on the Claim instead, ₹730.00 becomes Owed to university once the Claim is reimbursed
 
+#### Scenario: A Bill left on its Claim is not asked again
+- **WHEN** a Claimant who kept B-431 and left B-432 on 2026/December1 in closing E-213 closes E-213 again
+- **THEN** only B-431 is asked about; B-432 stays on 2026/December1 as left, its amount Owed to university once that Claim is reimbursed
+- **AND** a close naming a choice for B-432 is refused on its Bills, and nothing changes
+
 #### Scenario: Don't claim it, reimbursed
 - **WHEN** a Claimant chooses Don't claim it for B-431 on a reimbursed Claim
 - **THEN** an Owed to university record of ₹730.00 with status open exists
@@ -216,7 +222,8 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 
 #### Scenario: No bill on a submitted Claim
 - **WHEN** a Claimant closes an Expense whose No bill of ₹60.00 is on a submitted Claim
-- **THEN** Keep it, Move it and Don't claim it are offered for it with none chosen, as for a Bill with a document
+- **THEN** Keep it and Don't claim it are offered for it with none chosen, as for a Bill with a document on a submitted Claim
+- **AND** Move it is not offered, as a Bill on a submitted Claim never moves (bill-matching)
 
 #### Scenario: A partial Refund claimed in full is not written off
 - **WHEN** a Claimant closes an Expense whose Bill of ₹1,000.00 has a partial Refund of ₹200.00 claimed in full, and chooses Don't claim it for the Bill
@@ -228,6 +235,7 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** its documents lose their `reimb:*` tag
 - **AND** only closing as personal adds the tag `personal`; duplicate and written off add no tag
 - **AND** a close that keeps a Bill retags only the documents of the Bills it cancels, one by one: each loses its `reimb:*` tag and gains `personal` only when closing as personal; kept and moved Bills keep theirs
+- **AND** a Bill an earlier close left on its Claim keeps the tags that close gave it
 
 #### Scenario: Closed from open or draft
 - **WHEN** an Expense is closed from either draft or open

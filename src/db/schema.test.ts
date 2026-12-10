@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { eq, TransactionRollbackError } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
 import { db, pool } from "./index";
-import { auditLog, bills, expenseReferenceSeq, expenses, owedToUniversity, refunds, writeOffs } from "./schema";
+import { auditLog, bills, claims, expenseReferenceSeq, expenses, owedToUniversity, refunds, writeOffs } from "./schema";
 
 // Needs a real Postgres: DATABASE_URL (CI service container, or a scratch postgres:19.0).
 // Keys and References, platform-foundations spec and ADR 0005.
@@ -15,6 +16,9 @@ const dexter = randomUUID();
 
 const logExpense = async (claimantId: string) =>
   (await db.insert(expenses).values({ claimantId, amountPaise: 25050 , fundId: MAKERSPACE }).returning())[0]!;
+
+/** A draft Claim to hang an Owed to university record on (its claim_id); a fresh owner each, as one draft per Fund holds. */
+const claimOf = async (_claimantId: string) => (await db.insert(claims).values({ claimantId: randomUUID(), fundId: MAKERSPACE }).returning())[0]!.id;
 
 const auditEntry = (entityId: string, idempotencyKey?: string) => ({
   actorId: mickey,
@@ -55,7 +59,7 @@ describe("Keys and References", () => {
     const expense = await logExpense(mickey);
     const [bill] = await db.insert(bills).values({ expenseId: expense.id, kind: "invoice", amountPaise: 600 }).returning();
     const [refund] = await db.insert(refunds).values({ expenseId: expense.id, amountPaise: 600, reason: "returned" }).returning();
-    const [owed] = await db.insert(owedToUniversity).values({ claimantId: mickey, billId: bill!.id, amountPaise: 600 }).returning();
+    const [owed] = await db.insert(owedToUniversity).values({ claimantId: mickey, billId: bill!.id, claimId: await claimOf(mickey), amountPaise: 600 }).returning();
     const [entry] = await db.insert(auditLog).values(auditEntry(expense.id)).returning();
     for (const record of [expense, bill!, refund!, owed!, entry!]) expect(record.id).toMatch(UUID_V7);
     const [found] = await db.select().from(expenses).where(eq(expenses.id, expense.id));
@@ -146,7 +150,7 @@ describe("Keys and References", () => {
       .returning();
     const [owed] = await db
       .insert(owedToUniversity)
-      .values({ claimantId: dexter, billId: bill!.id, amountPaise: 600 })
+      .values({ claimantId: dexter, billId: bill!.id, claimId: await claimOf(dexter), amountPaise: 600 })
       .returning();
     expect(refund!.reference).toMatch(/^R-[1-9]\d*$/);
     expect(owed!.reference).toMatch(/^O-[1-9]\d*$/);
@@ -174,7 +178,7 @@ describe("Amounts", () => {
     // @ts-expect-error amountPaise is required here
     await refusedWith(NOT_NULL_VIOLATION, db.insert(refunds).values({ expenseId: expense.id, reason: "returned" }));
     // @ts-expect-error amountPaise is required here
-    await refusedWith(NOT_NULL_VIOLATION, db.insert(owedToUniversity).values({ claimantId: dexter, billId: bill!.id }));
+    await refusedWith(NOT_NULL_VIOLATION, db.insert(owedToUniversity).values({ claimantId: dexter, billId: bill!.id, claimId: await claimOf(dexter) }));
   });
 
   it("keeps a received Refund's amount received beside its expected amount: both or neither with the date, never ₹0.00", async () => {
@@ -205,6 +209,19 @@ describe("Amounts", () => {
     const noBill = () => db.insert(bills).values({ expenseId: expense.id, kind: "no_bill", amountPaise: 2000, fulfilledOn: "2026-11-19", fromRefundId: refund!.id }).returning();
     expect((await noBill())[0]!.fromRefundId).toBe(refund!.id);
     await refusedWith("23505", noBill()); // unique_violation
+  });
+});
+
+// duplicate-guard D5: bills_on_claim_number ignores what normaliseBillNo ignores, every space included.
+describe("One Bill number on live Claims", () => {
+  it("refuses a second live Claim line whose number differs only by a no-break space, U+202F or U+FEFF, as normaliseBillNo reads them alike", async () => {
+    const expense = await logExpense(mickey);
+    const tail = randomUUID().slice(0, 8);
+    const [first, second] = [`SI\u00a0${tail}`, `si-${tail}\u202f\ufeff`];
+    expect(normaliseBillNo(first)).toBe(normaliseBillNo(second));
+    const line = async (billNo: string) => db.insert(bills).values({ expenseId: expense.id, kind: "invoice", billNo, amountPaise: 118000, claimId: await claimOf(mickey) });
+    await line(first);
+    await expect(line(second)).rejects.toMatchObject({ cause: { code: "23505", constraint: "bills_on_claim_number" } });
   });
 });
 
@@ -249,6 +266,13 @@ describe("Closing what is left of an Order (W2.9)", () => {
     const [bill] = await db.insert(bills).values({ expenseId: expense.id, amountPaise: 27000, closedAs: "not_claiming" }).returning();
     expect(bill!.closedAs).toBe("not_claiming");
     await refusedWith(CHECK_VIOLATION, db.insert(bills).values({ expenseId: expense.id, amountPaise: 1, closedAs: "shrugged" }));
+  });
+
+  it("records on a Bill left on its submitted Claim the reason of the close that left it, one of the three close reasons", async () => {
+    const expense = await logExpense(mickey);
+    const [bill] = await db.insert(bills).values({ expenseId: expense.id, amountPaise: 27000, leftOnClaim: "personal" }).returning();
+    expect(bill!.leftOnClaim).toBe("personal");
+    await refusedWith(CHECK_VIOLATION, db.insert(bills).values({ expenseId: expense.id, amountPaise: 1, leftOnClaim: "shrugged" }));
   });
 
   it("links a leftover's No bill to the expected Bill it came from", async () => {
