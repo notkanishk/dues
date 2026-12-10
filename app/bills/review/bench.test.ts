@@ -1,11 +1,15 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import type { ReviewBill } from "@/src/review/bill-review";
 import { fixtureAddress, fixtureReview } from "@/src/review/fixture";
-import { benchModel, layBench, poolFor, tickAt } from "./bench";
+import { benchModel, layBench, poolFor, Tube, tickAt } from "./bench";
 
 // Spec test 4 (Settle): the tube's layout vectors (hand-computed from the comp, 1489-1490), its class ladder, the tick
-// and the wash. Lit is every confirmed Bill and the Bill on the bench; only the Bill on the bench glows, while unconfirmed.
+// and the wash. A segment's state is confirmed, current (the one glow), ready or stops. Lit is every confirmed Bill and the Bill on the bench; only the Bill on the bench glows, while unconfirmed.
 let n = 0;
 async function batch() {
   const actor: Actor = { claimantId: `bench-${n++}`, roles: ["claimant"], via: "session" };
@@ -29,35 +33,35 @@ describe("the bench", () => {
     expect(lw(bills, 366)).toEqual(["0/201", "207/26", "239/13", "258/71", "331/35"]);
   });
 
-  it("at rest on B-431 the classes are lit, f, f, r, f; the tick is at 273; joints are 6px between Payments and 2px inside one", async () => {
+  it("at rest on B-431 the states are current, stops, stops, ready, stops; the tick is at 273; joints are 6px between Payments and 2px inside one", async () => {
     const { bills } = await batch();
     const m = model(bills, 0);
-    expect(m.map((p) => p.c)).toEqual(["lit", "f", "f", "r", "f"]);
+    expect(m.map((p) => p.c)).toEqual(["current", "stops", "stops", "ready", "stops"]);
     expect(m.map((p) => p.g)).toEqual([0, 6, 6, 6, 2]);
     expect(tickAt(layBench(m, 952))).toBe(273);
     expect(m[0].t).toBe("B-431, ₹18,643.42, to review");
     expect(m[2].t).toBe("B-433, ₹1,150.00, has things to check");
   });
 
-  it("after confirming B-431: lit set, lit, f, r, f; one glow, the next bill's; the tick at 587. Back on B-431 nothing glows", async () => {
+  it("after confirming B-431: confirmed, current, stops, ready, stops; one glow, the next bill's; the tick at 587. Back on B-431 nothing glows", async () => {
     const { actor, visit, bills } = await batch();
     const r = await fixtureReview.act(actor, { type: "confirm-bill", ref: "B-431", version: bills[0].version, visit });
     expect(r.ok).toBe(true);
     const after = bills.map((b) => r.bills.find((x) => x.ref === b.ref) ?? b);
     const m = model(after, 1);
-    expect(m.map((p) => p.c)).toEqual(["lit set", "lit", "f", "r", "f"]);
-    expect(m.filter((p) => p.c === "lit")).toHaveLength(1);
+    expect(m.map((p) => p.c)).toEqual(["confirmed", "current", "stops", "ready", "stops"]);
+    expect(m.filter((p) => p.c === "current")).toHaveLength(1);
     expect(tickAt(layBench(m, 952))).toBe(587);
     const back = model(after, 0);
-    expect(back.map((p) => p.c)).toEqual(["lit set", "f", "f", "r", "f"]);
-    expect(back.some((p) => p.c === "lit")).toBe(false);
+    expect(back.map((p) => p.c)).toEqual(["confirmed", "stops", "stops", "ready", "stops"]);
+    expect(back.some((p) => p.c === "current")).toBe(false);
     expect(tickAt(layBench(back, 952))).toBe(273);
   });
 
-  it("with every bill confirmed, all are lit set and there is no tick", async () => {
+  it("with every bill confirmed, all are confirmed and there is no tick", async () => {
     const { bills } = await batch();
     const m = model(confirmed(bills, 5), 4, true);
-    expect(m.every((p) => p.c === "lit set")).toBe(true);
+    expect(m.every((p) => p.c === "confirmed")).toBe(true);
     expect(tickAt(layBench(m, 1392))).toBeNull();
   });
 
@@ -65,7 +69,7 @@ describe("the bench", () => {
     const { bills } = await batch();
     for (let k = 0; k <= 5; k++)
       for (let i = 0; i < bills.length; i++)
-        for (const done of [false, true]) for (const p of model(confirmed(bills, k), i, done)) expect(["lit set", "lit", "r", "f"]).toContain(p.c);
+        for (const done of [false, true]) for (const p of model(confirmed(bills, k), i, done)) expect(["confirmed", "current", "ready", "stops"]).toContain(p.c);
   });
 
   it("the wash grows from the lit length: 953 × 464 at rest, 1026 × 485 after B-431; the end's 1838 × 752 and 743 × 444", async () => {
@@ -103,5 +107,17 @@ describe("the bench", () => {
     const [w0, h0] = wash(undone, 0, 952); // the screen goes to the bill undone
     expect(w0).toBeLessThan(w1);
     expect(h0).toBeLessThan(h1);
+  });
+
+  it("draws each state as its class: confirmed and current are lit, only current glows (GLOSSARY: an Expense is settled, a Bill confirmed)", async () => {
+    const { bills } = await batch();
+    const m = model(confirmed(bills, 1), 1);
+    const html = renderToStaticMarkup(createElement(Tube, { segs: m, tubeRef: { current: null }, end: false }));
+    expect([...html.matchAll(/class="(ts [^"]+)"/g)].map((x) => x[1])).toEqual(["ts lit confirmed", "ts lit", "ts f", "ts r", "ts f"]);
+  });
+
+  it("the working wash is one formula, written once", () => {
+    const src = readFileSync(join(__dirname, "bench.tsx"), "utf8");
+    expect(src.match(/380 \+ 1\.05 \* L/g)).toHaveLength(1);
   });
 });

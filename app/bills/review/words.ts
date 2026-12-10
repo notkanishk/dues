@@ -110,8 +110,7 @@ export const undoneN = (n: number) => `Undone: ${n} changes`;
 // Bar
 export const BAR = {
   review: (ref: string) => `Review bill ${ref}`,
-  home: "Home", // new (question A)
-  count: (i: number, n: number) => `${i} of ${n}`,
+  count: (i: number, n: number) => `Bills ${i} of ${n}`, // question A: plain text, no back link
   marks: "Bills",
   keys: "Keyboard shortcuts",
   refs: (ref: string, exp: string) => `${ref}${J}${exp}`,

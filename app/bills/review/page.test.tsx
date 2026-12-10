@@ -44,6 +44,13 @@ describe("/bills/review", () => {
     expect(el.props.start).toBe("B-432");
   });
 
+  it("the first load's tab title names the bill on the bench", async () => {
+    const meta = (q: Record<string, string>) => import("./page").then((m) => m.generateMetadata({ searchParams: Promise.resolve(q) }));
+    expect((await meta({})).title).toBe("Review bill B-431 · Dues");
+    expect((await meta({ bill: "B-433" })).title).toBe("Review bill B-433 · Dues");
+    expect((await meta({ bill: "B-999" })).title).toBe("Review bill B-431 · Dues"); // an unknown bill opens on the first, as the screen does
+  });
+
   it("the action returns a refusal untouched, and sends the signed-out to the login", async () => {
     const { act } = await import("./actions");
     const { billReview } = await import("@/src/review/bill-review");

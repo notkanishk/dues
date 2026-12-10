@@ -66,11 +66,6 @@ export const Brand = () => (
   </span>
 );
 
-export const Chevron = ({ back }: { back?: boolean }) => (
-  <svg viewBox="0 0 16 16" aria-hidden="true">
-    <path d={back ? "M10 3.5 5.5 8l4.5 4.5" : "M6 3.5 10.5 8 6 12.5"} />
-  </svg>
-);
 export const Arrow = () => (
   <svg className="ar" viewBox="0 0 16 16" aria-hidden="true">
     <path d="M3 8h9.5M9 4.5 12.5 8 9 11.5" />

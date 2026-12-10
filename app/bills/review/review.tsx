@@ -10,7 +10,7 @@ import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
 import { canUndo, type Controller, controller, heard, initial, NAV, SINGLE_KEYS_STORAGE, type Store, undoList } from "./controller";
 import { Docket } from "./docket";
-import { Brand, Chevron, Glyph, Mark } from "./marks";
+import { Brand, Glyph, Mark } from "./marks";
 import { drawLeader, useLeader, useViewer } from "./page-view";
 import { type ViewHooks, type Viewer, type ViewState } from "./viewer";
 import { Column, Foot, Rail, type UI } from "./rail";
@@ -350,12 +350,6 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
     <>
       <h1 className="sr">{W.BAR.review(b.ref)}</h1>
       {!phone && <Brand />}
-      {!phone && (
-        <a className="lnk bk" href="/">
-          <Chevron back />
-          {W.BAR.home}
-        </a>
-      )}
       <span className="cnt">{W.BAR.count(s.idx + 1, s.bills.length)}</span>
       <span className="marks" role="group" aria-label={W.BAR.marks} ref={marks}>
         {s.bills.map((x) => {

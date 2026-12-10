@@ -55,6 +55,18 @@ describe("the address", () => {
   });
 });
 
+describe("the bar (question A, 11 Dec)", () => {
+  it("has no back link: the position reads “Bills 1 of 5” as plain text", async () => {
+    const { Review } = await import("./review");
+    const actor: Actor = { claimantId: "bar-a", roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    const html = renderToStaticMarkup(<Review batch={await fixtureReview.load(actor)} start={null} />);
+    const bar = html.slice(html.indexOf('<header class="bar"'), html.indexOf("</header>"));
+    expect(bar).toContain('<span class="cnt">Bills 1 of 5</span>');
+    expect(bar).not.toMatch(/<a\b|class="[^"]*\bbk\b|>Home</);
+  });
+});
+
 describe("the end keeps the bench's tube and room (S1)", () => {
   // React keeps a node when the same type sits in the same place: so the shell must hold the room and the strip at the
   // same places whether the batch is open or done, and the end must not draw a second set. Nothing that was lit goes dark.
@@ -84,7 +96,7 @@ describe("the end keeps the bench's tube and room (S1)", () => {
     }
     expect(done).toMatch(/class="runw end"/);
     expect(done).not.toMatch(/class="ct"/); // no tick once the batch is done
-    expect(done.match(/class="ts lit set"/g)).toHaveLength(5);
+    expect(done.match(/class="ts lit confirmed"/g)).toHaveLength(5);
     expect(open.match(/class="ct"/g)).toHaveLength(1);
   });
 });

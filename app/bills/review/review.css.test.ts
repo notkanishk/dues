@@ -61,12 +61,32 @@ describe("review.css", () => {
 
   it("Settle: a confirmed segment is lit and still, no solid confirmed rung, a tick under the bench, and nothing strikes", () => {
     const body = (sel: string) => rules(css).find(([s]) => s === sel)?.[1] ?? "";
-    expect(body(".review .ts.lit.set::after")).toMatch(/opacity:\s*0;/);
-    expect(body(".review .ts.lit.set::after")).toMatch(/transition-duration:\s*var\(--t-fold\)/);
+    expect(body(".review .ts.lit.confirmed::after")).toMatch(/opacity:\s*0;/);
+    expect(body(".review .ts.lit.confirmed::after")).toMatch(/transition-duration:\s*var\(--t-fold\)/);
     for (const [sel] of rules(css)) expect(sel).not.toMatch(/\.ts\.w\b/);
     for (const [sel, b] of rules(css)) if (/\.ts\b|\.room\b|\.tube\b|\.runw\b/.test(sel)) expect(`${sel} ${b}`).not.toMatch(/animation:\s*(?!none)/);
     expect(body(".review .ct")).toMatch(/top:\s*14px;.*width:\s*1px;.*height:\s*8px;.*background:\s*var\(--ink\)/);
-    expect(body(".review .runw")).toMatch(/padding:\s*6px 24px 18px/);
+    expect(body(".review .runw")).toMatch(/padding:\s*6px 24px 0;/);
+  });
+
+  it("a confirmed Bill is \"confirmed\", never \"settled\" or \"set\" (GLOSSARY: settled is an Expense's word)", () => {
+    for (const f of ["review.css", "bench.tsx"]) {
+      const src = readFileSync(join(__dirname, f), "utf8");
+      expect(src).not.toMatch(/\bsettled\b|\blit set\b|\.set\b/);
+    }
+  });
+
+  it("the bar's height, the strip's height and the rail's width each have one source", () => {
+    const s = noComments(css);
+    const body = (sel: string) => rules(css).find(([x]) => x === sel)?.[1] ?? "";
+    expect(mine.dark.get("--bar-h")).toBe("48px");
+    expect(mine.dark.get("--strip-h")).toBe("32px");
+    expect(mine.dark.get("--rail")).toBe("clamp(360px, 38%, 440px)");
+    expect(body(".review .bar")).toMatch(/height:\s*var\(--bar-h\)/);
+    expect(body(".review .runs")).toMatch(/height:\s*var\(--strip-h\)/);
+    expect(body(".review .runw")).toMatch(/top:\s*var\(--bar-h\);.*height:\s*var\(--strip-h\)/);
+    expect(s.match(/clamp\(360px/g)).toHaveLength(1);
+    expect(s.match(/\b48px\b/g)?.length ?? 0).toBe(1 + (s.match(/- 48px\)/g)?.length ?? 0)); // the token, and the end's side margins
   });
 
   it("the not-yet Docket has Milled's shape: 424 wide, 84 tall, radius 22, 27px either side of the words", () => {

@@ -10,20 +10,20 @@ import { formatRupees } from "@/src/money/money";
 import { type Ctx, sameExpense, stops } from "@/src/review/state";
 import * as W from "./words";
 
-export type Seg = { k: string; v: number; c: "lit set" | "lit" | "r" | "f"; g: number; t: string; cur: boolean };
+/** confirmed: lit and still · current: the Bill on the bench, unconfirmed, the one glow · ready: half tone · stops: empty. */
+export type SegState = "confirmed" | "current" | "ready" | "stops";
+const SEG_CLASS: Record<SegState, string> = { confirmed: "lit confirmed", current: "lit", ready: "r", stops: "f" };
+export type Seg = { k: string; v: number; c: SegState; g: number; t: string; cur: boolean };
 export type Laid = Seg & { l: number; w: number };
 
-/**
- * lit set: confirmed, lit and still · lit: the Bill on the bench, unconfirmed, the one glow · r: ready, half tone ·
- * f: has stops, empty. `cur` is the Bill on the bench, for the tick; none once the batch is done. Never red.
- */
+/** Each Bill's segment state (SegState). `cur` is the Bill on the bench, for the tick; none once the batch is done. Never red. */
 export function benchModel(bills: readonly ReviewBill[], ctx: Ctx, idx: number, done: boolean): Seg[] {
   let prev: string | null = null;
   return bills.map((b, i) => {
     const v = (b.fields.total.value as Money | null)?.paise ?? null;
     const cur = !done && i === idx;
     const st = b.confirmed ? "done" : stops(b, ctx).length ? "stop" : "clean";
-    const c = st === "done" ? "lit set" : cur ? "lit" : st === "clean" ? "r" : "f";
+    const c: SegState = st === "done" ? "confirmed" : cur ? "current" : st === "clean" ? "ready" : "stops";
     const g = i === 0 ? 0 : prev === b.expenseRef ? 2 : 6;
     prev = b.expenseRef;
     const word = b.confirmed ? W.billWord.confirmed : st === "clean" ? W.billWord.review : W.billWord.stops;
@@ -53,16 +53,17 @@ export function tickAt(laid: readonly Laid[]) {
 }
 
 /**
- * The wash, from the lit length L (every lit segment, settled or glowing; comp 1502). At the end it takes the wider of
+ * The wash, from the lit length L (every lit segment, confirmed or glowing; comp 1502). At the end it takes the wider of
  * the working form and the end's own, so the last confirm never draws the room in. Centred on the lit run, weighted by
  * width; its centre 16% of its height below the tube's centre line. x0, cy: the tube's left and centre line in the room.
  */
 export function poolFor(laid: readonly Laid[], x0: number, cy: number, done: boolean) {
-  const lit = laid.filter((p) => p.c !== "r" && p.c !== "f");
+  const lit = laid.filter((p) => p.c === "confirmed" || p.c === "current");
   const L = lit.reduce((n, p) => n + p.w, 0);
   if (!L) return null;
   const cx = x0 + lit.reduce((n, p) => n + (p.l + p.w / 2) * p.w, 0) / L;
-  const ww = Math.round(done ? Math.max(380 + 1.05 * L, 1.15 * L + 260) : 380 + 1.05 * L);
+  const working = 380 + 1.05 * L;
+  const ww = Math.round(done ? Math.max(working, 1.15 * L + 260) : working);
   const wh = Math.round(done ? 0.3 * L + 340 : 300 + 0.3 * L);
   const lift = -0.16;
   return { ww, wh, wl: Math.round(cx - ww / 2), wt: Math.round(cy - wh / 2 - wh * lift), mx: Math.round(x0), my: Math.floor(cy) };
@@ -78,7 +79,7 @@ export function Tube({ segs, tubeRef, end, under }: { segs: readonly Seg[]; tube
     <div className={`runw${end ? " end" : ""}${under ? " under" : ""}`} aria-hidden="true">
       <div className="tube" ref={tubeRef}>
         {segs.map((s) => (
-          <b key={s.k} data-k={s.k} className={`ts ${s.c}`} title={s.t} style={{ flex: `${s.v} 0 0`, "--g": `${s.g}px` } as CSSProperties} />
+          <b key={s.k} data-k={s.k} className={`ts ${SEG_CLASS[s.c]}`} title={s.t} style={{ flex: `${s.v} 0 0`, "--g": `${s.g}px` } as CSSProperties} />
         ))}
         {segs.some((s) => s.cur) && <i className="ct" />}
       </div>
