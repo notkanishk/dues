@@ -192,6 +192,17 @@ describe("Building a draft Claim", () => {
     expect(await commandRows(minnie, "claim")).toMatchObject([{ event: "Read", entity: "claim", entityId: claimId, ownerId: mickey.claimantId }]);
   });
 
+  it("Own reads not logged (X2): a Claimant opening their own Claim, an admin opening their own, and a read that finds nothing write no read entry", async () => {
+    const [mickey, minnie, dexter] = [claimant(), admin(), claimant()];
+    const his = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
+    const hers = claimIdOf(await books.execute(minnie, create((await entry(minnie, 4000)).billId)));
+    expect((await books.claim(mickey, his)).ok).toBe(true);
+    expect((await books.claim(minnie, hers)).ok).toBe(true);
+    expect(await books.claim(dexter, his)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.claim(minnie, randomUUID())).toEqual({ ok: false, reason: "not_found" });
+    for (const who of [mickey, minnie, dexter]) expect(await commandRows(who, "claim")).toEqual([]);
+  });
+
   it("replays a keyed CreateClaim with the original result and makes one Claim", async () => {
     const mickey = claimant();
     const a = await entry(mickey, 6000);

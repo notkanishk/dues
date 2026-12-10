@@ -830,7 +830,7 @@ const ownersFor = (tx: Tx, actor: Actor, command: AnyCommand) =>
 export function createBooks({ db, now, enqueue }: Deps) {
   /**
    * A read entry (decision X2; identity-access "Admin sees everything"): written when the Actor opened another
-   * Claimant's Expense or Order, which only an admin by session can, before the data is returned; an own read writes
+   * Claimant's Expense, Order or Claim, which only an admin by session can, before the data is returned; an own read writes
    * nothing. `command` is the query, `event` is "Read"; the entity is the Expense (or the Claim), so it lists among its changes.
    * ponytail: the read entry is written outside the owner's lock, so it can sort just after an owner change the admin
    * did not see; load and audit under `lockClaimant(owner)` if exact ordering ever matters.

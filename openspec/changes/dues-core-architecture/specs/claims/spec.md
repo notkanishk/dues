@@ -335,6 +335,14 @@ The system SHALL name each Bill's file that has one in the package from the Fund
 - **WHEN** the Claimant edits one file's name at the filing review
 - **THEN** that name is used for that file and kept
 
+#### Scenario: Edited names clash
+- **WHEN** the Claimant edits two file names at the filing review to "Club Kit" and "club kit", or to "Café" typed in two Unicode forms
+- **THEN** the package is not built, the case and Unicode form being ignored, and both lines are named so the Claimant can fix one
+
+#### Scenario: Edited name made safe is shown
+- **WHEN** the Claimant edits a file's name to "Solder: flux" and making it safe gives "Solder flux"
+- **THEN** the filing review shows the name as typed and the name used
+
 ### Requirement: Dues never sends mail
 The system MUST NOT send mail by itself, in any scenario, by any path. It SHALL only prepare a Gmail draft or give the Claimant files, and the Claimant sends.
 

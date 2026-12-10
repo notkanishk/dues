@@ -1,15 +1,18 @@
 // Claims: the pure parts (design §6 Claim package hides them). Money only through src/money.
-import type { Mail } from "@/src/books/funds";
+import type { FundTemplates, Mail } from "@/src/books/funds";
 import { amountInWords, claimTotal, formatRupees, type Money } from "@/src/money/money";
 
 export type Filled<T> = { readonly ok: true } & T;
 /** A template naming a variable Dues does not fill is refused, never sent with the braces left in. */
 export type Unknown = { readonly ok: false; readonly unknown: readonly string[] };
 
+/** A variable in any template: {name}, letters, digits, _ and -. Text in braces that is not one is left alone. */
+const VARIABLE = /\{([\w-]+)\}/g;
+
 /** Fills every {name} from `values`; a {name} with no value refuses the whole fill, naming each once in order. */
 export function fillTemplate(template: string, values: Readonly<Record<string, string>>): Filled<{ text: string }> | Unknown {
   const unknown = new Set<string>();
-  const text = template.replace(/\{([\w-]+)\}/g, (raw, name: string) => (Object.hasOwn(values, name) ? values[name] : (unknown.add(name), raw)));
+  const text = template.replace(VARIABLE, (raw, name: string) => (Object.hasOwn(values, name) ? values[name] : (unknown.add(name), raw)));
   return unknown.size ? { ok: false, unknown: [...unknown] } : { ok: true, text };
 }
 
@@ -22,7 +25,7 @@ export type MailClaim = { readonly claimant: string; readonly claimName: string;
  */
 export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | Unknown {
   const total = claimTotal(claim.lines);
-  // ponytail: {date_range}, {purpose}, {breakdown} wait for their formats (owner); until then they refuse like unknowns.
+  // {date_range}, {purpose}, {breakdown} wait for their formats (open owner question, tasks.md 4.8e); until then they refuse like unknowns.
   const values = {
     claimant: claim.claimant,
     claim_name: claim.claimName,
@@ -84,3 +87,202 @@ export function claimName(input: NameInput): Filled<Named> | Unknown | { readonl
 
 /** How a Claim is shown: its name, or "Draft" while its package was never built. */
 export const claimLabel = (name: string | null): string => name ?? "Draft";
+
+/** One Claim line as the package is built from it: one Bill at its claimable amount (claims "Claim eligibility of Bills"). */
+export type ClaimLine = {
+  readonly billId: string;
+  readonly kind: "invoice" | "informal" | "payment_proof" | "no_bill";
+  /** The Bill's description, defaulting to the Expense's "what for": the form line's text and {what}. */
+  readonly what: string;
+  readonly amount: Money;
+  /** What the form's remarks column prints, e.g. "No bill (cash)" or "₹200.00 refunded". */
+  readonly remark: string | null;
+  readonly billNo: string | null;
+  readonly billDate: string | null;
+  /** The Purpose's name; null: no Purpose. */
+  readonly purpose: string | null;
+  /** For file names only, never the form (invoice data only). */
+  readonly vendor: string | null;
+  readonly person: string | null;
+  /** A name the Claimant edited at the filing review, kept as typed (made safe). */
+  readonly fileName: string | null;
+};
+/** One line of the form and the mail breakdown: invoice data only (no payee, Orderer, Payment method or Payback). */
+export type FormLine = {
+  readonly billId: string;
+  readonly date: string | null;
+  readonly billNo: string | null;
+  readonly what: string;
+  readonly amount: Money;
+  readonly remark: string | null;
+  /** A No bill: the breakdown marks it "no bill"; it has no file. */
+  readonly noBill: boolean;
+  /** The file's name in the package; null for a No bill. */
+  readonly file: string | null;
+};
+export type PackageClaim = { readonly claimName: string; readonly lines: readonly ClaimLine[] };
+/** What the form prints of the Claimant (claims "Profile data used"); the caller supplies it. */
+export type ClaimantProfile = { readonly fullName: string; readonly employeeCode: string; readonly designation: string };
+/** One Purpose's lines on the form and in the breakdown; purpose null: the lines of no Purpose. */
+export type FormGroup = { readonly purpose: string | null; readonly lines: readonly FormLine[] };
+export type ClaimPackage = {
+  readonly ok: true;
+  readonly profile: ClaimantProfile;
+  readonly groups: readonly FormGroup[];
+  readonly total: Money;
+  readonly totalInWords: string;
+  readonly mail: Mail | null;
+  /** Edited file names that making them safe changed, for the filing review to show (platform-foundations "Automatic changes are shown"). */
+  readonly renamed: readonly Renamed[];
+};
+/** design §6 `template_invalid`: the file-name pattern or the mail names a variable Dues does not fill. */
+export type TemplateInvalid = { readonly ok: false; readonly code: "template_invalid"; readonly unknown: readonly string[] };
+/** design §6 `missing_profile_field`: a profile field the form prints is blank; the Claimant fills it in. */
+export type MissingProfileField = { readonly ok: false; readonly code: "missing_profile_field"; readonly fields: readonly (keyof ClaimantProfile)[] };
+/** design §6 `file_name_clash`: two names edited at the filing review are one file name (case and Unicode form ignored); the Claimant fixes one there. */
+export type FileNameClash = { readonly ok: false; readonly code: "file_name_clash"; readonly lines: readonly string[] };
+/** An edited file name as typed and as used, when making it safe changed it. */
+export type Renamed = { readonly billId: string; readonly typed: string; readonly used: string };
+/** One line's file in the package: a No bill has none. */
+export type FileName = { readonly file: null } | { readonly name: string };
+
+/** {kind} in a file name (claims "File names from the Fund's pattern"); a No bill has no file. */
+const FILE_KIND = { invoice: "Invoice", informal: "Bill", payment_proof: "Payment", no_bill: null } as const;
+const FILE_VARIABLES = ["purpose", "what", "vendor", "person", "n", "kind"];
+// A Fund with no file-name pattern names files as Makerspace does: open owner question, tasks.md 4.8j.
+const DEFAULT_FILE_NAME = "{purpose} - {what} {kind}";
+const BRACKETS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "{": "}" };
+
+/**
+ * A pattern filled, an empty part dropped with its separator: the literal before a kept part joins it to the kept part
+ * before it, so "{purpose} - {what} {kind}" without a Purpose is "Solder Invoice". A part in brackets, "({vendor})",
+ * keeps its brackets when filled and drops them with it when empty.
+ */
+function fillName(pattern: string, values: Readonly<Record<string, string>>): string {
+  const parts = pattern.split(VARIABLE);
+  const filled: string[] = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    const open = parts[i - 1].at(-1) ?? "";
+    let value = values[parts[i]] ?? "";
+    if (BRACKETS[open] && parts[i + 1].startsWith(BRACKETS[open])) {
+      parts[i - 1] = parts[i - 1].slice(0, -1);
+      parts[i + 1] = parts[i + 1].slice(1);
+      if (value) value = open + value + BRACKETS[open];
+    }
+    filled[i] = value;
+  }
+  let out = parts[0];
+  let kept = false;
+  for (let i = 1; i < parts.length; i += 2) {
+    if (!filled[i]) continue;
+    out += (kept ? parts[i - 1] : "") + filled[i];
+    kept = true;
+  }
+  return kept && filled[parts.length - 2] ? out + parts[parts.length - 1] : out;
+}
+
+const MAX_CHARS = 120;
+const MAX_BYTES = 200; // under the 255-byte name limit of ext4 and APFS, with room for a number and an extension
+/** Within both caps: 120 characters and 200 UTF-8 bytes (a Devanagari letter is 3 bytes). */
+const fits = (name: string) => Array.from(name).length <= MAX_CHARS && Buffer.byteLength(name) <= MAX_BYTES;
+/** The longest start of the name that fits, cut between characters (never inside one). */
+const cut = (name: string) => {
+  const chars = Array.from(name);
+  while (!fits(chars.join(""))) chars.pop();
+  return chars.join("");
+};
+/** NFC; path separators, Windows/macOS-illegal and C0 control characters become spaces; C1 and bidi controls go; single spaces; no leading dots, no trailing dots or spaces. */
+const clean = (name: string) =>
+  name
+    .normalize("NFC")
+    .replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, " ")
+    .replace(/[\x80-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/ {2,}/g, " ")
+    .replace(/^[. ]+|[. ]+$/g, "");
+/** A Windows reserved base name (CON, PRN, AUX, NUL, COM1–9, LPT1–9, any case) gets " file". */
+const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i, "$1 file");
+/** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, not reserved. */
+const safeName = (name: string) => unreserved(clean(cut(clean(name))));
+
+/**
+ * Every line's file name in the package (claims "File names from the Fund's pattern"): none for a No bill; an edited
+ * name kept, made safe; otherwise the pattern filled and made safe, the kind word if that leaves nothing. Names are unique
+ * in a Claim, case and Unicode form ignored (the Claimant's file system may ignore them): edited names are reserved first,
+ * two that clash refuse; a generated name meeting another, or an edited one, takes the next free number, in one style:
+ * where the pattern puts {n}, else after the name. Also lists every edited name that came out different.
+ */
+export function fileNames(lines: readonly ClaimLine[], pattern: string): { readonly ok: true; readonly names: readonly FileName[]; readonly renamed: readonly Renamed[] } | FileNameClash {
+  const key = (name: string) => name.normalize("NFC").toLowerCase();
+  const slots = lines.map((line) => {
+    const kind = FILE_KIND[line.kind];
+    if (kind === null) return null;
+    const values = { purpose: line.purpose ?? "", what: line.what, vendor: line.vendor ?? "", person: line.person ?? "", kind };
+    const made = safeName(line.fileName ?? fillName(pattern, { ...values, n: "" }));
+    // An edited name made empty is the kind word, not the pattern: the Claimant chose not to have the pattern's name.
+    return { line, values, name: made || kind, edited: line.fileName !== null && made !== "", numberInPattern: line.fileName === null && made !== "" && pattern.includes("{n}") };
+  });
+  const withFile = slots.filter((s) => s !== null);
+  const edited = Map.groupBy(
+    withFile.filter((s) => s.edited),
+    (s) => key(s.name),
+  );
+  const clashing = [...edited.values()].filter((same) => same.length > 1).flatMap((same) => same.map((s) => s.line.billId));
+  if (clashing.length) return { ok: false, code: "file_name_clash", lines: clashing };
+  const generated = withFile.filter((s) => !s.edited);
+  const shared = new Set([...Map.groupBy(generated, (s) => key(s.name))].filter(([, same]) => same.length > 1).map(([k]) => k));
+  const needsNumber = (name: string) => shared.has(key(name)) || edited.has(key(name));
+  const taken = new Set([...edited.keys(), ...generated.filter((s) => !needsNumber(s.name)).map((s) => key(s.name))]);
+  const next = new Map<string, number>();
+  const names = slots.map((s): FileName => {
+    if (s === null) return { file: null };
+    if (s.edited || !needsNumber(s.name)) return { name: s.name };
+    // Steps one number at a time past taken names: O(lines²) at worst, fine for a Claim's few dozen Bills.
+    for (let n = next.get(key(s.name)) ?? 1; ; n++) {
+      // Where the pattern puts {n}, unless that no longer fits; then after the name, which is already cut.
+      const inPattern = s.numberInPattern ? clean(fillName(pattern, { ...s.values, n: String(n) })) : "";
+      const name = inPattern && fits(inPattern) ? unreserved(inPattern) : `${s.name} ${n}`;
+      if (taken.has(key(name))) continue;
+      taken.add(key(name));
+      next.set(key(s.name), n + 1);
+      return { name };
+    }
+  });
+  const renamed = lines.flatMap((l, i) => {
+    const file = names[i];
+    return l.fileName !== null && "name" in file && file.name !== l.fileName.normalize("NFC") ? [{ billId: l.billId, typed: l.fileName, used: file.name }] : [];
+  });
+  return { ok: true, names, renamed };
+}
+
+/**
+ * The package's data, built from a Claim, the Claimant's effective templates and profile (design §6 `build`, without the
+ * PDF): the profile for the form; the lines grouped by Purpose for the form and the mail breakdown, each with its file
+ * name (none for a No bill); the total rounded up and in words; the filled mail (null when the Fund has none); the edited
+ * file names that making them safe changed. Refused, naming each, when the file-name pattern or the mail names a variable
+ * Dues does not fill, when a profile field the form prints is blank, or when two edited file names are the same. Stores nothing.
+ */
+export function build(
+  claim: PackageClaim,
+  templates: Pick<FundTemplates, "mail" | "fileNamePattern">,
+  profile: ClaimantProfile,
+): ClaimPackage | TemplateInvalid | MissingProfileField | FileNameClash {
+  const pattern = templates.fileNamePattern ?? DEFAULT_FILE_NAME;
+  const unknownFile = [...pattern.matchAll(VARIABLE)].map((m) => m[1]).filter((v) => !FILE_VARIABLES.includes(v));
+  const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines.map((l) => l.amount) });
+  const unknown = [...new Set([...unknownFile, ...(mail && !mail.ok ? mail.unknown : [])])];
+  if (unknown.length) return { ok: false, code: "template_invalid", unknown };
+  const blank = (["fullName", "employeeCode", "designation"] as const).filter((field) => !profile[field].trim());
+  if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
+  const files = fileNames(claim.lines, pattern);
+  if (!files.ok) return files;
+
+  // Grouped by Purpose in the order first met, the lines of no Purpose together (owner question: where that group goes).
+  const formLines = claim.lines.map((l, i) => {
+    const file = files.names[i];
+    const line: FormLine = { billId: l.billId, date: l.billDate, billNo: l.billNo, what: l.what, amount: l.amount, remark: l.remark, noBill: l.kind === "no_bill", file: "name" in file ? file.name : null };
+    return { purpose: l.purpose, line };
+  });
+  const groups = [...Map.groupBy(formLines, (f) => f.purpose)].map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) }));
+  const total = claimTotal(claim.lines.map((l) => l.amount));
+  return { ok: true, profile, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
+}

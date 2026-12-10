@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { amountInWords, claimTotal, formatRupees, parseRupees } from "@/src/money/money";
 import type { Mail } from "@/src/books/funds";
 import * as claims from "./claims";
-import { claimLabel, claimName, fillMail, fillTemplate, type NameInput } from "./claims";
+import { build, claimLabel, claimName, fillMail, fillTemplate, type ClaimantProfile, type ClaimLine, type NameInput } from "./claims";
 
 // claims spec. Figures are hand-typed fictional amounts; people are cartoon characters.
 const rs = (text: string) => parseRupees(text)!;
@@ -59,13 +59,14 @@ describe("Fund templates", () => {
 
   it.todo("{date_range}: format not decided (owner question)");
   it.todo("{purpose}: format not decided (owner question)");
-  it.todo("Breakdown: when the body contains {breakdown}, it lists the Claim's lines grouped by Purpose (format not decided)");
-  it.todo("No-bill line in the breakdown: a line from a no-bill Bill is marked \"no bill\"");
+  // The breakdown's data (lines grouped by Purpose, a No bill marked) is built: "Claim package build" › "Form and breakdown". Its text is not.
+  it.todo("Breakdown: when the body contains {breakdown}, it lists the Claim's lines grouped by Purpose (text format not decided)");
+  it.todo("No-bill line in the breakdown: a line from a no-bill Bill is marked \"no bill\" in the {breakdown} text (text format not decided)");
   it.todo("Edit before it is made: the Claimant changes a word in the draft body; the draft that is made carries the change and the Fund's template is unchanged");
   it.todo("Sample claim: a Fund's preview shows the form and the mail side by side, filled from a sample claim");
   it.todo("Use my last claim: the preview is filled from the Claimant's last Claim of that Fund");
-  it.todo("Snapshot keeps past Claims: a Fund's mail template edited after a Claim was filed; the filed Claim still shows the version it used");
-  it.todo("My version: a Claimant's personal version of the mail is used for their Claims only; other Claimants use the team version");
+  it.todo("Snapshot keeps past Claims: a Fund's mail template edited after a Claim was filed; the filed Claim still shows the version it used (needs the command that records a build)");
+  // My version: a Claimant's personal version is the one fundTemplates gives only them: funds.test.ts (Personal versions).
 });
 
 // claims "Claim naming"; identity-access: the month is taken in the Claimant's time zone.
@@ -157,6 +158,293 @@ describe("Claim naming", () => {
   it("Draft unnamed: a Claim whose package was never built shows only \"Draft\"", () => {
     expect(claimLabel(null)).toBe("Draft");
     expect(claimLabel("2026/November1")).toBe("2026/November1");
+  });
+});
+
+// claims "File names from the Fund's pattern", "Form and PDF generation", "Submission package"; FUNCTIONAL W7.3.
+// The pure Claim package `build` (design §6) without the PDF: form lines by Purpose, file names, the mail.
+describe("Claim package build", () => {
+  const MAKERSPACE_FILES = "{purpose} - {what} {kind}";
+  let made = 0;
+  const PROFILE: ClaimantProfile = { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" };
+  const line = (over: Partial<ClaimLine> = {}): ClaimLine => ({
+    billId: `b${++made}`,
+    kind: "invoice",
+    what: "Solder",
+    amount: rs("180.00"),
+    remark: null,
+    billNo: "GPB-1042",
+    billDate: "2026-11-12",
+    purpose: null,
+    vendor: "Gizmo Parts Bazaar",
+    person: "Dexter",
+    fileName: null,
+    ...over,
+  });
+  const files = (lines: ClaimLine[], fileNamePattern: string | null = MAKERSPACE_FILES) => {
+    const built = build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern }, PROFILE);
+    if (!built.ok) throw new Error(`expected a package, got ${JSON.stringify(built)}`);
+    return built.groups.flatMap((g) => g.lines.map((l) => l.file));
+  };
+
+  describe("File names", () => {
+    it("Makerspace default with no Purpose: \"Solder Invoice\"", () => {
+      expect(files([line()])).toEqual(["Solder Invoice"]);
+    });
+
+    it("Makerspace default with a Purpose: \"Club - Acrylic Beads Invoice\"", () => {
+      expect(files([line({ what: "Acrylic Beads", purpose: "Club" })])).toEqual(["Club - Acrylic Beads Invoice"]);
+    });
+
+    it("{kind}: an Informal bill is \"Bill\", a Payment proof used as the Bill is \"Payment\"", () => {
+      expect(files([line({ kind: "informal" }), line({ kind: "payment_proof", what: "Tea" })])).toEqual(["Solder Bill", "Tea Payment"]);
+    });
+
+    it("{vendor} and {person}; an empty part in the middle is dropped with its separator", () => {
+      const pattern = "{person} - {vendor} - {what}";
+      expect(files([line(), line({ vendor: null, what: "Rivets" })], pattern)).toEqual(["Dexter - Gizmo Parts Bazaar - Solder", "Dexter - Rivets"]);
+    });
+
+    it("Clash: two Bills both named \"Solder Invoice\" each get a number, in one style; a name that does not clash gets none", () => {
+      expect(files([line(), line({ what: "Rivets" }), line()])).toEqual(["Solder Invoice 1", "Rivets Invoice", "Solder Invoice 2"]);
+    });
+
+    it("Clash with {n} in the pattern: the number goes where {n} is; without a clash {n} is dropped with its separator", () => {
+      expect(files([line(), line(), line({ what: "Rivets" })], "{what} {n} {kind}")).toEqual(["Solder 1 Invoice", "Solder 2 Invoice", "Rivets Invoice"]);
+    });
+
+    it("A clash is a clash whatever the case: \"Solder Invoice\" and \"solder Invoice\" are numbered", () => {
+      expect(files([line(), line({ what: "solder" })])).toEqual(["Solder Invoice 1", "solder Invoice 2"]);
+    });
+
+    it("No-bill line has no name: no file and no name, and it takes no number in a clash", () => {
+      expect(files([line({ kind: "no_bill", billNo: null }), line()])).toEqual([null, "Solder Invoice"]);
+    });
+
+    it("A Bill turned normal by \"Add a bill\" is named like any Bill", () => {
+      expect(files([line({ kind: "invoice", remark: null })])).toEqual(["Solder Invoice"]);
+    });
+
+    it("Edited name kept: a name edited at the filing review is used as typed, and a generated name that meets it is numbered", () => {
+      expect(files([line({ fileName: "Solder Invoice" }), line(), line({ fileName: "Soldering wire, Nov" })])).toEqual([
+        "Solder Invoice",
+        "Solder Invoice 1",
+        "Soldering wire, Nov",
+      ]);
+    });
+
+    it("A file-name pattern naming a variable Dues does not fill refuses the build and names it", () => {
+      expect(build({ claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop}" }, PROFILE)).toEqual({
+        ok: false,
+        code: "template_invalid",
+        unknown: ["shop"],
+      });
+    });
+
+    it("A hyphenated variable such as {shop-name} is refused as unknown, never left in a name", () => {
+      expect(build({ claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop-name}" }, PROFILE)).toEqual({
+        ok: false,
+        code: "template_invalid",
+        unknown: ["shop-name"],
+      });
+    });
+
+    it("Unique always: an edited \"Solder Invoice 1\" is reserved first, so two generated \"Solder Invoice\" take the next free numbers", () => {
+      expect(files([line({ fileName: "Solder Invoice 1" }), line(), line()])).toEqual(["Solder Invoice 1", "Solder Invoice 2", "Solder Invoice 3"]);
+    });
+
+    it("Unique always: with {what}, a Bill described \"Solder 1\" keeps its name and two \"Solder\" step past it", () => {
+      expect(files([line({ what: "Solder 1" }), line(), line()], "{what}")).toEqual(["Solder 1", "Solder 2", "Solder 3"]);
+    });
+
+    it("Two edited names that clash, whatever the case, refuse the build naming both lines", () => {
+      const lines = [line({ billId: "b-kit-1", fileName: "Club Kit" }), line({ billId: "b-other" }), line({ billId: "b-kit-2", fileName: "club kit" })];
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({
+        ok: false,
+        code: "file_name_clash",
+        lines: ["b-kit-1", "b-kit-2"],
+      });
+    });
+
+    it("Safe names: path separators, characters illegal on Windows or macOS and control characters become spaces; leading dots, trailing dots and spaces go; runs of spaces collapse", () => {
+      expect(files([line({ what: '..a/b\\c:d*e?f"g<h>i|j\u0007k  l. ' })], "{what}")).toEqual(["a b c d e f g h i j k l"]);
+    });
+
+    it("Safe names apply to edited names too", () => {
+      expect(files([line({ fileName: "..Solder: flux / Nov.  " })])).toEqual(["Solder flux Nov"]);
+    });
+
+    it("A name left empty becomes the Bill kind word, numbered like any other", () => {
+      expect(files([line({ what: "???" })], "{what}")).toEqual(["Invoice"]);
+      expect(files([line({ what: "///" }), line({ what: "..." }), line({ kind: "informal", fileName: ". ." })], "{what}")).toEqual(["Invoice 1", "Invoice 2", "Bill"]);
+    });
+
+    it("An empty part in brackets goes with its brackets: \"({vendor}) {what}\" with no vendor is the description alone", () => {
+      expect(files([line({ vendor: null }), line({ what: "Rivets" })], "({vendor}) {what}")).toEqual(["Solder", "(Gizmo Parts Bazaar) Rivets"]);
+    });
+
+    it("Clash with {n} in the pattern: a generated name meeting an edited one takes the number where {n} is", () => {
+      expect(files([line({ fileName: "Solder Invoice" }), line()], "{what} {n} {kind}")).toEqual(["Solder Invoice", "Solder 1 Invoice"]);
+    });
+
+    it("Unicode form ignored: generated \"Café\" composed and decomposed are one name, numbered, both written composed", () => {
+      expect(files([line({ what: "Café" }), line({ what: "Café" })], "{what}")).toEqual(["Café 1", "Café 2"]);
+    });
+
+    it("Unicode form ignored: two edited \"Café\", composed and decomposed, refuse the build naming both lines", () => {
+      const lines = [line({ billId: "b-cafe-1", fileName: "Café" }), line({ billId: "b-cafe-2", fileName: "CAFÉ" })];
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({
+        ok: false,
+        code: "file_name_clash",
+        lines: ["b-cafe-1", "b-cafe-2"],
+      });
+    });
+
+    it("Safe names: an illegal character becomes a space, so \"a/b\" is \"a b\"", () => {
+      expect(files([line({ what: "a/b" }), line({ what: "Solder:flux" })], "{what}")).toEqual(["a b", "Solder flux"]);
+    });
+
+    it("Safe names: C1 and bidi control characters go", () => {
+      expect(files([line({ what: "Sol\u0085der‮ Inv⁦oice\u0080" })], "{what}")).toEqual(["Solder Invoice"]);
+    });
+
+    it("Safe names: a Windows reserved name, whatever the case, gets \" file\"", () => {
+      expect(files([line({ what: "CON" }), line({ what: "nul" }), line({ what: "Com7" }), line({ what: "lpt1." }), line({ what: "CONSOLE" })], "{what}")).toEqual([
+        "CON file",
+        "nul file",
+        "Com7 file",
+        "lpt1 file",
+        "CONSOLE",
+      ]);
+      expect(files([line({ fileName: "aux" })])).toEqual(["aux file"]);
+    });
+
+    it("Safe names: a name is cut to 120 characters, re-trimmed, before it is numbered", () => {
+      const long = `${"a".repeat(119)} bcd`;
+      expect(files([line({ what: long }), line({ what: long })], "{what}")).toEqual([`${"a".repeat(119)} 1`, `${"a".repeat(119)} 2`]);
+      // With {n} in the pattern, a number that would land past 120 characters goes after the cut name instead.
+      const longer = "a".repeat(200);
+      expect(files([line({ what: longer }), line({ what: longer })], "{what} {n} {kind}")).toEqual([`${"a".repeat(120)} 1`, `${"a".repeat(120)} 2`]);
+      // Cut at a character boundary: an emoji is never split into half a surrogate pair.
+      expect(files([line({ what: `${"a".repeat(119)}\u{1F600}x` })], "{what}")).toEqual([`${"a".repeat(119)}\u{1F600}`]);
+    });
+
+    it("Safe names: a name is also cut to 200 UTF-8 bytes, so non-Latin names fit a 255-byte file system", () => {
+      const hindi = "क".repeat(120); // 3 bytes each: 360 bytes in 120 characters
+      const [name] = files([line({ what: hindi })], "{what}");
+      expect(name).toBe("क".repeat(66));
+      expect(Buffer.byteLength(name!)).toBeLessThanOrEqual(200);
+      // Numbered with {n} in the pattern: the number goes after the cut name rather than past the byte cap.
+      const both = files([line({ what: hindi }), line({ what: hindi })], "{what} {n}");
+      expect(both).toEqual([`${"क".repeat(66)} 1`, `${"क".repeat(66)} 2`]);
+    });
+
+    it("Edited names changed by making them safe are listed with what was typed and what is used; others are not", () => {
+      const lines = [
+        line({ billId: "b-flux", fileName: "Solder: flux" }),
+        line({ billId: "b-kept", fileName: "Rivets" }),
+        line({ billId: "b-cafe", fileName: "Café" }),
+        line({ billId: "b-none", fileName: "///" }),
+        line({ billId: "b-gen" }),
+      ];
+      const built = build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
+      expect(built).toMatchObject({
+        ok: true,
+        renamed: [
+          { billId: "b-flux", typed: "Solder: flux", used: "Solder flux" },
+          { billId: "b-none", typed: "///", used: "Invoice" },
+        ],
+      });
+    });
+  });
+
+  describe("Form and breakdown", () => {
+    const built = (lines: ClaimLine[], mail: Mail | null = null) => build({ claimName: "2026/November1", lines }, { mail, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
+
+    it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together; the rounded total and its words", () => {
+      const lines = [
+        line({ billId: "b-robo-1", purpose: "Robotics club", what: "Servo", amount: rs("1,180.25") }),
+        line({ billId: "b-none-1", what: "Solder", amount: rs("180.00") }),
+        line({ billId: "b-week-1", purpose: "O-week", what: "Banner", amount: rs("1,000.00") }),
+        line({ billId: "b-robo-2", purpose: "Robotics club", what: "Wheels", amount: rs("0.00") }),
+      ];
+      const result = built(lines);
+      if (!result.ok) throw new Error("expected a package");
+      expect(result.groups.map((g) => [g.purpose, g.lines.map((l) => l.billId)])).toEqual([
+        ["Robotics club", ["b-robo-1", "b-robo-2"]],
+        [null, ["b-none-1"]],
+        ["O-week", ["b-week-1"]],
+      ]);
+      expect(formatRupees(result.total)).toBe("₹2,361.00");
+      expect(result.totalInWords).toBe("Two Thousand Three Hundred Sixty-One Rupees Only");
+    });
+
+    it("Invoice data only: a form line carries date, bill no, text, amount and remark, and no vendor or person", () => {
+      const result = built([line({ billId: "b-1", amount: rs("1,180.25"), remark: "₹200.00 refunded" })]);
+      expect(result).toMatchObject({ ok: true });
+      if (!result.ok) return;
+      expect(result.groups[0].lines[0]).toEqual({
+        billId: "b-1",
+        date: "2026-11-12",
+        billNo: "GPB-1042",
+        what: "Solder",
+        amount: rs("1,180.25"),
+        remark: "₹200.00 refunded",
+        noBill: false,
+        file: "Solder Invoice",
+      });
+    });
+
+    it("No-bill line on the form: \"Auto to hardware market\", ₹60.00, remark \"No bill (cash)\" is one line, marked no bill, with no file", () => {
+      const result = built([line({ billId: "b-auto", kind: "no_bill", what: "Auto to hardware market", amount: rs("60.00"), remark: "No bill (cash)", billNo: null, billDate: null, vendor: "Auto" })]);
+      expect(result).toMatchObject({
+        ok: true,
+        groups: [{ purpose: null, lines: [{ billId: "b-auto", date: null, billNo: null, what: "Auto to hardware market", amount: rs("60.00"), remark: "No bill (cash)", noBill: true, file: null }] }],
+      });
+    });
+
+    it("A Claim of only no-bill lines builds: total ₹80.00, no file at all", () => {
+      const result = built([
+        line({ kind: "no_bill", what: "Auto to hardware market", amount: rs("60.00"), remark: "No bill (cash)" }),
+        line({ kind: "no_bill", what: "Refund short", amount: rs("20.00"), remark: "Refund short by ₹20.00" }),
+      ]);
+      if (!result.ok) throw new Error("expected a package");
+      expect(result.groups.flatMap((g) => g.lines.map((l) => l.file))).toEqual([null, null]);
+      expect(formatRupees(result.total)).toBe("₹80.00");
+    });
+
+    it("Mail: filled from the Fund's template; nothing about the Purpose \"O-week\" is added to a subject that does not ask for it", () => {
+      const mail: Mail = { to: ["accounts@example.test"], cc: [], subject: "Claim {claim_name}", body: "{bill_count} bills, {total}" };
+      expect(built([line({ purpose: "O-week", amount: rs("410.40") })], mail)).toMatchObject({
+        ok: true,
+        mail: { to: ["accounts@example.test"], cc: [], subject: "Claim 2026/November1", body: "1 bills, ₹411.00" },
+      });
+    });
+
+    it("A Fund with no mail builds with no mail; one whose mail names an unknown variable refuses the build, naming it", () => {
+      expect(built([line()])).toMatchObject({ ok: true, mail: null });
+      expect(built([line()], { to: [], cc: [], subject: "{approver}", body: "" })).toEqual({ ok: false, code: "template_invalid", unknown: ["approver"] });
+    });
+
+    it("Profile data used: the form carries the Claimant's full name, employee code and designation, and {claimant} is the full name", () => {
+      const mail: Mail = { to: [], cc: [], subject: "Claim from {claimant}", body: "" };
+      expect(built([line()], mail)).toMatchObject({
+        ok: true,
+        profile: { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" },
+        mail: { subject: "Claim from Johnny Bravo" },
+      });
+    });
+
+    it("A profile with a blank full name, employee code or designation refuses the build, naming each blank field", () => {
+      const lines = { claimName: "2026/November1", lines: [line()] };
+      const templates = { mail: null, fileNamePattern: MAKERSPACE_FILES };
+      expect(build(lines, templates, { fullName: "  ", employeeCode: "LAB-0042", designation: "" })).toEqual({
+        ok: false,
+        code: "missing_profile_field",
+        fields: ["fullName", "designation"],
+      });
+      expect(build(lines, templates, { ...PROFILE, employeeCode: "\t" })).toEqual({ ok: false, code: "missing_profile_field", fields: ["employeeCode"] });
+    });
   });
 });
 
