@@ -110,8 +110,9 @@ export const bills = pgTable(
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
     // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
     claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
-    // Don't claim it, left on its submitted Claim by a close: Owed to university once that Claim is reimbursed.
-    leftOnClaim: boolean("left_on_claim").notNull().default(false),
+    // Don't claim it, left on its submitted Claim by a close: that close's reason (a recall that cancels it writes off what
+    // it covered with it); Owed to university once that Claim is reimbursed. Null: not left.
+    leftOnClaim: text("left_on_claim"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -119,6 +120,7 @@ export const bills = pgTable(
     check("bills_kind", sql`${t.kind} in ('invoice', 'informal', 'payment_proof', 'no_bill')`),
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
+    check("bills_left_on_claim", sql`${t.leftOnClaim} in ('personal', 'duplicate', 'written_off')`),
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)

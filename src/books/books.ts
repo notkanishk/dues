@@ -21,7 +21,7 @@ import {
   closeChoiceCount,
   type CloseExpense,
   type Duplicate,
-  isBillChoice,
+  closeBillChoices,
   isPayment,
   type CloseChoice,
   type CloseReason,
@@ -145,7 +145,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         claimId: b.claimId,
         // ponytail: no Check is stored until LogDocument raises them (tasks 3.9, 3.10); none is open until then.
         openCheck: false,
-        leftOnClaim: b.leftOnClaim,
+        leftOnClaim: b.leftOnClaim as CloseReason | null, // the bills_left_on_claim check keeps it one of these
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -244,10 +244,7 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
  * A close's Move it choices (expense-tracking "Closing an Expense" (D2)), as [billId, toExpenseId], by the core's own shape
  * check; anything malformed is the core's to refuse.
  */
-const closeMoves = (command: CloseExpense) =>
-  Object.entries(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).flatMap(([billId, c]) =>
-    isBillChoice(c) && c.choice === "move" ? [[billId, c.toExpenseId] as const] : [],
-  );
+const closeMoves = (command: CloseExpense) => closeBillChoices(command).flatMap(([billId, c]) => (c.choice === "move" ? [[billId, c.toExpenseId] as const] : []));
 
 /**
  * Whose lock a command takes (design D5): the owners of the Expenses it touches, in ID order, so two Claimants are
@@ -619,7 +616,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.update(bills).set({ cancelledAt: at, cancelReason: event.reason }).where(eq(bills.id, event.billId));
       return;
     case "BillLeftOnClaim":
-      await tx.update(bills).set({ leftOnClaim: true }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ leftOnClaim: event.reason }).where(eq(bills.id, event.billId));
       return;
     case "RefundExpected":
       await tx.insert(refunds).values({

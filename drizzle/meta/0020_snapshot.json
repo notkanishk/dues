@@ -231,10 +231,9 @@
         },
         "left_on_claim": {
           "name": "left_on_claim",
-          "type": "boolean",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": false
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -379,6 +378,10 @@
         "bills_closed_as": {
           "name": "bills_closed_as",
           "value": "\"bills\".\"closed_as\" in ('refund_coming', 'claim_without_bill', 'not_claiming')"
+        },
+        "bills_left_on_claim": {
+          "name": "bills_left_on_claim",
+          "value": "\"bills\".\"left_on_claim\" in ('personal', 'duplicate', 'written_off')"
         }
       },
       "isRLSEnabled": false

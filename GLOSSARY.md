@@ -138,7 +138,7 @@ The single bank credit from the university that pays a Claim in full.
 _Avoid_: Payout, settlement
 
 **Owed to university**:
-Money a Claimant must give back because a Bill on a submitted Claim was later returned, or partly refunded, to them; settled by repaying it.
+Money a Claimant must give back because a Bill on a submitted Claim was later returned, or partly refunded, to them; or because a Bill they chose not to claim was paid anyway: one left on its submitted Claim (Leave on Claim), once that Claim is reimbursed, or one on a reimbursed Claim (Don't claim it). A Bill's line is owed back once in all. Settled by repaying it.
 _Avoid_: Clawback, negative claim
 
 **Ledger**:

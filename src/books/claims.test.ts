@@ -837,28 +837,62 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }, { billId: b.billId }], total: rupees(10000) } });
   });
 
-  it("Close keeping B-431 and leaving B-432 on the submitted Claim: once reimbursed only B-432's ₹500.00 is Owed, and its document is not retagged", async () => {
-    const mickey = claimant();
-    // One ₹1,000.00 shop Expense with two Invoices of ₹500.00 each, both sent.
+  /** One ₹1,000.00 shop Expense with two Invoices of ₹500.00 each (B-431, B-432), both sent. */
+  const twoSent = async (mickey: Actor) => {
     const a = await invoice(mickey, 50000, `SI-${randomUUID().slice(0, 8)}`);
     await db.update(expenses).set({ amountPaise: 100000 }).where(eq(expenses.id, a.expenseId));
     const [second] = await db
       .insert(bills)
       .values({ expenseId: a.expenseId, kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, amountPaise: 50000, fulfilledOn: "2026-11-19", paperlessId: 8 })
       .returning();
-    const left = second!.id;
-    const claimId = await sentClaim(mickey, a.billId, left);
-    const close = { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {}, bills: { [a.billId]: { choice: "keep" }, [left]: { choice: "leave" } } } as const;
-    expect(ok(await books.execute(mickey, close)).events.map((e) => e.type)).toEqual(["BillLeftOnClaim"]);
-    // Recalling would take B-432 off and cancel it: listed before confirming (platform-foundations "Automatic changes are shown").
+    return { expenseId: a.expenseId, kept: a.billId, left: second!.id, claimId: await sentClaim(mickey, a.billId, second!.id) };
+  };
+  const leaving = (expenseId: string, kept: string, left: string) =>
+    ({ type: "CloseExpense", expenseId, reason: "personal", refunds: {}, bills: { [kept]: { choice: "keep" }, [left]: { choice: "leave" } } }) as const;
+  /** twoSent, closed as personal keeping B-431 and leaving B-432 on the Claim. */
+  const keptAndLeft = async (mickey: Actor) => {
+    const { expenseId, kept, left, claimId } = await twoSent(mickey);
+    expect(ok(await books.execute(mickey, leaving(expenseId, kept, left))).events.map((e) => e.type)).toEqual(["BillLeftOnClaim"]);
+    return { expenseId, left, claimId };
+  };
+  const leftRetag = (billId: string) => ({ name: "paperless.setTags", data: { billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } });
+
+  it("Close keeping B-431 and leaving B-432 on the submitted Claim: once reimbursed only B-432's ₹500.00 is Owed, and its document is not retagged", async () => {
+    const mickey = claimant();
+    const { left, claimId } = await keptAndLeft(mickey);
+    // Recalling would take B-432 off, cancel it and write off its ₹500.00 as personal: listed before confirming
+    // (platform-foundations "Automatic changes are shown").
     expect(await books.preview(mickey, { type: "RecallClaim", claimId })).toMatchObject({
       ok: true,
-      events: [{ type: "ClaimRecalled" }, { type: "BillRemovedFromClaim", billId: left }, { type: "BillCancelled", billId: left, reason: "cancelled" }],
-      jobs: [claimTags(claimId, "reimb:ready", { exceptBillIds: [left] })],
+      events: [
+        { type: "ClaimRecalled" },
+        { type: "BillRemovedFromClaim", billId: left },
+        { type: "BillCancelled", billId: left, reason: "cancelled" },
+        { type: "ExpenseRemainderWrittenOff", reason: "personal", amount: rupees(50000) },
+      ],
+      jobs: [claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)],
     });
     ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }));
     expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ billId: left, claimId, amount: rupees(50000) }] });
     expect(enqueued.at(-1)).toEqual(claimTags(claimId, "reimb:reimbursed", { exceptBillIds: [left] }));
+  });
+
+  it("Recall after a close kept B-431 and left B-432: B-432 is cancelled, its ₹500.00 written off with the close reason, the Expense stays open at ₹0.00, and B-432's document loses reimb:claimed", async () => {
+    const mickey = claimant();
+    const { expenseId, left, claimId } = await keptAndLeft(mickey);
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    expect(enqueued.slice(-2)).toEqual([claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)]);
+    expect(await expenseOf(mickey, expenseId)).toMatchObject({ status: "open", openAmount: rupees(0) });
+    expect((await db.select().from(writeOffs).where(eq(writeOffs.expenseId, expenseId))).map((w) => [w.closeReason, w.amountPaise])).toEqual([["personal", 50000]]);
+  });
+
+  it("A ₹200.00 partial Refund on a sent ₹500.00 Bill, then left on its Claim: once reimbursed ₹300.00 more is Owed, ₹500.00 in all", async () => {
+    const mickey = claimant();
+    const { expenseId, kept, left, claimId } = await twoSent(mickey);
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: left, amount: rupees(20000), reason: "partial" }));
+    ok(await books.execute(mickey, leaving(expenseId, kept, left)));
+    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }));
+    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ amount: rupees(20000) }, { amount: rupees(30000) }] });
   });
 
   it("One Bill on two Claimants' Claims at once fails closed (design D5, bills_on_claim_number): exactly one holds it, the other is blocked", async () => {
