@@ -1,8 +1,8 @@
 // Reminders' rules (design §8, reminders spec): pure, a snapshot of one Claimant's books and the clock in, attention
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
-import type { Money } from "@/src/money/money";
+import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning } from "./duplicates";
-import { awaited, type ClaimState, deriveBill, deriveExpense, described, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -19,6 +19,8 @@ export type AttentionSnapshot = {
   readonly owed: readonly OwedState[];
   /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
   readonly duplicates?: readonly DuplicateWarning[];
+  /** What the duplicate guard blocks each ready Bill on, as filing its File would read it (Slice.duplicates); absent: none. */
+  readonly blockers?: Readonly<Record<string, readonly Duplicate[]>>;
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -89,18 +91,29 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
 
 /**
  * Home's three lists as data (expense-tracking "Home lists and the Advance block"): Waiting for invoice; Ready to file,
- * ready Bills with one File per Claim that would be built, so one per Fund (claims "Filing by Fund"), in the order first
- * met; Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
+ * every ready Bill with why filing would not take it now (fileBlock, claimableBill's rule), in one File per Claim that
+ * would be built, so one per Fund (claims "One Claim per Fund"), in the order first met; Filed awaiting money, submitted
+ * Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
-  const files = new Map<string, string[]>();
+  const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers };
+  const files = new Map<string, { billId: string; block: FileBlock | null; amount: Money | null }[]>();
   for (const e of snapshot.expenses) {
-    if (e.draft) continue;
-    for (const b of e.bills) if (deriveBill(b) === "ready" && !openCheck(b)) files.set(e.fundId, [...(files.get(e.fundId) ?? []), b.id]);
+    for (const b of e.bills) {
+      // Shown with its block, never dropped silently (duplicate-guard "Cross-Claimant disclosure"; claims "Default selection").
+      const block = fileBlock(slice, b.id);
+      if (block === undefined) continue;
+      files.set(e.fundId, [...(files.get(e.fundId) ?? []), { billId: b.id, block, amount: claimable(e, b.id).amount }]);
+    }
   }
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
-    readyToFile: [...files].map(([fundId, billIds]) => ({ fundId, billIds })),
+    // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). A draft Claim the Fund
+    // already has is not in it, though filing adds onto that draft (C3; owner question FL3).
+    readyToFile: [...files].map(([fundId, lines]) => {
+      const fileable = lines.filter((l): l is typeof l & { amount: Money } => l.block === null && l.amount !== null);
+      return { fundId, bills: lines.map(({ billId, block }) => ({ billId, block })), billIds: fileable.map((l) => l.billId), total: claimTotal(fileable.map((l) => l.amount)) };
+    }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
   };
 }

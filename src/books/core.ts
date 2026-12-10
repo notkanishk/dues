@@ -1249,24 +1249,53 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
 
 /**
  * The one eligibility rule for a Bill going onto a Claim (claims "Claim eligibility of Bills"), on every path that adds
- * one: ready only; then blocked, in the spec's order, by an open Check, a Ledger match, a shared Bill with no Payback
- * link, and a missing "what for" (the UI offers the inline field and tries again). A Bill of a Fund other than the
- * Claim's (fundId; a new Claim's is its first Bill's) is refused as invalid_transition.
+ * one: ready only; then blocked, in the spec's order, by an open Check, then as fileBlock says. A Bill of a Fund other
+ * than the Claim's (fundId; a new Claim's is its first Bill's) is refused as invalid_transition.
  */
-function claimableBill(slice: Slice, billId: string, fundId: string | undefined) {
+export function claimableBill(slice: Slice, billId: string, fundId: string | undefined) {
+  const found = readyBill(slice, billId);
+  if (!found.ok) return found;
+  const block = blockOf(slice, found.expense, found.bill);
+  if (block) return block.reason === "no_amount" ? rejectField("amount") : { ok: false as const, ...block };
+  if (draftMisfit(found.expense, fundId ?? found.expense.fundId) === "fund") return reject("invalid_transition"); // a Claim of another Fund
+  return found;
+}
+
+/** Why filing would not take a ready Bill now (Home's Ready to file shows it beside the Bill). */
+export type FileBlock =
+  | { readonly reason: "blocked_duplicate"; readonly blocker: Duplicate }
+  | { readonly reason: "needs_description"; readonly field: "whatFor" }
+  | { readonly reason: "no_amount" };
+
+/**
+ * Home's question of claimableBill's rule, for a Bill on Ready to file: why filing would not take it now, null when it
+ * would; undefined when it is not on Ready to file at all (not ready, not an open Expense's, or held by an open Check,
+ * which its Check match item shows).
+ */
+export function fileBlock(slice: Slice, billId: string): FileBlock | null | undefined {
+  const found = readyBill(slice, billId);
+  return found.ok ? blockOf(slice, found.expense, found.bill) : undefined;
+}
+
+/** The Bill when it is ready and no open Check holds it. */
+function readyBill(slice: Slice, billId: string) {
   const found = findBill(slice, billId);
   if (!found.ok) return found;
-  const { expense, bill } = found;
-  if (deriveBill(bill) !== "ready") return reject("invalid_transition"); // already on a Claim is claimed, not ready
-  if (openCheck(bill)) return reject("blocked_check");
-  const duplicate = duplicateOf(slice, bill.id);
-  if (duplicate) return duplicate;
-  const misfit = draftMisfit(expense, fundId ?? expense.fundId);
-  if (misfit === "whatFor") return { ok: false as const, reason: "needs_description" as const, field: "whatFor" };
-  // A ready Bill whose amount could not be read has no line to put on the form.
-  if (!claimableOf(expense, bill).amount) return rejectField("amount");
-  if (misfit === "fund") return reject("invalid_transition"); // a Claim of another Fund
+  if (deriveBill(found.bill) !== "ready") return reject("invalid_transition"); // already on a Claim is claimed, not ready
+  if (openCheck(found.bill)) return reject("blocked_check");
   return found;
+}
+
+/**
+ * In the spec's order after an open Check: the duplicate guard's first match (its rule only), a missing "what for" (the
+ * UI offers the inline field and tries again), and an amount that could not be read (no line to put on the form).
+ */
+function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBlock | null {
+  const duplicate = duplicateOf(slice, bill.id);
+  if (duplicate) return { reason: duplicate.reason, blocker: duplicate.blocker };
+  if (!described(expense.whatFor)) return { reason: "needs_description", field: "whatFor" };
+  if (!claimableOf(expense, bill).amount) return { reason: "no_amount" };
+  return null;
 }
 
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */

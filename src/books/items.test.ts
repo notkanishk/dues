@@ -139,7 +139,7 @@ describe("home(actor)", () => {
     expect(read).toEqual({
       ok: true,
       waitingForInvoice: [{ expenseId: waiting.expenseId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^E-\d+$/) }],
-      readyToFile: [{ fundId: MAKERSPACE, billIds: [ready.billId], claimantId: mickey.claimantId, references: [expect.stringMatching(/^B-\d+$/)] }],
+      readyToFile: [{ fundId: MAKERSPACE, bills: [{ billId: ready.billId, block: null, reference: expect.stringMatching(/^B-\d+$/) }], billIds: [ready.billId], total: rupees(25000), claimantId: mickey.claimantId }],
       filedAwaitingMoney: [],
     });
   });

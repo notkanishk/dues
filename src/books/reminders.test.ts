@@ -194,6 +194,7 @@ describe("Rules whose data Dues does not hold yet", () => {
 
 describe("Home lists", () => {
   const FUND = "00000000-0000-7000-8000-0000000000f1";
+  const fileable = (billId: string) => ({ billId, block: null });
   const entry = (id: string, fundId = MAKERSPACE) => expense({ id, kind: "shop", fundId, bills: [bill({ id: `b-${id}`, kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)" })] });
 
   it("Waiting for invoice lists open Expenses with no Bill document yet, but never an entry without a bill or a draft", () => {
@@ -208,14 +209,50 @@ describe("Home lists", () => {
   it("Ready to file lists ready Bills with one File per Fund, in the order first met", () => {
     const lists = homeLists(snapshot({ expenses: [entry("e-1"), entry("e-2", FUND), entry("e-3"), expense({ id: "e-4" })] }));
     expect(lists.readyToFile).toEqual([
-      { fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-3"] },
-      { fundId: FUND, billIds: ["b-e-2"] },
+      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), fileable("b-e-3")], billIds: ["b-e-1", "b-e-3"], total: rupees(100000) },
+      { fundId: FUND, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(50000) },
+    ]);
+  });
+
+  it("Ready to file: each Fund's File has its own total, its Bills summed and rounded up to the rupee (claims \"One Claim per Fund\", \"Total rounded up\")", () => {
+    const of = (id: string, paise: number, fundId = MAKERSPACE) => {
+      const e = entry(id, fundId);
+      return { ...e, amount: rupees(paise), bills: [{ ...e.bills[0]!, amount: rupees(paise) }] };
+    };
+    // ₹2,360.00 + ₹0.25 = ₹2,360.25 → ₹2,361.00; the other Fund's ₹410.40 → ₹411.00, never summed with it.
+    expect(homeLists(snapshot({ expenses: [of("e-1", 236000), of("e-2", 41040, FUND), of("e-3", 25)] })).readyToFile).toEqual([
+      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), fileable("b-e-3")], billIds: ["b-e-1", "b-e-3"], total: rupees(236100) },
+      { fundId: FUND, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(41100) },
+    ]);
+    // A ready Bill whose amount could not be read stays listed, saying so, and is not in the total filing would make.
+    const blank = { ...entry("e-4"), bills: [{ ...entry("e-4").bills[0]!, amount: null }] };
+    expect(homeLists(snapshot({ expenses: [of("e-1", 236000), blank] })).readyToFile).toEqual([
+      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), { billId: "b-e-4", block: { reason: "no_amount" } }], billIds: ["b-e-1"], total: rupees(236000) },
     ]);
   });
 
   it("Ready to file leaves out a Bill with an open Check: filing it would refuse the whole File (claims \"Open Check\")", () => {
     const checked = expense({ id: "e-2", kind: "shop", bills: [bill({ id: "b-e-2", kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)", couldAlsoBe: ["e-1"] })] });
-    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"] }]);
+    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, bills: [fileable("b-e-1")], billIds: ["b-e-1"], total: rupees(50000) }]);
+  });
+
+  it("Ready to file keeps every ready Bill, each saying why filing would not take it now; the File's Bills and total are only those it would (claims \"Default selection\", duplicate-guard \"Cross-Claimant disclosure\")", () => {
+    const undescribed = { ...entry("e-3"), whatFor: "  " };
+    const lists = homeLists(snapshot({ expenses: [entry("e-1"), entry("e-2"), undescribed, entry("e-4")], blockers: { "b-e-2": ["ledger"], "b-e-4": ["on_claim", "shared"] } }));
+    expect(lists.readyToFile).toEqual([
+      {
+        fundId: MAKERSPACE,
+        bills: [
+          fileable("b-e-1"),
+          { billId: "b-e-2", block: { reason: "blocked_duplicate", blocker: "ledger" } },
+          { billId: "b-e-3", block: { reason: "needs_description", field: "whatFor" } },
+          // The guard's first match in the spec's order, as filing would refuse it: only the rule, nothing of the other Bill.
+          { billId: "b-e-4", block: { reason: "blocked_duplicate", blocker: "shared" } },
+        ],
+        billIds: ["b-e-1"],
+        total: rupees(50000),
+      },
+    ]);
   });
 
   it("Filed awaiting money lists submitted Claims not yet reimbursed", () => {
