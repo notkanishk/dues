@@ -565,7 +565,7 @@ function methodOf(links: Links, current: string | null, named: string | null | u
 const isText = (v: unknown) => v === undefined || v === null || typeof v === "string";
 const isRemark = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 /** Has the "what for" a Bill needs before it goes on a Claim (claims "Claim eligibility of Bills"): not blank. */
-const described = (whatFor: string | null | undefined) => !!whatFor?.trim();
+export const described = (whatFor: string | null | undefined) => !!whatFor?.trim();
 /**
  * The one rule for whether an Expense's Bill still fits a draft Claim of this Fund (claims "Claim eligibility of Bills",
  * "Expense moved while its Bill is on a draft"): null when it does, else what it lacks, a What for named first.
@@ -1421,7 +1421,7 @@ function withdrawn(expense: ExpenseState, noBill: BillState | undefined, ...then
  */
 const outsideDues = (refund: RefundState) => refund.reason === "partial" && refund.claimAs === "full";
 /** A Refund Dues waits for: expected, and not claimed in full. It holds settling back and is answered on closing. */
-const awaited = (refund: RefundState) => deriveRefund(refund) === "expected" && !outsideDues(refund);
+export const awaited = (refund: RefundState) => deriveRefund(refund) === "expected" && !outsideDues(refund);
 
 /**
  * A Bill's claimable amount (owner decision O4), what its Claim line reads: its amount less the partial Refunds on it

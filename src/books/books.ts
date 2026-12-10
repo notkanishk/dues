@@ -5,6 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
+import { type AttentionExpense, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
 import { type Money, money, sum } from "@/src/money/money";
 import {
   type Actor,
@@ -155,6 +156,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         reference: r.reference,
         billId: r.billId,
         refundedOn: r.refundedOn,
+        expectedSince: r.createdAt, // a Refund is expected from when it is recorded (reminders "Refund owed")
         amount: money(r.amountPaise, r.currency)!,
         reason: r.reason as RefundReason,
         received: r.refundedOn !== null,
@@ -439,10 +441,44 @@ async function linksFor(tx: Tx, claimantId: string, command: LogExpense | LogNoB
 }
 
 /** Their "today" is in their zone; a Claimant with no row (Books tests' Actors) has the default. */
-async function zoneOf(tx: Tx, claimantId: string): Promise<string> {
+async function zoneOf(tx: NodePgDatabase | Tx, claimantId: string): Promise<string> {
   const [zone] = await tx.select({ timeZone: claimantsTable.timeZone }).from(claimantsTable).where(eq(claimantsTable.id, claimantId));
   return zone?.timeZone ?? DEFAULT_TIME_ZONE;
 }
+
+/** The same ownership filter on Owed to university records. */
+const owedScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(owedToUniversity.claimantId, actor.claimantId));
+
+/**
+ * What Reminders reads (design §8 "attentionSnapshot"): one snapshot per Claimant in the Actor's scope, in the order their
+ * first Expense, Claim or record was made, with that Claimant's zone, and every id's Reference (a Claim's: its label).
+ * ponytail: loads all of the scope's Expenses on each read; an admin's is every Claimant's. Narrow to open ones if it slows.
+ */
+async function attentionSnapshots(q: NodePgDatabase, actor: Actor) {
+  const ids = (await q.select({ id: expenses.id }).from(expenses).where(scope(actor))).map((r) => r.id);
+  const loaded = (await loadExpenses(q, actor, ids)).sort((a, b) => (a.state.id < b.state.id ? -1 : 1));
+  const claimRows = await q.select().from(claims).where(claimScope(actor)).orderBy(claims.id);
+  const owedRows = await q.select().from(owedToUniversity).where(and(isNull(owedToUniversity.repaidOn), owedScope(actor))).orderBy(owedToUniversity.id);
+  const references = new Map<string, string>();
+  for (const { row, bills: billRows, refunds: refundRows } of loaded) for (const x of [row, ...billRows, ...refundRows]) references.set(x.id, x.reference);
+  for (const r of claimRows) references.set(r.id, claimLabel(r.name));
+  for (const r of owedRows) references.set(r.id, r.reference);
+  const claimantIds = [...new Set([...loaded.map((e) => e.state.claimantId), ...claimRows.map((r) => r.claimantId), ...owedRows.map((r) => r.claimantId)])];
+  const snapshots = await Promise.all(
+    claimantIds.map(async (claimantId) => {
+      const snapshot: AttentionSnapshot = {
+        expenses: loaded.filter((e) => e.state.claimantId === claimantId).map((e): AttentionExpense => ({ ...e.state, refunds: e.refunds, loggedAt: e.row.createdAt })),
+        claims: claimRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...claimStateOf(r), submittedOn: r.submittedOn })),
+        owed: owedRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...r, amount: money(r.amountPaise, r.currency)! })),
+      };
+      return { claimantId, zone: await zoneOf(q, claimantId), snapshot };
+    }),
+  );
+  return { snapshots, referenceOf: (id: string) => references.get(id)! };
+}
+
+/** What an attention item is about: the most specific id it names. */
+const subjectOf = (item: Record<string, unknown>) => (["refundId", "owedId", "claimId", "billId", "expenseId"].map((k) => item[k]).find((id) => typeof id === "string") as string);
 
 /** The Expenses holding Bills on these Claims. Unscoped, as expenseOf: loadExpenses applies the Actor's scope next. */
 async function expensesOn(q: NodePgDatabase | Tx, claimIds: readonly string[]) {
@@ -1021,7 +1057,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const rows = await db
         .select()
         .from(owedToUniversity)
-        .where(and(isNull(owedToUniversity.repaidOn), isAdmin(actor) ? undefined : eq(owedToUniversity.claimantId, actor.claimantId)))
+        .where(and(isNull(owedToUniversity.repaidOn), owedScope(actor)))
         .orderBy(owedToUniversity.id);
       return {
         ok: true as const,
@@ -1033,6 +1069,40 @@ export function createBooks({ db, now, enqueue }: Deps) {
           claimId: r.claimId,
           amount: money(r.amountPaise, r.currency)!,
         })),
+      };
+    },
+
+    /**
+     * The attention list (reminders spec; design §8 `items(actor, now)`): every item whose condition holds at `now`, each
+     * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
+     * description: each Expense's). The Actor's own; an admin's by session: every Claimant's (D6). Nothing is stored.
+     */
+    async items(actor: Actor, now: Date) {
+      if (!mayEnter(actor)) return forbidden;
+      const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
+      const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
+        attentionItems(snapshot, now, zone).map((item) =>
+          item.rule === "needs_description"
+            ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
+            : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
+        ),
+      );
+      return { ok: true as const, items };
+    },
+
+    /**
+     * Home's three lists (expense-tracking "Home lists and the Advance block") as data, each entry with its Claimant and
+     * References: Waiting for invoice, Ready to file (one File per Claimant and Fund) and Filed awaiting money. Same scope as items.
+     */
+    async home(actor: Actor) {
+      if (!mayEnter(actor)) return forbidden;
+      const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
+      const lists = snapshots.map(({ claimantId, snapshot }) => ({ claimantId, ...homeLists(snapshot) }));
+      return {
+        ok: true as const,
+        waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),
+        readyToFile: lists.flatMap((l) => l.readyToFile.map((f) => ({ ...f, claimantId: l.claimantId, references: f.billIds.map(referenceOf) }))),
+        filedAwaitingMoney: lists.flatMap((l) => l.filedAwaitingMoney.map((c) => ({ ...c, claimantId: l.claimantId, label: referenceOf(c.claimId) }))),
       };
     },
 

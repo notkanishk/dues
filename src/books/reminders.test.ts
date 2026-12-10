@@ -1,0 +1,225 @@
+import { describe, expect, it } from "vitest";
+import { type BillState, MAKERSPACE } from "./core";
+import { type AttentionExpense, type AttentionRefund, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
+
+// Pure rules (reminders spec): a snapshot and an injected clock in, attention items out. Expected values by hand from the spec.
+const ZONE = "Asia/Kolkata";
+/** 10 Dec 2026, 12:00 in Asia/Kolkata. */
+const NOW = new Date("2026-12-10T06:30:00Z");
+const HOUR = 3_600_000;
+const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+const bill = (b: Partial<BillState> = {}): BillState => ({
+  id: "b-1",
+  kind: "invoice",
+  amount: rupees(50000),
+  billNo: null,
+  billDate: null,
+  fulfilledOn: null,
+  paperlessId: null,
+  differs: false,
+  remarks: null,
+  cancelled: false,
+  closedAs: null,
+  fromBillId: null,
+  claim: null,
+  ...b,
+});
+/** An online Expense of ₹500.00 paid yesterday, its one Bill still expected: nothing to say yet. */
+const expense = (e: Partial<AttentionExpense> = {}): AttentionExpense => ({
+  id: "e-1",
+  claimantId: "00000000-0000-7000-8000-00000000000a",
+  draft: false,
+  closedReason: null,
+  kind: "online",
+  amount: rupees(50000),
+  payee: "Gizmo Parts Bazaar",
+  paidOn: "2026-12-09",
+  whatFor: "Solder wire",
+  fundId: MAKERSPACE,
+  purposeId: null,
+  paymentMethodId: null,
+  bills: [bill()],
+  refunds: [],
+  writtenOff: rupees(0),
+  loggedAt: new Date(NOW.getTime() - HOUR),
+  ...e,
+});
+const snapshot = (s: Partial<AttentionSnapshot>): AttentionSnapshot => ({ expenses: [], claims: [], owed: [], ...s });
+const itemsFor = (s: Partial<AttentionSnapshot>, now = NOW) => attentionItems(snapshot(s), now, ZONE);
+
+describe("Needs-attention rules", () => {
+  it("raises nothing for an Expense paid yesterday whose Bill is on its way", () => {
+    expect(itemsFor({ expenses: [expense()] })).toEqual([]);
+  });
+
+  it("Draft waiting: a draft Expense 25 hours old raises Draft waiting", () => {
+    const draft = expense({ draft: true, loggedAt: new Date(NOW.getTime() - 25 * HOUR) });
+    expect(itemsFor({ expenses: [draft] })).toEqual([{ rule: "draft_waiting", title: "Draft waiting", expenseId: "e-1" }]);
+  });
+
+  it("Draft not yet due: a draft Expense 20 hours old raises nothing", () => {
+    const draft = expense({ draft: true, loggedAt: new Date(NOW.getTime() - 20 * HOUR) });
+    expect(itemsFor({ expenses: [draft] })).toEqual([]);
+  });
+
+  it("Goods late: a Bill expected 8 days after paid-on raises Goods late", () => {
+    expect(itemsFor({ expenses: [expense({ paidOn: "2026-12-02" })] })).toEqual([{ rule: "goods_late", title: "Goods late", expenseId: "e-1", billId: "b-1", days: 8 }]);
+  });
+
+  it("Goods not yet late: a Bill expected for 7 days raises nothing", () => {
+    expect(itemsFor({ expenses: [expense({ paidOn: "2026-12-03" })] })).toEqual([]);
+  });
+
+  it("No 3-day Bill missing item: a Fulfilled Bill with no document, paid 4 days ago, raises nothing", () => {
+    const shop = expense({ kind: "shop", paidOn: "2026-12-06", bills: [bill({ fulfilledOn: "2026-12-06" })] });
+    expect(itemsFor({ expenses: [shop] })).toEqual([]);
+  });
+});
+
+describe("Refunds and Mismatch", () => {
+  /** An Order cancelled in full: its Bill cancelled, ₹500.00 to come back, expected since 29 Nov in Kolkata (11 days). */
+  const cancelled = (refund: Partial<AttentionRefund> = {}) =>
+    expense({
+      paidOn: "2026-11-28",
+      bills: [bill({ cancelled: true })],
+      refunds: [{ id: "r-1", billId: "b-1", amount: rupees(50000), reason: "cancelled", received: false, writtenOff: false, expectedSince: new Date("2026-11-29T06:30:00Z"), ...refund }],
+    });
+
+  it("Refund owed: a Refund expected for 11 days raises Refund owed", () => {
+    expect(itemsFor({ expenses: [cancelled()] })).toEqual([{ rule: "refund_owed", title: "Refund owed", expenseId: "e-1", refundId: "r-1", days: 11 }]);
+  });
+
+  it("a Refund expected for 10 days raises nothing", () => {
+    expect(itemsFor({ expenses: [cancelled({ expectedSince: new Date("2026-11-30T06:30:00Z") })] })).toEqual([]);
+  });
+
+  it("Refund received: once the expected Refund is marked received, its Refund owed item is gone", () => {
+    expect(itemsFor({ expenses: [cancelled({ received: true, receivedAmount: rupees(50000) })] })).toEqual([]);
+  });
+
+  it("Mismatch fires at once: nothing expected, a ₹450.00 Bill on a ₹500.00 Payment paid yesterday raises Mismatch of ₹50.00", () => {
+    const short = expense({ kind: "shop", bills: [bill({ amount: rupees(45000), fulfilledOn: "2026-12-09", paperlessId: 7 })] });
+    expect(itemsFor({ expenses: [short] })).toEqual([{ rule: "mismatch", title: "Mismatch", expenseId: "e-1", amount: rupees(5000) }]);
+  });
+});
+
+describe("Invoice waiting reminder", () => {
+  /** Delivered on the day it was paid, no invoice in hand: in Waiting for invoice. */
+  const delivered = (paidOn: string, bills = [bill({ fulfilledOn: paidOn })]) => expense({ paidOn, bills });
+
+  it("Own order: an Expense with the Claimant as Orderer that has waited 15 days for its Bill raises one Invoice waiting", () => {
+    expect(itemsFor({ expenses: [delivered("2026-11-25")] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 }]);
+  });
+
+  it.todo("Colleague ordered: an Expense ordered by Daisy from Sample Tools that has waited 15 days reads \"Ask Daisy for the Sample Tools invoice\" (needs the Orderer: no orderer on an Expense until People exist)");
+
+  it("Only once: an Expense still waiting at 30 days, with two Bills lacking a document, has one Invoice waiting item", () => {
+    const two = delivered("2026-11-10", [bill({ fulfilledOn: "2026-11-10", amount: rupees(20000) }), bill({ id: "b-2", fulfilledOn: "2026-11-12", amount: rupees(30000) })]);
+    expect(itemsFor({ expenses: [two] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 30 }]);
+  });
+
+  it("Not yet due: an Expense that has waited 14 days raises nothing", () => {
+    expect(itemsFor({ expenses: [delivered("2026-11-26")] })).toEqual([]);
+  });
+
+  it("Entry without a bill: an entry 15 days old raises no Invoice waiting item", () => {
+    const entry = delivered("2026-11-25", [bill({ kind: "no_bill", fulfilledOn: "2026-11-25", remarks: "No bill (cash)" })]);
+    expect(itemsFor({ expenses: [entry] })).toEqual([]);
+  });
+
+  it("Shop Expense with no document: a Fulfilled Bill with no document 15 days after paid-on raises the same Invoice waiting and no other invoice reminder", () => {
+    const shop = expense({ kind: "shop", paidOn: "2026-11-25", bills: [bill({ fulfilledOn: "2026-11-25" })] });
+    expect(itemsFor({ expenses: [shop] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 }]);
+  });
+
+  it("once one of its Bills has a document, the Expense is no longer waiting for an invoice", () => {
+    const one = delivered("2026-11-10", [bill({ fulfilledOn: "2026-11-10", amount: rupees(20000), paperlessId: 7 }), bill({ id: "b-2", fulfilledOn: "2026-11-12", amount: rupees(30000) })]);
+    expect(itemsFor({ expenses: [one] })).toEqual([]);
+  });
+});
+
+describe("Needs description grouped", () => {
+  const undescribed = (id: string) => expense({ id, whatFor: null });
+
+  it("Grouped item: three Expenses without what for raise one item, 3 payments need a description", () => {
+    expect(itemsFor({ expenses: [undescribed("e-1"), undescribed("e-2"), undescribed("e-3")] })).toEqual([
+      { rule: "needs_description", title: "3 payments need a description", expenseIds: ["e-1", "e-2", "e-3"] },
+    ]);
+  });
+
+  it("one Expense without what for reads 1 payment needs a description", () => {
+    expect(itemsFor({ expenses: [undescribed("e-1")] })).toMatchObject([{ title: "1 payment needs a description" }]);
+  });
+
+  it("Description added: an Expense whose what for is filled in leaves the item; a blank one counts as missing", () => {
+    expect(itemsFor({ expenses: [expense({ id: "e-1", whatFor: "Flux pen" }), expense({ id: "e-2", whatFor: "  " }), undescribed("e-3")] })).toEqual([
+      { rule: "needs_description", title: "2 payments need a description", expenseIds: ["e-2", "e-3"] },
+    ]);
+  });
+});
+
+describe("Owed to university, Check match and Claim unpaid", () => {
+  const owed = { id: "o-1", claimantId: "00000000-0000-7000-8000-00000000000a", billId: "b-9", claimId: "c-1", amount: rupees(12000), repaidOn: null };
+
+  it("Owed to university: an open record raises an item until it is repaid", () => {
+    expect(itemsFor({ owed: [owed] })).toEqual([{ rule: "owed_to_university", title: "Owed to university", owedId: "o-1", billId: "b-9", claimId: "c-1", amount: rupees(12000) }]);
+    expect(itemsFor({ owed: [{ ...owed, repaidOn: "2026-12-09" }] })).toEqual([]);
+  });
+
+  it("Check match: a Bill with an unconfirmed Check raises Check match", () => {
+    const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, openCheck: true })] });
+    expect(itemsFor({ expenses: [checked] })).toEqual([{ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1" }]);
+  });
+
+  const submitted = (submittedOn: string) => ({ id: "c-1", claimantId: owed.claimantId, fundId: MAKERSPACE, status: "submitted" as const, name: "Claim Oct 2026", submittedOn });
+
+  it("Claim unpaid: a Claim submitted 46 days ago raises Claim unpaid", () => {
+    expect(itemsFor({ claims: [submitted("2026-10-25")] })).toEqual([{ rule: "claim_unpaid", title: "Claim unpaid", claimId: "c-1", days: 46 }]);
+  });
+
+  it("a Claim submitted 45 days ago, or one reimbursed, raises nothing", () => {
+    expect(itemsFor({ claims: [submitted("2026-10-26"), { ...submitted("2026-09-01"), id: "c-2", status: "reimbursed" }] })).toEqual([]);
+  });
+});
+
+describe("Rules whose data Dues does not hold yet", () => {
+  it.todo("Couldn't read: a Payment proof with no extracted amount raises Couldn't read (needs Intake's payment-proof Expenses and their flag, document-intake \"Couldn't read this payment\")");
+  it.todo("Link as payback: two Claimants holding the same Bill with no link raise Link as payback? for both (needs Payback links, tasks 5.5 and 5.6)");
+  it.todo("Possible duplicate: an open duplicate-guard warning raises Possible duplicate (needs the warn rule and remembered pairs, tasks 5.3 and 5.4)");
+});
+
+describe("Home lists", () => {
+  const FUND = "00000000-0000-7000-8000-0000000000f1";
+  const entry = (id: string, fundId = MAKERSPACE) => expense({ id, kind: "shop", fundId, bills: [bill({ id: `b-${id}`, kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)" })] });
+
+  it("Waiting for invoice lists open Expenses with no Bill document yet, but never an entry without a bill or a draft", () => {
+    const waiting = expense({ id: "e-1" });
+    const delivered = expense({ id: "e-2", kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09" })] });
+    const draft = expense({ id: "e-3", draft: true });
+    expect(homeLists(snapshot({ expenses: [waiting, delivered, entry("e-4"), draft] })).waitingForInvoice).toEqual([{ expenseId: "e-1" }, { expenseId: "e-2" }]);
+  });
+
+  it.todo("Invoice with a colleague: a Payment whose Orderer is Daisy, with no Bill arrived, reads \"Invoice with Daisy\" (needs the Orderer: no orderer on an Expense until People exist)");
+
+  it("Ready to file lists ready Bills with one File per Fund, in the order first met", () => {
+    const lists = homeLists(snapshot({ expenses: [entry("e-1"), entry("e-2", FUND), entry("e-3"), expense({ id: "e-4" })] }));
+    expect(lists.readyToFile).toEqual([
+      { fundId: MAKERSPACE, billIds: ["b-e-1", "b-e-3"] },
+      { fundId: FUND, billIds: ["b-e-2"] },
+    ]);
+  });
+
+  it("Filed awaiting money lists submitted Claims not yet reimbursed", () => {
+    const claim = (id: string, status: "draft" | "submitted" | "reimbursed") => ({ id, claimantId: "x", fundId: MAKERSPACE, status, submittedOn: status === "draft" ? null : "2026-12-01" });
+    expect(homeLists(snapshot({ claims: [claim("c-1", "draft"), claim("c-2", "submitted"), claim("c-3", "reimbursed")] })).filedAwaitingMoney).toEqual([{ claimId: "c-2" }]);
+  });
+});
+
+describe("Ageing in the Claimant's zone", () => {
+  it("Zone-based ageing: paid-on 8 calendar days ago in Asia/Kolkata raises Goods late though fewer than 8 UTC days have passed", () => {
+    // 9 Dec 00:30 in Kolkata is still 8 Dec in UTC: 7 UTC days after 1 Dec, 8 Kolkata days.
+    const justAfterMidnight = new Date("2026-12-08T19:00:00Z");
+    expect(itemsFor({ expenses: [expense({ paidOn: "2026-12-01" })] }, justAfterMidnight)).toMatchObject([{ rule: "goods_late", days: 8 }]);
+    expect(attentionItems(snapshot({ expenses: [expense({ paidOn: "2026-12-01" })] }), justAfterMidnight, "UTC")).toEqual([]);
+  });
+});
