@@ -339,6 +339,11 @@ The system SHALL name each Bill's file that has one in the package from the Fund
 - **WHEN** the Claimant edits two file names at the filing review to "Club Kit" and "club kit", or to "Café" typed in two Unicode forms
 - **THEN** the package is not built, the case and Unicode form being ignored, and both lines are named so the Claimant can fix one
 
+#### Scenario: Names the package keeps
+- **WHEN** a name, edited or generated, ends in .pdf, .jpg, .jpeg, .png, .webp, .heic or .gif, or is "Claim form" or "mail"
+- **THEN** the extension is dropped from the name, the file type's own extension being added to the file, and listed with what was typed when edited
+- **AND** a generated "Claim form" or "mail" is numbered, an edited one refuses the build naming its line
+
 #### Scenario: Edited name made safe is shown
 - **WHEN** the Claimant edits a file's name to "Solder: flux" and making it safe gives "Solder flux"
 - **THEN** the filing review shows the name as typed and the name used
@@ -353,12 +358,14 @@ The system MUST NOT send mail by itself, in any scenario, by any path. It SHALL 
 
 #### Scenario: Zip fallback
 - **WHEN** a Gmail draft is not available
-- **THEN** the Claimant downloads a zip of all the files and a "copy body" button copies the body
+- **THEN** the Claimant downloads a zip holding "Claim form.pdf", each Bill's file under its file name with its extension, and "mail.txt" with To, CC, Subject and the body (left out when the Fund has no mail), and a "copy body" button copies the body
+- **AND** a Bill's file that is missing refuses the zip, naming its line
 - **AND** the app sends nothing
 
 #### Scenario: Gmail blocked
 - **WHEN** Gmail is blocked
-- **THEN** the Claimant gets an .eml file and sends it themselves
+- **THEN** the Claimant gets an .eml file, an unsent draft with To, Cc, Subject and body and the form and each Bill's file attached under the same names as in the zip, and sends it themselves
+- **AND** a Fund with no mail template, or a missing Bill file, refuses the .eml
 
 #### Scenario: No send path
 - **WHEN** any step of building, drafting or downloading a Claim completes
