@@ -54,3 +54,37 @@ describe("the address", () => {
     expect(address("https://dues.example.org/bills/review?reset=1&bill=B-431", "B-432")).toBe("https://dues.example.org/bills/review?bill=B-432");
   });
 });
+
+describe("the end keeps the bench's tube and room (S1)", () => {
+  // React keeps a node when the same type sits in the same place: so the shell must hold the room and the strip at the
+  // same places whether the batch is open or done, and the end must not draw a second set. Nothing that was lit goes dark.
+  /** Where each part starts in the markup: the room, then the screen, then the strip, then the live region. */
+  const order = (html: string, screen: string) => ['class="room', screen, 'class="runw', 'id="live"'].map((m) => html.indexOf(m));
+  it("open and done, the shell holds one room first and one strip after the screen; the end holds neither", async () => {
+    const { Review } = await import("./review");
+    const actor: Actor = { claimantId: "end-s1", roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    const batch = await fixtureReview.load(actor);
+    const open = renderToStaticMarkup(<Review batch={batch} start={null} />);
+    const done = renderToStaticMarkup(<Review batch={{ ...batch, bills: batch.bills.map((b) => ({ ...b, confirmed: true })) }} start={null} />);
+    for (const [html, screen] of [
+      [open, 'id="vroot"'],
+      [done, 'id="end"'],
+    ]) {
+      const at = order(html, screen);
+      expect(at.every((x) => x >= 0)).toBe(true);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+    }
+    // the end's own markup holds no tube and no room
+    const end = done.slice(done.indexOf('id="end"'), done.indexOf("</main>"));
+    expect(end).not.toMatch(/class="(room|runw|tube)/);
+    for (const html of [open, done]) {
+      expect(html.match(/class="room/g)).toHaveLength(1);
+      expect(html.match(/class="runw/g)).toHaveLength(1);
+    }
+    expect(done).toMatch(/class="runw end"/);
+    expect(done).not.toMatch(/class="ct"/); // no tick once the batch is done
+    expect(done.match(/class="ts lit set"/g)).toHaveLength(5);
+    expect(open.match(/class="ct"/g)).toHaveLength(1);
+  });
+});
