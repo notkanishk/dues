@@ -101,6 +101,16 @@ export function Room({ roomRef }: { roomRef: RefObject<HTMLDivElement | null> })
 }
 
 /**
+ * Where a segment plays from: its old place, and its old width as a scale while that stays near 1. A corrected total
+ * can change a width fiftyfold, and a scale that large bends the pill's rounded ends and its 1px inset outline.
+ */
+// ponytail: past 0.67 to 1.5 the width snaps and only the place moves; a clip-path inset would carry the growth too
+export function flipFrom(x: number, was: number, w: number) {
+  const s = was / w;
+  return s >= 2 / 3 && s <= 1.5 ? `translateX(${x}px) scaleX(${s})` : `translateX(${x}px)`;
+}
+
+/**
  * Lays the tube, places the tick and lights the room from the lit length. A level change (`key`) lets the light move;
  * a resize or the first set never animates (the build's one difference from the comp's resize, line 1518). The tube's
  * width is read from where it is going, not where it is: the strip's `.runs` cell in the layout, or the whole screen at
@@ -152,7 +162,7 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
       e.style.width = `${p.w}px`;
       if (!motion || !r || r.width <= 0) return;
       const x = r.left - t0.left;
-      if (Math.abs(x - p.l) > 0.5 || Math.abs(r.width - p.w) > 0.5) e.animate([{ transform: `translateX(${x}px) scaleX(${r.width / p.w})` }, { transform: `translateX(${p.l}px)` }], motion);
+      if (Math.abs(x - p.l) > 0.5 || Math.abs(r.width - p.w) > 0.5) e.animate([{ transform: flipFrom(x, r.width, p.w) }, { transform: `translateX(${p.l}px)` }], motion);
     });
     const tick = tickAt(laid);
     const ct = tube.querySelector<HTMLElement>(".ct");
