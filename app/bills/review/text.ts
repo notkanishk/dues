@@ -1,0 +1,92 @@
+// The screen's words for the seam's codes: what src/review/state.ts derives, said as the comp says it.
+import { formatRupees, type Money } from "@/src/money/money";
+import type { FieldKey, ReviewBill } from "@/src/review/bill-review";
+import { blockedReason, type Ctx, dayDiff, disp, type Focus, isStop, MONTHS, payRel, pendingOf, shownConf, stops, worst, ymd } from "@/src/review/state";
+import * as W from "./words";
+
+/** "14 Nov 2026" */
+export const fmtD = (iso: string) => {
+  const [y, m, d] = ymd(iso);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+};
+/** "14 Nov" */
+export const dayMonth = (iso: string) => {
+  const [, m, d] = ymd(iso);
+  return `${d} ${MONTHS[m - 1]}`;
+};
+
+/** How the total stands to the Payment, in words: "part of Payment", "equals Payment 14 Nov, UPI", "≠ Payment ₹1,180.00 · ₹30.00 less". */
+export function payText(b: ReviewBill, bills: readonly ReviewBill[]): string {
+  const r = payRel(b, bills);
+  if (r.k === "part") return W.NOTE.part;
+  if (r.k === "eq") return W.equalsPayment(dayMonth(b.payment.date), b.payment.method.split(W.J)[0]);
+  if (r.k === "diff") return W.differsBy(formatRupees(b.payment.amount), W.gap(formatRupees(r.by), r.less));
+  return "";
+}
+
+export function valueText(b: ReviewBill, k: FieldKey): string | null {
+  const f = b.fields[k];
+  if (f.value === null) return shownConf(b, f) && f.absent ? W.NOT_ON_BILL : null;
+  return k === "total" ? formatRupees(f.value as Money) : k === "date" ? fmtD(f.value as string) : (f.value as string);
+}
+
+export function stateText(b: ReviewBill, k: FieldKey, bills: readonly ReviewBill[]): string {
+  const f = b.fields[k];
+  const ds = disp(b, k, bills);
+  if (ds === "unlocated" && f.marked) return W.MARKED;
+  if (ds === "confirmed") {
+    const p: string[] = [W.STATE.confirmed];
+    if (f.marked) p.push(W.NOTE.marked);
+    else if (f.placed) p.push(W.NOTE.placed);
+    if (f.differs) p.push(W.NOTE.differs);
+    if (f.absent) p.push(W.NOTE.absent);
+    if (k === "total" && payRel(b, bills).k === "eq") p.push(W.NOTE.equals);
+    if (k === "date" && f.value !== null && dayDiff(f.value as string, b.payment.date) > 10) p.push(W.daysFrom(Math.round(dayDiff(f.value as string, b.payment.date))));
+    return p.join(W.J);
+  }
+  if (ds === "conflict") return `${W.STATE.conflict}${W.J}${f.marked ? W.NOTE.marked : f.state === "unlocated" ? W.NOTE.notFound : f.state === "missing" ? W.NOTE.nothingRead : W.NOTE.onPage}`;
+  return W.STATE[ds];
+}
+
+export function evText(b: ReviewBill, bills: readonly ReviewBill[], phone = false): string {
+  const f = b.fields.total;
+  const ds = disp(b, "total", bills);
+  const r = payRel(b, bills);
+  if (b.reading === "failed" && !f.confirmed) return phone ? W.FAILED_PHONE : W.FAILED;
+  if (b.reading === "reading" && !f.confirmed) return W.READING;
+  if (ds === "confirmed") return stateText(b, "total", bills);
+  if (ds === "conflict") return [payText(b, bills), f.marked ? W.NOTE.marked : f.state === "unlocated" ? W.NOTE.notFound : W.NOTE.onPage].join(W.J);
+  if (ds === "missing") return W.NOTHING_READ;
+  return [W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : ""].filter(Boolean).join(W.J);
+}
+
+export const billWord = (b: ReviewBill, bills: readonly ReviewBill[]) =>
+  b.confirmed ? W.billWord.confirmed : worst(b, bills) === "located" ? W.billWord.review : W.billWord.stops;
+
+export const blockedText = (why: "unseen" | "reading") => (why === "unseen" ? W.UNSEEN : W.READING);
+
+export const arrival = (b: ReviewBill, ctx: Ctx) => W.arrival(b.ref, stops(b, ctx).length, b.confirmed, b.reading === "reading" && !b.confirmed);
+
+export type Primary = { label: string; disabled?: boolean; hint?: string };
+export function primaryInfo(b: ReviewBill, ctx: Ctx, ui: { focus: Focus | null; locating: FieldKey | null; done: boolean }): Primary {
+  if (ui.locating) return { label: W.PRIMARY.cancel };
+  if (ui.done) return { label: W.PRIMARY.done, disabled: true };
+  if (b.confirmed && !stops(b, ctx).length) return { label: W.PRIMARY.next };
+  const why = blockedReason(b);
+  if (why) return { label: why === "reading" ? W.READING : W.PRIMARY.confirm, disabled: true, hint: blockedText(why) };
+  const k = ui.focus;
+  if (k && k !== "confirm" && isStop(b, k, ctx)) {
+    const f = b.fields[k];
+    const pend = pendingOf(b, k, ctx);
+    if (f.state === "missing") return { label: W.PRIMARY.type(k) };
+    if (f.candidates && !f.confirmed) return { label: W.PRIMARY.take(f.candidates[0].text) };
+    if (pend) return { label: W.PRIMARY.usePage(pend.text) };
+    return { label: W.PRIMARY.confirmField(k, valueText(b, k) ?? "") };
+  }
+  const st = stops(b, ctx);
+  if (st.length) return { label: W.PRIMARY.check(st[0]), hint: W.toCheck(st.length) };
+  return { label: W.PRIMARY.bill(b.reopened, formatRupees(b.fields.total.value as Money), payRel(b, ctx.bills).k === "diff") };
+}
+
+/** A value as the screen writes it, for any field. */
+export const shown = (k: FieldKey, v: Money | string) => (k === "total" ? formatRupees(v as Money) : k === "date" ? fmtD(v as string) : (v as string));

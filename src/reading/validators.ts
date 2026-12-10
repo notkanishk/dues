@@ -23,7 +23,7 @@ const ambiguousDate = (printed: string) => {
 
 const GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /** GSTIN check character: base-36 values weighted 1, 2, 1, 2 … from the left, each product's base-36 digits summed. */
-function gstinValid(gstin: string) {
+export function gstinValid(gstin: string) {
   if (!/^\d{2}[0-9A-Z]{13}$/.test(gstin)) return false;
   let sum = 0;
   for (let i = 0; i < 14; i++) {

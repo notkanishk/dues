@@ -1,0 +1,116 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { Actor } from "@/src/books/core";
+import { fixtureReview } from "@/src/review/fixture";
+import { Editor, Foot, Row, type UI } from "./rail";
+
+// While a command is in flight, the control that sent it is aria-disabled and an open editor is read-only.
+async function bills() {
+  const actor: Actor = { claimantId: "rail-test", roles: ["claimant"], via: "session" };
+  fixtureReview.address?.(actor, { reset: true });
+  return (await fixtureReview.load(actor)).bills;
+}
+const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", editError: "", cur: true, busy, hover: null, ...more });
+const ed = { commit() {}, cancel() {} };
+
+describe("in flight", () => {
+  it("the primary and the candidates are aria-disabled, and only then", async () => {
+    const bs = await bills();
+    const v = (busy: boolean) => ({ b: bs[1], ctx: { bills: bs }, ui: ui(busy) }); // B-432: a date to choose
+    const busy = renderToStaticMarkup(<><Foot v={v(true)} locked={false} /><Row v={v(true)} k="date" ed={ed} /></>);
+    expect(busy.match(/<button[^>]*data-act="(confirm|pick)"[^>]*>/g)?.every((b) => b.includes('aria-disabled="true"'))).toBe(true);
+    expect(busy.match(/data-act="pick"/g)?.length).toBe(2);
+    const idle = renderToStaticMarkup(<><Foot v={v(false)} locked={false} /><Row v={v(false)} k="date" ed={ed} /></>);
+    expect(idle).not.toContain("aria-disabled");
+  });
+  it("an open editor is read-only", async () => {
+    const bs = await bills();
+    const v = (busy: boolean) => ({ b: bs[0], ctx: { bills: bs }, ui: ui(busy, { editing: "billNo", focus: "billNo" }) });
+    expect(renderToStaticMarkup(<Editor v={v(true)} k="billNo" {...ed} />)).toMatch(/<input[^>]*readOnly=""/i);
+    expect(renderToStaticMarkup(<Editor v={v(false)} k="billNo" {...ed} />)).not.toMatch(/readOnly/i);
+  });
+});
+
+describe("pointing at a value on the page", () => {
+  it("lights its field: a row, the hero total and a phone cell", async () => {
+    const { Rail, Column } = await import("./rail");
+    const bs = await bills();
+    const v = (k: "date" | "total") => ({ b: bs[0], ctx: { bills: bs }, ui: ui(false, { focus: null, hover: k }) });
+    expect(renderToStaticMarkup(<Row v={v("date")} k="date" ed={ed} />)).toMatch(/class="row ft[^"]* h"/);
+    expect(renderToStaticMarkup(<Rail v={v("total")} ed={ed} canUndo={false} />)).toMatch(/class="A-hero ft[^"]* h"/);
+    const col = renderToStaticMarkup(<Column v={{ ...v("date"), ui: { ...v("date").ui, phone: true } }} ed={ed} canUndo={false} next={null} noText={false} />);
+    expect(col).toMatch(/class="B-cell ft[^"]* h"[^>]*data-key="date"/);
+    const ven = renderToStaticMarkup(<Column v={{ ...v("date"), ui: { ...v("date").ui, phone: true, hover: "vendor" } }} ed={ed} canUndo={false} next={null} noText={false} />);
+    expect(ven).toMatch(/class="B-ven ft[^"]* h"[^>]*data-key="vendor"/);
+    expect(renderToStaticMarkup(<Row v={v("total")} k="date" ed={ed} />)).not.toMatch(/ h"/);
+  });
+});
+
+describe("a refused edit", () => {
+  it("marks the editor invalid and points it at the reason, shown beside it", async () => {
+    const bs = await bills();
+    const v = (status: string) => ({ b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: "gstin", focus: "gstin", status, editError: status }) });
+    const html = renderToStaticMarkup(<Editor v={v("That isn’t a GSTIN")} k="gstin" {...ed} />);
+    const id = /aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(html).toMatch(/aria-invalid="true"/);
+    expect(html).toMatch(new RegExp(`id="${id}"[^>]*>That isn’t a GSTIN<`));
+    expect(renderToStaticMarkup(<Editor v={v("")} k="gstin" {...ed} />)).not.toMatch(/aria-invalid|aria-describedby/);
+  });
+  it("is not marked invalid for a save that failed or went stale", async () => {
+    const bs = await bills();
+    const v = { b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: "gstin", focus: "gstin", status: "Couldn’t save that. Try again." }) };
+    expect(renderToStaticMarkup(<Editor v={v} k="gstin" {...ed} />)).not.toMatch(/aria-invalid|aria-describedby/);
+  });
+  it("takes no more than the 200 characters a value may have", async () => {
+    const bs = await bills();
+    for (const k of ["total", "billNo", "gstin", "vendor"] as const)
+      expect(renderToStaticMarkup(<Editor v={{ b: bs[0], ctx: { bills: bs }, ui: ui(false, { editing: k, focus: k }) }} k={k} {...ed} />)).toMatch(/maxLength="200"/i);
+  });
+});
+
+describe("a field's accessible name", () => {
+  it("says a total differs from its Payment once, with the Payment and the gap", async () => {
+    const { Rail } = await import("./rail");
+    const bs = await bills();
+    const html = renderToStaticMarkup(<Rail v={{ b: bs[2], ctx: { bills: bs }, ui: ui(false, { focus: null }) }} ed={ed} canUndo={false} />);
+    const name = /<section class="A-hero[^"]*"[^>]*aria-label="([^"]+)"/.exec(html)![1];
+    expect(name.match(/differs from Payment/gi)?.length).toBe(1);
+    expect(name).toMatch(/differs from Payment ₹[\d,]+\.\d\d · ₹30\.00 less/);
+    expect(name).not.toMatch(/≠/);
+  });
+});
+
+describe("a field with nothing read (PH9)", () => {
+  it("is a slot that points on the phone, and plain words while pointing or on the next Bill's peek", async () => {
+    const { CropSlot } = await import("./rail");
+    const bs = await bills();
+    const v = (more: Partial<UI>) => ({ b: bs[1], ctx: { bills: bs }, ui: ui(false, { phone: true, focus: null, ...more }) }); // B-432: no GSTIN read
+    const slot = (more: Partial<UI>) => renderToStaticMarkup(<CropSlot v={v(more)} k="gstin" h={44} />).replace(/<[^>]+>/g, "");
+    expect(renderToStaticMarkup(<CropSlot v={v({})} k="gstin" h={44} />)).toMatch(/^<button[^>]*data-act="locate"[^>]*data-key="gstin"/);
+    expect(slot({})).toBe("GSTIN · Point to it");
+    expect(slot({ locating: "total" })).toBe("Nothing read");
+    expect(slot({ cur: false })).toBe("Nothing read");
+  });
+});
+
+describe("still reading (round 3)", () => {
+  it("every field's name says it is being read, as its skeleton does, never a value", async () => {
+    const { Rail } = await import("./rail");
+    const bs = await bills();
+    const b = { ...bs[0], reading: "reading" as const };
+    const html = renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false, { focus: "total" }) }} ed={ed} canUndo={false} />);
+    const names = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]).filter((n) => n !== "Invoices in this file");
+    expect(names).toEqual(["Vendor, Reading the bill…", "Total, Reading the bill…", "Date, Reading the bill…", "Bill number, Reading the bill…", "GSTIN, Reading the bill…"]);
+  });
+});
+
+describe("the phone's peek at the next Bill (round 3)", () => {
+  it("is a picture: aria-hidden, no action, nothing focusable inside", async () => {
+    const { Column } = await import("./rail");
+    const bs = await bills();
+    const html = renderToStaticMarkup(<Column v={{ b: bs[0], ctx: { bills: bs }, ui: ui(false, { phone: true }) }} ed={ed} canUndo={false} next={bs[1]} noText={false} />);
+    const peek = /<div class="B-peek" aria-hidden="true">([\s\S]*)$/.exec(html)?.[1] ?? "";
+    expect(peek).toContain("Next · B-432");
+    expect(peek).not.toMatch(/<button|<a |tabindex="0"|data-act/i);
+  });
+});
