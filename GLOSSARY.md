@@ -87,6 +87,10 @@ _Avoid_: Receipt, voucher
 A Bill whose goods have all arrived (or whose service is done). Only Fulfilled Bills can go on a Claim.
 _Avoid_: Delivered, complete
 
+**Check**:
+A doubt Dues raises when a Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
+_Avoid_: Flag, ambiguity, review
+
 **Reading**:
 One reader's account of what a document says, as printed: from a provider Dues calls, or from a Claimant's own Claude Code. Readings only propose; the Claimant confirms.
 _Avoid_: OCR result, parse, extraction

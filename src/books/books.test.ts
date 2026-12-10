@@ -1239,6 +1239,8 @@ describe("Authorization at the Actor Seam", () => {
     UndoCloseOrder: { type: "UndoCloseOrder", billId: t.expectedBillId },
     MoveBill: { type: "MoveBill", billId: t.fulfilledBillId, toExpenseId: otherExpenseId },
     DetachBill: { type: "DetachBill", billId: t.fulfilledBillId },
+    RaiseCheck: { type: "RaiseCheck", billId: t.fulfilledBillId, couldAlsoBe: [otherExpenseId] },
+    ConfirmMatch: { type: "ConfirmMatch", billId: t.fulfilledBillId },
     CreateClaim: { type: "CreateClaim", billIds: [t.readyBillId] },
     AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
     RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },

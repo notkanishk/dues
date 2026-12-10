@@ -2860,6 +2860,105 @@ describe("MoveBill and DetachBill", () => {
   });
 });
 
+// Checks (bill-matching "Anything else raises a Check"; tasks 3.9, 3.10). Matching ranks the Expenses (matching.ts); Books
+// stores the Check on the Bill it attached and keeps that Bill off every Claim until it is confirmed or moved.
+describe("Checks", () => {
+  const shop = (slice: Slice, expenseId: string, billId: string, paise: number) => {
+    const logged = decide({ ...slice, newIds: [expenseId, billId] }, { ...logExpense("shop", paise), whatFor: "Solder" }, mickey, now);
+    if (!logged.ok) throw new Error("expected Ok");
+    return logged.events.reduce(apply, slice);
+  };
+  const billOf = (slice: Slice, billId: string) => Object.values(slice.expenses).flatMap((e) => e.bills).find((b) => b.id === billId)!;
+  // Three ₹1,180.00 shop Expenses; b-1's Invoice came in (its document attached) and fits all three.
+  const three = () => {
+    const slice = shop(shop(shop(fresh, "e-1", "b-1", 118000), "e-2", "b-2", 118000), "e-3", "b-3", 118000);
+    billOf(slice, "b-1").paperlessId = 7;
+    return slice;
+  };
+  const raise = (billId = "b-1", couldAlsoBe: readonly string[] = ["e-3", "e-2"]) => ({ type: "RaiseCheck", billId, couldAlsoBe }) as const;
+  const confirm = (billId = "b-1") => ({ type: "ConfirmMatch", billId }) as const;
+  const create = (...billIds: string[]) => ({ type: "CreateClaim", billIds }) as const;
+  const checked = () => run(three(), raise()).slice;
+
+  it("Check raised: the Bill stays on the better fit and names the others it could also be, in Matching's order", () => {
+    const { decision, slice } = run(three(), raise());
+    expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "CheckRaised", billId: "b-1", expenseId: "e-1", couldAlsoBe: ["e-3", "e-2"] }] });
+    expect(billOf(slice, "b-1")).toMatchObject({ couldAlsoBe: ["e-3", "e-2"] });
+    expect(slice.expenses["e-1"]!.bills.map((b) => b.id)).toEqual(["b-1"]);
+  });
+
+  it("Open Check blocks claiming: the Bill cannot be added to a Claim", () => {
+    expect(run(checked(), create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
+  });
+
+  it("Confirm: the Check is cleared and the Bill can be claimed", () => {
+    const { decision, slice } = run(checked(), confirm());
+    expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "CheckCleared", billId: "b-1", expenseId: "e-1", by: "confirmed" }] });
+    expect(billOf(slice, "b-1").couldAlsoBe).toBeNull();
+    expect(run(slice, create("b-1"), ["c-1"]).decision).toMatchObject({ ok: true, events: [{ type: "ClaimCreated" }, { type: "BillAddedToClaim", billId: "b-1" }] });
+  });
+
+  it("Move: moved to an Expense the Check names, the Bill belongs to that Expense and the Check is cleared", () => {
+    const { decision, slice } = run(checked(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" });
+    expect(decision).toEqual({
+      ok: true,
+      jobs: [],
+      events: [
+        { type: "CheckCleared", billId: "b-1", expenseId: "e-1", by: "moved" },
+        { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" },
+      ],
+    });
+    expect(slice.expenses["e-2"]!.bills.map((b) => b.id)).toEqual(["b-2", "b-1"]);
+    expect(run(slice, create("b-1"), ["c-1"]).decision).toMatchObject({ ok: true });
+  });
+
+  // claims "Moved to another Fund with an open Check": a move the Check does not name leaves it open.
+  it("a move to an Expense the Check does not name leaves the Check open", () => {
+    const slice = shop(checked(), "e-4", "b-4", 118000);
+    const moved = run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-4" });
+    expect(moved.decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-4" }] });
+    expect(run(moved.slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
+  });
+
+  it("Order number leads the ranking: the split Bill waits for its Check; Move to the other Expense undoes the split and leaves ₹3,000.00 expected", () => {
+    // ₹1,200.00 Invoice with the order number of e-1's ₹3,000.00 Order; e-2 has an Open amount of exactly ₹1,200.00.
+    let slice = run({ ...order(300000), expenses: { "e-1": { ...order(300000).expenses["e-1"]!, whatFor: "Servo" } } }, { type: "SplitExpectedBill", billId: "b-1", amount: rupees(120000), fulfilledOn: "2026-11-19" }, ["b-2"]).slice;
+    billOf(slice, "b-2").paperlessId = 7;
+    slice = shop(slice, "e-2", "b-9", 120000);
+    slice = run(slice, raise("b-2", ["e-2"])).slice;
+    expect(amounts(slice)).toEqual([180000, 120000]); // split now: ₹1,800.00 still expected
+    expect(run(slice, create("b-2"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
+    const moved = run(slice, { type: "MoveBill", billId: "b-2", toExpenseId: "e-2" }).slice;
+    expect(amounts(moved)).toEqual([300000]);
+    expect(derived(moved).bills).toEqual(["expected"]);
+  });
+
+  it.each([
+    ["no Expense it could also be", raise("b-1", []), { ok: false, reason: "validation", field: "couldAlsoBe" }],
+    ["an Expense named twice", raise("b-1", ["e-2", "e-2"]), { ok: false, reason: "validation", field: "couldAlsoBe" }],
+    ["its own Expense", raise("b-1", ["e-1"]), { ok: false, reason: "validation", field: "couldAlsoBe" }],
+    ["an Expense outside the Actor's slice", raise("b-1", ["e-9"]), { ok: false, reason: "not_found" }],
+    ["a Bill outside the Actor's slice", raise("b-8"), { ok: false, reason: "not_found" }],
+  ])("RaiseCheck refuses %s", (_, command, rejection) => {
+    expect(run(three(), command).decision).toEqual(rejection);
+  });
+
+  it("RaiseCheck refuses a Bill that already has one, one on a Claim, one on a submitted Claim, and an expected Bill", () => {
+    expect(run(checked(), raise()).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    const drafted = run(three(), create("b-1"), ["c-1"]).slice;
+    expect(run(drafted, raise()).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    drafted.claims!["c-1"]!.status = "submitted";
+    billOf(drafted, "b-1").claim = "submitted";
+    expect(run(drafted, raise()).decision).toEqual({ ok: false, reason: "locked" });
+    expect(run(shop(order(300000), "e-2", "b-9", 300000), raise("b-1", ["e-2"])).decision).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("ConfirmMatch refuses a Bill with no open Check, and one outside the Actor's slice", () => {
+    expect(run(three(), confirm()).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(run(checked(), confirm("b-8")).decision).toEqual({ ok: false, reason: "not_found" });
+  });
+});
+
 // The Order page (W2.9): what it shows and which commands are open now, from the one decide.
 describe("orderPage", () => {
   const page = (slice: Slice) => orderPage(slice, "e-1", mickey, now)!;
@@ -3037,7 +3136,7 @@ describe("Claim drafts", () => {
 
   it("Open Check: a Bill with an open Check is refused as blocked_check", () => {
     const slice = entries({ paise: 6000 });
-    billOf(slice, "b-1").openCheck = true;
+    billOf(slice, "b-1").couldAlsoBe = ["e-3"];
     expect(run(slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
   });
 
@@ -3057,9 +3156,9 @@ describe("Claim drafts", () => {
 
   it("blockers are named in the spec's order: Check, then the Ledger, then a shared Bill, then what for", () => {
     const slice = { ...entries({ paise: 6000, whatFor: null }), duplicates: { "b-1": ["shared", "ledger"] as const } };
-    billOf(slice, "b-1").openCheck = true;
+    billOf(slice, "b-1").couldAlsoBe = ["e-3"];
     expect(run(slice, create("b-1"), ["c-1"]).decision).toMatchObject({ reason: "blocked_check" });
-    billOf(slice, "b-1").openCheck = false;
+    billOf(slice, "b-1").couldAlsoBe = null;
     expect(run(slice, create("b-1"), ["c-1"]).decision).toMatchObject({ reason: "blocked_duplicate", blocker: "ledger" });
     expect(run({ ...slice, duplicates: { "b-1": ["shared"] } }, create("b-1"), ["c-1"]).decision).toMatchObject({ blocker: "shared" });
   });
@@ -3265,7 +3364,7 @@ describe("Claim drafts", () => {
     // Owner (10 Dec 2026): an open Check keeps a Bill off every Claim, so it moves and leaves its draft but joins no other.
     it("MoveBill to an Expense in another Fund with an open Check: the Bill moves and leaves its draft, but joins no draft", () => {
       const slice = drafted();
-      billOf(slice, "b-1").openCheck = true;
+      billOf(slice, "b-1").couldAlsoBe = ["e-3"];
       const { decision, slice: after } = run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" }, ["c-2"]);
       expect(decision).toEqual({ ok: true, jobs: [], events: [off, { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" }, emptied] });
       expect(billOf(after, "b-1")).toMatchObject({ claim: null, claimId: null });

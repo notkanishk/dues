@@ -167,7 +167,7 @@ describe("Owed to university, Check match and Claim unpaid", () => {
   });
 
   it("Check match: a Bill with an unconfirmed Check raises Check match", () => {
-    const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, openCheck: true })] });
+    const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, couldAlsoBe: ["e-2"] })] });
     expect(itemsFor({ expenses: [checked] })).toEqual([{ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1" }]);
   });
 
