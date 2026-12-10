@@ -457,8 +457,12 @@ export async function lastConfirm() {
   let low = 1;
   let frames = 0;
   let run = true;
+  const edge = () => Math.round($$(".review .runw .ts").at(-1).getBoundingClientRect().right);
+  const from = edge();
+  const rights = new Set();
   const watch = () => {
     for (const e of $$(".review .runw .ts")) low = Math.min(low, Number(getComputedStyle(e).opacity));
+    rights.add(edge());
     frames++;
     if (run) requestAnimationFrame(watch);
   };
@@ -467,7 +471,10 @@ export async function lastConfirm() {
   await new Promise((r) => setTimeout(r, 2500));
   run = false;
   const after = nodes();
-  return { end: !!document.querySelector("#end"), same: before.length === after.length && before.every((n, i) => n && n === after[i]), low, frames, segs: after.length - 2 };
+  const to = edge();
+  // round 3: the run-out moves: the tube's right edge passes through values between the bench's and the screen's
+  const between = [...rights].filter((x) => x > from && x < to).length;
+  return { end: !!document.querySelector("#end"), same: before.length === after.length && before.every((n, i) => n && n === after[i]), low, frames, segs: after.length - 2, from, to, between };
 }
 
 /** The end with reduced motion: the room and the segments are at their final values on the first frame after the confirm. */

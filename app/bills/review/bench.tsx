@@ -31,6 +31,9 @@ export function benchModel(bills: readonly ReviewBill[], ctx: Ctx, idx: number, 
   });
 }
 
+/** The wash's drawn size before its scale; any size works, since the gradient is smooth. */
+const WASH = 1000;
+
 /** Whole pixels, none under 8px; the rounding remainder goes to the widest (comp 1489-1490). */
 export function layBench(ps: readonly Seg[], width: number): Laid[] {
   const av = width - ps.reduce((a, p) => a + p.g, 0);
@@ -102,11 +105,12 @@ export function Room({ roomRef }: { roomRef: RefObject<HTMLDivElement | null> })
  * width is read from where it is going, not where it is: the strip's `.runs` cell in the layout, or the whole screen at
  * the end, so the segments land where the strip's edge runs to.
  */
-export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObject<HTMLDivElement | null>; room: RefObject<HTMLDivElement | null>; segs: readonly Seg[]; done: boolean }) {
+export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObject<HTMLDivElement | null>; room: RefObject<HTMLDivElement | null>; segs: readonly Seg[]; done: boolean; phone: boolean }) {
   const first = useRef(true);
-  const key = JSON.stringify([o.done, o.segs.map((s) => [s.k, s.v, s.c, s.g, s.cur])]);
-  const draw = useRef<(still: boolean) => void>(() => {});
-  draw.current = (still: boolean) => {
+  const key = JSON.stringify([o.done, o.phone, o.segs.map((s) => [s.k, s.v, s.c, s.g, s.cur])]);
+  const draw = useRef<(still: boolean, onResize?: boolean) => void>(() => {});
+  const laidW = useRef(0);
+  draw.current = (still: boolean, onResize = false) => {
     const root = o.root.current;
     const tube = o.tube.current;
     const room = o.room.current;
@@ -116,6 +120,9 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
     const slot = o.done ? null : root.querySelector<HTMLElement>(".runs");
     const W = (slot ? slot.clientWidth : root.clientWidth) - 2 * pad;
     if (W <= 0) return;
+    // an observer's first call, or a removed slot, is no resize: redrawing still then would cut a level change's motion
+    if (onResize && W === laidW.current) return;
+    laidW.current = W;
     const laid = layBench(o.segs, W);
     if (still) {
       runw.classList.add("still");
@@ -125,12 +132,12 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
     for (const p of laid) {
       const e = tube.querySelector<HTMLElement>(`[data-k="${p.k}"]`);
       if (!e) continue;
-      e.style.left = `${p.l}px`;
+      e.style.transform = `translateX(${p.l}px)`;
       e.style.width = `${p.w}px`;
     }
     const tick = tickAt(laid);
     const ct = tube.querySelector<HTMLElement>(".ct");
-    if (ct && tick !== null) ct.style.left = `${tick}px`;
+    if (ct && tick !== null) ct.style.transform = `translateX(${tick}px)`;
     const a = root.getBoundingClientRect();
     const r = runw.getBoundingClientRect();
     const t = tube.getBoundingClientRect();
@@ -138,6 +145,9 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
     if (!pool) room.classList.remove("on");
     else {
       for (const [k, v] of Object.entries(pool)) room.style.setProperty(`--${k}`, `${v}px`);
+      // the wash moves by transform: a WASH-px square, placed and scaled (a radial gradient scales without a visible change)
+      room.style.setProperty("--wsx", String(pool.ww / WASH));
+      room.style.setProperty("--wsy", String(pool.wh / WASH));
       room.classList.add("on");
     }
     if (still) {
@@ -148,15 +158,21 @@ export function useBench(o: { root: RefObject<HTMLElement | null>; tube: RefObje
       });
     }
   };
+  const lastPhone = useRef(o.phone);
   useLayoutEffect(() => {
-    draw.current(first.current);
+    // a switch of layout (the phone's after hydration) is a resize: it never animates
+    draw.current(first.current || lastPhone.current !== o.phone);
     first.current = false;
+    lastPhone.current = o.phone;
   }, [key]);
+  // the root, and the strip's slot in the layout on screen: the phone's and the laptop's are different cells (round 3)
   useLayoutEffect(() => {
     const el = o.root.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => draw.current(true));
+    const ro = new ResizeObserver(() => draw.current(true, true));
     ro.observe(el);
+    const slot = el.querySelector(".runs");
+    if (slot) ro.observe(slot);
     return () => ro.disconnect();
-  }, [o.root]);
+  }, [o.root, o.phone, o.done]);
 }

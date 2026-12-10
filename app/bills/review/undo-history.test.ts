@@ -42,6 +42,20 @@ describe("the undo history's rows", () => {
   });
 });
 
+describe("the undo history's fonts (round 3)", () => {
+  it("the identifier font is for an identifier, not for the screen's words", async () => {
+    const { actor, visit, bills } = await start();
+    const b = bills[1]; // B-432: no GSTIN read
+    const r = await fixtureReview.act(actor, { type: "absent", ref: b.ref, field: "gstin", version: b.version, visit });
+    if (!r.ok || !r.step) throw new Error("refused");
+    expect(diffSnap(r.step.bills[0].before, r.step.bills[0].after, bills).lines).toEqual([{ k: "gstin", from: "Not on the bill", to: "Nothing read" }]);
+    const a = bills[0]; // B-431's bill number, typed
+    const t = await fixtureReview.act(actor, { type: "set", ref: a.ref, field: "billNo", value: "DC/26-27/09999", from: "typed", version: a.version, visit });
+    if (!t.ok || !t.step) throw new Error("refused");
+    expect(diffSnap(t.step.bills[0].before, t.step.bills[0].after, bills).lines).toEqual([{ k: "billNo", from: "DC/26-27/09999", to: "DC/26-27/01847", fromId: true, toId: true }]);
+  });
+});
+
 describe("the one status line", () => {
   const arrived = { s: 0, a: "Bill B-432, 1 to check" };
   it("says an arrival once, with what led to it", () => {

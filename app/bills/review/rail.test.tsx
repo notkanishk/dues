@@ -92,3 +92,25 @@ describe("a field with nothing read (PH9)", () => {
     expect(slot({ cur: false })).toBe("Nothing read");
   });
 });
+
+describe("still reading (round 3)", () => {
+  it("every field's name says it is being read, as its skeleton does, never a value", async () => {
+    const { Rail } = await import("./rail");
+    const bs = await bills();
+    const b = { ...bs[0], reading: "reading" as const };
+    const html = renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false, { focus: "total" }) }} ed={ed} canUndo={false} />);
+    const names = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]).filter((n) => n !== "Invoices in this file");
+    expect(names).toEqual(["Vendor, Reading the bill…", "Total, Reading the bill…", "Date, Reading the bill…", "Bill number, Reading the bill…", "GSTIN, Reading the bill…"]);
+  });
+});
+
+describe("the phone's peek at the next Bill (round 3)", () => {
+  it("is a picture: aria-hidden, no action, nothing focusable inside", async () => {
+    const { Column } = await import("./rail");
+    const bs = await bills();
+    const html = renderToStaticMarkup(<Column v={{ b: bs[0], ctx: { bills: bs }, ui: ui(false, { phone: true }) }} ed={ed} canUndo={false} next={bs[1]} noText={false} />);
+    const peek = /<div class="B-peek" aria-hidden="true">([\s\S]*)$/.exec(html)?.[1] ?? "";
+    expect(peek).toContain("Next · B-432");
+    expect(peek).not.toMatch(/<button|<a |tabindex="0"|data-act/i);
+  });
+});

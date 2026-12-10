@@ -28,6 +28,7 @@ function tokens(src: string, scope: string) {
   return { dark, light };
 }
 /** Every rule as [selector, body], media blocks flattened. */
+const ruleOf = (sel: string) => rules(css).find(([s]) => s === sel)?.[1] ?? "";
 const rules = (src: string) => [...noComments(src).matchAll(/([^{};]+)\{([^{}]*)\}/g)].map((m) => [m[1].trim(), m[2]] as const);
 
 describe("review.css", () => {
@@ -154,5 +155,25 @@ describe("review.css", () => {
     const body = rules(css).find(([sel]) => sel === ".review #end .endst")![1];
     expect(body).toMatch(/position: absolute/);
     expect(rules(css).find(([sel]) => sel === ".review #end .endw")![1]).toMatch(/position: relative/);
+  });
+
+  it("round 3: the tube and the wash move by transform, so a level change lays nothing out again", () => {
+    const r = rules(css);
+    const tr = (sel: string) => r.filter(([s]) => s === sel || s.split(",").map((x) => x.trim()).includes(sel)).map(([, b]) => /transition:([^;]*)/.exec(b)?.[1] ?? "").join(" ");
+    expect(tr(".review .ts")).toMatch(/transform/);
+    expect(tr(".review .ts")).not.toMatch(/\bleft\b/);
+    expect(tr(".review .ct")).toMatch(/^\s*transform/);
+    const room = r.filter(([s]) => s.startsWith(".review .room.live")).map(([s, b]) => `${s} ${b}`).join("\n");
+    expect(room).not.toMatch(/transition:[^;]*\b(left|top|width|height)\b/);
+    expect(r.find(([s]) => s === ".review .room .wash")![1]).toMatch(/transform: translate\(var\(--wl\), var\(--wt\)\) scale/);
+  });
+
+  it("round 3: forced colours still mark the Bill on the bench in the bar", () => {
+    const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.mk\.cur\s*\{[^}]*Highlight/);
+  });
+
+  it("round 3: one ring: a control inside a ringed field takes the ring from it", () => {
+    expect(ruleOf(".review .ft.f:has(:focus-visible:not(input))")).toMatch(/outline-color: transparent/);
   });
 });

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import { fixtureReview } from "@/src/review/fixture";
 import { Crop } from "./page-view";
-import { clampCam, fitCam, focusCam, pageInView, pageTurn, pillsHtml, runLayout, wheelCam } from "./viewer";
+import { boxesFor, clampCam, fitCam, focusCam, pageInView, pageTurn, pillsHtml, runLayout, wheelCam } from "./viewer";
 
 // Spec test 9 (Run), on B-437 in ?batch=pages, at the Viewer's arithmetic: the same functions the pane runs, fed the
 // pane's measured size, so no browser is needed. Settle's 32px strip leaves the pane 1000 × 820 at 1440 × 900.
@@ -83,5 +83,17 @@ describe("Run, B-437 at 1000 × 820", () => {
     expect(pills.length).toBe(2);
     expect(pills[0]).toMatch(/aria-current="true"/);
     expect(pills[1]).not.toMatch(/aria-current/);
+  });
+});
+
+describe("a box's name (round 3)", () => {
+  it("contains its visible tag: B-432's date candidates, 1/2", async () => {
+    const actor: Actor = { claimantId: "box-name", roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    const bs = (await fixtureReview.load(actor)).bills;
+    const cd = boxesFor(bs[1], bs).filter((x) => x.kind === "cd");
+    expect(cd.length).toBeGreaterThan(0);
+    for (const x of cd) expect(x.aria).toContain(x.tag);
+    expect(cd.map((x) => x.tag)).toContain("1/2");
   });
 });

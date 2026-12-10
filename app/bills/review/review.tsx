@@ -93,6 +93,9 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   // the field ring follows the store, unless an editor, pointing, a dialog or the whole-bill layer holds the keys
   useLayoutEffect(() => {
     if (s.reason === "hover" || s.reason === "zoom" || s.reason === "none") return;
+    // a closed dialog gave focus back to what opened it (the undo history does): it stays there
+    const back = document.activeElement;
+    if (s.reason === "focus-back" && back && back !== document.body && root.current?.contains(back)) return;
     if (s.done) {
       const h1 = root.current?.querySelector<HTMLElement>("#end h1");
       const ae = document.activeElement;
@@ -108,9 +111,11 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
       return;
     }
     const t = root.current?.querySelector<HTMLElement>(`#vroot .ft[data-key="${s.focus}"]`);
-    if (t && t !== ae) {
+    // focus already on a control inside the field (Shift+Tab onto a candidate) stays there
+    if (t && t !== ae && !(ae && t.contains(ae))) {
       t.focus({ preventScroll: true });
-      t.scrollIntoView({ block: "nearest" });
+      // a new bill on the phone starts at its top, so a page drawn above the fields is seen (round 3)
+      if (!(phoneRef.current && s.reason === "bill")) t.scrollIntoView({ block: "nearest" });
     }
   });
 
@@ -225,12 +230,18 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   const segs = benchModel(s.bills, ctx, s.idx, s.done);
   const tube = useRef<HTMLDivElement>(null);
   const room = useRef<HTMLDivElement>(null);
-  useBench({ root, tube, room, segs, done: s.done });
+  useBench({ root, tube, room, segs, done: s.done, phone });
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: delegation for the controls inside, as the comp's document listeners
     <div className="review" ref={root} onClick={onClick} onFocus={onFocusIn} onMouseOver={onOver}>
       <Room roomRef={room} />
+      {s.done && !phone && (
+        // the way Home from the end: the wordmark where the bench's bar had it (designer's call, round 3)
+        <header className="bar endbar">
+          <Brand />
+        </header>
+      )}
       {s.done ? (
         <End s={s} say={say} />
       ) : (
@@ -244,7 +255,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
       )}
       {/* after the screen, so it paints over the strip's empty cell; under the phone's whole-bill layer it is hidden */}
       <Tube segs={segs} tubeRef={tube} end={s.done} under={phone && s.viewOpen && !s.done} />
-      {s.toast && !s.done && <ToastView s={s} c={c} phone={phone} />}
+      {s.toast && !s.done && <ToastView s={s} c={c} phone={phone} hidden={!!s.undoDialog} />}
       {s.help && <Keys s={s} c={c} />}
       {s.undoDialog && (
         <UndoHistory
@@ -537,7 +548,8 @@ export function End({ s, say }: { s: Store; say(t: string): void }) {
 
 // ---------- toast, keys ----------
 
-function ToastView({ s, c, phone }: { s: Store; c: Controller; phone: boolean }) {
+/** `hidden` while the undo history is open: the toast keeps its life, unseen under the dialog. */
+function ToastView({ s, c, phone, hidden }: { s: Store; c: Controller; phone: boolean; hidden: boolean }) {
   const el = useRef<HTMLDivElement>(null);
   const t = s.toast!;
   useEffect(() => {
@@ -566,7 +578,7 @@ function ToastView({ s, c, phone }: { s: Store; c: Controller; phone: boolean })
     return () => r.classList.remove("toast-on");
   });
   return (
-    <div id="toast" ref={el}>
+    <div id="toast" ref={el} hidden={hidden}>
       <span>{t.text}</span>
       <button type="button" data-act="toastundo" aria-disabled={s.busy || undefined}>
         {W.UNDO}

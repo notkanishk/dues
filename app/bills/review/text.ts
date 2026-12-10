@@ -65,7 +65,7 @@ export const billWord = (b: ReviewBill, bills: readonly ReviewBill[]) =>
 
 export const blockedText = (why: "unseen" | "reading") => (why === "unseen" ? W.UNSEEN : W.READING);
 
-export const arrival = (b: ReviewBill, ctx: Ctx) => W.arrival(b.ref, stops(b, ctx).length, b.confirmed);
+export const arrival = (b: ReviewBill, ctx: Ctx) => W.arrival(b.ref, stops(b, ctx).length, b.confirmed, b.reading === "reading" && !b.confirmed);
 
 export type Primary = { label: string; disabled?: boolean; hint?: string };
 export function primaryInfo(b: ReviewBill, ctx: Ctx, ui: { focus: Focus | null; locating: FieldKey | null; done: boolean }): Primary {

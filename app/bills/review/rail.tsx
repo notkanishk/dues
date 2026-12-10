@@ -236,6 +236,7 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
 }
 
 function groupLabel(v: FieldView, k: FieldKey) {
+  if (reading(v, k)) return [W.NAMES[k], W.READING].join(", "); // the skeleton says nothing yet; neither does its name
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
   const r = k === "total" && conflict(v.b, k, v.ctx.bills) ? payRel(v.b, v.ctx.bills) : null;
@@ -557,10 +558,10 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
       )}
       <Pay v={v} canUndo={canUndo} />
       {next && (
-        <button type="button" className="B-peek" aria-hidden="true" tabIndex={-1} data-act="openbill" data-ref={next.ref}>
+        <div className="B-peek" aria-hidden="true">
           <small>{W.PHONE.next(next.ref)}</small>
           <CropSlot v={{ ...v, b: next, ui: { ...v.ui, cur: false } }} k="total" h={64} />
-        </button>
+        </div>
       )}
     </>
   );

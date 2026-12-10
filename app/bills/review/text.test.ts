@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fixtureReview } from "@/src/review/fixture";
 import { conflict, isStop, payRel, stops } from "@/src/review/state";
-import { evText, primaryInfo, stateText } from "./text";
+import { arrival, evText, primaryInfo, stateText } from "./text";
 
 // Spec test 2: the seam's codes for the five fixture bills at rest, in the comp's words.
 const actor = { claimantId: "text-test", roles: ["claimant"], via: "session" } as const;
@@ -66,5 +66,14 @@ describe("one home for the words", () => {
         ].map((w) => `${f}: ${w}`);
       });
     expect(found).toEqual([]);
+  });
+});
+
+describe("arriving at a Bill still being read (round 3)", () => {
+  it("says it is being read, not that it is ready to confirm", async () => {
+    const bills = await batch();
+    const b = { ...bills[0], reading: "reading" as const };
+    expect(arrival(b, { bills })).toBe("Bill B-431, Reading the bill…");
+    expect(arrival(bills[0], { bills })).toBe("Bill B-431, ready to confirm");
   });
 });

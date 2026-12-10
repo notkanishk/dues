@@ -36,7 +36,7 @@ export function boxesFor(b: ReviewBill, bills: readonly ReviewBill[]): BoxSpec[]
         if (!g.has(rk)) g.set(rk, { at: c.box, n: [] });
         g.get(rk)!.n.push(i + 1);
       });
-      [...g.values()].forEach((x, i) => out.push({ id: `${k}:c${i}`, key: k, kind: "cd", at: x.at, tag: x.n.join("/"), aria: `${W.NAMES[k]}, candidate ${x.n.join(" or ")}, ${W.STATE.check.toLowerCase()}` }));
+      [...g.values()].forEach((x, i) => out.push({ id: `${k}:c${i}`, key: k, kind: "cd", at: x.at, tag: x.n.join("/"), aria: `${W.NAMES[k]}, candidate ${x.n.join("/")}, ${W.STATE.check.toLowerCase()}` }));
       continue;
     }
     if (f.state === "located" && f.box)

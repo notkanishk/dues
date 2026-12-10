@@ -158,7 +158,7 @@ export const confirmedToast = (ref: string) => `Confirmed ${ref}`;
 export const UNDO = "Undo";
 
 // Spoken only
-export const arrival = (ref: string, n: number, confirmed: boolean) => `Bill ${ref}, ${n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}`;
+export const arrival = (ref: string, n: number, confirmed: boolean, reading = false) => `Bill ${ref}, ${reading ? READING : n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}`;
 
 // End of the batch
 export const END = {

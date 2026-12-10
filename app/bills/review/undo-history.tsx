@@ -18,7 +18,7 @@ function fText(f: ReviewField, k: FieldKey) {
   return shown(k, f.value);
 }
 const fState = (f: ReviewField) => (f.confirmed ? W.STATE.confirmed : f.marked && f.state === "unlocated" ? W.MARKED : W.STATE[f.state]);
-type Line = { k: FieldKey; from: string; to: string };
+type Line = { k: FieldKey; from: string; to: string; fromId?: true; toId?: true };
 type BillLine = { ref: string; from: string; to: string; fk: MarkKind; tk: MarkKind };
 type MarkKind = "confirmed" | "review" | "stops";
 const kindOf = (b: ReviewBill, bills: readonly ReviewBill[]): MarkKind => (b.confirmed ? "confirmed" : worst(b, bills) === "located" ? "review" : "stops");
@@ -34,7 +34,7 @@ export function diffSnap(before: BillSnap, after: BillSnap, bills: readonly Revi
     const b = B.fields[k];
     const ta = fText(a, k);
     const tb = fText(b, k);
-    if (ta !== tb) lines.push({ k, from: ta, to: tb });
+    if (ta !== tb) lines.push({ k, from: ta, to: tb, ...(isId(a, k) && { fromId: true as const }), ...(isId(b, k) && { toId: true as const }) });
     else if ((a.confirmed !== b.confirmed && !(a.byBill || b.byBill)) || a.marked !== b.marked) lines.push({ k, from: fState(a), to: fState(b) });
   }
   const bill = A.confirmed !== B.confirmed ? { ref: A.ref, from: billWord(A, bills), to: billWord(B, bills), fk: kindOf(A, bills), tk: kindOf(B, bills) } : null;
@@ -42,7 +42,9 @@ export function diffSnap(before: BillSnap, after: BillSnap, bills: readonly Revi
 }
 
 const mac = () => typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform);
-const mono = (k: FieldKey) => (k === "billNo" || k === "gstin" ? "id" : undefined);
+/** The identifier font is for a value that is an identifier, never for the screen's words ("Nothing read", "Choose 1 or 2"). */
+const mono = (id: boolean | undefined) => (id ? "id" : undefined);
+const isId = (f: ReviewField, k: FieldKey) => (k === "billNo" || k === "gstin") && f.value !== null && !(f.candidates && !f.confirmed);
 function rowName(s: HistoryStep, bills: readonly ReviewBill[]) {
   const parts = [W.stepName(s.entry)];
   for (const x of s.bills) {
@@ -75,9 +77,16 @@ export function UndoHistory(p: {
   const live = useRef<HTMLDivElement>(null);
   const said = useRef(0);
   // shown before the radio below takes focus: showModal otherwise moves focus to Close, and Enter would close
+  // and closed (first, so the page is no longer inert), focus goes back to what opened it, if it is still there
+  const opener = useRef(typeof document === "undefined" ? null : document.activeElement);
   useLayoutEffect(() => {
     const d = ref.current!;
     if (!d.open) d.showModal();
+    return () => {
+      if (d.open) d.close();
+      const o = opener.current;
+      if (o instanceof HTMLElement && o.isConnected) o.focus({ preventScroll: true });
+    };
   }, []);
   // the chosen step's radio holds focus; a move is said in the dialog's own status
   useLayoutEffect(() => {
@@ -136,9 +145,9 @@ export function UndoHistory(p: {
                     ...d.lines.map((l) => (
                       <span key={l.k} className="hd" aria-hidden="true">
                         <span className="k">{W.NAMES[l.k]}</span>
-                        <span className={mono(l.k)}>{l.from}</span>
+                        <span className={mono(l.fromId)}>{l.from}</span>
                         <Arrow />
-                        <b className={mono(l.k)}>{l.to}</b>
+                        <b className={mono(l.toId)}>{l.to}</b>
                       </span>
                     )),
                     d.bill && (
