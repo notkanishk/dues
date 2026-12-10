@@ -268,6 +268,13 @@ describe("Closing what is left of an Order (W2.9)", () => {
     await refusedWith(CHECK_VIOLATION, db.insert(bills).values({ expenseId: expense.id, amountPaise: 1, closedAs: "shrugged" }));
   });
 
+  it("records on a Bill left on its submitted Claim the reason of the close that left it, one of the three close reasons", async () => {
+    const expense = await logExpense(mickey);
+    const [bill] = await db.insert(bills).values({ expenseId: expense.id, amountPaise: 27000, leftOnClaim: "personal" }).returning();
+    expect(bill!.leftOnClaim).toBe("personal");
+    await refusedWith(CHECK_VIOLATION, db.insert(bills).values({ expenseId: expense.id, amountPaise: 1, leftOnClaim: "shrugged" }));
+  });
+
   it("links a leftover's No bill to the expected Bill it came from", async () => {
     const expense = await logExpense(mickey);
     const [expected] = await db.insert(bills).values({ expenseId: expense.id, amountPaise: 27000 }).returning();

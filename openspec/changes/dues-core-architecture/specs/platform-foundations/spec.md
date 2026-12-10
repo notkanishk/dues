@@ -108,7 +108,7 @@ When one action of a Claimant changes other things too (a Bill leaves a draft Cl
 
 #### Scenario: Listed before confirming a recall
 - **WHEN** a Claimant is about to recall 2026/December1, on which B-432 was left when its Expense closed (Leave on Claim)
-- **THEN** the confirm step lists taking B-432 off 2026/December1 and cancelling it, before anything changes
+- **THEN** the confirm step lists taking B-432 off 2026/December1, cancelling it, writing off its ₹500.00 with the reason of the close that left it (when that close kept another Bill), and retagging its document in paperless-ngx, before anything changes
 
 #### Scenario: Named in the result
 - **WHEN** a Claimant removes the last Bill from the Makerspace draft

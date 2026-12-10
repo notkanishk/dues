@@ -857,7 +857,7 @@ describe("Submitting, recall and Reimbursement", () => {
   };
   const leftRetag = (billId: string) => ({ name: "paperless.setTags", data: { billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } });
 
-  it("Close keeping B-431 and leaving B-432 on the submitted Claim: once reimbursed only B-432's ₹500.00 is Owed, and its document is not retagged", async () => {
+  it("Close keeping B-431 and leaving B-432 on the submitted Claim: a recall's confirm lists taking B-432 off, cancelling it, writing off its ₹500.00 and retagging its document; reimbursed instead, only B-432's ₹500.00 is Owed and its document is not retagged reimb:reimbursed", async () => {
     const mickey = claimant();
     const { left, claimId } = await keptAndLeft(mickey);
     // Recalling would take B-432 off, cancel it and write off its ₹500.00 as personal: listed before confirming

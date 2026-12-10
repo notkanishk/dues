@@ -118,7 +118,7 @@ Taking a submitted Claim back to draft to change and send it again, before it is
 _Avoid_: Withdraw, unsubmit, reopen
 
 **Leave on Claim**:
-A choice when closing an Expense whose Bill is on a submitted Claim: not claiming the Bill, but leaving it on that Claim as sent instead of recalling it. Once the Claim is reimbursed, the Bill's amount is Owed to university.
+A choice when closing an Expense whose Bill is on a submitted Claim: not claiming the Bill, but leaving it on that Claim as sent instead of recalling it. Once the Claim is reimbursed, the Bill's amount is Owed to university. A Bill left on its Claim is settled: a later close of its Expense does not ask about it again; only a recall of that Claim undoes it.
 _Avoid_: Keep, abandon
 
 **Draft Claim**:

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
+import { CLOSE_REASONS } from "../books/core";
 import { type AnyPgColumn, bigint, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -15,6 +16,8 @@ const reference = () =>
     .unique()
     .$defaultFn(() => sql`default`);
 const referenceFormat = (letter: string) => sql.raw(`reference ~ '^${letter}-[1-9][0-9]*$'`);
+// The close reasons as an SQL list, so each column that stores one is checked against core's one list.
+const closeReasons = sql.raw(CLOSE_REASONS.map((r) => `'${r}'`).join(", "));
 
 // Money is integer paise plus a currency code (platform-foundations). bigint in the database;
 // read as a JS number, exact up to 2^53 paise. Nullable on Expenses and Bills: a payment whose
@@ -62,7 +65,7 @@ export const expenses = pgTable(
     check("expenses_reference_format", referenceFormat("E")),
     check("expenses_kind", sql`${t.kind} in ('online', 'shop', 'service')`),
     check("expenses_source", sql`${t.source} in ('manual', 'document', 'amazon', 'back-fill')`),
-    check("expenses_closed_reason", sql`${t.closedReason} in ('personal', 'duplicate', 'written_off')`),
+    check("expenses_closed_reason", sql`${t.closedReason} in (${closeReasons})`),
     foreignKey({
       name: "expenses_purpose_fk",
       columns: [t.purposeId, t.fundId, t.claimantId],
@@ -120,7 +123,7 @@ export const bills = pgTable(
     check("bills_kind", sql`${t.kind} in ('invoice', 'informal', 'payment_proof', 'no_bill')`),
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
-    check("bills_left_on_claim", sql`${t.leftOnClaim} in ('personal', 'duplicate', 'written_off')`),
+    check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
@@ -183,7 +186,7 @@ export const writeOffs = pgTable(
   (t) => [
     check("write_offs_amount", sql`${t.amountPaise} > 0`),
     check("write_offs_names_one", sql`num_nonnulls(${t.refundId}, ${t.billId}, ${t.closeReason}) = 1`),
-    check("write_offs_close_reason", sql`${t.closeReason} in ('personal', 'duplicate', 'written_off')`),
+    check("write_offs_close_reason", sql`${t.closeReason} in (${closeReasons})`),
     foreignKey({ name: "write_offs_refund_expense_fk", columns: [t.refundId, t.expenseId], foreignColumns: [refunds.id, refunds.expenseId] }),
     foreignKey({ name: "write_offs_bill_expense_fk", columns: [t.billId, t.expenseId], foreignColumns: [bills.id, bills.expenseId] }),
     index("write_offs_expense_id_idx").on(t.expenseId),

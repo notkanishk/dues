@@ -2227,11 +2227,20 @@ describe("CloseExpense per Bill with a document (D2)", () => {
       ],
       jobs: [{ data: { claimId: "c-1", addTags: ["reimb:reimbursed"], exceptBillIds: ["b-3"] } }],
     });
-    // Recalled instead, the left B-432 comes off and is cancelled, and is not retagged ready.
-    expect(run(closed.slice, { type: "RecallClaim", claimId: "c-1" }).decision).toMatchObject({
+    // Recalled instead, the left B-432 comes off and is cancelled, its ₹500.00 written off as personal; its document is not
+    // retagged ready but loses reimb:claimed and gains personal, as its close would have retagged it.
+    expect(run(closed.slice, { type: "RecallClaim", claimId: "c-1" }).decision).toEqual({
       ok: true,
-      events: [{ type: "ClaimRecalled" }, { type: "BillRemovedFromClaim", billId: "b-3" }, { type: "BillCancelled", billId: "b-3" }, {}],
-      jobs: [{ data: { claimId: "c-1", addTags: ["reimb:ready"], exceptBillIds: ["b-3"] } }, {}],
+      events: [
+        { type: "ClaimRecalled", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
+        { type: "BillRemovedFromClaim", billId: "b-3", expenseId: "e-1" },
+        { type: "BillCancelled", billId: "b-3", expenseId: "e-1", reason: "cancelled" },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "personal", amount: rupees(50000) },
+      ],
+      jobs: [
+        { name: "paperless.setTags", data: { claimId: "c-1", addTags: ["reimb:ready"], removeTags: ["reimb:claimed", "reimb:reimbursed"], exceptBillIds: ["b-3"] } },
+        retagJob({ billId: "b-3", paperlessId: 8 }, ["personal"]),
+      ],
     });
   });
 
@@ -2257,6 +2266,76 @@ describe("CloseExpense per Bill with a document (D2)", () => {
       jobs: [{ data: { claimId: "c-1", exceptBillIds: ["b-3"] } }, retagJob({ billId: "b-3", paperlessId: 8 }, ["personal"])],
     });
     expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(0) });
+  });
+
+  // twoSent with only B-432 on c-1: B-431 is ready, so it can still be corrected while B-432 is left on the Claim.
+  const b432Sent = () => {
+    const before = twoSent();
+    Object.assign(b431(before), { claim: null, claimId: null });
+    return before;
+  };
+  const recalledRef = { type: "ClaimRecalled", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE } as const;
+  const readyAgain = (except: string[]) => ({ name: "paperless.setTags", data: { claimId: "c-1", addTags: ["reimb:ready"], removeTags: ["reimb:claimed", "reimb:reimbursed"], exceptBillIds: except } });
+
+  it("Keep it, then a gap reopens: B-431 corrected ₹30.00 lower, a recall writes off only B-432's ₹500.00, so E-213 shows the ₹30.00 mismatch", () => {
+    const closed = run(b432Sent(), close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } })).slice;
+    const corrected = run(closed, { type: "CorrectBill", billId: "b-2", amount: rupees(70000) }).slice;
+    expect(derived(corrected)).toMatchObject({ openAmount: rupees(3000), reason: { code: "mismatch", amount: rupees(3000) } });
+    const recalled = run(corrected, { type: "RecallClaim", claimId: "c-1" });
+    expect(recalled.decision).toEqual({
+      ok: true,
+      events: [
+        recalledRef,
+        { type: "BillRemovedFromClaim", billId: "b-3", expenseId: "e-1" },
+        { type: "BillCancelled", billId: "b-3", expenseId: "e-1", reason: "cancelled" },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "personal", amount: rupees(50000) },
+        { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE }, // emptied (D3)
+      ],
+      jobs: [readyAgain(["b-3"]), retagJob({ billId: "b-3", paperlessId: 8 }, ["personal"])],
+    });
+    expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(3000), reason: { code: "mismatch", amount: rupees(3000) } });
+  });
+
+  it("Recall writes off each left Bill with its own close's reason: B-432 left as personal, B-433 later as written off", () => {
+    // B-432 (₹500.00, b-3) and B-433 (₹200.00, b-4) delivered with their documents, both on c-1; B-431 ready.
+    const split = run(run(e213(), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(50000), fulfilledOn: "2026-11-22" }, ["b-3"]).slice, { type: "SplitExpectedBill", billId: "b-1", amount: rupees(20000), fulfilledOn: "2026-11-23" }, ["b-4"]).slice;
+    split.expenses["e-1"]!.whatFor = "Servo";
+    for (const [i, paperlessId] of [[2, 8], [3, 9]] as const) Object.assign(split.expenses["e-1"]!.bills[i]!, { kind: "invoice", paperlessId, claim: "submitted", claimId: "c-1" });
+    const before: Slice = { ...split, claims: { "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE, status: "submitted", name: "2026/December1" } } };
+    const first = run(before, close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" }, "b-4": { choice: "keep" } })).slice;
+    const second = run(first, close("written_off", { "b-2": { choice: "keep" }, "b-4": { choice: "leave" } })).slice;
+    expect(derived(second).openAmount).toEqual(rupees(0));
+    const recalled = run(second, { type: "RecallClaim", claimId: "c-1" });
+    expect(recalled.decision).toMatchObject({
+      ok: true,
+      events: [
+        recalledRef,
+        { type: "BillRemovedFromClaim", billId: "b-3" },
+        { type: "BillCancelled", billId: "b-3" },
+        { type: "BillRemovedFromClaim", billId: "b-4" },
+        { type: "BillCancelled", billId: "b-4" },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "personal", amount: rupees(50000) },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(20000) },
+        { type: "DraftClaimRemoved" }, // emptied (D3)
+      ],
+      jobs: [readyAgain(["b-3", "b-4"]), retagJob({ billId: "b-3", paperlessId: 8 }, ["personal"]), retagJob({ billId: "b-4", paperlessId: 9 }, [])],
+    });
+    expect(derived(recalled.slice).openAmount).toEqual(rupees(0));
+  });
+
+  it("A Bill left on its Claim is settled: a later close does not ask about it, refuses a choice for it, and leaves it on the Claim, Owed once reimbursed", () => {
+    const left = run(twoSent(), close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } })).slice;
+    expect(closeChoices(left, "e-1", "written_off")).toMatchObject({ ok: true, bills: [{ billId: "b-2" }] });
+    expect((closeChoices(left, "e-1", "written_off") as { bills: unknown[] }).bills).toHaveLength(1);
+    for (const choice of [{ choice: "keep" }, { choice: "leave" }] as const)
+      expect(run(left, close("written_off", { "b-2": { choice: "keep" }, "b-3": choice })).decision, choice.choice).toEqual({ ok: false, reason: "validation", field: "bills" });
+    // Kept again, then closed by leaving B-431 too: B-432 stays as it was left, and both are Owed once reimbursed.
+    const again = run(left, close("written_off", { "b-2": { choice: "keep" } }));
+    expect(again.decision).toEqual({ ok: true, events: [], jobs: [] });
+    const closed = run(again.slice, close("written_off", { "b-2": { choice: "leave" } }));
+    expect(typesOf(closed.decision)).toEqual(["BillLeftOnClaim", "ExpenseClosed"]);
+    expect(closed.slice.expenses["e-1"]!.bills.find((b) => b.id === "b-3")).toMatchObject({ claim: "submitted", cancelled: false, leftOnClaim: "personal" });
+    expect(owedOn(run(closed.slice, { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-20" }, ["o-1", "o-2"]).slice)).toEqual([["b-2", 73000], ["b-3", 50000]]);
   });
 
   it("Owed to university is never counted twice: ₹200.00 back on B-432 while sent, then left (or dropped once reimbursed), makes ₹300.00 more, ₹500.00 in all", () => {
@@ -3347,7 +3426,7 @@ describe("Claim drafts", () => {
       }
       const ledger = new Set<string>();
       const sent = new Map<string, string>(); // claimId → its name, lines and total as sent
-      const corrected = new Set<string>(); // a corrected Payment shows as a mismatch, rightly
+      const corrected = new Set<string>(); // a corrected Payment or Bill shows as a mismatch, rightly
       let ids = 0;
       for (let step = 0; step < 60; step++) {
         // Now and then a draft's package is built, naming it (task 4.8's part, as the shell will do it).
@@ -3362,7 +3441,9 @@ describe("Claim drafts", () => {
           return fits.length && next() % 6 ? pick(fits) : pick([...Object.keys(before.claims ?? {}), "c-unknown"]);
         };
         const expenseOf = (billId: string) => bills.find(({ b }) => b.id === billId)?.e;
-        const closing = (billId: string): Command => {
+        // keepLeave: every Bill asked is kept, but one on a submitted Claim is left there, so a later correction of a kept Bill
+        // and a recall meet (expense-tracking "Keep it, then a gap reopens").
+        const closing = (billId: string, keepLeave = false): Command => {
           const expense = expenseOf(billId) ?? before.expenses["e-1"]!;
           return {
             type: "CloseExpense",
@@ -3371,12 +3452,18 @@ describe("Claim drafts", () => {
             refunds: Object.fromEntries(expense.refunds.filter((r) => deriveRefund(r) === "expected" && r.claimAs !== "full").map((r) => [r.id, pick(["expected", "written_off"] as const)])),
             bills: Object.fromEntries(
               expense.bills
-                .filter((b) => !b.cancelled && (b.claim === "submitted" || b.claim === "reimbursed"))
-                .map((b) => [b.id, pick(b.claim === "submitted" ? ([{ choice: "keep" }, { choice: "leave" }, { choice: "leave" }, { choice: "drop" }] as const) : ([{ choice: "keep" }, { choice: "drop" }, { choice: "drop" }] as const))]),
+                // Each Bill a close asks about: one an earlier close left on its Claim is settled, never asked again.
+                .filter((b) => !b.cancelled && !b.leftOnClaim && (b.claim === "submitted" || b.claim === "reimbursed" || (b.fulfilledOn && b.paperlessId !== null)))
+                .map((b) => [b.id, keepLeave ? { choice: b.claim === "submitted" ? "leave" : "keep" } : pick(b.claim === "submitted" ? ([{ choice: "keep" }, { choice: "leave" }, { choice: "leave" }, { choice: "drop" }] as const) : ([{ choice: "keep" }, { choice: "drop" }, { choice: "drop" }] as const))]),
             ),
           };
         };
         const ready = bills.filter(({ b }) => deriveBill(b) === "ready").map(({ b }) => b.id);
+        // A Bill a close kept beside one it left on its Claim: corrected, it reopens a gap a recall must not hide.
+        const keptBesideLeft = bills.filter(({ e, b }) => !b.cancelled && b.claim !== "submitted" && b.claim !== "reimbursed" && e.bills.some((o) => o.leftOnClaim && !o.cancelled));
+        const lowered = ({ e, b }: (typeof bills)[number]): Command => ({ type: "CorrectBill", billId: b.id, amount: rupees(Math.max(1, (claimable(e, b.id).amount?.paise ?? 2) - 1 - (next() % 5000))) });
+        // The Claims holding such a left Bill, for its recall.
+        const holdingLeft = [...new Set(bills.filter(({ e, b }) => b.leftOnClaim && !b.cancelled && b.claim === "submitted" && !e.closedReason).map(({ b }) => b.claimId!))];
         const owedIds = [...Object.keys(before.owed ?? {}), "o-unknown"];
         const command: Command = pick([
           create(...new Set([pick([...ready, ...billIds]), pick([...ready, ...billIds])])),
@@ -3384,16 +3471,19 @@ describe("Claim drafts", () => {
           ((k) => create(`b-d${k}`, `b-e${k}`))(pick([1, 2, 3])), // both Bills of one Order, so a close meets them together
           { type: "SubmitClaim", claimId: claimIn("draft"), submittedOn: "2026-11-25" },
           { type: "SubmitClaim", claimId: claimIn("draft"), submittedOn: "2026-11-25" },
-          { type: "RecallClaim", claimId: claimIn("submitted") },
+          { type: "RecallClaim", claimId: holdingLeft.length && next() % 2 ? pick(holdingLeft) : claimIn("submitted") },
           { type: "MarkReimbursed", claimId: claimIn("submitted"), reimbursedOn: "2026-12-20", ...(next() % 3 === 0 && { amount: rupees(1 + (next() % 500000)) }) },
           { type: "MarkReimbursed", claimId: claimIn("submitted"), reimbursedOn: "2026-12-20" },
           { type: "ReturnBill", billId: sentOr() },
           { type: "ExpectRefund", billId: sentOr(), amount: rupees(1 + (next() % 1000)), reason: "partial", claimAs: pick(["net", "full", "full", "full"] as const) },
           closing(sentOr()),
+          closing(`b-e${pick([1, 2, 3])}`, true),
+          create(`b-e${pick([1, 2, 3])}`), // alone, so its Order's other Bill can be kept ready beside it
           closing(pick(bills.filter(({ b }) => b.claim === "reimbursed").map(({ b }) => b.id).concat(billIds))),
           { type: "MarkRepaid", owedId: pick(owedIds), repaidOn: "2026-12-21" },
           { type: "RemoveBill", billId: pick(billIds) },
-          { type: "CorrectExpense", expenseId: expenseOf(pick(billIds))?.id ?? "e-1", amount: rupees(5000) },
+          { type: "CorrectExpense", expenseId: expenseOf(pick(billIds))?.id ?? "e-1", amount: rupees(pick([5000, 900000])) }, // lower or higher
+          keptBesideLeft.length && next() % 4 ? lowered(pick(keptBesideLeft)) : { type: "CorrectBill", billId: pick(billIds), amount: rupees(1 + (next() % 100000)) },
         ]);
         const newIds = Array.from({ length: 12 }, (_, i) => `n-${run_}-${step}-${i}`);
         const decision = decide({ ...before, newIds }, command, mickey, now);
@@ -3406,6 +3496,7 @@ describe("Claim drafts", () => {
         slice = decision.events.reduce(apply, { ...before, newIds });
         meet(command.type);
         if (command.type === "CorrectExpense") corrected.add(command.expenseId);
+        if (command.type === "CorrectBill") corrected.add(expenseOf(command.billId)!.id);
         for (const event of decision.events) {
           const was = bills.find(({ b }) => "billId" in event && b.id === event.billId);
           if (event.type === "BillReimbursed") {
@@ -3449,6 +3540,13 @@ describe("Claim drafts", () => {
           // Bill is claimed in full, a close keeping a Bill writes the rest off.
           const derivedNow = deriveExpense(expense);
           if (derivedNow.status !== "closed" && !corrected.has(expense.id)) expect(derivedNow.openAmount, `${expense.id} after ${command.type}`).toEqual(rupees(0));
+          // A corrected one rightly shows its gap, so it is not at ₹0.00; a recall never hides that gap (expense-tracking
+          // "Keep it, then a gap reopens"): a left Bill's write-off is at most what it covered.
+          const openBefore = before.expenses[expense.id] && deriveExpense(before.expenses[expense.id]!).openAmount;
+          // ponytail: from ₹0.00 or above only; below it (Bills corrected over the Payment) a write-off never takes the Open amount
+          // under ₹0.00, so it moves. About half of SEED_SEQUENCE 1..60 reach a gap here, so it has no floor.
+          if (command.type === "RecallClaim" && derivedNow.status !== "closed" && openBefore && openBefore.paise >= 0)
+            expect(derivedNow.openAmount, `${expense.id} gap after a recall`).toEqual(openBefore);
           if (derivedNow.status === "settled") meet("settled");
           for (const b of expense.bills) if (b.claim && b.claimId) expect(slice.claims![b.claimId]!.status).toBe(b.claim);
         }
@@ -3670,3 +3768,4 @@ describe("Claim drafts", () => {
     expect([...closedWith].sort()).toEqual(["drop", "keep", "move"]);
   });
 });
+
