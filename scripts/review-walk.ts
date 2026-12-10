@@ -112,6 +112,25 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
   report.push({ title: "7 · phone walk (390 × 844)", rows: await run<Row[]>(walk.phone) });
 }
 
+// R3-4 on the phone: a focused field sits fully above the pinned footer, on arrival by J and at every Tab after it
+{
+  const rows: Row[] = [];
+  const inView = `(() => { const a = document.activeElement, f = a?.closest(".ft:not(.btn)"); if (!f) return ""; const r = f.getBoundingClientRect(), s = document.querySelector(".B-scroll").getBoundingClientRect(), p = document.querySelector(".B-pin").getBoundingClientRect();
+    return (r.top >= s.top - 1 && r.bottom <= p.top + 1 ? "in " : "OUT ") + f.dataset.key + " " + Math.round(r.top) + "-" + Math.round(r.bottom) + " pin " + Math.round(p.top); })()`;
+  await fresh(PHONE, "bill=B-434");
+  await key("j");
+  await Bun.sleep(1200); // the column's rise and the smooth scroll settle
+  const seen = [await evaluate<string>(inView)];
+  for (let i = 0; i < 4; i++) {
+    await press("Tab");
+    await Bun.sleep(700);
+    seen.push(await evaluate<string>(inView));
+  }
+  const fields = seen.filter(Boolean);
+  rows.push({ id: "PH15", name: "R3-4: J onto B-435 and four Tabs on: each focused field fully above the pinned footer", pass: fields.length >= 3 && fields.every((x) => x.startsWith("in ")), got: fields.join("; ") });
+  report.push({ title: "R3-4 on the phone (390 × 844)", rows });
+}
+
 // the bar (round 2): the wordmark is the way Home on the laptop; on the phone the bar fits, both themes, 5 and 12 Bills
 {
   const rows: Row[] = [];
