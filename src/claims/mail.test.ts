@@ -117,6 +117,14 @@ describe("attachment names", () => {
     const got = names([line("p1", { fileName: "photo.jpeg" }), line("p2", { fileName: "scan.pdf" })], [{ billId: "p1", bytes: bytes(1), contentType: "image/jpeg" }, { billId: "p2", bytes: bytes(2), contentType: "image/png" }]);
     expect(got.zip).toEqual(["Claim form.pdf", "photo.jpg", "scan.png", "mail.txt"]);
   });
+  it("a Bill file whose final name is mail.txt (any case) is refused, never packaged over mail.txt", () => {
+    for (const fileName of ["mail.txt", "MAIL.TXT"]) {
+      const pkg = packageOf([line("m1", { fileName })]);
+      const file: BillFile = { billId: "m1", bytes: bytes(3), contentType: "text/plain" };
+      expect(mailZip(pkg, FORM, [file])).toEqual({ ok: false, code: "file_name_clash", lines: ["m1"] });
+      expect(mailEml(pkg, FORM, [file])).toEqual({ ok: false, code: "file_name_clash", lines: ["m1"] });
+    }
+  });
 });
 
 describe("mail .eml", () => {
@@ -173,6 +181,12 @@ describe("mail .eml", () => {
       for (const l of raw.slice(0, raw.indexOf("\r\n\r\n")).split("\r\n")) expect(l.length).toBeLessThanOrEqual(78);
       expect(decodeWords(split(raw).headers.get("subject")!)).toBe(long);
     }
+  });
+  it("quotes an ASCII display name holding a comma or other special, so it stays one recipient", () => {
+    const sent = packageOf(LINES, { ...MAIL, to: ["Bravo, Johnny <johnny@example.org>", "Dexter (lab) <dexter@example.org>"] });
+    const to = split(text(must(mailEml(sent, FORM, FILES)).eml)).headers.get("to")!;
+    expect(to).toContain('"Bravo, Johnny" <johnny@example.org>');
+    expect(to).toContain('"Dexter (lab)" <dexter@example.org>');
   });
   it("encodes a non-ASCII display name in To and Cc as RFC 2047 words, the address staying plain", () => {
     const sent = packageOf(LINES, { ...MAIL, to: ["Minnie Mouse <minnie@example.org>", "बिजली विभाग <accounts@example.org>"], cc: ["Café Lab <lab@example.org>"] });

@@ -1,7 +1,7 @@
 // The mail paths that need no Gmail: a zip and an .eml the Claimant sends themselves (design §6 Claim package; claims
 // "Dues never sends mail"). Pure: bytes in, bytes out. Nothing here sends, and nothing may.
 import PizZip from "pizzip";
-import type { ClaimPackage } from "./claims";
+import type { ClaimPackage, FileNameClash } from "./claims";
 import { ZIP_DATE } from "./form";
 
 /** One Bill's file as stored: what the Claimant uploaded or Paperless holds. */
@@ -12,16 +12,21 @@ export type FileMissing = { readonly ok: false; readonly code: "file_missing"; r
 export type NoMail = { readonly ok: false; readonly code: "no_mail" };
 
 const FORM_NAME = "Claim form.pdf";
+const MAIL_NAME = "mail.txt";
+/** Two entries a mail app or file system would take for one file: case and Unicode form ignored. */
+const entryKey = (name: string) => name.normalize("NFC").toLowerCase();
 // ponytail: the types Bills come in; any other type keeps the package name as is. Add a row when a new type is accepted.
 const EXTENSION: Readonly<Record<string, string>> = { "application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic", "image/gif": ".gif" };
 
 type Attachment = { readonly name: string; readonly bytes: Uint8Array; readonly type: string };
 
 /** The form PDF, then every Bill file in package order under its package name plus its extension; or the lines whose file is missing. */
-function attachments(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly all: readonly Attachment[] } | FileMissing {
+function attachments(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly all: readonly Attachment[] } | FileMissing | FileNameClash {
   const byBill = new Map(files.map((f) => [f.billId, f]));
   const all: Attachment[] = [{ name: FORM_NAME, bytes: formPdf, type: "application/pdf" }];
   const missing: string[] = [];
+  const clash: string[] = [];
+  const taken = new Set([entryKey(FORM_NAME), entryKey(MAIL_NAME)]);
   for (const l of pkg.groups.flatMap((g) => g.lines)) {
     if (l.file === null) continue; // a No bill has no file
     const f = byBill.get(l.billId);
@@ -31,9 +36,14 @@ function attachments(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly Bil
     }
     const type = f.contentType.split(";")[0].trim().toLowerCase();
     const ext = EXTENSION[type] ?? "";
-    all.push({ name: l.file + ext, bytes: f.bytes, type: /^[\w.+-]+\/[\w.+-]+$/.test(type) ? type : "application/octet-stream" });
+    const name = l.file + ext;
+    // fileNames made the names unique; this is the last guard, on the entry names themselves (a type with no known extension).
+    if (taken.has(entryKey(name))) clash.push(l.billId);
+    taken.add(entryKey(name));
+    all.push({ name, bytes: f.bytes, type: /^[\w.+-]+\/[\w.+-]+$/.test(type) ? type : "application/octet-stream" });
   }
-  return missing.length ? { ok: false, code: "file_missing", lines: missing } : { ok: true, all };
+  if (missing.length) return { ok: false, code: "file_missing", lines: missing };
+  return clash.length ? { ok: false, code: "file_name_clash", lines: clash } : { ok: true, all };
 }
 
 /**
@@ -41,12 +51,12 @@ function attachments(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly Bil
  * Subject, body, for copying; left out when the Fund has no mail). Refused, naming each, when a Bill file is missing.
  * Same input, same bytes (entries dated 1980-01-01 local, as the form's .docx).
  */
-export function mailZip(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly zip: Uint8Array } | FileMissing {
+export function mailZip(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly zip: Uint8Array } | FileMissing | FileNameClash {
   const made = attachments(pkg, formPdf, files);
   if (!made.ok) return made;
   const zip = new PizZip();
   for (const a of made.all) zip.file(a.name, a.bytes, { date: ZIP_DATE });
-  if (pkg.mail) zip.file("mail.txt", `To: ${pkg.mail.to.join(", ")}\nCC: ${pkg.mail.cc.join(", ")}\nSubject: ${pkg.mail.subject}\n\n${pkg.mail.body}`, { date: ZIP_DATE });
+  if (pkg.mail) zip.file(MAIL_NAME, `To: ${pkg.mail.to.join(", ")}\nCC: ${pkg.mail.cc.join(", ")}\nSubject: ${pkg.mail.subject}\n\n${pkg.mail.body}`, { date: ZIP_DATE });
   return { ok: true, zip: zip.generate({ type: "uint8array", compression: "DEFLATE" }) };
 }
 
@@ -88,7 +98,10 @@ const addresses = (list: readonly string[]) =>
       const one = oneLine(entry);
       const named = /^(.*?)\s*<([^<>]*)>$/.exec(one);
       const name = named?.[1].replace(/^"(.*)"$/, "$1") ?? "";
-      return named && !ascii(name) ? [...encodedWords(name), `<${named[2]}>`].join(FOLD) : one;
+      if (!named || !name) return one;
+      if (!ascii(name)) return [...encodedWords(name), `<${named[2]}>`].join(FOLD);
+      // An ASCII name holding a special (a comma above all) is quoted, or it reads as more than one recipient.
+      return /[()<>[\]:;@\\,."]/.test(name) ? `"${name.replace(/["\\]/g, "\\$&")}" <${named[2]}>` : one;
     })
     .join(`,${FOLD}`);
 /** The Subject value: ASCII folded at spaces; else (or when a word is too long to fold) encoded words, one per line. */
@@ -131,7 +144,7 @@ const header = (name: string, value: string, params: string[]) => `${name}: ${[v
  * the body as UTF-8 text, then the form PDF and every Bill file as attachments. No Date or Message-ID: the mail app adds
  * them. Refused when the Fund has no mail, or, naming each, when a Bill file is missing. Same input, same bytes.
  */
-export function mailEml(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly eml: Uint8Array } | FileMissing | NoMail {
+export function mailEml(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly eml: Uint8Array } | FileMissing | FileNameClash | NoMail {
   if (!pkg.mail) return { ok: false, code: "no_mail" };
   const made = attachments(pkg, formPdf, files);
   if (!made.ok) return made;
