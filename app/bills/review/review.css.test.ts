@@ -176,4 +176,57 @@ describe("review.css", () => {
   it("round 3: one ring: a control inside a ringed field takes the ring from it", () => {
     expect(ruleOf(".review .ft.f:has(:focus-visible:not(input))")).toMatch(/outline-color: transparent/);
   });
+  // The Milled guards below catch deletion of a rule, not a later rule that overrides it by cascade.
+  it("Milled: --edge and --mill are declared once per theme with the Docket's values; --key is not declared", () => {
+    const decl = (k: string) => [...noComments(css).matchAll(new RegExp(`${k}\\s*:`, "g"))].length;
+    expect(decl("--edge")).toBe(2);
+    expect(decl("--mill")).toBe(2);
+    expect(decl("--key")).toBe(0);
+    expect(mine.dark.get("--edge")).toBe("rgba(255, 255, 255, .09)");
+    expect(mine.light.get("--edge")).toBe("rgba(255, 255, 255, .9)");
+    expect(mine.dark.get("--mill")).toBe("inset 0 1px 2px rgba(0, 0, 0, .7), 0 1px 0 rgba(255, 255, 255, .06)");
+    expect(mine.light.get("--mill")).toBe("inset 0 1px 2px rgba(40, 30, 80, .26), 0 1px 0 rgba(255, 255, 255, .9)");
+  });
+
+  it("Milled: the editor is a recess with a transparent edge; its own edge shows with focus; the ring stays the field's", () => {
+    const ed = ruleOf(".review input.ed");
+    expect(ed).toMatch(/border:\s*1px solid transparent/);
+    expect(ed).toMatch(/box-shadow:\s*var\(--mill\)/);
+    expect(ed).not.toMatch(/--accent-line/);
+    const f = ruleOf(".review input.ed:focus-visible");
+    expect(f).toMatch(/border-color:\s*var\(--accent-line\)/);
+    expect(f).not.toMatch(/outline/);
+    expect(ruleOf(".review :is(.row, .A-hero, .B-cell, .B-hero, .B-ven).f input.ed:focus-visible")).toMatch(/outline:\s*0/);
+  });
+
+  it("Milled: both slots are cut, never also ringed", () => {
+    expect(ruleOf(".review .tube::before")).toMatch(/box-shadow:\s*var\(--mill\)/);
+    expect(ruleOf(".review .hl::before")).toMatch(/box-shadow:\s*var\(--mill\)/);
+    for (const [sel, body] of rules(css)) if (/\.(tube|hl)::before/.test(sel)) expect(body).not.toMatch(/inset 0 0 0 1px var\(--line\)/);
+  });
+
+  it("Milled: Keys and Undo take a --line hairline and the lit edge, never --line-strong", () => {
+    for (const sel of [".review #help", ".review #hist"]) {
+      const b = ruleOf(sel);
+      expect(b).toMatch(/border:\s*1px solid var\(--line\);/);
+      expect(b).toMatch(/box-shadow:\s*inset 0 1px 0 var\(--edge\), var\(--shadow-sheet\)/);
+      expect(b).not.toMatch(/--line-strong/);
+    }
+  });
+
+  it("Milled: --mill is used by exactly the editor and two slots, --edge by exactly the two dialogs", () => {
+    const using = (k: string) => rules(css).filter(([, b]) => b.includes(`var(${k})`)).map(([s]) => s);
+    expect(using("--mill").sort()).toEqual([".review .hl::before", ".review .tube::before", ".review input.ed"]);
+    expect(using("--edge").sort()).toEqual([".review #help", ".review #hist"]);
+  });
+
+  it("Milled: the login declares neither token", () => {
+    expect(login).not.toMatch(/--mill|--edge/);
+  });
+
+  it("Milled: forced colours drop the slots' cut and edge the toast", () => {
+    const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.review \.tube::before, \.review \.hl::before \{[^}]*box-shadow:\s*none/);
+    expect(fc).toMatch(/\.review #toast \{[^}]*outline:\s*1px solid CanvasText/);
+  });
 });
