@@ -425,7 +425,7 @@ export type Duplicate = "ledger" | "shared" | "on_claim";
  * needs_choice: a close is missing a choice for these Bills (billIds, in the Expense's order), as nothing is preselected
  * (D2).
  */
-export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly blocker?: Duplicate; readonly billIds?: readonly string[] };
+export type Rejected = { readonly ok: false; readonly reason: RejectionReason; readonly field?: string; readonly detail?: string; readonly blocker?: Duplicate; readonly billIds?: readonly string[] };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
 export type BillKind = "invoice" | "informal" | "payment_proof" | "no_bill";
@@ -581,11 +581,22 @@ const isDate = (s: unknown) => {
 };
 /** The business date ("YYYY-MM-DD") it is at `now` in an IANA zone. */
 export function todayIn(timeZone: string, now: Date): string {
-  const at = Object.fromEntries(new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).map((p) => [p.type, p.value]));
+  const parts = (zone: string) => new Intl.DateTimeFormat("en", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  let formatted;
+  try {
+    formatted = parts(timeZone);
+  } catch {
+    formatted = parts(DEFAULT_TIME_ZONE); // a stored zone the runtime does not know is the default, not a throw
+  }
+  const at = Object.fromEntries(formatted.map((p) => [p.type, p.value]));
   return `${at.year}-${at.month}-${at.day}`;
 }
-/** A Payment's paid-on date: a real date, not after today in the Claimant's zone (expense-tracking "Expense ownership and fields", S3). */
-const isPaidOn = (s: unknown, links: Links | undefined, now: Date) => isDate(s) && (s as string) <= todayIn(links?.timeZone ?? DEFAULT_TIME_ZONE, now);
+/**
+ * A Payment's paid-on date: a real date, not after today in the Claimant's zone (expense-tracking "Expense ownership and
+ * fields", S3). Null when it is; else the refusal, a date after today saying "future" apart from a malformed one.
+ */
+const paidOnRefusal = (field: string, s: unknown, links: Links | undefined, now: Date): Rejected | null =>
+  !isDate(s) ? rejectField(field) : (s as string) > todayIn(links?.timeZone ?? DEFAULT_TIME_ZONE, now) ? rejectField(field, "future") : null;
 export const isPayment = (m: Money | undefined) =>
   m?.currency === "INR" && Number.isSafeInteger(m.paise) && m.paise > 0;
 
@@ -609,7 +620,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");
-      if (!isPaidOn(command.paidOn, slice.links, now)) return rejectField("paidOn");
+      const dated = paidOnRefusal("paidOn", command.paidOn, slice.links, now);
+      if (dated) return dated;
       if (!isText(command.whatFor)) return rejectField("whatFor");
       const links = slice.links ?? NO_LINKS;
       const link = linkOf(links, links.fallback, command);
@@ -654,7 +666,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "LogNoBillEntry": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");
-      if (!isPaidOn(command.paidOn, slice.links, now)) return rejectField("paidOn");
+      const dated = paidOnRefusal("paidOn", command.paidOn, slice.links, now);
+      if (dated) return dated;
       if (!isText(command.whatFor)) return rejectField("whatFor");
       if (!isText(command.payee)) return rejectField("payee");
       if (command.payback !== undefined && typeof command.payback !== "boolean") return rejectField("payback");
@@ -754,7 +767,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (expense.closedReason) return reject("invalid_transition");
       if (onSubmittedClaim(expense)) return reject("locked");
       if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
-      if (command.paidOn !== undefined && !isPaidOn(command.paidOn, slice.links, now)) return rejectField("paidOn");
+      const dated = command.paidOn === undefined ? null : paidOnRefusal("paidOn", command.paidOn, slice.links, now);
+      if (dated) return dated;
       if (!isText(command.whatFor)) return rejectField("whatFor");
       const link = linkOf(slice.links ?? NO_LINKS, expense, command);
       if (!link.ok) return link;
@@ -977,6 +991,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (command.type === "DetachBill") {
         // Detach is on the Order page only (W2.9); a shop or service Bill moves instead (W4.3).
         if (expense.kind !== "online") return reject("invalid_transition");
+        // Its date is the new Expense's paid-on, so the Payment rule applies (S3).
+        const dated = bill.billDate ? paidOnRefusal("billDate", bill.billDate, slice.links, now) : null;
+        if (dated) return dated;
         const [expenseId] = slice.newIds as [string];
         return ok([
           ...offDraft(expense.id, [bill]), // its new Expense has no What for, which a Claim needs
@@ -1478,7 +1495,7 @@ function moveExpected(expense: ExpenseState, by: number): Event[] | Rejected {
   return [{ type: by < 0 ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId: bill.id, expenseId: expense.id, amount }];
 }
 
-export const rejectField = (field: string): Rejected => ({ ok: false, reason: "validation", field });
+export const rejectField = (field: string, detail?: string): Rejected => ({ ok: false, reason: "validation", field, ...(detail && { detail }) });
 
 export function apply(slice: Slice, event: Event): Slice {
   switch (event.type) {

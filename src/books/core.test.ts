@@ -2723,6 +2723,17 @@ describe("MoveBill and DetachBill", () => {
   const of = (slice: Slice, id: string) => deriveExpense(slice.expenses[id]!);
   const billIds = (slice: Slice, id: string) => slice.expenses[id]!.bills.map((b) => `${b.id}:${b.amount?.paise}`);
 
+  it("Detach takes the Bill's date as the new Expense's paid-on; a Bill dated after today is refused, as a Payment would be, apart from a malformed date", () => {
+    const dated = (billDate: string) => {
+      const base = twoExpenses().expenses["e-1"]!;
+      const bills = base.bills.map((b) => (b.id === "b-2" ? { ...b, billDate } : b));
+      return { ...twoExpenses(), expenses: { ...twoExpenses().expenses, "e-1": { ...base, bills } } };
+    };
+    expect(decide(dated("2026-11-21"), detach(), mickey, now)).toEqual({ ok: false, reason: "validation", field: "billDate", detail: "future" });
+    expect(decide(dated("2026-11-20"), detach(), mickey, now).ok).toBe(true);
+    expect(decide({ ...dated("2026-11-21"), links: { ...NO_LINKS, timeZone: "Pacific/Kiritimati" } }, detach(), mickey, now).ok).toBe(true);
+  });
+
   it("Move: the ₹2,100.00 Bill belongs to the other Order; each Order's expected Bill takes the difference", () => {
     const { decision, slice } = run(twoExpenses(), move());
     expect(decision).toEqual({
@@ -2809,9 +2820,9 @@ describe("MoveBill and DetachBill", () => {
 
   it("Detach takes the Bill's own date as the new Expense's date when it has one", () => {
     const slice = twoExpenses();
-    slice.expenses["e-1"]!.bills[1]!.billDate = "2026-11-21";
+    slice.expenses["e-1"]!.bills[1]!.billDate = "2026-11-20";
     const { decision } = run(slice, detach(), ["e-3"]);
-    expect(decision.ok && decision.events[1]).toMatchObject({ type: "ExpenseLogged", paidOn: "2026-11-21" });
+    expect(decision.ok && decision.events[1]).toMatchObject({ type: "ExpenseLogged", paidOn: "2026-11-20" });
   });
 
   it("Detach is an Order's only: a shop Expense's Bill is not detached, but still moves to another payment (W4.3)", () => {
@@ -3791,7 +3802,7 @@ describe("Payment dated in the future", () => {
   const zoned = (timeZone?: string): Slice => ({ ...fresh, links: { ...NO_LINKS, ...(timeZone && { timeZone }) } });
   const log = (paidOn: string) => ({ ...logExpense("shop", 25000), paidOn });
   const noBill = (paidOn: string) => ({ type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn }) as const;
-  const future = { ok: false, reason: "validation", field: "paidOn" };
+  const future = { ok: false, reason: "validation", field: "paidOn", detail: "future" };
 
   it("Today in the Claimant's zone: a Payment dated 1 December is accepted at 01:00 IST, still 30 November in UTC", () => {
     expect(decide(zoned("Asia/Kolkata"), log("2026-12-01"), mickey, at).ok).toBe(true);

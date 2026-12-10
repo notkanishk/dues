@@ -56,7 +56,7 @@ export function mailZip(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly 
   if (!made.ok) return made;
   const zip = new PizZip();
   for (const a of made.all) zip.file(a.name, a.bytes, { date: ZIP_DATE });
-  if (pkg.mail) zip.file(MAIL_NAME, `To: ${pkg.mail.to.join(", ")}\nCC: ${pkg.mail.cc.join(", ")}\nSubject: ${pkg.mail.subject}\n\n${pkg.mail.body}`, { date: ZIP_DATE });
+  if (pkg.mail) zip.file(MAIL_NAME, `To: ${oneLine(pkg.mail.to.join(", "))}\nCC: ${oneLine(pkg.mail.cc.join(", "))}\nSubject: ${oneLine(pkg.mail.subject)}\n\n${pkg.mail.body}`, { date: ZIP_DATE });
   return { ok: true, zip: zip.generate({ type: "uint8array", compression: "DEFLATE" }) };
 }
 

@@ -52,6 +52,13 @@ describe("mail zip", () => {
       "To: accounts@example.org, dean@example.org\nCC: lab@example.org\nSubject: Reimbursement 2026/November1\n\nDear Sir,\nPlease find 2026/November1 for ₹600.00.\n\nThanks,\nJohnny Bravo",
     );
   });
+  it("mail.txt keeps To, CC and Subject to one line each, whatever the values hold", () => {
+    const evil = packageOf(LINES, { ...MAIL, to: ["a@example.org\r\nBcc: x@example.org"], cc: ["c@example.org\nBcc: z@example.org"], subject: "Hi\r\nBcc: y@example.org" });
+    const txt = new PizZip(must(mailZip(evil, FORM, FILES)).zip).file("mail.txt")!.asText();
+    const head = txt.split("\n\n")[0].split("\n");
+    expect(head).toHaveLength(3);
+    expect(head.map((l) => l.split(":")[0])).toEqual(["To", "CC", "Subject"]);
+  });
   it("is byte-identical for the same input", () => {
     expect(must(mailZip(pkg, FORM, FILES)).zip).toEqual(must(mailZip(packageOf(LINES), FORM, [...FILES])).zip);
   });

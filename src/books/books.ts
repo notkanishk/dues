@@ -329,6 +329,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   } else if (command.type === "CorrectExpense") {
     const owner = own(expenses, command.expenseId)?.claimantId;
     if (owner) links = await linksFor(tx, owner, command);
+  } else if (command.type === "DetachBill") {
+    // The new Expense's paid-on is the Bill's date: judged in its owner's zone, as a Payment is.
+    const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
+    if (owner) links = { ...NO_LINKS, timeZone: await zoneOf(tx, owner) };
   }
   return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
 }
@@ -425,15 +429,19 @@ async function linksFor(tx: Tx, claimantId: string, command: LogExpense | LogNoB
         .from(paymentMethods)
         .where(and(eq(paymentMethods.id, command.paymentMethodId), eq(paymentMethods.claimantId, claimantId)))
     : [];
-  // Their "today" is in their zone; a Claimant with no row (Books tests' Actors) has the default.
-  const [zone] = await tx.select({ timeZone: claimantsTable.timeZone }).from(claimantsTable).where(eq(claimantsTable.id, claimantId));
   return {
     funds: fund ? { [fund.id]: true } : {},
     purposes: purpose ? { [purpose.id]: { fundId: purpose.fundId } } : {},
     paymentMethods: method ? { [method.id]: { archived: method.archived } } : {},
     fallback,
-    timeZone: zone?.timeZone ?? DEFAULT_TIME_ZONE,
+    timeZone: await zoneOf(tx, claimantId),
   };
+}
+
+/** Their "today" is in their zone; a Claimant with no row (Books tests' Actors) has the default. */
+async function zoneOf(tx: Tx, claimantId: string): Promise<string> {
+  const [zone] = await tx.select({ timeZone: claimantsTable.timeZone }).from(claimantsTable).where(eq(claimantsTable.id, claimantId));
+  return zone?.timeZone ?? DEFAULT_TIME_ZONE;
 }
 
 /** The Expenses holding Bills on these Claims. Unscoped, as expenseOf: loadExpenses applies the Actor's scope next. */

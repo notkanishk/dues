@@ -123,6 +123,10 @@ export type FormLine = {
 export type PackageClaim = { readonly claimName: string; readonly lines: readonly ClaimLine[] };
 /** What the form prints of the Claimant (claims "Profile data used"); the caller supplies it. */
 export type ClaimantProfile = { readonly fullName: string; readonly employeeCode: string; readonly designation: string };
+/** The profile fields the Claim form prints, and the one rule for a complete profile: none of them blank. */
+export const PROFILE_FIELDS = ["fullName", "employeeCode", "designation"] as const satisfies readonly (keyof ClaimantProfile)[];
+export const blankProfileFields = (profile: Partial<Record<(typeof PROFILE_FIELDS)[number], string | null>>) => PROFILE_FIELDS.filter((field) => !profile[field]?.trim());
+export const profileComplete = (profile: Parameters<typeof blankProfileFields>[0]) => blankProfileFields(profile).length === 0;
 /** One Purpose's lines on the form and in the breakdown; purpose null: the lines of no Purpose. */
 export type FormGroup = { readonly purpose: string | null; readonly lines: readonly FormLine[] };
 export type ClaimPackage = {
@@ -276,7 +280,7 @@ export function build(
   const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines.map((l) => l.amount) });
   const unknown = [...new Set([...unknownFile, ...(mail && !mail.ok ? mail.unknown : [])])];
   if (unknown.length) return { ok: false, code: "template_invalid", unknown };
-  const blank = (["fullName", "employeeCode", "designation"] as const).filter((field) => !profile[field].trim());
+  const blank = blankProfileFields(profile);
   if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
   const files = fileNames(claim.lines, pattern);
   if (!files.ok) return files;

@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
+import { PROFILE_FIELDS, profileComplete } from "@/src/claims/claims";
 import { auditLog, claimants, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
 import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
@@ -52,7 +53,11 @@ export type ProfileChanges = {
   readonly designation?: string | null;
   readonly timeZone?: string;
 };
-const FORM_FIELDS = ["fullName", "employeeCode", "designation"] as const;
+/** Control characters (C0, C1), line and paragraph separators and bidi controls: none stays in text the Claim form and mail print. */
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const TEXT_MAX = 120;
+/** Each control is a space; runs of spaces collapse to one; the ends are trimmed. */
+const cleanText = (s: string) => s.replace(CONTROLS, " ").replace(/ {2,}/g, " ").trim();
 
 const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
@@ -164,7 +169,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       return { ok: false, reason: "not_found" };
     }
     const form = { fullName: row.fullName ?? "", employeeCode: row.employeeCode ?? "", designation: row.designation ?? "" };
-    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, complete: FORM_FIELDS.every((f) => form[f] !== "") };
+    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, complete: profileComplete(form) };
   }
 
   return {
@@ -202,23 +207,28 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
      */
     async updateProfile(actor: Actor, changes: ProfileChanges, claimantId = actor.claimantId): Promise<{ readonly ok: true } | Rejected> {
       if (claimantId !== actor.claimantId && !isAdmin(actor)) return { ok: false, reason: "not_found" };
-      const set: Partial<Record<(typeof FORM_FIELDS)[number] | "timeZone", string | null>> = {};
-      for (const field of FORM_FIELDS) {
+      const set: Partial<Record<(typeof PROFILE_FIELDS)[number] | "timeZone", string | null>> = {};
+      for (const field of PROFILE_FIELDS) {
         const value = changes[field];
         if (value === undefined) continue;
         if (value !== null && typeof value !== "string") return { ok: false, reason: "validation", field };
-        set[field] = value?.trim() || null;
+        const text = value === null ? "" : cleanText(value);
+        if ([...text].length > TEXT_MAX) return { ok: false, reason: "validation", field };
+        set[field] = text || null;
       }
       if (changes.timeZone !== undefined) {
         if (!isTimeZone(changes.timeZone)) return { ok: false, reason: "validation", field: "timeZone" };
-        set.timeZone = changes.timeZone.trim();
+        // The canonical spelling ("asia/kolkata" is "Asia/Kolkata"); a runtime that names the same zone otherwise keeps what was typed.
+        const typed = changes.timeZone.trim();
+        const resolved = new Intl.DateTimeFormat("en", { timeZone: typed }).resolvedOptions().timeZone;
+        set.timeZone = resolved.toLowerCase() === typed.toLowerCase() ? resolved : typed;
       }
       return db.transaction(async (tx) => {
         const [was] = await tx.select().from(claimants).where(eq(claimants.id, claimantId)).for("update");
         if (!was) return { ok: false as const, reason: "not_found" as const };
         const changed = Object.fromEntries(Object.entries(set).filter(([field, value]) => was[field as keyof typeof set] !== value));
         if (!Object.keys(changed).length) return { ok: true as const }; // nothing changed writes nothing
-        const state = (row: Record<string, unknown>) => (FORM_FIELDS.every((f) => row[f]) ? "complete" : "incomplete");
+        const state = (row: Parameters<typeof profileComplete>[0]) => (profileComplete(row) ? "complete" : "incomplete");
         await tx.insert(auditLog).values({
           at: now(),
           actorId: actor.claimantId,
@@ -228,7 +238,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
           entity: "claimant",
           entityId: claimantId,
           fromState: state(was),
-          toState: state({ ...was, ...changed }),
+          toState: state({ ...was, ...(changed as typeof set) }),
           payload: changed,
         });
         await tx.update(claimants).set(changed).where(eq(claimants.id, claimantId));

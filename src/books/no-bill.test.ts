@@ -185,7 +185,7 @@ describe("Payment dated in the future, in the Claimant's stored zone", () => {
     return actor;
   };
   const log = (actor: Actor, paidOn: string) => night.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(25000), paidOn });
-  const future = { ok: false, reason: "validation", field: "paidOn" };
+  const future = { ok: false, reason: "validation", field: "paidOn", detail: "future" };
 
   it("a Claimant in Asia/Kolkata logs 1 December at 01:00 IST; 2 December is refused, on log, entry and correction, and nothing is written", async () => {
     const dexter = await inZone("Asia/Kolkata");
@@ -208,5 +208,21 @@ describe("Payment dated in the future, in the Claimant's stored zone", () => {
     const [logged] = ok(await log(dexter, "2026-11-29")).events;
     if (logged?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
     ok(await night.execute(mickey, { type: "CorrectExpense", expenseId: logged.expenseId, paidOn: "2026-12-01" }));
+  });
+
+  it("Detach takes the Bill's date as the new Expense's paid-on, judged in the Claimant's stored zone: 1 December is refused in Pacific/Pago_Pago (UTC-11), accepted in Asia/Kolkata", async () => {
+    const detach = async (timeZone: string) => {
+      const actor = await inZone(timeZone);
+      const logged = ok(await night.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(487000), paidOn: "2026-11-29" }));
+      const [, added] = logged.events;
+      if (added?.type !== "BillAdded") throw new Error("expected BillAdded");
+      const split = ok(await night.execute(actor, { type: "SplitExpectedBill", billId: added.billId, amount: rupees(210000), fulfilledOn: "2026-11-29" }));
+      const [, fulfilled] = split.events;
+      if (fulfilled?.type !== "BillAdded") throw new Error("expected BillAdded");
+      await db.update(bills).set({ billDate: "2026-12-01" }).where(eq(bills.id, fulfilled.billId));
+      return night.execute(actor, { type: "DetachBill", billId: fulfilled.billId });
+    };
+    expect(await detach("Pacific/Pago_Pago")).toEqual({ ok: false, reason: "validation", field: "billDate", detail: "future" });
+    expect((await detach("Asia/Kolkata")).ok).toBe(true);
   });
 });

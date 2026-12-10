@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
-import { CLOSE_REASONS } from "../books/core";
+import { CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -353,7 +353,7 @@ export const claimants = pgTable("claimants", {
   sub: text("sub").notNull().unique(),
   name: text("name").notNull(),
   email: text("email").notNull(),
-  timeZone: text("time_zone").notNull().default("Asia/Kolkata"),
+  timeZone: text("time_zone").notNull().default(DEFAULT_TIME_ZONE),
   fullName: text("full_name"),
   employeeCode: text("employee_code"),
   designation: text("designation"),
