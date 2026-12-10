@@ -119,6 +119,13 @@ export const bills = pgTable(
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
+    // Design D5: the duplicate guard's block, backed by the database, so two Claimants putting one Bill on a Claim at once
+    // fail closed. Its number normalised as normaliseBillNo does (bill-numbers.ts), 4+ characters, the same amount.
+    // ponytail: no seller is stored yet, so every seller is unknown and this is the whole block rule; once sellers are,
+    // two known different sellers only warn, and the seller joins this key.
+    uniqueIndex("bills_on_claim_number")
+      .on(sql`lower(regexp_replace(${t.billNo}, '[[:space:]/._#\u2010-\u2015-]', '', 'g'))`, t.amountPaise)
+      .where(sql`${t.claimId} is not null and ${t.cancelledAt} is null and length(regexp_replace(${t.billNo}, '[[:space:]/._#\u2010-\u2015-]', '', 'g')) >= 4`),
   ],
 );
 
@@ -180,7 +187,7 @@ export const writeOffs = pgTable(
 
 export const owedToUniversityReferenceSeq = pgSequence("owed_to_university_reference_seq");
 
-// open until repaid_on is set, then repaid. The Claim link arrives with the Claims table.
+// open until repaid_on is set, then repaid (expense-tracking "Return after submission creates Owed to university").
 export const owedToUniversity = pgTable(
   "owed_to_university",
   {
@@ -188,6 +195,10 @@ export const owedToUniversity = pgTable(
     reference: reference(),
     claimantId: uuid("claimant_id").notNull(),
     billId: uuid("bill_id").notNull().references(() => bills.id),
+    // The submitted or reimbursed Claim the Bill was sent on.
+    claimId: uuid("claim_id")
+      .notNull()
+      .references((): AnyPgColumn => claims.id),
     amountPaise: amountPaise().notNull(),
     currency: currency(),
     repaidOn: date("repaid_on"),
@@ -360,8 +371,9 @@ export const sessions = pgTable(
 
 // Claims (claims "Claim record"): one Claimant's, of one Fund. Status is stored (draft, submitted, reimbursed); a
 // Bill's membership is bills.claim_id. Name and the month it was named in stay null until the package is built
-// (claims "Claim naming"); until then the Claim shows as "Draft". Submission dates, total, amount received, the
-// template snapshot and the form document arrive with submission (tasks 4.8–4.10).
+// (claims "Claim naming"); until then the Claim shows as "Draft". Submitted: the latest submitted-on date and the total
+// rounded up, stored; reimbursed: the date and the amount received. The template snapshot and the form document arrive
+// with the package (task 4.8).
 export const claims = pgTable(
   "claims",
   {
@@ -373,10 +385,18 @@ export const claims = pgTable(
     status: text("status").notNull().default("draft"),
     name: text("name"),
     nameMonth: text("name_month"),
+    submittedOn: date("submitted_on"), // the latest submission; kept through a recall
+    totalPaise: bigint("total_paise", { mode: "number" }), // Σ lines rounded up, as submitted
+    reimbursedOn: date("reimbursed_on"),
+    receivedPaise: bigint("received_paise", { mode: "number" }),
+    currency: currency(),
     createdAt: createdAt(),
   },
   (t) => [
     check("claims_status", sql`${t.status} in ('draft', 'submitted', 'reimbursed')`),
+    // Never submitted unnamed, nor without its date and total; reimbursed exactly when its date and amount are set.
+    check("claims_submitted", sql`${t.status} = 'draft' or (${t.name} is not null and ${t.submittedOn} is not null and ${t.totalPaise} is not null)`),
+    check("claims_reimbursed", sql`(${t.status} = 'reimbursed') = (${t.reimbursedOn} is not null) and (${t.reimbursedOn} is null) = (${t.receivedPaise} is null)`),
     check("claims_named", sql`(${t.name} is null) = (${t.nameMonth} is null)`),
     index("claims_claimant_id_idx").on(t.claimantId),
     // One draft per Fund (claims "Claim record", C3): a Claimant's Bills of a Fund go on its one draft.
@@ -402,5 +422,10 @@ export const ledgerLines = pgTable(
     source: text("source").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [check("ledger_lines_source", sql`${t.source} in ('claim', 'import')`), index("ledger_lines_bill_no_idx").on(t.billNo)],
+  (t) => [
+    check("ledger_lines_source", sql`${t.source} in ('claim', 'import')`),
+    index("ledger_lines_bill_no_idx").on(t.billNo),
+    // A Bill is in the Ledger once (design §1 invariant; D5): a Claim's lines are appended only when it is reimbursed.
+    uniqueIndex("ledger_lines_bill_id_unique").on(t.billId).where(sql`${t.billId} is not null`),
+  ],
 );

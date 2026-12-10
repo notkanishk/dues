@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { claims, expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { Tx } from "./books";
 import { type Actor, advanceLeft, advanceState, isAdmin, MAKERSPACE, own } from "./core";
@@ -460,7 +460,7 @@ const paise = (rows: { fundId: string; paise: string | null }[]) =>
 export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
   const fundList = await listFunds(q, actor, "prompt");
   const on = fundList.flatMap((f) => (f.advance ? [f.id] : []));
-  const [payments, received] = on.length
+  const [payments, received, reimbursed] = on.length
     ? await Promise.all([
         q
           .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${expenses.amountPaise})` })
@@ -485,8 +485,15 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).
           .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`))
           .groupBy(expenses.fundId),
-      ]).then(([p, r]) => [paise(p), paise(r)])
-    : [new Map<string, Money>(), new Map<string, Money>()];
+        q
+          // Each Reimbursement at the amount actually received (claims "Amount received recorded"); a Claim is one Fund's.
+          // The Actor's own Claims: an Advance is personal, an admin's included (identity-access).
+          .select({ fundId: claims.fundId, paise: sql<string | null>`sum(${claims.receivedPaise})` })
+          .from(claims)
+          .where(and(eq(claims.claimantId, actor.claimantId), inArray(claims.fundId, on), sql`${claims.receivedPaise} is not null`))
+          .groupBy(claims.fundId),
+      ]).then(([p, r, c]) => [paise(p), paise(r), paise(c)])
+    : [new Map<string, Money>(), new Map<string, Money>(), new Map<string, Money>()];
   return fundList.map((f) => {
     const total = f.advance;
     const left = total
@@ -494,7 +501,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           total,
           payments: payments.get(f.id) ?? zero,
           refundsReceived: received.get(f.id) ?? zero,
-          reimbursementsReceived: zero, // ponytail: no Claims yet; Claims plug Σ Reimbursements received for this Fund in here
+          reimbursementsReceived: reimbursed.get(f.id) ?? zero,
         })
       : null;
     return { fundId: f.id, name: f.name, total, left, state: advanceState(total, left) };

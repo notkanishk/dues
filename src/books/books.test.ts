@@ -584,8 +584,7 @@ describe("Order flow", () => {
       expect(afterOrder.slice(0, before.length)).toEqual(before);
     });
 
-    // Refused as locked until then (core.test.ts); the loader fills Claim membership, the record and its attention item with Claims.
-    it.todo("with Claims: a partial Refund on a submitted Claim records Owed to university");
+    // With Claims, a partial Refund on a submitted Claim records Owed to university: claims.test.ts (2.15c-owed).
   });
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
@@ -1228,6 +1227,10 @@ describe("Authorization at the Actor Seam", () => {
     AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
     RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },
     DiscardClaim: { type: "DiscardClaim", claimId: t.claimId },
+    SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
+    RecallClaim: { type: "RecallClaim", claimId: t.claimId },
+    MarkReimbursed: { type: "MarkReimbursed", claimId: t.claimId, reimbursedOn: "2026-11-30" },
+    MarkRepaid: { type: "MarkRepaid", owedId: t.claimId, repaidOn: "2026-12-01" }, // no record has this id: not_found for anyone
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1269,7 +1272,7 @@ describe("Authorization at the Actor Seam", () => {
     expect(await books.expense(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.order(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await snapshot(mickey, t)).toEqual(before);
-  });
+  }, 15_000); // one round trip per command: 23 commands outrun the 5s default on a remote test database
 
   it("an admin over MCP or Intake carries only their own Claimant's scope: another Claimant's data is not_found", async () => {
     const mickey = claimant();
@@ -1609,10 +1612,12 @@ describe("Authorization at the Actor Seam", () => {
       }),
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
-    // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2).
+    // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and SubmitClaim and what
+    // follows it, since no command names a Claim yet (task 4.8): accepted in claims.test.ts on a Claim named in the database.
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "SubmitClaim", "RecallClaim", "MarkReimbursed", "MarkRepaid"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
-    expect(accepted).toEqual(names.filter((n) => n !== "CorrectBill" && n !== "ConfirmDiffers"));
-  }, 60_000);
+    expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
+  }, 120_000); // every command, four Actors each, against a remote test database
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();
