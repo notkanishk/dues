@@ -1,0 +1,142 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db, pool } from "@/src/db/index";
+import { bills, claimants, claims, expenses } from "@/src/db/schema";
+import { createBooks, type Result } from "./books";
+import { type Actor, MAKERSPACE } from "./core";
+
+// Reminders through Books' Interface against a real Postgres (reminders spec; tasks 5.7, 5.8, 5.8a, 5.8b): items(actor, now)
+// and home(actor) read the Actor's own books, in the Claimant's zone. Fresh Claimants in every test; invented shops and amounts.
+
+/** When the commands run: 25 Nov 2026, 12:00 in Kolkata. */
+const LOGGED = new Date("2026-11-25T06:30:00.000Z");
+const DAY = 86_400_000;
+const books = createBooks({ db, now: () => LOGGED, enqueue: async () => {} });
+const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
+const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+const ok = (result: Result): Extract<Result, { ok: true }> => {
+  if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
+  return result;
+};
+/** A shop Expense of ₹250.00 paid on 25 Nov, its Bill Fulfilled with no document: waiting for its invoice. */
+const shop = async (actor: Actor, whatFor: string | null = "Solder") => {
+  const [logged, added] = ok(
+    await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(25000), paidOn: "2026-11-25", payee: "Gizmo Parts Bazaar", ...(whatFor && { whatFor }) }),
+  ).events;
+  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
+  return { expenseId: logged.expenseId, billId: added.billId };
+};
+/** A Claimant with a profile row in this zone (identity-access "Claimant time zone"); Books tests' Actors otherwise have none. */
+const inZone = async (timeZone: string) => {
+  const actor = claimant();
+  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name: "Dexter", email: "dexter@example.org", timeZone });
+  return actor;
+};
+const itemsOf = async (actor: Actor, now: Date) => {
+  const read = await books.items(actor, now);
+  if (!read.ok) throw new Error(`expected items, got ${JSON.stringify(read)}`);
+  return read.items;
+};
+
+beforeAll(() => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+});
+afterAll(() => pool.end());
+
+describe("items(actor, now)", () => {
+  it("raises Invoice waiting 15 days after paid-on and Needs description for a payment with no what for, each with its Reference", async () => {
+    const mickey = claimant();
+    const { expenseId } = await shop(mickey, null);
+    const items = await itemsOf(mickey, new Date(LOGGED.getTime() + 15 * DAY));
+    expect(items).toEqual([
+      { rule: "invoice_waiting", title: "Invoice waiting", expenseId, days: 15, claimantId: mickey.claimantId, reference: expect.stringMatching(/^E-\d+$/) },
+      { rule: "needs_description", title: "1 payment needs a description", expenseIds: [expenseId], claimantId: mickey.claimantId, references: [expect.stringMatching(/^E-\d+$/)] },
+    ]);
+  });
+
+  it("Goods late carries the expected Bill's Reference, not the Expense's", async () => {
+    const mickey = claimant();
+    const [, added] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(80000), paidOn: "2026-11-25", whatFor: "Servo" })).events;
+    if (added?.type !== "BillAdded") throw new Error("expected a Bill");
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 8 * DAY))).toMatchObject([{ rule: "goods_late", billId: added.billId, days: 8, reference: expect.stringMatching(/^B-\d+$/) }]);
+  });
+
+  it("ages in the Claimant's own zone: 00:30 on 10 Dec in Kolkata is 15 days after paid-on, but 14 in UTC", async () => {
+    const [kolkata, utc] = [await inZone("Asia/Kolkata"), await inZone("UTC")];
+    await shop(kolkata);
+    await shop(utc);
+    const now = new Date("2026-12-09T19:00:00.000Z");
+    expect(await itemsOf(kolkata, now)).toMatchObject([{ rule: "invoice_waiting", days: 15 }]);
+    expect(await itemsOf(utc, now)).toEqual([]);
+  });
+
+  it("Refund owed after 10 days from when the Refund was recorded, and gone once it is received", async () => {
+    const mickey = claimant();
+    const [logged, added] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(50000), paidOn: "2026-11-25", payee: "Gizmo Parts Bazaar", whatFor: "Servo" })).events;
+    if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
+    const refund = ok(await books.execute(mickey, { type: "CancelBill", billId: added.billId })).events[1];
+    if (refund?.type !== "RefundExpected") throw new Error("expected a Refund");
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 10 * DAY))).toEqual([]);
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 11 * DAY))).toMatchObject([{ rule: "refund_owed", refundId: refund.refundId, days: 11, reference: expect.stringMatching(/^R-\d+$/) }]);
+    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund.refundId, refundedOn: "2026-11-25" }));
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 11 * DAY))).toEqual([]);
+  });
+
+  it("Claim unpaid 46 days after submission, from the Claimant's submitted Claims", async () => {
+    const mickey = claimant();
+    const [, added] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(12000), paidOn: "2026-11-19", whatFor: "Auto to hardware market" })).events;
+    if (added?.type !== "BillAdded") throw new Error("expected an entry");
+    const created = ok(await books.execute(mickey, { type: "CreateClaim", billIds: [added.billId] })).events[0];
+    if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
+    await db.update(claims).set({ name: "2026/November-items", nameMonth: "2026-11" }).where(eq(claims.id, created.claimId)); // no command names a draft yet (4.8)
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 45 * DAY))).toEqual([]);
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 46 * DAY))).toEqual([
+      { rule: "claim_unpaid", title: "Claim unpaid", claimId: created.claimId, days: 46, claimantId: mickey.claimantId, reference: "2026/November-items" },
+    ]);
+  });
+
+  it("Draft waiting from when the draft was logged", async () => {
+    const mickey = claimant();
+    const { expenseId } = await shop(mickey);
+    await db.update(expenses).set({ draft: true }).where(eq(expenses.id, expenseId)); // drafts come from Intake (Phase 2)
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 20 * 3_600_000))).toEqual([]);
+    expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 25 * 3_600_000))).toMatchObject([{ rule: "draft_waiting", expenseId }]);
+  });
+
+  it("shows only the Actor's own items; an admin by session sees every Claimant's, each in its own Claimant's name", async () => {
+    const [mickey, donald] = [claimant(), claimant()];
+    const mine = await shop(mickey);
+    const theirs = await shop(donald);
+    const later = new Date(LOGGED.getTime() + 15 * DAY);
+    expect((await itemsOf(mickey, later)).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
+    const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
+    const seen = (await itemsOf(admin, later)).filter((i) => "expenseId" in i && [mine.expenseId, theirs.expenseId].includes(i.expenseId));
+    expect(seen).toMatchObject([
+      { expenseId: mine.expenseId, claimantId: mickey.claimantId },
+      { expenseId: theirs.expenseId, claimantId: donald.claimantId },
+    ]);
+    expect(await itemsOf({ ...admin, via: "mcp" }, later)).toEqual([]);
+  });
+
+  it("is forbidden without the claimant role", async () => {
+    expect(await books.items({ claimantId: randomUUID(), roles: [], via: "session" }, LOGGED)).toEqual({ ok: false, reason: "forbidden" });
+  });
+});
+
+describe("home(actor)", () => {
+  it("lists Waiting for invoice, Ready to file with one File per Fund, and Filed awaiting money", async () => {
+    const mickey = claimant();
+    const waiting = await shop(mickey);
+    const ready = await shop(mickey);
+    await db.update(bills).set({ kind: "invoice", paperlessId: 7 }).where(eq(bills.id, ready.billId)); // no command attaches a document yet (Phase 2)
+    const read = await books.home(mickey);
+    expect(read).toEqual({
+      ok: true,
+      waitingForInvoice: [{ expenseId: waiting.expenseId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^E-\d+$/) }],
+      readyToFile: [{ fundId: MAKERSPACE, billIds: [ready.billId], claimantId: mickey.claimantId, references: [expect.stringMatching(/^B-\d+$/)] }],
+      filedAwaitingMoney: [],
+    });
+  });
+});
