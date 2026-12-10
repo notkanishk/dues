@@ -89,8 +89,8 @@ describe("review.css", () => {
     const bx = /:is\(\.bx[^{]*\{([^}]*)\}/.exec(fc)![1];
     expect(bx).toMatch(/forced-color-adjust:\s*none/);
     expect(bx).toMatch(/border-color:\s*CanvasText/);
-    expect(bx).toMatch(/border-width:\s*2px/);
-    expect(bx).toMatch(/box-shadow:\s*0 0 0 2px Canvas\b/);
+    expect(bx).toMatch(/border-width:\s*calc\(2px \* var\(--zi, 1\)\)/);
+    expect(bx).toMatch(/box-shadow:\s*0 0 0 calc\(2px \* var\(--zi, 1\)\) Canvas\b/);
     expect(bx).toMatch(/mix-blend-mode:\s*normal/);
     expect(fc).toMatch(/\.sheet \.it[^{]*\{[^}]*forced-color-adjust:\s*none/);
     expect(fc).toMatch(/button\.lnk[^{]*\{[^}]*border:\s*1px solid ButtonText/);

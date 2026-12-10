@@ -127,7 +127,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     const o = get();
     const n = { ...o, ...patch, reason, tick: o.tick + 1 };
     if (patch.status) n.statusN = o.statusN + 1; // R3-8: every non-empty status is counted, so a repeat is said again
-    if ("status" in patch && !("editError" in patch)) n.editError = ""; // any other status is not the editor's error
+    if (("status" in patch || "editing" in patch || "focus" in patch || "locating" in patch) && !("editError" in patch)) n.editError = ""; // any other status, or opening, closing or leaving a field, is not the editor's error
     put(n);
   };
   const cur = () => get().bills[get().idx];

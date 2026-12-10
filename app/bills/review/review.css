@@ -511,7 +511,7 @@
   /* the page is never restyled: it keeps its own paper and ink. Every box edge is a double ring, CanvasText inside
      Canvas, so one of the two reads on any page in either forced theme; the word layer stays unseen */
   .review .sheet:not(.miss) { forced-color-adjust: none; }
-  .review :is(.bx, .bx.f, .bx.bad) { forced-color-adjust: none; border-color: CanvasText; border-width: 2px; box-shadow: 0 0 0 2px Canvas; mix-blend-mode: normal; } /* :is() outranks .bx.total and its kin */
+  .review :is(.bx, .bx.f, .bx.bad) { forced-color-adjust: none; border-color: CanvasText; border-width: calc(2px * var(--zi, 1)); box-shadow: 0 0 0 calc(2px * var(--zi, 1)) Canvas; mix-blend-mode: normal; } /* :is() outranks .bx.total and its kin */
   .review .bx.other { opacity: 1; }
   .review .bx:focus-visible { outline-color: Highlight; }
   .review .sheet .it { forced-color-adjust: none; }

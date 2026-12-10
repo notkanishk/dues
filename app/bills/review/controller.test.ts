@@ -298,6 +298,25 @@ describe("undoing only the open choice, from another bill", () => {
   });
 });
 
+describe("the editor's error does not outlive its field", () => {
+  it("a refused value in one field is gone once another field is opened, pointed at or the edit moves on", async () => {
+    const t = await screen();
+    t.c.startEdit("gstin");
+    t.c.commitEdit("gstin", "NOT-A-GSTIN");
+    expect(t.get().editError).toBe("That isn’t a GSTIN");
+    t.c.startLocate("billNo");
+    expect(t.get().editError).toBe("");
+    t.c.startEdit("gstin");
+    t.c.commitEdit("gstin", "NOT-A-GSTIN");
+    t.c.setFocus("billNo");
+    expect(t.get().editError).toBe("");
+    t.c.startEdit("gstin");
+    t.c.commitEdit("gstin", "NOT-A-GSTIN");
+    t.c.startEdit("billNo");
+    expect(t.get().editError).toBe("");
+  });
+});
+
 describe("starting an edit", () => {
   it("clears an old status, so a refusal shown beside the editor is always this edit's", async () => {
     const t = await screen();
