@@ -249,7 +249,7 @@ describe("Filing by Fund", () => {
     expect(await filesOf(mickey)).toEqual([]);
   });
 
-  it("Ready to file holds only what its File can file: a Bill whose number and amount are on the Ledger is left out, so the File files", async () => {
+  it("Ready to file keeps a Bill whose number and amount are on the Ledger, with its block, out of the File's Bills and total, so the File files", async () => {
     const mickey = claimant();
     const clean = await filed(mickey, 25000);
     const tail = randomUUID().slice(0, 8);
@@ -257,12 +257,31 @@ describe("Filing by Fund", () => {
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: `SI-${tail}`, amountPaise: 61000, source: "import" });
     const [file, ...others] = await filesOf(mickey);
     expect(others).toEqual([]);
-    expect(file).toMatchObject({ fundId: MAKERSPACE_ID, billIds: [clean], total: rupees(25000) });
+    expect(file).toEqual({
+      fundId: MAKERSPACE_ID,
+      claimantId: mickey.claimantId,
+      bills: [
+        { billId: clean, block: null, reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, reference: expect.stringMatching(/^B-\d+$/) },
+      ],
+      billIds: [clean],
+      total: rupees(25000),
+    });
     expect(ok(await books.execute(mickey, create(...file!.billIds))).events[0]).toMatchObject({ type: "ClaimCreated" });
     expect(await books.execute(mickey, create(blocked.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
   });
 
-  it("Pending owner question F3: a File's total leaves out its Fund's existing draft, and filing it adds onto that draft (₹100.40 draft + ₹411.00 File → a ₹511.00 Claim)", async () => {
+  it("Home asks the duplicate guard what filing asks: X and Y share a number and amount and X has an open Check, so Y's File files Y alone and Home does not block it", async () => {
+    const mickey = claimant();
+    const no = `GPB-${randomUUID().slice(0, 8)}`;
+    const [x, y, other] = [await invoice(mickey, 118000, no), await invoice(mickey, 118000, no), await invoice(mickey, 118000, `GPB-${randomUUID().slice(0, 8)}`)];
+    ok(await books.execute(mickey, { type: "RaiseCheck", billId: x.billId, couldAlsoBe: [other.expenseId] }));
+    const [file] = await filesOf(mickey);
+    expect(file).toMatchObject({ bills: [{ billId: y.billId, block: null }, { billId: other.billId, block: null }], billIds: [y.billId, other.billId] });
+    expect(ok(await books.execute(mickey, create(y.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
+  });
+
+  it("Pending owner question FL3: a File's total leaves out its Fund's existing draft, and filing it adds onto that draft (₹100.40 draft + ₹411.00 File → a ₹511.00 Claim)", async () => {
     const mickey = claimant();
     const draftId = claimIdOf(await books.execute(mickey, create(await filed(mickey, 10040))));
     const later = await filed(mickey, 41060);

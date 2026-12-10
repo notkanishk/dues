@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning } from "./duplicates";
-import { awaited, type ClaimState, claimable, claimableBill, deriveExpense, described, type Duplicate, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -91,28 +91,28 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
 
 /**
  * Home's three lists as data (expense-tracking "Home lists and the Advance block"): Waiting for invoice; Ready to file,
- * the Bills filing would take (claimableBill, the one eligibility rule) with one File per Claim that would be built, so
- * one per Fund with its own total (claims "One Claim per Fund"), in the order first met; Filed awaiting money, submitted
+ * every ready Bill with why filing would not take it now (fileBlock, claimableBill's rule), in one File per Claim that
+ * would be built, so one per Fund (claims "One Claim per Fund"), in the order first met; Filed awaiting money, submitted
  * Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
   const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers };
-  const files = new Map<string, { billId: string; amount: Money | null }[]>();
+  const files = new Map<string, { billId: string; block: FileBlock | null; amount: Money | null }[]>();
   for (const e of snapshot.expenses) {
     for (const b of e.bills) {
-      const fileable = claimableBill(slice, b.id, undefined);
-      // ponytail: a ready Bill with a blank amount stays listed (its File's total blank) so it is seen; filing refuses it until read.
-      if (!fileable.ok && !(fileable.reason === "validation" && fileable.field === "amount")) continue;
-      files.set(e.fundId, [...(files.get(e.fundId) ?? []), { billId: b.id, amount: claimable(e, b.id).amount }]);
+      // Shown with its block, never dropped silently (duplicate-guard "Cross-Claimant disclosure"; claims "Default selection").
+      const block = fileBlock(slice, b.id);
+      if (block === undefined) continue;
+      files.set(e.fundId, [...(files.get(e.fundId) ?? []), { billId: b.id, block, amount: claimable(e, b.id).amount }]);
     }
   }
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
-    // The total of the File's ready Bills, rounded up (claims "Total rounded up"); null while a Bill's amount is blank. A
-    // draft Claim the Fund already has is not in it, though filing adds onto that draft (C3; owner question F3).
+    // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). A draft Claim the Fund
+    // already has is not in it, though filing adds onto that draft (C3; owner question FL3).
     readyToFile: [...files].map(([fundId, lines]) => {
-      const amounts = lines.map((l) => l.amount);
-      return { fundId, billIds: lines.map((l) => l.billId), total: amounts.every((a): a is Money => a !== null) ? claimTotal(amounts) : null };
+      const fileable = lines.filter((l): l is typeof l & { amount: Money } => l.block === null && l.amount !== null);
+      return { fundId, bills: lines.map(({ billId, block }) => ({ billId, block })), billIds: fileable.map((l) => l.billId), total: claimTotal(fileable.map((l) => l.amount)) };
     }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
   };
