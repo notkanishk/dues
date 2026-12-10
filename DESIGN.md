@@ -187,7 +187,7 @@ The posh comes from restraint. One large serif number, generous space around it,
 **Key Characteristics:**
 - One hero per screen: the invoice total, set large in serif, with its printed twin cropped from the page directly above it.
 - State is a glyph plus two or three words. Colour only reinforces.
-- Hairlines and tints, not cards. One shadow in the whole product, under the paper.
+- Hairlines and tints, not cards. The body is flat. Three milled marks break its surface, each for one reason: the Docket, a milled recess, and the lit edge of a lifted part.
 - The document is never restyled: light in both themes, never inverted.
 - Keyboard first on laptop: the primary button's label always says what `Enter` will do.
 
@@ -253,14 +253,28 @@ Warm paper neutrals, one deep ink-blue accent, amber for doubt, brick red only f
 
 ## Elevation & Depth
 
-Flat. Depth is tonal: Desk behind Sheet, hairlines between regions, tints for state.
+The body is flat. Depth is tonal: a tone step, hairlines between regions, tints for state. Three milled marks break the surface, and each means one thing. Light falls from above in both themes: a recess is dark along its top and catches light on its lower lip; a lifted part is lit along its top edge and shadowed below.
+
+### The three marks
+- **The Docket:** the one way on, where a stage ends. At most one on a screen. A lifted plate with a pocket milled into it and a key seated in the pocket. Until it is a control it is drawn flat: a hairline and its two lines.
+- **A milled recess** (`--mill`): something sits here. A text field, and a tube's slot. It keeps the fill it had (`--pocket`, `--slot`) and has no hairline.
+- **A lit edge** (`--edge`): this part is lifted off the body. A dialog, and a sheet from the foot of a phone: a 1px hairline (`--line`), `inset 0 1px 0 var(--edge)`, and the part's shadow.
+
+| Token | Dark | Light |
+|---|---|---|
+| `--edge` | `rgba(255,255,255,.09)` | `rgba(255,255,255,.9)` |
+| `--mill` | `inset 0 1px 2px rgba(0,0,0,.7), 0 1px 0 rgba(255,255,255,.06)` | `inset 0 1px 2px rgba(40,30,80,.26), 0 1px 0 rgba(255,255,255,.9)` |
 
 ### Shadow Vocabulary
-- **Paper** (`0 1px 2px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.08)`): under the document page, and under the transient layers that float over it (toast, dialog).
+- **Paper** (`--shadow-paper`: dark `0 22px 50px rgba(0,0,0,.55)`, light `0 18px 40px rgba(40,30,80,.14)`): under the document page, and under the Docket's plate once it is a control.
+- **Sheet** (`--shadow-sheet`: dark `0 22px 50px rgba(0,0,0,.55)`, light `0 22px 50px rgba(40,30,80,.18)`): under a dialog, a sheet and the toast.
 
 ### Named Rules
-**The One Shadow Rule.** Only paper and things floating above the whole screen cast a shadow. Rows, cards and buttons never do.
-**The Paper Stays Paper Rule.** In dark mode the page keeps its own colours at `brightness(.92)` with a hairline edge. It is never inverted.
+**The Three Marks Rule.** Only the Docket, a milled recess and a lit edge break the flat body, each where it is named above. Only lifted parts cast a shadow: the paper, a dialog, a sheet, the toast and the Docket. The two quiet marks, recess and lit edge, carry no colour and no motion.
+**The Stays Flat Rule.** Rows, stops, chips, tags, marks, crops, empty slots, full-screen layers and every button that is a step inside a screen ("Confirm bill", "Undo 2 changes", "Close", "Point to it") never take a mark. The toast is lifted by its ink fill and its shadow and takes no lit edge. The login's pill is flat, and its tube is drawn art.
+**The Whole Docket Rule.** A key is seated only in a pocket, and a pocket is cut only into a Docket's plate. Never two Dockets on a screen, and never on a control pressed more than once in a sitting.
+**The Soft Edge Rule.** A dialog's edge is a hairline, not an outline. In the dark theme it is 1.6:1 against the scrimmed screen; the dialog is held by its shadow, its tone step and the scrim. Owner, 11 Dec 2026.
+**The Paper Stays Paper Rule.** In dark mode the page keeps its own colours at `brightness(.92)` with a hairline edge. It is never inverted, and it never takes a mark.
 
 ## Shapes
 
@@ -282,7 +296,7 @@ Small radii, stepped by role: 3px for boxes on the page, 6px for controls and ro
 - **Check row:** the value reads "Choose 1 or 2" until one is taken, so the row never shows a pick that `Enter` would not take.
 - **Confirmed but disagreeing:** a confirmed date more than 10 days from the Payment keeps its second line in Brick: "Confirmed · 148 days from Payment".
 - **Click to edit:** values are click-to-edit (hover tint `surface-2`, text cursor on laptop; "Edit" beside the value on phone). Rows never change height; the only exception is a row with no value, which opens its detail line.
-- **Editing:** the value becomes an input in place (36px, 6px radius, Ledger Blue border); `Enter` saves, `Esc` cancels.
+- **Editing:** the value becomes an input in place, a milled recess (36px, 12px radius, `--pocket`, `--mill`, no hairline). With focus its edge is `--accent-line` and the one ring stays the row's. `Enter` saves, `Esc` cancels.
 
 ### State glyphs (16px, 1.5px stroke)
 Rounded rectangle outline = On the page · diamond with `?` = Check this · dotted circle = Not found on page · dash in a dotted pill = Nothing read · circled `≠` = Differs from Payment · tick = Confirmed. Each always travels with its words on a stop.
@@ -317,7 +331,7 @@ Ink fill, Desk text, 8px radius, 6 seconds: "Confirmed B-431" and an outlined "U
 48px, hairline below: the Dues wordmark, which is the link Home ("Dues, Home"; hidden on phone, where the browser's back is the way out), "Bills N of M" as plain text, one mark per bill (hollow circle to review, diamond has stops, filled circle confirmed; current on `accent-bg`; 26×36, 36×44 on phone; on phone the row scrolls and keeps the current mark in view), References right-aligned (Bill and Expense on laptop, the Bill alone on phone), `?` for keys (28px circle with a 44px hit area on phone).
 
 ### Keys dialog
-A native modal dialog: Sheet fill, hairline, 10px radius, Paper shadow, 460px, scrim `rgba(20,20,19,.45)`. Title in Title type, a small "Close Esc" button, then key hints against plain descriptions. Focus is held inside; on close it returns to the current stop. Under the list, a "Single-key shortcuts" switch (R3-16).
+A native modal dialog, a lifted part: `--plate-2` fill, a 1px `--line` hairline, a lit top edge (`inset 0 1px 0 var(--edge)`), `--shadow-sheet`, 22px radius, 460px, `--scrim` behind. The Undo dialog has the same shell. Title in Title type, a small "Close Esc" button, then key hints against plain descriptions. Focus is held inside; on close it returns to the current stop. Under the list, a "Single-key shortcuts" switch (R3-16).
 
 ### No-text caption
 When a page has no text layer, a full-width strip under the page (Sheet, hairline above, Micro, centred): "No text layer for handwriting · only the printed heading could be boxed". The page is fitted above it; in Point to it mode an Ink strip replaces it with the instruction.
@@ -343,7 +357,8 @@ Hover, tint and glyph changes 120ms ease-out. Camera 240ms `cubic-bezier(.2,.8,.
 ### Don't:
 - **Don't** say "confidence", "AI", "verified" or show a percentage.
 - **Don't** draw a box, crop or leader for a value that was not located, or shade a box to mean "less sure".
-- **Don't** add green, a second accent, a second shadow, or a filled key hint.
+- **Don't** add green, a second accent, a filled key hint, a bevel or a specular highlight.
+- **Don't** add a shadow, an inner shadow or a lit edge anywhere outside the three milled marks; seat a key without a Docket's plate; or mill a button.
 - **Don't** colour a value by its state, or carry any state by colour alone.
 - **Don't** set anything but the total in Hero type.
 - **Don't** let a tag or label sit on top of printed text the Claimant has to read.
