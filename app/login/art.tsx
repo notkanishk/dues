@@ -50,7 +50,7 @@ export function LapArt() {
       <div className="room2">
         <div className="r-leave">
           <i className="wash" style={{ left: -250, top: 150, width: 900, height: 620, opacity: 0.8 }} />
-          <i className="mat" style={{ opacity: 0.55, backgroundPosition: "20px 50px", maskImage: "radial-gradient(230px 300px at 210px 430px,#000,rgba(0,0,0,.6) 45%,transparent 80%)" }} />
+          <i className="mat" style={{ opacity: 0.55, backgroundPosition: "20px 50px", maskComposite: "intersect", maskImage: "var(--edge),var(--edge-y),radial-gradient(230px 300px at 210px 430px,#000,rgba(0,0,0,.6) 45%,transparent 80%)" }} />
         </div>
         <div className="r-loop">
           <i className="wash" style={{ left: 60, top: -60, width: 1320, height: 1020, opacity: 0.85 }} />
@@ -60,7 +60,7 @@ export function LapArt() {
             </filter>
             <path d={LAP_OUT} stroke="var(--glow,var(--lit))" strokeWidth="84" fill="none" filter="url(#lap-loop)" />
           </svg>
-          <i className="mat" style={{ opacity: 0.5, backgroundPosition: "20px 50px", maskImage: "radial-gradient(760px 470px at 720px 450px,#000,rgba(0,0,0,.6) 50%,transparent 85%)" }} />
+          <i className="mat" style={{ opacity: 0.5, backgroundPosition: "20px 50px", maskComposite: "intersect", maskImage: "var(--edge),var(--edge-y),radial-gradient(760px 470px at 720px 450px,#000,rgba(0,0,0,.6) 50%,transparent 85%)" }} />
         </div>
       </div>
       <div className="room" dangerouslySetInnerHTML={html(LAP_ROOM)} />
@@ -98,11 +98,11 @@ export function PhoneArt() {
       <div className="room2">
         <div className="r-leave">
           <i className="wash" style={{ left: -260, top: 130, width: 620, height: 620, opacity: 0.8 }} />
-          <i className="mat" style={{ opacity: 0.55, backgroundPosition: "20px 20px", maskImage: "radial-gradient(150px 260px at 60px 420px,#000,rgba(0,0,0,.6) 45%,transparent 80%)" }} />
+          <i className="mat" style={{ opacity: 0.55, backgroundPosition: "20px 20px", maskComposite: "intersect", maskImage: "var(--edge),var(--edge-y),radial-gradient(150px 260px at 60px 420px,#000,rgba(0,0,0,.6) 45%,transparent 80%)" }} />
         </div>
         <div className="r-loop">
           <i className="wash" style={{ left: -140, top: 110, width: 680, height: 660 }} />
-          <i className="mat" style={{ opacity: 0.5, backgroundPosition: "20px 20px", maskImage: "radial-gradient(260px 330px at 200px 430px,#000,rgba(0,0,0,.6) 50%,transparent 85%)" }} />
+          <i className="mat" style={{ opacity: 0.5, backgroundPosition: "20px 20px", maskComposite: "intersect", maskImage: "var(--edge),var(--edge-y),radial-gradient(260px 330px at 200px 430px,#000,rgba(0,0,0,.6) 50%,transparent 85%)" }} />
         </div>
       </div>
       <svg className="bigd tube" width="390" height="844" viewBox="0 0 390 844" fill="none" strokeLinecap="round" dangerouslySetInnerHTML={html(PH_TUBE)} />
