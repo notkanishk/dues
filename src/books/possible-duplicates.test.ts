@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, duplicatePairs, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claimants, claims, duplicatePairs, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
 
@@ -38,6 +38,22 @@ const invoice = async (actor: Actor, paise: number, billNo: string, paidOn = "20
   await db.update(bills).set({ kind: "invoice", billNo, paperlessId: 7 }).where(eq(bills.id, billId));
   return billId;
 };
+/** This Bill made ready (an Informal bill with its document, no number) and put on a named Claim, submitted on 25 Nov. */
+const submitted = async (actor: Actor, billId: string) => {
+  await db.update(bills).set({ kind: "informal", paperlessId: 7 }).where(eq(bills.id, billId));
+  const created = ok(await books.execute(actor, { type: "CreateClaim", billIds: [billId] })).events[0];
+  if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
+  await db.update(claims).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claims.id, created.claimId));
+  ok(await books.execute(actor, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+  return created.claimId;
+};
+/** ...and reimbursed: its Claim line goes into the Ledger as reimbursement writes it (no bill date: none was read). */
+const reimbursed = async (actor: Actor, billId: string) => {
+  ok(await books.execute(actor, { type: "MarkReimbursed", claimId: await submitted(actor, billId), reimbursedOn: "2026-11-30" }));
+  const [line] = await db.select().from(ledgerLines).where(eq(ledgerLines.billId, billId));
+  return line!;
+};
+const expenseOf = async (billId: string) => (await db.select({ id: bills.expenseId }).from(bills).where(eq(bills.id, billId)))[0]!.id;
 const duplicatesOf = async (actor: Actor) => {
   const read = await books.items(actor, NOW);
   if (!read.ok) throw new Error(`expected items, got ${JSON.stringify(read)}`);
@@ -86,28 +102,55 @@ describe("Possible duplicate in items(actor, now)", () => {
     expect(await duplicatesOf(mickey)).toMatchObject([{ billId: second, otherId: first }]);
   });
 
+  it("Ledger covered: a reimbursed shop payment of 1 Nov (no bill date) and the same payment logged 3 Nov with no number raise an item", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const line = await reimbursed(mickey, await shop(mickey, paise, "2026-11-01"));
+    expect(line.billDate).toBeNull(); // reimbursement stores no date it did not read
+    const again = await shop(mickey, paise, "2026-11-03");
+    expect(await duplicatesOf(mickey)).toMatchObject([{ billId: again, otherId: line.id, otherReference: line.claimName }]);
+  });
+
+  it("a Bill never warns against the Ledger line of another Bill of its own Expense (an Order's deliveries)", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const logged = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(2 * paise), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
+    if (logged[1]?.type !== "BillAdded") throw new Error("expected an Order");
+    const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: logged[1].billId, amount: rupees(paise), fulfilledOn: "2026-11-20" })).events.find((e) => e.type === "BillAdded");
+    if (split?.type !== "BillAdded") throw new Error("expected a delivery");
+    await reimbursed(mickey, split.billId);
+    expect(await duplicatesOf(mickey)).toEqual([]);
+  });
+
   it("Cross-Claimant hit, Ledger covered: a payment meeting another Claimant's Ledger line says only that it is already claimed and by whom", async () => {
     const [mickey, dexter] = [claimant(), await named("Dexter")];
     const paise = unique();
-    const [line] = await db
-      .insert(ledgerLines)
-      .values({ claimantId: dexter.claimantId, claimName: "2026/November1", billDate: "2026-11-22", description: "Lab oscilloscope probe", amountPaise: paise, source: "import" })
-      .returning();
+    const line = await reimbursed(dexter, await shop(dexter, paise, "2026-11-22"));
     const billId = await shop(mickey, paise, "2026-11-25");
     const items = await duplicatesOf(mickey);
     expect(items).toEqual([
-      {
-        rule: "possible_duplicate",
-        title: "Possible duplicate",
-        billId,
-        otherId: line!.id,
-        otherClaimantId: dexter.claimantId,
-        claimantId: mickey.claimantId,
-        reference: expect.stringMatching(/^B-\d+$/),
-        claimedBy: "Dexter",
-      },
+      { rule: "possible_duplicate", title: "Possible duplicate", billId, otherId: line.id, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), claimedBy: "Dexter" },
     ]);
-    expect(JSON.stringify(items)).not.toMatch(/oscilloscope|November1/);
+    expect(Object.keys(items[0]!).sort()).toEqual(["billId", "claimantId", "claimedBy", "otherId", "reference", "rule", "title"]);
+    expect(JSON.stringify(items)).not.toMatch(/Solder|November|Gizmo/);
+  });
+
+  it("an imported Ledger line (no vendor) is not a similar vendor: a payment of its amount and date raises nothing", async () => {
+    const [mickey, dexter] = [claimant(), await named("Dexter")];
+    const paise = unique();
+    await db.insert(ledgerLines).values({ claimantId: dexter.claimantId, claimName: "2026/November1", billDate: "2026-11-22", description: "Lab oscilloscope probe", amountPaise: paise, source: "import" });
+    await shop(mickey, paise, "2026-11-25");
+    expect(await duplicatesOf(mickey)).toEqual([]);
+  });
+
+  it("a Bill left on its submitted Claim by a close (Don't claim it) is still checked until reimbursed", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const left = await shop(mickey, paise, "2026-11-19");
+    await submitted(mickey, left);
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: await expenseOf(left), reason: "personal", refunds: {}, bills: { [left]: { choice: "leave" } } }));
+    const again = await shop(mickey, paise, "2026-11-21");
+    expect(await duplicatesOf(mickey)).toMatchObject([{ billId: again, otherId: left }]);
   });
 
   it("Cross-Claimant Bills: each Claimant is asked about their own Bill, and told only by whom the other is held", async () => {
@@ -161,13 +204,30 @@ describe("Resolving a warning", () => {
     expect(await duplicatesOf(mickey)).toEqual([]);
   });
 
-  it("a cross-Claimant pair resolved by one Claimant warns neither again", async () => {
+  it("Same thing on a Bill on a submitted Claim: closing its payment as a duplicate, leaving the Bill on its Claim, clears the item", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const first = await shop(mickey, paise, "2026-11-19");
+    await submitted(mickey, first);
+    await shop(mickey, paise, "2026-11-20");
+    expect(await duplicatesOf(mickey)).toHaveLength(1);
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: await expenseOf(first), reason: "duplicate", refunds: {}, bills: { [first]: { choice: "leave" } } }));
+    expect(await duplicatesOf(mickey)).toEqual([]);
+  });
+
+  it("a cross-Claimant pair resolved by one Claimant warns neither again, audited for each Claimant with the resolver as actor", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const paise = unique();
     const mine = await shop(mickey, paise, "2026-11-20");
     const theirs = await shop(dexter, paise, "2026-11-24");
     ok(await books.execute(mickey, different(mine, theirs)));
     expect([...(await duplicatesOf(mickey)), ...(await duplicatesOf(dexter))]).toEqual([]);
+    const rows = await db.select().from(auditLog).where(eq(auditLog.command, "ResolveDuplicate")).then((r) => r.filter((e) => [mine, theirs].includes(e.entityId)).sort((x, y) => Number(x.ownerId !== mickey.claimantId) - Number(y.ownerId !== mickey.claimantId)));
+    expect(rows.map(({ actorId, ownerId, entity, entityId, event }) => ({ actorId, ownerId, entity, entityId, event }))).toEqual([
+      { actorId: mickey.claimantId, ownerId: mickey.claimantId, entity: "bill", entityId: mine, event: "DuplicateResolved" },
+      { actorId: mickey.claimantId, ownerId: dexter.claimantId, entity: "bill", entityId: theirs, event: "DuplicateResolved" },
+    ]);
+    expect(rows[0]!.idempotencyKey).toBeNull();
   });
 
   it("refuses before any write: another Claimant's Bill is not_found, a pair that does not warn (or no longer does) invalid_transition, \"same\" validation", async () => {

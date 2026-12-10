@@ -46,11 +46,20 @@ describe("Warn rules: the ±7-day rule", () => {
     expect(possibleDuplicates([bill("b-1"), bill("b-2", { vendor: "Duckburg Components" })], none)).toEqual([]);
   });
 
-  it("Ledger covered: a Payment proof meeting a Ledger line by amount and date warns, on the Bill", () => {
+  it("Ledger covered: a Payment proof meeting a Ledger line by amount, date and vendor (its Bill's) warns, on the Bill", () => {
     const proof = bill("b-2", { date: "2026-12-04" });
-    expect(possibleDuplicates([ledger("l-1", { billNo: "SI-0042", claimantId: DONALD }), proof], none)).toEqual([
+    expect(possibleDuplicates([ledger("l-1", { billNo: "SI-0042", claimantId: DONALD, vendor: "Gizmo Parts Bazaar" }), proof], none)).toEqual([
       { billId: "b-2", claimantId: MICKEY, otherId: "l-1", otherClaimantId: DONALD },
     ]);
+  });
+
+  it("an unknown vendor is not similar: a Ledger line with no vendor, or a Bill with none, raises nothing", () => {
+    expect(possibleDuplicates([ledger("l-1", { claimantId: DONALD }), bill("b-2")], none)).toEqual([]);
+    expect(possibleDuplicates([bill("b-1", { claimantId: DONALD }), bill("b-2", { vendor: null })], none)).toEqual([]);
+  });
+
+  it("a Bill never warns against the Ledger line of another Bill of its own Expense", () => {
+    expect(possibleDuplicates([ledger("l-1", { expenseId: "e-1", of: "b-0", vendor: "Gizmo Parts Bazaar" }), bill("b-2", { expenseId: "e-1" })], none)).toEqual([]);
   });
 
   it("a Bill numbered on both sides is left to the number rules, never the window", () => {
@@ -65,6 +74,19 @@ describe("Warn rules: the number rules", () => {
 
   it("Revised invoice: the same number with another amount raises Possible duplicate", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toHaveLength(1);
+  });
+
+  it("Revised invoice needs the same seller: with a vendor unknown, or two not similar, it raises nothing", () => {
+    expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173", vendor: null }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toEqual([]);
+    expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000, vendor: "Duckburg Components" })], none)).toEqual([]);
+  });
+
+  it("Leading zeros need the same seller too: with a vendor unknown it raises nothing", () => {
+    expect(possibleDuplicates([bill("b-1", { billNo: "SI-0042", vendor: null }), bill("b-2", { billNo: "SI-42" })], none)).toEqual([]);
+  });
+
+  it("Same number and amount from two known sellers (not similar) raises Possible duplicate", () => {
+    expect(possibleDuplicates([bill("b-1", { billNo: "SI-0042", paise: 118000, vendor: "Duckburg Components" }), bill("b-2", { billNo: "SI-0042", paise: 118000 })], none)).toHaveLength(1);
   });
 
   it("Short number: two bills numbered 12, both ₹100.00, raise Possible duplicate", () => {
@@ -134,8 +156,9 @@ describe("similarVendor (proposed rule, for the owner to confirm)", () => {
     expect(similarVendor("Gizmo Parts Bazaar", "Giz")).toBe(false);
   });
 
-  it("unknown on either side counts as similar", () => {
-    expect(similarVendor(null, "Gizmo Parts Bazaar")).toBe(true);
+  it("unknown on either side is not similar (needs two known vendors)", () => {
+    expect(similarVendor(null, "Gizmo Parts Bazaar")).toBe(false);
+    expect(similarVendor("Pvt Ltd", "Gizmo Parts Bazaar")).toBe(false);
   });
 
   it("two different names are not similar", () => {

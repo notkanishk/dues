@@ -880,12 +880,13 @@ async function stagePaymentMethod(tx: Tx, actor: Actor, command: PaymentMethodCo
 }
 
 async function stageDuplicate(tx: Tx, actor: Actor, command: ResolveDuplicate, at: Date): Promise<Staged> {
-  const decision = decideDuplicate(await loadDuplicateSlice(tx, actor, command), command);
+  const slice = await loadDuplicateSlice(tx, actor, command);
+  const decision = decideDuplicate(slice, command);
   if (!decision.ok) return decision;
   return {
     ok: true,
     events: decision.events,
-    entries: duplicateEntries(decision.events),
+    entries: duplicateEntries(decision.events, slice.other),
     jobs: [],
     commit: async () => {
       for (const event of decision.events) await writeDuplicate(tx, event, at);
@@ -1123,12 +1124,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
           item.rule === "needs_description"
             ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
             : item.rule === "possible_duplicate"
-              ? {
-                  ...item,
-                  claimantId,
-                  reference: referenceOf(item.billId),
-                  ...(item.otherClaimantId === claimantId ? { otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) } : { claimedBy: names.get(item.otherClaimantId) ?? null }),
-                }
+              ? item.otherClaimantId === claimantId
+                ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
+                : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
+                  { rule: item.rule, title: item.title, billId: item.billId, otherId: item.otherId, claimantId, reference: referenceOf(item.billId), claimedBy: names.get(item.otherClaimantId) ?? null }
               : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
