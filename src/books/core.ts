@@ -205,7 +205,9 @@ export function advanceState(total: Money | null, left: Money | null): AdvanceSt
 /** The remark a leftover's No bill starts with (FUNCTIONAL §2 Bill, W2.9); the Claimant can edit it. */
 export const NO_INVOICE_REMARK = "No invoice from seller";
 /** The close reasons, for decide and for the database's checks of every column that stores one. */
-export const CLOSE_REASONS: readonly string[] = ["personal", "duplicate", "written_off"] satisfies CloseReason[];
+export const CLOSE_REASONS = ["personal", "duplicate", "written_off"] as const satisfies readonly CloseReason[];
+// Every CloseReason is listed: this line stops compiling when one is missing.
+const _everyCloseReason: readonly (typeof CLOSE_REASONS)[number][] = [] as CloseReason[];
 /**
  * Starts a draft Claim from ready Bills (claims "Building a draft Claim"). Its Fund is theirs: each Fund files as its own
  * Claim, so Bills of two Funds are refused together. The Claim is the Bills' Claimant's, whoever starts it (an admin too).
@@ -392,7 +394,8 @@ export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags }
  * (expenseId; the Reaction finds them), or one Bill's (billId, paperlessId).
  */
 export type SetTags = { readonly addTags: readonly string[]; readonly removeTags: readonly string[] } & (
-  | { readonly expenseId: string }
+  /** but those of exceptBillIds: left on their Claim by an earlier close, which keep the tags that close gave them */
+  | { readonly expenseId: string; readonly exceptBillIds?: readonly string[] }
   | { readonly billId: string; readonly paperlessId: number }
   /**
    * Every document of a Claim, its Bills' and its form's, in one call, but those of exceptBillIds (cancelled or left on
@@ -834,8 +837,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const missing = asked.filter((b) => !Object.hasOwn(choices, b.id)).map((b) => b.id);
       if (missing.length) return { ok: false, reason: "needs_choice", billIds: missing };
       // Left on its Claim only from a submitted one; nothing on a submitted or reimbursed Claim moves (bill-matching M6).
+      const choiceOf = (b: BillState) => own(choices, b.id)!.choice;
       for (const b of asked) {
-        const c = own(choices, b.id)!.choice;
+        const c = choiceOf(b);
         if ((c === "leave" && b.claim !== "submitted") || (c === "move" && locked(b))) return rejectField("bills");
         if (c === "drop" && b.claim === "submitted") return reject("locked"); // recall that Claim first (closeChoices names it)
       }
@@ -843,14 +847,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // are corrected first.
       const kept = asked.filter((b) => own(choices, b.id)?.choice === "keep");
       if (!kept.every((b) => keepOffered(command.reason, expense, b))) return rejectField("bills");
-      // Not kept but still covering the Payment: one left on its submitted Claim, by this close or an earlier one, and one
-      // dropped from a reimbursed Claim.
-      const staying = [
-        ...expense.bills.filter(settledOnClaim),
-        ...asked.filter((b) => own(choices, b.id)!.choice === "leave" || (own(choices, b.id)!.choice === "drop" && b.claim === "reimbursed")),
-      ];
+      // Not kept but still covering the Payment: one this close leaves on its submitted Claim, and one dropped from a
+      // reimbursed Claim (one an earlier close left there keepAtMost already takes off).
+      const staying = asked.filter((b) => choiceOf(b) === "leave" || (choiceOf(b) === "drop" && b.claim === "reimbursed"));
       if (kept.length && sum([...kept, ...staying].map((b) => claimableOf(expense, b).amount!)).paise > keepAtMost(expense)!.paise) return rejectField("bills");
 
+      const leftBefore = expense.bills.filter(stillLeftOnClaim).map((b) => b.id);
       let after = slice;
       const events: Event[] = [];
       const take = (more: readonly Event[]) => {
@@ -859,8 +861,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       };
       let used = 0; // new ids the moves took for the Fund drafts they made
       const owedIds = slice.newIds.slice(closeChoiceCount(command, "move")); // after those the moves may take
-      // One an earlier close left on its Claim is settled: undoing that is a recall, so it is not touched here.
-      for (const { id } of expense.bills.filter((b) => !b.cancelled && !settledOnClaim(b))) {
+      // One an earlier close left on its Claim stays as left: undoing that is a recall, so it is not touched here.
+      for (const { id } of expense.bills.filter((b) => !b.cancelled && !stillLeftOnClaim(b))) {
         const choice = own(choices, id);
         if (choice?.choice === "keep") continue;
         if (choice?.choice === "leave") {
@@ -891,15 +893,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // the Payment and each kept claimable amount, and every other live Bill was cancelled or moved out above.
       if (kept.length) {
         const cancelledHere = expense.bills.filter(({ id }) => events.some((e) => e.type === "BillCancelled" && e.billId === id));
-        const written = writtenOffAndRetagged(after.expenses[expense.id]!, [{ reason: command.reason, bills: cancelledHere }]);
-        return ok([...events, ...written.events], written.jobs);
+        const writeOff = writtenOffAndRetagged(after.expenses[expense.id]!, [{ reason: command.reason, bills: cancelledHere }]);
+        return ok([...events, ...writeOff.events], writeOff.jobs);
       }
       return ok(
         [...events, { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason }],
-        // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID.
-        [
-          { name: "paperless.setTags", data: { expenseId: expense.id, ...closeTags(command.reason) } },
-        ],
+        // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID,
+        // but a Bill an earlier close left on its Claim keeps the tags that close gave it.
+        [{ name: "paperless.setTags", data: { expenseId: expense.id, ...closeTags(command.reason), ...(leftBefore.length && { exceptBillIds: leftBefore }) } }],
       );
     }
     case "CloseOrder": {
@@ -1094,7 +1095,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // One draft per Fund (C3): a draft of its Fund made since joins it, and goes once empty (D3).
       // Its Bills join first and it goes before this one turns draft, so two drafts of one Fund never exist at once.
       const other = Object.values(slice.claims ?? {}).find((c) => c.id !== claim.id && c.status === "draft" && c.claimantId === claim.claimantId && c.fundId === claim.fundId);
-      const leftBills = bills.filter(({ b }) => b.claimId === claim.id && settledOnClaim(b));
+      const leftBills = bills.filter(({ b }) => b.claimId === claim.id && stillLeftOnClaim(b));
       const events: Event[] = [
         ...bills.filter(({ b }) => other && b.claimId === other.id).map(({ e, b }): Event => ({ type: "BillAddedToClaim", billId: b.id, expenseId: e.id, claimId: claim.id })),
         ...(other ? [{ type: "DraftClaimRemoved" as const, ...claimRef(other) }] : []),
@@ -1110,16 +1111,16 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // (expense-tracking "Keep it, then a gap reopens"). Each left Bill's document loses reimb:claimed as its close would
       // have retagged it.
       const after = events.reduce(apply, slice);
-      const written = [...new Set(leftBills.map(({ e }) => e.id))].map((id) =>
+      const writeOffs = [...new Set(leftBills.map(({ e }) => e.id))].map((id) =>
         writtenOffAndRetagged(
           after.expenses[id]!,
           leftBills.filter(({ e }) => e.id === id).map(({ e, b }) => ({ reason: b.leftOnClaim!, upTo: claimableOf(e, b).amount!, bills: [b] })),
         ),
       );
       return ok(
-        [...events, ...written.flatMap((w) => w.events)],
+        [...events, ...writeOffs.flatMap((w) => w.events)],
         // Back to reimb:ready; the Claim field stays (claims "Recall").
-        [claimTags(slice, claim.id, "reimb:ready"), ...written.flatMap((w) => w.jobs)],
+        [claimTags(slice, claim.id, "reimb:ready"), ...writeOffs.flatMap((w) => w.jobs)],
       );
     }
     case "MarkReimbursed": {
@@ -1136,7 +1137,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         const bill = expense.bills.find((b) => b.id === line.billId)!;
         events.push({ type: "BillReimbursed", billId: bill.id, expenseId: expense.id, claimId: claim.id, amount: line.amount });
         // Left on it when its Expense closed (Don't claim it): its amount is Owed to university now the money came.
-        if (settledOnClaim(bill)) events.push(...owedRecorded(slice, expense, bill, owedIds.shift()!));
+        if (stillLeftOnClaim(bill)) events.push(...owedRecorded(slice, expense, bill, owedIds.shift()!));
       }
       events.push({ type: "ClaimReimbursed", ...claimRef(claim), reimbursedOn: command.reimbursedOn, received: command.amount ?? total });
       return ok(events, [claimTags(slice, claim.id, "reimb:reimbursed")]);
@@ -1717,27 +1718,27 @@ export function deriveExpense(expense: ExpenseState): {
 
 /**
  * The Bills a close asks about (D2): each Fulfilled one with a document, not cancelled, and any on a submitted or
- * reimbursed Claim (a No bill too), but never one an earlier close left on its Claim (settledOnClaim). One not yet
+ * reimbursed Claim (a No bill too), but never one an earlier close left on its Claim (stillLeftOnClaim). One not yet
  * Fulfilled is cancelled as before, so a Move in the same close finds no expected Bill that stays.
  */
 const billsAsked = (expense: ExpenseState) =>
-  expense.bills.filter((b) => !b.cancelled && !settledOnClaim(b) && ((!!b.fulfilledOn && b.paperlessId !== null) || locked(b)));
+  expense.bills.filter((b) => !b.cancelled && !stillLeftOnClaim(b) && ((!!b.fulfilledOn && b.paperlessId !== null) || locked(b)));
 /**
- * Left on its submitted Claim by a close (Leave on Claim) and not since cancelled: settled, so no later close asks about it
- * again; only a recall of that Claim undoes it.
+ * Left on its submitted Claim by a close (Leave on Claim) and not since cancelled: no later close asks about it again;
+ * only a recall of that Claim undoes it.
  */
-const settledOnClaim = (bill: BillState) => !!bill.leftOnClaim && !bill.cancelled;
+const stillLeftOnClaim = (bill: BillState) => !!bill.leftOnClaim && !bill.cancelled;
 /**
  * On an Expense a close keeps open (D2), the one rule for what Bills cancelled for a close no longer cover: each part
  * writes off at most `upTo` (default all) of what is still open, with its own close reason, and retags its Bills'
  * documents one by one as that close retags them. Nothing is written off on a closed Expense, nor blind while an amount
  * is blank.
  */
-const writtenOffAndRetagged = (expense: ExpenseState, parts: readonly { reason: CloseReason; upTo?: Money; bills: readonly BillState[] }[]) => {
+const writtenOffAndRetagged = (expense: ExpenseState, byClose: readonly { reason: CloseReason; upTo?: Money; bills: readonly BillState[] }[]) => {
   let open = expense.closedReason ? null : openAmount(expense);
   const events: Event[] = [];
   const jobs: Job[] = [];
-  for (const { reason, upTo, bills } of parts) {
+  for (const { reason, upTo, bills } of byClose) {
     for (const { id, paperlessId } of bills) if (paperlessId !== null) jobs.push({ name: "paperless.setTags", data: { billId: id, paperlessId, ...closeTags(reason) } });
     if (!open || open.paise <= 0) continue;
     const amount = upTo && upTo.paise < open.paise ? upTo : open;
@@ -1763,12 +1764,14 @@ function closable(slice: Slice, expenseId: string) {
 const closeTags = (reason: CloseReason) => ({ removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: reason === "personal" ? ["personal"] : [] });
 /**
  * keepAtMost: the most a close's kept Bills' claimable amounts may total, so its Open amount ends at ₹0.00, never below:
- * the Payment less the Refunds the Open amount counts and what is already written off, and ₹0.00 when those reach the
- * Payment. A Refund this close writes off still counts, as it moves into Σ written off. Null while the Payment is blank.
+ * the Payment less the Refunds the Open amount counts, what is already written off and the Bills an earlier close left on
+ * their Claim, and ₹0.00 when those reach the Payment. A Refund this close writes off still counts, as it moves into
+ * Σ written off. Null while the Payment is blank.
  */
 const keepAtMost = (expense: ExpenseState) => {
   if (!expense.amount) return null;
-  const left = minus(expense.amount, sum([...countedRefundAmounts(expense), expense.writtenOff]));
+  const leftOn = expense.bills.filter(stillLeftOnClaim).map((b) => claimableOf(expense, b).amount!);
+  const left = minus(expense.amount, sum([...countedRefundAmounts(expense), expense.writtenOff, ...leftOn]));
   return left.paise > 0 ? left : zero;
 };
 /**

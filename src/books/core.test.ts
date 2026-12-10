@@ -2323,7 +2323,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(derived(recalled.slice).openAmount).toEqual(rupees(0));
   });
 
-  it("A Bill left on its Claim is settled: a later close does not ask about it, refuses a choice for it, and leaves it on the Claim, Owed once reimbursed", () => {
+  it("A Bill left on its Claim stays left on its Claim: a later close does not ask about it, refuses a choice for it, and leaves it on the Claim, Owed once reimbursed", () => {
     const left = run(twoSent(), close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } })).slice;
     expect(closeChoices(left, "e-1", "written_off")).toMatchObject({ ok: true, bills: [{ billId: "b-2" }] });
     expect((closeChoices(left, "e-1", "written_off") as { bills: unknown[] }).bills).toHaveLength(1);
@@ -2336,6 +2336,19 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(typesOf(closed.decision)).toEqual(["BillLeftOnClaim", "ExpenseClosed"]);
     expect(closed.slice.expenses["e-1"]!.bills.find((b) => b.id === "b-3")).toMatchObject({ claim: "submitted", cancelled: false, leftOnClaim: "personal" });
     expect(owedOn(run(closed.slice, { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-20" }, ["o-1", "o-2"]).slice)).toEqual([["b-2", 73000], ["b-3", 50000]]);
+  });
+
+  it("A Bill left on its Claim counts in the keep limit: B-432 (₹500.00) left, ₹1,540.00 written off, B-431 corrected to ₹800.00 → at most ₹730.00 kept, and the close keeping it is refused", () => {
+    const closed = run(b432Sent(), close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } })).slice;
+    const corrected = run(closed, { type: "CorrectBill", billId: "b-2", amount: rupees(80000) }).slice;
+    expect(closeChoices(corrected, "e-1", "written_off")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["keep", "move", "drop"] }], keepAtMost: rupees(73000), refunds: [] });
+    expect(run(corrected, close("written_off", { "b-2": { choice: "keep" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+  });
+
+  it("A later close leaves the tags of a Bill still left on its Claim: B-432 left as personal, then E-213 closed as written off retags every other document", () => {
+    const left = run(b432Sent(), close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } })).slice;
+    const closed = run(left, close("written_off", { "b-2": { choice: "drop" } }));
+    expect(closed.decision).toMatchObject({ ok: true, jobs: [{ name: "paperless.setTags", data: { expenseId: "e-1", addTags: [], exceptBillIds: ["b-3"] } }] });
   });
 
   it("Owed to university is never counted twice: ₹200.00 back on B-432 while sent, then left (or dropped once reimbursed), makes ₹300.00 more, ₹500.00 in all", () => {
@@ -3445,15 +3458,16 @@ describe("Claim drafts", () => {
         // and a recall meet (expense-tracking "Keep it, then a gap reopens").
         const closing = (billId: string, keepLeave = false): Command => {
           const expense = expenseOf(billId) ?? before.expenses["e-1"]!;
+          const reason = pick(["personal", "written_off", "duplicate"] as const);
+          // Each Bill a close asks about, as the close sheet reads them (none once the Expense can't be closed).
+          const asked = ((read) => (read.ok ? read.bills.map(({ billId: id }) => expense.bills.find((b) => b.id === id)!) : []))(closeChoices(before, expense.id, reason));
           return {
             type: "CloseExpense",
             expenseId: expense.id,
-            reason: pick(["personal", "written_off", "duplicate"] as const),
+            reason,
             refunds: Object.fromEntries(expense.refunds.filter((r) => deriveRefund(r) === "expected" && r.claimAs !== "full").map((r) => [r.id, pick(["expected", "written_off"] as const)])),
             bills: Object.fromEntries(
-              expense.bills
-                // Each Bill a close asks about: one an earlier close left on its Claim is settled, never asked again.
-                .filter((b) => !b.cancelled && !b.leftOnClaim && (b.claim === "submitted" || b.claim === "reimbursed" || (b.fulfilledOn && b.paperlessId !== null)))
+              asked
                 .map((b) => [b.id, keepLeave ? { choice: b.claim === "submitted" ? "leave" : "keep" } : pick(b.claim === "submitted" ? ([{ choice: "keep" }, { choice: "leave" }, { choice: "leave" }, { choice: "drop" }] as const) : ([{ choice: "keep" }, { choice: "drop" }, { choice: "drop" }] as const))]),
             ),
           };
