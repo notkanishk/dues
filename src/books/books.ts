@@ -18,7 +18,7 @@ import {
   type ClaimStatus,
   claimView,
   closeChoices,
-  closeMoveCount,
+  closeChoiceCount,
   type CloseExpense,
   type Duplicate,
   isBillChoice,
@@ -145,6 +145,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         claimId: b.claimId,
         // ponytail: no Check is stored until LogDocument raises them (tasks 3.9, 3.10); none is open until then.
         openCheck: false,
+        leftOnClaim: b.leftOnClaim,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -234,8 +235,7 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may need a Fund's new draft (C3);
       // each Don't claim it may make an Owed to university record (a reimbursed Bill).
       const moves = closeMoves(command);
-      const drops = Object.values(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).filter((c) => isBillChoice(c) && c.choice === "drop");
-      return [closeMoveCount(command) + drops.length, [command.expenseId, ...moves.map(([, to]) => to)]];
+      return [closeChoiceCount(command, "move") + closeChoiceCount(command, "drop"), [command.expenseId, ...moves.map(([, to]) => to)]];
     }
   }
 }
@@ -317,7 +317,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
-  const owed = await owedOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id)));
+  const owed = await owedRecordsOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id)));
   const duplicates = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill"
@@ -336,7 +336,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
 }
 
 /** The Owed to university records of these Bills, as the core sees them. */
-async function owedOf(q: NodePgDatabase | Tx, billIds: readonly string[]): Promise<(OwedState & { reference: string })[]> {
+async function owedRecordsOf(q: NodePgDatabase | Tx, billIds: readonly string[]): Promise<(OwedState & { reference: string })[]> {
   if (!billIds.length) return [];
   const rows = await q.select().from(owedToUniversity).where(inArray(owedToUniversity.billId, [...billIds])).orderBy(owedToUniversity.id);
   return rows.map((r) => ({ id: r.id, reference: r.reference, claimantId: r.claimantId, billId: r.billId, claimId: r.claimId, amount: money(r.amountPaise, r.currency)!, repaidOn: r.repaidOn }));
@@ -357,8 +357,8 @@ const corrected = (expense: ExpenseState, command: CorrectBill): ExpenseState =>
   }),
 });
 
-/** A Claim's dates and money as stored: submitted-on, reimbursed-on, the amount received; null until then. */
-const claimDates = (row: typeof claims.$inferSelect) => ({
+/** A Claim's figures as stored: submitted-on, reimbursed-on and the amount received; null until then. */
+const claimFigures = (row: typeof claims.$inferSelect) => ({
   submittedOn: row.submittedOn,
   reimbursedOn: row.reimbursedOn,
   received: money(row.receivedPaise, row.currency),
@@ -486,6 +486,7 @@ function entityOf(event: Event): [Entity, string] {
     case "RemainderWriteOffWithdrawn":
     case "BillWithdrawn":
     case "BillAddedToClaim":
+    case "BillLeftOnClaim":
       return ["bill", event.billId];
     case "RefundExpected":
     case "RefundReceived":
@@ -526,7 +527,8 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.update(claims).set({ status: "submitted", submittedOn: event.submittedOn, totalPaise: event.total.paise }).where(eq(claims.id, event.claimId));
       return;
     case "ClaimRecalled":
-      await tx.update(claims).set({ status: "draft" }).where(eq(claims.id, event.claimId));
+      // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
+      await tx.update(claims).set({ status: "draft", totalPaise: null }).where(eq(claims.id, event.claimId));
       return;
     case "ClaimReimbursed":
       await tx.update(claims).set({ status: "reimbursed", reimbursedOn: event.reimbursedOn, receivedPaise: event.received.paise }).where(eq(claims.id, event.claimId));
@@ -615,6 +617,9 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     case "BillCancelled":
       await tx.update(bills).set({ cancelledAt: at, cancelReason: event.reason }).where(eq(bills.id, event.billId));
+      return;
+    case "BillLeftOnClaim":
+      await tx.update(bills).set({ leftOnClaim: true }).where(eq(bills.id, event.billId));
       return;
     case "RefundExpected":
       await tx.insert(refunds).values({
@@ -963,7 +968,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async claims(actor: Actor) {
       if (!mayEnter(actor)) return forbidden;
       const rows = await db.select().from(claims).where(claimScope(actor)).orderBy(claims.id);
-      return { ok: true as const, claims: rows.map((r) => ({ ...claimStateOf(r), ...claimDates(r), label: claimLabel(r.name) })) };
+      return { ok: true as const, claims: rows.map((r) => ({ ...claimStateOf(r), ...claimFigures(r), label: claimLabel(r.name) })) };
     },
 
     /**
@@ -984,7 +989,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ok: true as const,
         claim: {
           ...state,
-          ...claimDates(row),
+          ...claimFigures(row),
           label: claimLabel(row.name),
           lines: view.lines.map((line) => {
             const { state: expense, bills: expenseBills } = lineExpense(line.expenseId);
@@ -999,15 +1004,15 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
-     * The Actor's Owed to university records (an admin's by session: every Claimant's, D6), oldest first. Each open one
-     * is an attention item (reminders "Owed to university"); none is ever a line on a form.
+     * The Actor's open Owed to university records (an admin's by session: every Claimant's, D6), oldest first: each an
+     * attention item (reminders "Owed to university") until repaid; none is ever a line on a form.
      */
     async owedToUniversity(actor: Actor) {
       if (!mayEnter(actor)) return forbidden;
       const rows = await db
         .select()
         .from(owedToUniversity)
-        .where(isAdmin(actor) ? undefined : eq(owedToUniversity.claimantId, actor.claimantId))
+        .where(and(isNull(owedToUniversity.repaidOn), isAdmin(actor) ? undefined : eq(owedToUniversity.claimantId, actor.claimantId)))
         .orderBy(owedToUniversity.id);
       return {
         ok: true as const,
@@ -1018,8 +1023,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
           billId: r.billId,
           claimId: r.claimId,
           amount: money(r.amountPaise, r.currency)!,
-          status: owedStatus(r),
-          repaidOn: r.repaidOn,
         })),
       };
     },

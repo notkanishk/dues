@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { eq, TransactionRollbackError } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
 import { db, pool } from "./index";
 import { auditLog, bills, claims, expenseReferenceSeq, expenses, owedToUniversity, refunds, writeOffs } from "./schema";
@@ -208,6 +209,19 @@ describe("Amounts", () => {
     const noBill = () => db.insert(bills).values({ expenseId: expense.id, kind: "no_bill", amountPaise: 2000, fulfilledOn: "2026-11-19", fromRefundId: refund!.id }).returning();
     expect((await noBill())[0]!.fromRefundId).toBe(refund!.id);
     await refusedWith("23505", noBill()); // unique_violation
+  });
+});
+
+// duplicate-guard D5: bills_on_claim_number ignores what normaliseBillNo ignores, every space included.
+describe("One Bill number on live Claims", () => {
+  it("refuses a second live Claim line whose number differs only by a no-break space, U+202F or U+FEFF, as normaliseBillNo reads them alike", async () => {
+    const expense = await logExpense(mickey);
+    const tail = randomUUID().slice(0, 8);
+    const [first, second] = [`SI\u00a0${tail}`, `si-${tail}\u202f\ufeff`];
+    expect(normaliseBillNo(first)).toBe(normaliseBillNo(second));
+    const line = async (billNo: string) => db.insert(bills).values({ expenseId: expense.id, kind: "invoice", billNo, amountPaise: 118000, claimId: await claimOf(mickey) });
+    await line(first);
+    await expect(line(second)).rejects.toMatchObject({ cause: { code: "23505", constraint: "bills_on_claim_number" } });
   });
 });
 

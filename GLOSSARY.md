@@ -51,7 +51,7 @@ The part of an Expense's Payment not yet covered by a Bill at its Claimable amou
 _Avoid_: Balance, pending, outstanding
 
 **Claimed in full**:
-How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left.
+How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left. A partial Refund on a Bill already on a submitted Claim is always claimed in full, as the Claim was sent at the printed amount; there the money back is tracked as Owed to university.
 _Avoid_: Gross, ignore the refund
 
 **Claim the difference**:
@@ -112,6 +112,14 @@ _Avoid_: Cash memo, self-bill
 **Claim**:
 One submitted form of one Fund and the Bills sent with it, filed by one Claimant and named by the Fund's claim-name pattern, e.g. 2026/September1; once submitted the name never changes, even after a recall.
 _Avoid_: Batch, report, reimbursement
+
+**Recall**:
+Taking a submitted Claim back to draft to change and send it again, before it is reimbursed. It keeps its name; a Draft Claim of the same Fund made since joins it, and a Bill left on it is taken off and cancelled.
+_Avoid_: Withdraw, unsubmit, reopen
+
+**Leave on Claim**:
+A choice when closing an Expense whose Bill is on a submitted Claim: not claiming the Bill, but leaving it on that Claim as sent instead of recalling it. Once the Claim is reimbursed, the Bill's amount is Owed to university.
+_Avoid_: Keep, abandon
 
 **Draft Claim**:
 A Claim still being put together, before it is submitted. A Claimant has at most one per Fund, and it exists only while it holds a Bill: the first Bill added makes it, and it goes when the last one leaves.

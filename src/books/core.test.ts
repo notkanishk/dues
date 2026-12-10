@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { formatRupees } from "@/src/money/money";
+import { formatRupees, type Money } from "@/src/money/money";
 import { retagJob } from "@/test/retag";
 import {
   type Actor,
@@ -2193,8 +2193,8 @@ describe("CloseExpense per Bill with a document (D2)", () => {
 
   it("Don't claim it, left on the submitted Claim: E-213 closes, B-431 stays on 2026/December1, and ₹730.00 is Owed to university once it is reimbursed", () => {
     const left = run(sent(e213()), close("personal", { "b-2": { choice: "leave" } }), ["o-0"]);
-    expect(typesOf(left.decision)).toEqual(["BillCancelled", "ExpenseClosed"]);
-    expect(b431(left.slice)).toMatchObject({ claim: "submitted", claimId: "c-1", cancelled: false });
+    expect(typesOf(left.decision)).toEqual(["BillCancelled", "BillLeftOnClaim", "ExpenseClosed"]);
+    expect(b431(left.slice)).toMatchObject({ claim: "submitted", claimId: "c-1", cancelled: false, leftOnClaim: true });
     expect(left.slice.owed).toBeUndefined(); // not until the money comes
     expect(run(left.slice, { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-20" }, ["o-1"]).decision).toEqual({
       ok: true,
@@ -2203,10 +2203,41 @@ describe("CloseExpense per Bill with a document (D2)", () => {
         owed730,
         { type: "ClaimReimbursed", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE, reimbursedOn: "2026-12-20", received: rupees(73000) },
       ],
-      jobs: [{ name: "paperless.setTags", data: { claimId: "c-1", addTags: ["reimb:reimbursed"], removeTags: ["reimb:ready", "reimb:claimed"] } }],
+      jobs: [{ name: "paperless.setTags", data: { claimId: "c-1", addTags: ["reimb:reimbursed"], removeTags: ["reimb:ready", "reimb:claimed"], exceptBillIds: ["b-2"] } }],
     });
     // Left on a Claim only from a submitted one.
     expect(run(e213(), close("personal", { "b-2": { choice: "leave" } })).decision).toEqual({ ok: false, reason: "validation", field: "bills" });
+  });
+
+  it("Keep B-431, leave B-432 on 2026/December1: only B-432's ₹500.00 is Owed to university once reimbursed, and its document is not retagged", () => {
+    // B-432 (₹500.00, with its document) is a second delivery of E-213; both on the submitted Claim c-1.
+    const two = run(e213(), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(50000), fulfilledOn: "2026-11-22" }, ["b-3"]).slice;
+    const before = sent(two);
+    Object.assign(before.expenses["e-1"]!.bills[2]!, { kind: "invoice", paperlessId: 8, claim: "submitted", claimId: "c-1" });
+    const closed = run(before, close("personal", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } }));
+    expect(typesOf(closed.decision)).toEqual(["BillCancelled", "BillLeftOnClaim", "ExpenseRemainderWrittenOff"]);
+    const paid = run(closed.slice, { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-20" }, ["o-1"]);
+    expect(paid.decision).toMatchObject({
+      ok: true,
+      events: [
+        { type: "BillReimbursed", billId: "b-2" },
+        { type: "BillReimbursed", billId: "b-3" },
+        { ...owed730, billId: "b-3", amount: rupees(50000) },
+        { type: "ClaimReimbursed" },
+      ],
+      jobs: [{ data: { claimId: "c-1", addTags: ["reimb:reimbursed"], exceptBillIds: ["b-3"] } }],
+    });
+    // Recalled instead, the left B-432 comes off and is cancelled, and is not retagged ready.
+    expect(run(closed.slice, { type: "RecallClaim", claimId: "c-1" }).decision).toMatchObject({
+      ok: true,
+      events: [{ type: "ClaimRecalled" }, { type: "BillRemovedFromClaim", billId: "b-3" }, { type: "BillCancelled", billId: "b-3" }],
+      jobs: [{ data: { claimId: "c-1", addTags: ["reimb:ready"], exceptBillIds: ["b-3"] } }],
+    });
+  });
+
+  it("Return after submission of a Bill with a partial Refund on it is refused, so a return's Owed to university is always what was claimed", () => {
+    const refunded = run(e213(), { type: "ExpectRefund", billId: "b-2", amount: rupees(20000), reason: "partial" }, ["r-1"]).slice;
+    expect(run(sent(refunded), { type: "ReturnBill", billId: "b-2" }, ["r-2", "o-1"]).decision).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
   it("Don't claim it, reimbursed: B-431 stays reimbursed, an Owed to university record of ₹730.00 with status open exists, and E-213 closes", () => {
@@ -2221,8 +2252,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(deriveBill(b431(slice))).toBe("reimbursed");
   });
 
-  // The spec's scenario also offers Move it, but bill-matching M6 says a Bill on a submitted or reimbursed Claim MUST never
-  // move: the MUST wins here (owner question in the task notes).
+  // No Move it: a Bill on a submitted or reimbursed Claim never moves (bill-matching M6).
   it("No bill on a submitted Claim: asked about as a Bill with a document is, with none chosen (Move never, as M6)", () => {
     const entry = run(fresh, { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-19", whatFor: "Auto to hardware market" }, ["e-1", "b-1"]).slice;
     Object.assign(entry.expenses["e-1"]!.bills[0]!, { claim: "submitted", claimId: "c-1" });
@@ -3199,7 +3229,8 @@ describe("Claim drafts", () => {
       const more = run({ ...submitted(), links }, { type: "LogNoBillEntry", kind: "service", amount: rupees(4000), paidOn: "2026-11-19", whatFor: "Tape" }, ["e-3", "b-3"]).slice;
       const beside = run(more, create("b-3"), ["c-2"]).slice;
       const { decision, slice } = run(beside, { type: "RecallClaim", claimId: "c-1" });
-      expect(typesOf(decision)).toEqual(["ClaimRecalled", "BillAddedToClaim", "DraftClaimRemoved"]);
+      // The later draft's Bills join and it goes before the recall makes c-1 the draft (claims_one_draft_per_fund).
+      expect(typesOf(decision)).toEqual(["BillAddedToClaim", "DraftClaimRemoved", "ClaimRecalled"]);
       expect(Object.keys(slice.claims!)).toEqual(["c-1"]);
       expect(claimView(slice, "c-1")!.lines.map((l) => l.billId)).toEqual(["b-1", "b-2", "b-3"]);
     });
@@ -3229,6 +3260,9 @@ describe("Claim drafts", () => {
       expect(run(paid, { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-21" }).decision).toEqual({ ok: false, reason: "invalid_transition" });
       expect(run(submitted(), { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-13-01" }).decision).toEqual({ ok: false, reason: "validation", field: "reimbursedOn" });
       expect(run(submitted(), { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-20", amount: rupees(0) }).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
+      // Received in another currency than the Claim's.
+      const dollars = { paise: 124100, currency: "USD" } as unknown as Money;
+      expect(run(submitted(), { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-20", amount: dollars }).decision).toEqual({ ok: false, reason: "validation", field: "amount" });
     });
 
     it("Owed to university: a returned Bill's record goes open → repaid with a date, once; a Claim holding one is not recalled", () => {
@@ -3346,10 +3380,9 @@ describe("Claim drafts", () => {
             meet(`owed by ${command.type}`);
             expect(["submitted", "reimbursed"]).toContain(was!.b.claim);
             expect(event.claimId).toBe(was!.b.claimId);
-            const expected = command.type === "ReturnBill" ? was!.b.amount : command.type === "ExpectRefund" ? command.amount : claimable(was!.e, event.billId).amount;
-            expect(event.amount).toEqual(expected);
-            // From a close or a Reimbursement only for a Bill the Claimant does not claim: its Expense closes, or closed.
-            if (command.type === "MarkReimbursed") expect(was!.e.closedReason).not.toBeNull();
+            expect(event.amount).toEqual(command.type === "ExpectRefund" ? command.amount : claimable(was!.e, event.billId).amount);
+            // From a Reimbursement only for a Bill a close left on it (Don't claim it), kept or not.
+            if (command.type === "MarkReimbursed") expect(was!.b.leftOnClaim).toBe(true);
           }
           if (event.type === "BillCancelled" && command.type === "RecallClaim") meet("recall cancels a left Bill");
           if (event.type === "BillAddedToClaim" && command.type === "RecallClaim") meet("recall merges a draft");

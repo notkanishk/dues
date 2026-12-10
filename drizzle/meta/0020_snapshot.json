@@ -229,6 +229,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "left_on_claim": {
+          "name": "left_on_claim",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -257,7 +264,7 @@
           "name": "bills_on_claim_number",
           "columns": [
             {
-              "expression": "lower(regexp_replace(\"bill_no\", '[[:space:]/._#‐-―-]', '', 'g'))",
+              "expression": "lower(regexp_replace(\"bill_no\", '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff/._#\\u2010-\\u2015-]', '', 'g'))",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -270,7 +277,7 @@
             }
           ],
           "isUnique": true,
-          "where": "\"bills\".\"claim_id\" is not null and \"bills\".\"cancelled_at\" is null and length(regexp_replace(\"bills\".\"bill_no\", '[[:space:]/._#‐-―-]', '', 'g')) >= 4",
+          "where": "\"bills\".\"claim_id\" is not null and \"bills\".\"cancelled_at\" is null and length(regexp_replace(\"bills\".\"bill_no\", '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff/._#\\u2010-\\u2015-]', '', 'g')) >= 4",
           "concurrently": false,
           "method": "btree",
           "with": {}

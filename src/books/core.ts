@@ -261,18 +261,19 @@ export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
 
 /**
- * The events about a Claim itself, each naming the same facts. DraftClaimRemoved: its last Bill left, by whatever
- * command took it (D3), as a draft Claim exists only while it holds a Bill.
+ * The events about a Claim itself, each naming the same facts (ClaimRef). DraftClaimRemoved: its last Bill left, by
+ * whatever command took it (D3), as a draft Claim exists only while it holds a Bill. Submitted (total stored, name
+ * frozen), recalled and reimbursed move its status.
  */
-export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved"] as const;
-export type ClaimEvent = { readonly type: (typeof CLAIM_EVENTS)[number]; readonly claimId: string; readonly claimantId: string; readonly fundId: string };
-/** A Claim's own state moves after it is built: submitted (total stored, name frozen), recalled, reimbursed. */
-export type ClaimMoved =
-  | { readonly type: "ClaimSubmitted"; readonly claimId: string; readonly claimantId: string; readonly fundId: string; readonly name: string; readonly submittedOn: string; readonly total: Money }
-  | { readonly type: "ClaimRecalled"; readonly claimId: string; readonly claimantId: string; readonly fundId: string }
-  | { readonly type: "ClaimReimbursed"; readonly claimId: string; readonly claimantId: string; readonly fundId: string; readonly reimbursedOn: string; readonly received: Money };
-export const isClaimEvent = (event: Event): event is ClaimEvent | ClaimMoved =>
-  [...CLAIM_EVENTS, "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"].includes(event.type);
+export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved", "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"] as const;
+export type ClaimRef = { readonly claimId: string; readonly claimantId: string; readonly fundId: string };
+export type ClaimEvent = ClaimRef &
+  (
+    | { readonly type: "ClaimCreated" | "ClaimDiscarded" | "DraftClaimRemoved" | "ClaimRecalled" }
+    | { readonly type: "ClaimSubmitted"; readonly name: string; readonly submittedOn: string; readonly total: Money }
+    | { readonly type: "ClaimReimbursed"; readonly reimbursedOn: string; readonly received: Money }
+  );
+export const isClaimEvent = (event: Event): event is ClaimEvent => (CLAIM_EVENTS as readonly string[]).includes(event.type);
 
 export type Event =
   | {
@@ -315,12 +316,13 @@ export type Event =
   | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
   | ClaimEvent
-  | ClaimMoved
   /** Its Claim was reimbursed: its Claim line (amount) is appended to the Ledger, once per Bill (D9). */
   | { readonly type: "BillReimbursed"; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly amount: Money }
   /** Owed to university (expense-tracking "Return after submission creates Owed to university"): open until repaid. */
   | { readonly type: "OwedToUniversityRecorded"; readonly owedId: string; readonly claimantId: string; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly amount: Money }
   | { readonly type: "OwedToUniversityRepaid"; readonly owedId: string; readonly claimantId: string; readonly repaidOn: string }
+  /** Don't claim it, left on its submitted Claim by a close: its amount is Owed to university once that Claim is reimbursed. */
+  | { readonly type: "BillLeftOnClaim"; readonly billId: string; readonly expenseId: string }
   | { readonly type: "BillCancelled"; readonly billId: string; readonly expenseId: string; readonly reason: "cancelled" | "returned" }
   | {
       readonly type: "RefundExpected";
@@ -390,8 +392,11 @@ export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags }
 export type SetTags = { readonly addTags: readonly string[]; readonly removeTags: readonly string[] } & (
   | { readonly expenseId: string }
   | { readonly billId: string; readonly paperlessId: number }
-  /** Every document of a Claim, its Bills' and its form's, in one call; fields: custom fields to set (the Claim field). */
-  | { readonly claimId: string; readonly fields?: Readonly<Record<string, string>> }
+  /**
+   * Every document of a Claim, its Bills' and its form's, in one call, but those of exceptBillIds (cancelled or left on
+   * it: not claimed); fields: custom fields to set (the Claim field).
+   */
+  | { readonly claimId: string; readonly fields?: Readonly<Record<string, string>>; readonly exceptBillIds?: readonly string[] }
 );
 
 export type RejectionReason =
@@ -445,6 +450,8 @@ export type BillState = {
   claimId?: string | null;
   /** An open Check (bill-matching "Anything else raises a Check") keeps it off every Claim until confirmed or moved. */
   openCheck?: boolean;
+  /** Left on its submitted Claim by a close (Don't claim it): Owed to university once reimbursed; absent: not left. */
+  leftOnClaim?: boolean;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -719,7 +726,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // On a submitted Claim it stays on it, a line the university pays, and that amount is Owed to university.
         { type: "BillCancelled", billId: bill.id, expenseId: expense.id, reason: "returned" },
         { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: bill.amount, reason: "returned" },
-        ...(bill.claim === "submitted" ? [owedOf(expense, bill, owedId, bill.amount)] : []),
+        ...(bill.claim === "submitted" ? [owedRecorded(expense, bill, owedId, claimableOf(expense, bill).amount!)] : []),
       ]);
     }
     case "CorrectExpense": {
@@ -842,10 +849,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         after = more.reduce(apply, after);
       };
       let used = 0; // new ids the moves took for the Fund drafts they made
-      const owedIds = slice.newIds.slice(closeMoveCount(command)); // after those the moves may take
+      const owedIds = slice.newIds.slice(closeChoiceCount(command, "move")); // after those the moves may take
       for (const { id } of expense.bills.filter((b) => !b.cancelled)) {
         const choice = own(choices, id);
-        if (choice?.choice === "keep" || choice?.choice === "leave") continue;
+        if (choice?.choice === "keep") continue;
+        if (choice?.choice === "leave") {
+          take([{ type: "BillLeftOnClaim", billId: id, expenseId: expense.id }]);
+          continue;
+        }
         if (choice?.choice === "move") {
           // MoveBill's own rules and events: the duplicate guard first, a draft follows its Fund, an open Check joins none.
           const moved = decideOne({ ...after, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: id, toExpenseId: choice.toExpenseId }, actor, now);
@@ -857,7 +868,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // Don't claim it, and every Bill without a document: off any draft Claim first, as a return does (O3), then cancelled.
         // On a reimbursed Claim the money came: the Bill stays, and its amount is Owed to university.
         const bill = after.expenses[expense.id]!.bills.find((b) => b.id === id)!;
-        if (bill.claim === "reimbursed") take([owedOf(expense, bill, owedIds.shift()!, claimableOf(expense, bill).amount!)]);
+        if (bill.claim === "reimbursed") take([owedRecorded(expense, bill, owedIds.shift()!, claimableOf(expense, bill).amount!)]);
         else take([...offDraft(expense.id, [bill]), { type: "BillCancelled", billId: id, expenseId: expense.id, reason: "cancelled" }]);
       }
       take(
@@ -1066,7 +1077,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok(
         [{ type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
         // One call: reimb:claimed and the Claim field on its Bills' documents and its form (claims "Submitting a Claim").
-        [claimTags(claim.id, "reimb:claimed", { Claim: claim.name })],
+        [claimTags(slice, claim.id, "reimb:claimed", { Claim: claim.name })],
       );
     }
     case "RecallClaim": {
@@ -1077,21 +1088,23 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (Object.values(slice.owed ?? {}).some((o) => o.claimId === claim.id)) return reject("invalid_transition");
       const bills = Object.values(slice.expenses).flatMap((e) => e.bills.map((b) => ({ e, b })));
       // One draft per Fund (C3): a draft of its Fund made since joins it, and goes once empty (D3).
+      // Its Bills join first and it goes before this one turns draft, so two drafts of one Fund never exist at once.
       const other = Object.values(slice.claims ?? {}).find((c) => c.id !== claim.id && c.status === "draft" && c.claimantId === claim.claimantId && c.fundId === claim.fundId);
       return ok(
         [
-          { type: "ClaimRecalled", ...claimRef(claim) },
           ...bills.filter(({ b }) => other && b.claimId === other.id).map(({ e, b }): Event => ({ type: "BillAddedToClaim", billId: b.id, expenseId: e.id, claimId: claim.id })),
+          ...(other ? [{ type: "DraftClaimRemoved" as const, ...claimRef(other) }] : []),
+          { type: "ClaimRecalled", ...claimRef(claim) },
           // A Bill left on it when its Expense closed (Don't claim it) is handled as on a draft: off it and cancelled.
           ...bills
-            .filter(({ e, b }) => b.claimId === claim.id && e.closedReason && !b.cancelled)
+            .filter(({ b }) => b.claimId === claim.id && b.leftOnClaim && !b.cancelled)
             .flatMap(({ e, b }): Event[] => [
               { type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id },
               { type: "BillCancelled", billId: b.id, expenseId: e.id, reason: "cancelled" },
             ]),
         ],
         // Back to reimb:ready; the Claim field stays (claims "Recall").
-        [claimTags(claim.id, "reimb:ready")],
+        [claimTags(slice, claim.id, "reimb:ready")],
       );
     }
     case "MarkReimbursed": {
@@ -1099,8 +1112,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!claim) return reject("not_found");
       if (claim.status !== "submitted") return reject("invalid_transition");
       if (!isDate(command.reimbursedOn)) return rejectField("reimbursedOn");
-      if (command.amount !== undefined && !isPayment(command.amount)) return rejectField("amount");
       const { lines, total } = claimView(slice, claim.id)!;
+      if (command.amount !== undefined && (!isPayment(command.amount) || command.amount.currency !== total.currency)) return rejectField("amount");
       const owedIds = [...slice.newIds];
       const events: Event[] = [];
       for (const line of lines) {
@@ -1108,10 +1121,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         const bill = expense.bills.find((b) => b.id === line.billId)!;
         events.push({ type: "BillReimbursed", billId: bill.id, expenseId: expense.id, claimId: claim.id, amount: line.amount });
         // Left on it when its Expense closed (Don't claim it): its amount is Owed to university now the money came.
-        if (expense.closedReason && !bill.cancelled) events.push(owedOf(expense, bill, owedIds.shift()!, line.amount));
+        if (bill.leftOnClaim && !bill.cancelled) events.push(owedRecorded(expense, bill, owedIds.shift()!, line.amount));
       }
       events.push({ type: "ClaimReimbursed", ...claimRef(claim), reimbursedOn: command.reimbursedOn, received: command.amount ?? total });
-      return ok(events, [claimTags(claim.id, "reimb:reimbursed")]);
+      return ok(events, [claimTags(slice, claim.id, "reimb:reimbursed")]);
     }
     case "MarkRepaid": {
       const owed = own(slice.owed ?? {}, command.owedId);
@@ -1203,14 +1216,26 @@ export function claimView(slice: Slice, claimId: string) {
   return { lines, sum: sum(amounts), total: claimTotal(amounts) };
 }
 
-const claimRef = (claim: ClaimState) => ({ claimId: claim.id, claimantId: claim.claimantId, fundId: claim.fundId });
-/** A Claim's documents move to one reimb:* state, the others removed, in one call. */
-const claimTags = (claimId: string, tag: string, fields?: Record<string, string>): Job => ({
-  name: "paperless.setTags",
-  data: { claimId, addTags: [tag], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"].filter((t) => t !== tag), ...(fields && { fields }) },
-});
-/** Owed to university for this much of a Bill on a submitted or reimbursed Claim (its claimId). */
-const owedOf = (expense: ExpenseState, bill: BillState, owedId: string, amount: Money): Event => ({
+const claimRef = (claim: ClaimState): ClaimRef => ({ claimId: claim.id, claimantId: claim.claimantId, fundId: claim.fundId });
+/**
+ * A Claim's documents move to one reimb:* state, the others removed, in one call; never those of its Bills cancelled or
+ * left on it, which are not claimed.
+ */
+const claimTags = (slice: Slice, claimId: string, tag: string, fields?: Record<string, string>): Job => {
+  const except = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.claimId === claimId && (b.cancelled || b.leftOnClaim)).map((b) => b.id));
+  return {
+    name: "paperless.setTags",
+    data: {
+      claimId,
+      addTags: [tag],
+      removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"].filter((t) => t !== tag),
+      ...(fields && { fields }),
+      ...(except.length && { exceptBillIds: except }),
+    },
+  };
+};
+/** Owed to university for this much of a Bill on a submitted or reimbursed Claim (its claimId): the event recording it. */
+const owedRecorded = (expense: ExpenseState, bill: BillState, owedId: string, amount: Money): Event => ({
   type: "OwedToUniversityRecorded",
   owedId,
   claimantId: expense.claimantId,
@@ -1219,9 +1244,12 @@ const owedOf = (expense: ExpenseState, bill: BillState, owedId: string, amount: 
   claimId: bill.claimId!,
   amount,
 });
-/** The new ids a close's moves may take (one Fund draft each); its Owed to university records take the ones after. */
-export const closeMoveCount = (command: CloseExpense) =>
-  Object.values(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).filter((c) => isBillChoice(c) && c.choice === "move").length;
+/**
+ * How many of a close's Bills take this choice, for the core and the shell: its moves may take a new id each (one Fund
+ * draft), its drops one each after those (an Owed to university record).
+ */
+export const closeChoiceCount = (command: CloseExpense, choice: BillCloseChoice["choice"]) =>
+  Object.values(typeof command.bills === "object" && command.bills !== null ? command.bills : {}).filter((c) => isBillChoice(c) && c.choice === choice).length;
 
 /** The Refund and its Expense, or not_found when it is not in the Actor's slice (the loader scoped it). */
 function findRefund(slice: Slice, refundId: string) {
@@ -1302,7 +1330,7 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   const [refundId, owedId] = slice.newIds as [string, string];
   return ok([
     { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? (sent ? "full" : "net") },
-    ...(sent ? [owedOf(expense, bill, owedId, command.amount)] : []),
+    ...(sent ? [owedRecorded(expense, bill, owedId, command.amount)] : []),
   ]);
 }
 
@@ -1473,6 +1501,8 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { claim: null, claimId: null });
     case "BillAddedToClaim":
       return updateBill(slice, event.expenseId, event.billId, { claim: "draft", claimId: event.claimId });
+    case "BillLeftOnClaim":
+      return updateBill(slice, event.expenseId, event.billId, { leftOnClaim: true });
     case "ClaimCreated":
       return { ...slice, claims: { ...slice.claims, [event.claimId]: { id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, status: "draft" } } };
     case "ClaimSubmitted":

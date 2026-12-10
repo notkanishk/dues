@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import { BILL_NO_IGNORED } from "../books/bill-numbers";
 import { type AnyPgColumn, bigint, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -109,6 +110,8 @@ export const bills = pgTable(
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
     // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
     claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
+    // Don't claim it, left on its submitted Claim by a close: Owed to university once that Claim is reimbursed.
+    leftOnClaim: boolean("left_on_claim").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -120,12 +123,12 @@ export const bills = pgTable(
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
     // Design D5: the duplicate guard's block, backed by the database, so two Claimants putting one Bill on a Claim at once
-    // fail closed. Its number normalised as normaliseBillNo does (bill-numbers.ts), 4+ characters, the same amount.
-    // ponytail: no seller is stored yet, so every seller is unknown and this is the whole block rule; once sellers are,
-    // two known different sellers only warn, and the seller joins this key.
+    // fail closed. Its number normalised as normaliseBillNo does (bill-numbers.ts, BILL_NO_IGNORED), 4+ characters, the
+    // same amount. ponytail: no seller is stored yet, so every seller is unknown and this is the whole block rule; once
+    // sellers are, two known different sellers only warn, and the seller joins this key.
     uniqueIndex("bills_on_claim_number")
-      .on(sql`lower(regexp_replace(${t.billNo}, '[[:space:]/._#\u2010-\u2015-]', '', 'g'))`, t.amountPaise)
-      .where(sql`${t.claimId} is not null and ${t.cancelledAt} is null and length(regexp_replace(${t.billNo}, '[[:space:]/._#\u2010-\u2015-]', '', 'g')) >= 4`),
+      .on(sql`lower(regexp_replace(${t.billNo}, ${sql.raw(`'[${BILL_NO_IGNORED}]'`)}, '', 'g'))`, t.amountPaise)
+      .where(sql`${t.claimId} is not null and ${t.cancelledAt} is null and length(regexp_replace(${t.billNo}, ${sql.raw(`'[${BILL_NO_IGNORED}]'`)}, '', 'g')) >= 4`),
   ],
 );
 

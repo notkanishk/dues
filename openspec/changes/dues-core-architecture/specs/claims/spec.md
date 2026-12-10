@@ -425,6 +425,10 @@ The system SHALL let a Claimant recall a submitted Claim to draft for editing an
 - **WHEN** a Claimant recalls a reimbursed Claim
 - **THEN** the system refuses
 
+#### Scenario: A Bill left on it is cancelled
+- **WHEN** a submitted Claim holding B-432, left on it when its Expense closed (Leave on Claim), is recalled
+- **THEN** B-432 comes off the Claim and is cancelled, and the confirm step lists that before anything changes (platform-foundations "Automatic changes are shown")
+
 #### Scenario: Returned Bill stays cancelled
 - **WHEN** a Bill returned before submission was cancelled and the Claim is recalled
 - **THEN** that Bill cannot return to the Claim (see expense-tracking)
