@@ -361,7 +361,7 @@ describe("Claim package build", () => {
   describe("Form and breakdown", () => {
     const built = (lines: ClaimLine[], mail: Mail | null = null) => build({ claimName: "2026/November1", lines }, { mail, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
 
-    it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together; the rounded total and its words", () => {
+    it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together and first; the rounded total and its words", () => {
       const lines = [
         line({ billId: "b-robo-1", purpose: "Robotics club", what: "Servo", amount: rs("1,180.25") }),
         line({ billId: "b-none-1", what: "Solder", amount: rs("180.00") }),
@@ -371,8 +371,8 @@ describe("Claim package build", () => {
       const result = built(lines);
       if (!result.ok) throw new Error("expected a package");
       expect(result.groups.map((g) => [g.purpose, g.lines.map((l) => l.billId)])).toEqual([
+        [null, ["b-none-1"]], // no Purpose first, with no heading; then Purposes in the order first met
         ["Robotics club", ["b-robo-1", "b-robo-2"]],
-        [null, ["b-none-1"]],
         ["O-week", ["b-week-1"]],
       ]);
       expect(formatRupees(result.total)).toBe("₹2,361.00");
@@ -455,7 +455,8 @@ describe("No send path", () => {
   });
 
   // ponytail: a text scan, not a module graph. Every Claims source (recursively, tests aside) may import only the module's
-  // own files, @/src/money/money and type-only @/src/books/funds, and names no dynamic import, runtime or network API.
+  // own files, @/src/money/money, type-only @/src/books/funds, and the form filler (docxtemplater, pizzip: templating and
+  // zip in memory, no I/O), and names no dynamic import, runtime or network API. The PDF converter lives outside (src/gotenberg).
   // 4.8d's Gmail draft path will need its own guard: a recording fake of the Gmail client asserting only drafts.create is called.
   it("no Claims source reaches a network, a mailer or a child process", () => {
     const dir = fileURLToPath(new URL(".", import.meta.url));
@@ -468,7 +469,7 @@ describe("No send path", () => {
       const hit = forbidden.exec(text);
       if (hit) findings.push(`${file}: ${hit[0]}`);
       for (const [, typeOnly, from] of text.matchAll(/^\s*(?:import|export)\s+(type\s+)?(?:[^'"]*?\sfrom\s+)?["']([^"']+)["']/gm)) {
-        const allowed = (from.startsWith("./") && !from.includes("..")) || from === "@/src/money/money" || (from === "@/src/books/funds" && typeOnly);
+        const allowed = (from.startsWith("./") && !from.includes("..")) || ["@/src/money/money", "docxtemplater", "pizzip"].includes(from) || (from === "@/src/books/funds" && typeOnly);
         if (!allowed) findings.push(`${file}: imports ${from}`);
       }
     }
