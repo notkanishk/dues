@@ -213,6 +213,11 @@ describe("Home lists", () => {
     ]);
   });
 
+  it("Ready to file leaves out a Bill with an open Check: filing it would refuse the whole File (claims \"Open Check\")", () => {
+    const checked = expense({ id: "e-2", kind: "shop", bills: [bill({ id: "b-e-2", kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)", couldAlsoBe: ["e-1"] })] });
+    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"] }]);
+  });
+
   it("Filed awaiting money lists submitted Claims not yet reimbursed", () => {
     const claim = (id: string, status: "draft" | "submitted" | "reimbursed") => ({ id, claimantId: "x", fundId: MAKERSPACE, status, submittedOn: status === "draft" ? null : "2026-12-01" });
     expect(homeLists(snapshot({ claims: [claim("c-1", "draft"), claim("c-2", "submitted"), claim("c-3", "reimbursed")] })).filedAwaitingMoney).toEqual([{ claimId: "c-2" }]);

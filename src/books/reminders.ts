@@ -96,7 +96,7 @@ export function homeLists(snapshot: AttentionSnapshot) {
   const files = new Map<string, string[]>();
   for (const e of snapshot.expenses) {
     if (e.draft) continue;
-    for (const b of e.bills) if (deriveBill(b) === "ready") files.set(e.fundId, [...(files.get(e.fundId) ?? []), b.id]);
+    for (const b of e.bills) if (deriveBill(b) === "ready" && !openCheck(b)) files.set(e.fundId, [...(files.get(e.fundId) ?? []), b.id]);
   }
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),

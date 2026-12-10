@@ -1037,12 +1037,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: expenseId },
         ]);
       }
-      const target = own(slice.expenses, command.toExpenseId);
-      if (!target) return reject("not_found"); // the loader scoped it: another Claimant's Expense is absent
-      if (target.id === expense.id || target.draft || target.closedReason) return reject("invalid_transition");
-      // ponytail: a Bill never moves between two Claimants, an admin's move included; no spec allows it (D5 names only
-      // Payback and duplicate resolution). invalid_transition, not forbidden: the Actor may act on both, the move is what is refused.
-      if (target.claimantId !== expense.claimantId) return reject("invalid_transition");
+      const target = moveTarget(slice, expense, command.toExpenseId);
+      if ("ok" in target) return target;
       // A Bill equal to what the target still expects fulfils its expected Bill: cancelled, with no Refund (W4.3).
       const waiting = target.bills.find(isExpected);
       const into: Event[] | Rejected =
@@ -1064,18 +1060,17 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     }
     case "RaiseCheck": {
       const others = command.couldAlsoBe;
-      if (!Array.isArray(others) || others.length === 0 || new Set(others).size !== others.length) return rejectField("couldAlsoBe");
+      if (!Array.isArray(others) || others.length === 0 || !others.every((id) => typeof id === "string") || new Set(others).size !== others.length) return rejectField("couldAlsoBe");
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       const { expense, bill } = found;
       if (others.includes(expense.id)) return rejectField("couldAlsoBe");
       // Only a Bill the Check can be answered for: one that can move (MoveBill's own rule), off every Claim, with no Check yet.
       if (!movable(expense, bill) || bill.claim || openCheck(bill)) return reject("invalid_transition");
+      // Each must be a target MoveBill takes, so the one-tap move never fails.
       for (const id of others) {
-        const other = own(slice.expenses, id);
-        if (!other) return reject("not_found"); // the loader scoped it: another Claimant's Expense is absent
-        // As MoveBill's target: the one-tap move must be one MoveBill takes.
-        if (other.draft || other.closedReason || other.claimantId !== expense.claimantId) return reject("invalid_transition");
+        const other = moveTarget(slice, expense, id);
+        if ("ok" in other) return other;
       }
       return ok([{ type: "CheckRaised", billId: bill.id, expenseId: expense.id, couldAlsoBe: [...others] }]);
     }
@@ -1402,6 +1397,18 @@ const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
 const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim === "reimbursed";
 /** A Bill with an open Check (bill-matching "Anything else raises a Check"). */
 export const openCheck = (bill: BillState) => !!bill.couldAlsoBe?.length;
+/**
+ * Where a Bill of `from` may move (MoveBill, and every Expense a Check names): an Expense in the Actor's slice (else
+ * not_found: the loader scoped it, another Claimant's is absent), not `from`, not a draft, not closed, the same Claimant's.
+ * ponytail: a Bill never moves between two Claimants, an admin's move included; no spec allows it (D5 names only Payback
+ * and duplicate resolution). invalid_transition, not forbidden: the Actor may act on both, the move is what is refused.
+ */
+function moveTarget(slice: Slice, from: ExpenseState, id: string): ExpenseState | Rejected {
+  const target = own(slice.expenses, id);
+  if (!target) return reject("not_found");
+  if (target.id === from.id || target.draft || target.closedReason || target.claimantId !== from.claimantId) return reject("invalid_transition");
+  return target;
+}
 const onSubmittedClaim = (expense: ExpenseState) => expense.bills.some(locked);
 
 /**

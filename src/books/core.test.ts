@@ -2936,6 +2936,7 @@ describe("Checks", () => {
   it.each([
     ["no Expense it could also be", raise("b-1", []), { ok: false, reason: "validation", field: "couldAlsoBe" }],
     ["an Expense named twice", raise("b-1", ["e-2", "e-2"]), { ok: false, reason: "validation", field: "couldAlsoBe" }],
+    ["an entry that is not an id", raise("b-1", [42 as never]), { ok: false, reason: "validation", field: "couldAlsoBe" }],
     ["its own Expense", raise("b-1", ["e-1"]), { ok: false, reason: "validation", field: "couldAlsoBe" }],
     ["an Expense outside the Actor's slice", raise("b-1", ["e-9"]), { ok: false, reason: "not_found" }],
     ["a Bill outside the Actor's slice", raise("b-8"), { ok: false, reason: "not_found" }],
