@@ -185,11 +185,20 @@ describe("Owed to university, Check match and Claim unpaid", () => {
     const warning = { billId: "b-1", claimantId: owed.claimantId, otherId: "b-0", otherClaimantId: owed.claimantId };
     expect(itemsFor({ duplicates: [warning] })).toEqual([{ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-1", otherId: "b-0", otherClaimantId: owed.claimantId }]);
   });
+
+  it("Link as payback: the same Bill held by two Claimants with no link raises Link as payback? for both", () => {
+    const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+    const shared = [
+      { billId: "b-a", claimantId: a, otherId: "b-b", otherClaimantId: b },
+      { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a },
+    ];
+    expect(itemsFor({ shared: shared.filter((s) => s.claimantId === a) })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-a", otherId: "b-b", otherClaimantId: b }]);
+    expect(itemsFor({ shared: shared.filter((s) => s.claimantId === b) })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherId: "b-a", otherClaimantId: a }]);
+  });
 });
 
 describe("Rules whose data Dues does not hold yet", () => {
   it.todo("Couldn't read: a Payment proof with no extracted amount raises Couldn't read (needs Intake's payment-proof Expenses and their flag, document-intake \"Couldn't read this payment\")");
-  it.todo("Link as payback: two Claimants holding the same Bill with no link raise Link as payback? for both (needs Payback links, tasks 5.5 and 5.6)");
 });
 
 describe("Home lists", () => {

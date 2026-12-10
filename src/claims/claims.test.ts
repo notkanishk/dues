@@ -380,6 +380,14 @@ describe("Claim package build", () => {
   describe("Form and breakdown", () => {
     const built = (lines: ClaimLine[], mail: Mail | null = null) => build({ claimName: "2026/November1", lines }, { mail, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
 
+    it("Invoice data only: a line from a Payback Expense (Dexter paid back for a Sample Tools order) shows date, Bill number, description and amount, and no payee, Orderer or Payment method", () => {
+      const result = built([line({ billId: "b-motors", what: "Stepper motors", vendor: "Sample Tools", person: "Dexter", billNo: "ST-0173", billDate: "2026-11-19", amount: rs("900.00") })]);
+      if (!result.ok) throw new Error("expected a package");
+      const [form] = result.groups.flatMap((g) => g.lines);
+      expect(form).toEqual({ billId: "b-motors", date: "2026-11-19", billNo: "ST-0173", what: "Stepper motors", amount: rs("900.00"), remark: null, noBill: false, file: "Stepper motors Invoice" });
+      expect(JSON.stringify(result.groups)).not.toMatch(/Dexter|Sample Tools|payback/i);
+    });
+
     it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together and first; the rounded total and its words", () => {
       const lines = [
         line({ billId: "b-robo-1", purpose: "Robotics club", what: "Servo", amount: rs("1,180.25") }),

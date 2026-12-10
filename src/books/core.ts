@@ -241,6 +241,16 @@ export type RecallClaim = { readonly type: "RecallClaim"; readonly claimId: stri
 export type MarkReimbursed = { readonly type: "MarkReimbursed"; readonly claimId: string; readonly reimbursedOn: string; readonly amount?: Money };
 /** An Owed to university record repaid on a date (expense-tracking "Return after submission creates Owed to university"). */
 export type MarkRepaid = { readonly type: "MarkRepaid"; readonly owedId: string; readonly repaidOn: string };
+/**
+ * "Link as payback?" confirmed by the paying Claimant (paybacks "Offer to link the colleague's Expense", "Unlinked shared
+ * Bill blocks both Claimants"): billId, a Bill on the Actor's Payback Expense; otherId, the same Bill another Claimant
+ * holds (the Link as payback? item names it). The colleague's Expense closes as "paid back by" the Payback and every live
+ * Bill of it moves there. The shell loads that Expense only while the two Bills are a shared match (design D6).
+ */
+// ponytail: the only way to name the colleague's Expense is the shared Bill; the offer by payee needs People (identity-access).
+export type LinkPayback = { readonly type: "LinkPayback"; readonly billId: string; readonly otherId: string };
+/** Undoes a link (paybacks "Undo of the link"): billId, any Bill the link moved, still on the Actor's Payback Expense. */
+export type UndoPaybackLink = { readonly type: "UndoPaybackLink"; readonly billId: string };
 export type Command =
   | LogExpense
   | LogNoBillEntry
@@ -268,7 +278,9 @@ export type Command =
   | SubmitClaim
   | RecallClaim
   | MarkReimbursed
-  | MarkRepaid;
+  | MarkRepaid
+  | LinkPayback
+  | UndoPaybackLink;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
@@ -398,7 +410,14 @@ export type Event =
   | { readonly type: "RefundWithdrawn"; readonly refundId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "BillWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "RemainderWriteOffWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
-  | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string };
+  | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string }
+  /**
+   * The colleague's Expense closed as "paid back by" paybackExpenseId, whose billIds it now holds. No Claimant id: the
+   * paying Claimant gets these events back, and the audit owner is the Expense's (D6).
+   */
+  | { readonly type: "PaybackLinked"; readonly expenseId: string; readonly paybackExpenseId: string; readonly billIds: readonly string[] }
+  /** Its undo: the colleague's Expense open again, those Bills back on it. */
+  | { readonly type: "PaybackLinkUndone"; readonly expenseId: string; readonly paybackExpenseId: string; readonly billIds: readonly string[] };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
 export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags };
@@ -476,6 +495,8 @@ export type BillState = {
    * what it covered with it. Owed to university once reimbursed. Absent or null: not left.
    */
   leftOnClaim?: CloseReason | null;
+  /** The colleague's Expense a Payback link moved it from (LinkPayback); absent or null: not moved by one. */
+  paidBackFrom?: string | null;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -507,7 +528,12 @@ export type ExpenseState = {
   /** The Claimant whose books it is in: who logged it, whoever acts on it later (an admin included). */
   claimantId: string;
   draft: boolean;
-  closedReason: CloseReason | null;
+  /** paid_back: closed by a Payback link (paidBackBy), never by CloseExpense. */
+  closedReason: CloseReason | "paid_back" | null;
+  /** A Payback (paybacks "Payback Expense"); absent: not one. */
+  payback?: boolean;
+  /** The Payback Expense it was closed as "paid back by"; absent or null: none. */
+  paidBackBy?: string | null;
   kind: LogExpense["kind"] | null;
   amount: Money | null;
   payee: string | null;
@@ -1214,6 +1240,41 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!isDate(command.repaidOn)) return rejectField("repaidOn");
       return ok([{ type: "OwedToUniversityRepaid", owedId: owed.id, claimantId: owed.claimantId, repaidOn: command.repaidOn }]);
     }
+    case "LinkPayback": {
+      // The Actor's Payback: open, the paying Claimant's. Its Bill may be on any Claim: only the colleague's Bills move.
+      const payback = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === command.billId && !b.cancelled));
+      // The colleague's Expense is in the slice only while the two Bills are a shared match (the shell's gate).
+      const colleague = Object.values(slice.expenses).find((e) => e !== payback && e.bills.some((b) => b.id === command.otherId && !b.cancelled));
+      if (!payback || !colleague || colleague.claimantId === payback.claimantId) return reject("not_found");
+      if (!payback.payback || payback.draft || payback.closedReason || colleague.draft || colleague.closedReason) return reject("invalid_transition");
+      // ponytail: moved Bills never touch the Payback's expected Bill; a Payback still expecting goods is refused until the
+      // offer by payee (People) needs it, and so is anything the colleague's Expense still waits for, a Bill on any of their
+      // Claims, a Bill with money back or an open Check on it.
+      const live = colleague.bills.filter((b) => !b.cancelled);
+      if (payback.bills.some(isExpected) || colleague.refunds.some(awaited) || live.some((b) => !movable(colleague, b) || b.claim || openCheck(b))) return reject("invalid_transition");
+      return ok([
+        ...live.map((b): Event => ({ type: "BillMoved", billId: b.id, fromExpenseId: colleague.id, toExpenseId: payback.id })),
+        { type: "PaybackLinked", expenseId: colleague.id, paybackExpenseId: payback.id, billIds: live.map((b) => b.id) },
+      ]);
+    }
+    case "UndoPaybackLink": {
+      const payback = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === command.billId));
+      const from = payback?.bills.find((b) => b.id === command.billId)?.paidBackFrom;
+      if (!payback || !from) return reject(payback ? "invalid_transition" : "not_found");
+      const colleague = own(slice.expenses, from); // the shell loads it with the marked Bill
+      if (!colleague) return reject("not_found");
+      if (payback.draft || payback.closedReason || colleague.paidBackBy !== payback.id) return reject("invalid_transition");
+      // Every Bill the link moved, still on the Payback as it came: none moved on, cancelled, with money back or a Check.
+      const moved = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.paidBackFrom === from).map((b) => ({ e, b })));
+      if (moved.some(({ b }) => locked(b))) return reject("locked"); // on a submitted Claim: recall it first (Unlocked by recall)
+      if (moved.some(({ e, b }) => e !== payback || !movable(payback, b) || openCheck(b) || payback.refunds.some((r) => r.billId === b.id))) return reject("invalid_transition");
+      const bills = moved.map(({ b }) => b);
+      return ok([
+        ...offDraft(payback.id, onDraftClaim(bills)),
+        ...bills.map((b): Event => ({ type: "BillMoved", billId: b.id, fromExpenseId: payback.id, toExpenseId: colleague.id })),
+        { type: "PaybackLinkUndone", expenseId: colleague.id, paybackExpenseId: payback.id, billIds: bills.map((b) => b.id) },
+      ]);
+    }
     case "ClaimRefundShortfall":
     case "UndoClaimRefundShortfall": {
       const found = findRefund(slice, command.refundId);
@@ -1670,6 +1731,14 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ExpenseCorrected": {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
+    }
+    case "PaybackLinked":
+    case "PaybackLinkUndone": {
+      const linked = event.type === "PaybackLinked";
+      const colleague = slice.expenses[event.expenseId]!;
+      const after = { ...slice, expenses: { ...slice.expenses, [colleague.id]: { ...colleague, closedReason: linked ? ("paid_back" as const) : null, paidBackBy: linked ? event.paybackExpenseId : null } } };
+      const holder = linked ? event.paybackExpenseId : event.expenseId;
+      return event.billIds.reduce((s, billId) => updateBill(s, holder, billId, { paidBackFrom: linked ? event.expenseId : null }), after);
     }
     case "BillMoved": {
       const from = slice.expenses[event.fromExpenseId]!;

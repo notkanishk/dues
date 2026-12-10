@@ -204,6 +204,29 @@ export async function openWarnings(q: Q) {
   };
 }
 
+/**
+ * Every Bill another Claimant holds too, with no Payback link (paybacks "Unlinked shared Bill blocks both Claimants"): two
+ * Claimants' live Bills the number rules block on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf:
+ * not cancelled, numbered, the same amount, sellers unknown). One entry for each side, so both are asked "Link as
+ * payback?". Unscoped on purpose (design D6): only the pair and whose it is leave here. A linked pair is one Claimant's,
+ * so it is never here (paybacks "Payback is not a duplicate").
+ */
+// ponytail: reads every live numbered Bill on each call, as openWarnings does; index by amount and number form if it slows.
+export async function sharedBills(q: Q): Promise<DuplicateWarning[]> {
+  const rows = await q
+    .select({ id: bills.id, claimantId: expenses.claimantId, billNo: bills.billNo, paise: bills.amountPaise })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise)));
+  const out: DuplicateWarning[] = [];
+  for (const same of Map.groupBy(rows, (r) => r.paise).values())
+    for (const a of same)
+      for (const b of same)
+        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: null }, { billNo: b.billNo!, paise: b.paise!, seller: null }) === "block")
+          out.push({ billId: a.id, claimantId: a.claimantId, otherId: b.id, otherClaimantId: b.claimantId });
+  return out.sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
+}
+
 /** The Bill, with its Claimant, if the Actor reaches it: their own, or any for an admin by session (D6). */
 async function reachedBill(q: Q, actor: Actor, billId: string) {
   if (!isUuid(billId)) return null;

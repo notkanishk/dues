@@ -19,6 +19,8 @@ export type AttentionSnapshot = {
   readonly owed: readonly OwedState[];
   /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
   readonly duplicates?: readonly DuplicateWarning[];
+  /** Their Bills another Claimant holds too, with no Payback link (duplicates.ts sharedBills); absent: none read. */
+  readonly shared?: readonly DuplicateWarning[];
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -30,7 +32,8 @@ export type AttentionItem =
   | { readonly rule: "needs_description"; readonly title: string; readonly expenseIds: readonly string[] }
   | { readonly rule: "owed_to_university"; readonly title: "Owed to university"; readonly owedId: string; readonly billId: string; readonly claimId: string; readonly amount: Money }
   | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
-  | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">);
+  | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
+  | ({ readonly rule: "link_as_payback"; readonly title: "Link as payback?" } & Omit<DuplicateWarning, "claimantId">);
 
 /**
  * In Waiting for invoice (expense-tracking "Home lists and the Advance block"): an open Expense with no Bill document yet,
@@ -84,6 +87,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   }
   // "Same thing or different?", asked once per warning until it is resolved (duplicate-guard "Resolving a warning").
   for (const { billId, otherId, otherClaimantId } of snapshot.duplicates ?? []) items.push({ rule: "possible_duplicate", title: "Possible duplicate", billId, otherId, otherClaimantId });
+  // Both Claimants are asked, never first-claimer-wins (paybacks "Unlinked shared Bill blocks both Claimants").
+  for (const { billId, otherId, otherClaimantId } of snapshot.shared ?? []) items.push({ rule: "link_as_payback", title: "Link as payback?", billId, otherId, otherClaimantId });
   return items;
 }
 

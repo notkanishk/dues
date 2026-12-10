@@ -59,6 +59,9 @@ export const expenses = pgTable(
     notes: text("notes"),
     draft: boolean("draft").notNull().default(false),
     closedReason: text("closed_reason"),
+    // Closed as "paid back by" the Payback Expense that took its Bills (paybacks "Offer to link the colleague's Expense");
+    // null again once the link is undone. Another Claimant's Expense.
+    paidBackBy: uuid("paid_back_by").references((): AnyPgColumn => expenses.id),
     createdAt: createdAt(),
   },
   (t) => [
@@ -119,6 +122,8 @@ export const bills = pgTable(
     // An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's
     // order. Null: none open. Kept off every Claim until confirmed or moved to one of them.
     couldAlsoBe: uuid("could_also_be").array(),
+    // Moved here by a Payback link from the colleague's Expense, so an undo moves it back (paybacks "Undo of the link").
+    paidBackFrom: uuid("paid_back_from").references((): AnyPgColumn => expenses.id),
     createdAt: createdAt(),
   },
   (t) => [
