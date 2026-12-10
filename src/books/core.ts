@@ -1251,9 +1251,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
  * The one eligibility rule for a Bill going onto a Claim (claims "Claim eligibility of Bills"), on every path that adds
  * one: ready only; then blocked, in the spec's order, by an open Check, a Ledger match, a shared Bill with no Payback
  * link, and a missing "what for" (the UI offers the inline field and tries again). A Bill of a Fund other than the
- * Claim's (fundId; a new Claim's is its first Bill's) is refused as invalid_transition.
+ * Claim's (fundId; a new Claim's is its first Bill's) is refused as invalid_transition. Home's Ready to file reads it too.
  */
-function claimableBill(slice: Slice, billId: string, fundId: string | undefined) {
+export function claimableBill(slice: Slice, billId: string, fundId: string | undefined) {
   const found = findBill(slice, billId);
   if (!found.ok) return found;
   const { expense, bill } = found;

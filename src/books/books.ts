@@ -390,7 +390,7 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
 // unknown; the other block rules (Amazon shipment, file checksum) and Payback links arrive with tasks 5.2 and 5.6.
-async function duplicatesOf(tx: Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
+async function duplicatesOf(tx: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   for (const expense of loaded) {
     for (const bill of expense.bills) {
@@ -1152,7 +1152,15 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async home(actor: Actor) {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
-      const lists = snapshots.map(({ claimantId, snapshot }) => ({ claimantId, ...homeLists(snapshot) }));
+      const lists = [];
+      for (const { claimantId, snapshot } of snapshots) {
+        // What the guard would block each ready Bill on when its File is filed: that Fund's ready Bills go on together.
+        // ponytail: two queries per numbered ready Bill on each read; one batched query by amount if Home slows.
+        const ready = snapshot.expenses.flatMap((e) => (e.draft ? [] : e.bills.filter((b) => deriveBill(b) === "ready").map((b) => ({ fundId: e.fundId, billId: b.id }))));
+        const blockers: Record<string, Duplicate[]> = {};
+        for (const [, group] of Map.groupBy(ready, (r) => r.fundId)) Object.assign(blockers, await duplicatesOf(db, snapshot.expenses, group.map((r) => r.billId)));
+        lists.push({ claimantId, ...homeLists({ ...snapshot, blockers }) });
+      }
       return {
         ok: true as const,
         waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),

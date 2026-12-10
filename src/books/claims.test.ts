@@ -249,6 +249,29 @@ describe("Filing by Fund", () => {
     expect(await filesOf(mickey)).toEqual([]);
   });
 
+  it("Ready to file holds only what its File can file: a Bill whose number and amount are on the Ledger is left out, so the File files", async () => {
+    const mickey = claimant();
+    const clean = await filed(mickey, 25000);
+    const tail = randomUUID().slice(0, 8);
+    const blocked = await invoice(mickey, 61000, `SI-${tail}`);
+    await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: `SI-${tail}`, amountPaise: 61000, source: "import" });
+    const [file, ...others] = await filesOf(mickey);
+    expect(others).toEqual([]);
+    expect(file).toMatchObject({ fundId: MAKERSPACE_ID, billIds: [clean], total: rupees(25000) });
+    expect(ok(await books.execute(mickey, create(...file!.billIds))).events[0]).toMatchObject({ type: "ClaimCreated" });
+    expect(await books.execute(mickey, create(blocked.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+  });
+
+  it("Pending owner question F3: a File's total leaves out its Fund's existing draft, and filing it adds onto that draft (₹100.40 draft + ₹411.00 File → a ₹511.00 Claim)", async () => {
+    const mickey = claimant();
+    const draftId = claimIdOf(await books.execute(mickey, create(await filed(mickey, 10040))));
+    const later = await filed(mickey, 41060);
+    const [file] = await filesOf(mickey);
+    expect(file).toMatchObject({ billIds: [later], total: rupees(41100) });
+    expect(ok(await books.execute(mickey, create(...file!.billIds))).events).toMatchObject([{ type: "BillAddedToClaim", billId: later, claimId: draftId }]);
+    expect(await books.claim(mickey, draftId)).toMatchObject({ ok: true, claim: { total: rupees(51100) } });
+  });
+
   it("Purposes group inside a Fund's Claim: Bills under two Purposes and under none file as one Claim, each line keeping its Purpose", async () => {
     const mickey = claimant();
     const purposeOf = async (name: string) => {

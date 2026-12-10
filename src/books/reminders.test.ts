@@ -233,6 +233,12 @@ describe("Home lists", () => {
     expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"], total: rupees(50000) }]);
   });
 
+  it("Ready to file leaves out what filing refuses: a Bill the duplicate guard blocks, and one whose Expense has no What for (claims \"Claim eligibility of Bills\")", () => {
+    const undescribed = { ...entry("e-3"), whatFor: "  " };
+    const lists = homeLists(snapshot({ expenses: [entry("e-1"), entry("e-2"), undescribed], blockers: { "b-e-2": ["ledger"] } }));
+    expect(lists.readyToFile).toEqual([{ fundId: MAKERSPACE, billIds: ["b-e-1"], total: rupees(50000) }]);
+  });
+
   it("Filed awaiting money lists submitted Claims not yet reimbursed", () => {
     const claim = (id: string, status: "draft" | "submitted" | "reimbursed") => ({ id, claimantId: "x", fundId: MAKERSPACE, status, submittedOn: status === "draft" ? null : "2026-12-01" });
     expect(homeLists(snapshot({ claims: [claim("c-1", "draft"), claim("c-2", "submitted"), claim("c-3", "reimbursed")] })).filedAwaitingMoney).toEqual([{ claimId: "c-2" }]);

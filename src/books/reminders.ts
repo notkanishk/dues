@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning } from "./duplicates";
-import { awaited, type ClaimState, claimable, deriveBill, deriveExpense, described, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, claimableBill, deriveExpense, described, type Duplicate, type ExpenseState, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -19,6 +19,8 @@ export type AttentionSnapshot = {
   readonly owed: readonly OwedState[];
   /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
   readonly duplicates?: readonly DuplicateWarning[];
+  /** What the duplicate guard blocks each ready Bill on, as filing its File would read it (Slice.duplicates); absent: none. */
+  readonly blockers?: Readonly<Record<string, readonly Duplicate[]>>;
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -89,27 +91,29 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
 
 /**
  * Home's three lists as data (expense-tracking "Home lists and the Advance block"): Waiting for invoice; Ready to file,
- * ready Bills with one File per Claim that would be built, so one per Fund with its own total (claims "One Claim per
- * Fund"), in the order first met; Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
+ * the Bills filing would take (claimableBill, the one eligibility rule) with one File per Claim that would be built, so
+ * one per Fund with its own total (claims "One Claim per Fund"), in the order first met; Filed awaiting money, submitted
+ * Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
-  const files = new Map<string, { billIds: string[]; amounts: (Money | null)[] }>();
+  const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers };
+  const files = new Map<string, { billId: string; amount: Money | null }[]>();
   for (const e of snapshot.expenses) {
-    if (e.draft) continue;
     for (const b of e.bills) {
-      if (deriveBill(b) !== "ready" || openCheck(b)) continue;
-      const file = files.get(e.fundId) ?? { billIds: [], amounts: [] };
-      files.set(e.fundId, { billIds: [...file.billIds, b.id], amounts: [...file.amounts, claimable(e, b.id).amount] });
+      const fileable = claimableBill(slice, b.id, undefined);
+      // ponytail: a ready Bill with a blank amount stays listed (its File's total blank) so it is seen; filing refuses it until read.
+      if (!fileable.ok && !(fileable.reason === "validation" && fileable.field === "amount")) continue;
+      files.set(e.fundId, [...(files.get(e.fundId) ?? []), { billId: b.id, amount: claimable(e, b.id).amount }]);
     }
   }
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
-    // Each File's own total, as its Claim's would be (claims "Total rounded up"); null while a Bill's amount is blank.
-    readyToFile: [...files].map(([fundId, { billIds, amounts }]) => ({
-      fundId,
-      billIds,
-      total: amounts.every((a) => a !== null) ? claimTotal(amounts as Money[]) : null,
-    })),
+    // The total of the File's ready Bills, rounded up (claims "Total rounded up"); null while a Bill's amount is blank. A
+    // draft Claim the Fund already has is not in it, though filing adds onto that draft (C3; owner question F3).
+    readyToFile: [...files].map(([fundId, lines]) => {
+      const amounts = lines.map((l) => l.amount);
+      return { fundId, billIds: lines.map((l) => l.billId), total: amounts.every((a): a is Money => a !== null) ? claimTotal(amounts) : null };
+    }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
   };
 }
