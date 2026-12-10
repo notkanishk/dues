@@ -76,7 +76,7 @@ describe("Warn rules: the number rules", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toHaveLength(1);
   });
 
-  it("No match only for two known, different sellers: a revised invoice from two not-similar vendors raises nothing", () => {
+  it("Revised invoice needs the same seller: the same number from two known, not-similar vendors raises nothing", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000, vendor: "Duckburg Components" })], none)).toEqual([]);
   });
 
