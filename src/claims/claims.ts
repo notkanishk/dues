@@ -276,7 +276,7 @@ export function build(
   const files = fileNames(claim.lines, pattern);
   if (!files.ok) return files;
 
-  // The lines of no Purpose together and first, with no heading; then each Purpose in the order first met (spec claims, Claim form).
+  // The lines of no Purpose together and first, with no heading; then each Purpose in the order first met (spec claims "File one Claim per Fund", Claim form).
   const formLines = claim.lines.map((l, i) => {
     const file = files.names[i];
     const line: FormLine = { billId: l.billId, date: l.billDate, billNo: l.billNo, what: l.what, amount: l.amount, remark: l.remark, noBill: l.kind === "no_bill", file: "name" in file ? file.name : null };

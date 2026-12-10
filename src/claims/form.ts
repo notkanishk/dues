@@ -18,9 +18,13 @@ export type PdfConverter = { convert(docx: Uint8Array): Promise<{ readonly ok: t
  */
 const ZIP_DATE = new Date(1980, 0, 1);
 
-/** A docxtemplater error carries `properties`; pizzip's, for a file that is not a zip, says so in its message. */
-const isTemplateError = (error: unknown) =>
-  typeof error === "object" && error !== null && ("properties" in error || /zip|central directory/i.test((error as Error).message));
+/** Tags docxtemplater names in a template error (it carries `properties`); none for a file it could not read. */
+const brokenTags = (error: unknown): string[] => {
+  const errors: { properties?: { xtag?: string } }[] =
+    (typeof error === "object" && error !== null && (error as { properties?: { errors?: [] } }).properties?.errors) || [];
+  return [...new Set(errors.flatMap((e) => e.properties?.xtag ?? []))];
+};
+const invalid = (unknown: string[]): TemplateInvalid => ({ ok: false, code: "template_invalid", unknown });
 
 /** "2026-11-03" as the form prints it, "03/11/26" (the spike's form); a blank as "-". */
 const formDate = (iso: string | null) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}` : "-");
@@ -52,23 +56,26 @@ export function fillForm(pkg: ClaimPackage, template: Uint8Array): { readonly ok
     totalInWords: pkg.totalInWords,
   };
   const unknown = new Set<string>();
+  // Reading the template: anything thrown here is the template's (pizzip and pako throw plain errors, even strings).
+  let doc: Docxtemplater<PizZip>;
   try {
-    const doc = new Docxtemplater(new PizZip(template), {
-      paragraphLoop: true,
-      nullGetter: (part) => (unknown.add(part.value), ""),
-    });
-    doc.render(data);
-    if (unknown.size) return { ok: false, code: "template_invalid", unknown: [...unknown] };
-    const zip = doc.getZip();
-    for (const file of Object.values(zip.files)) file.date = ZIP_DATE;
-    return { ok: true, docx: zip.generate({ type: "uint8array", compression: "DEFLATE" }) };
+    const zip = new PizZip(template);
+    if (!zip.file("word/document.xml")) return invalid([]);
+    doc = new Docxtemplater(zip, { paragraphLoop: true, nullGetter: (part) => (unknown.add(part.value), "") });
   } catch (error) {
-    // A template that does not parse: docxtemplater names each broken tag; a file that is not a .docx names none.
-    // Anything else is a bug here, and is thrown.
-    if (!isTemplateError(error)) throw error;
-    const errors: { properties?: { xtag?: string } }[] = (error as { properties?: { errors?: [] } }).properties?.errors ?? [];
-    return { ok: false, code: "template_invalid", unknown: [...new Set(errors.flatMap((e) => e.properties?.xtag ?? []))] };
+    return invalid(brokenTags(error));
   }
+  // Filling it: docxtemplater names each broken tag; anything else is a bug here, and is thrown.
+  try {
+    doc.render(data);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "properties" in error) return invalid(brokenTags(error));
+    throw error;
+  }
+  if (unknown.size) return invalid([...unknown]);
+  const zip = doc.getZip();
+  for (const file of Object.values(zip.files)) file.date = ZIP_DATE;
+  return { ok: true, docx: zip.generate({ type: "uint8array", compression: "DEFLATE" }) };
 }
 
 /** The form .docx and the PDF made from that same .docx (design §6 Direction: one template, so they cannot drift). */

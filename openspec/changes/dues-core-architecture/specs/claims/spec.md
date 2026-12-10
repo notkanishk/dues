@@ -69,7 +69,7 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 
 #### Scenario: Purposes group inside a Fund's Claim
 - **WHEN** a Fund's ready Bills sit under Purposes "Robotics club" and "O-week" and under no Purpose
-- **THEN** they file as one Claim whose lines are grouped by those Purposes, with the no-Purpose lines together
+- **THEN** they file as one Claim whose lines are grouped by those Purposes, with the no-Purpose lines together and first, under no heading
 
 #### Scenario: One sitting
 - **WHEN** a Claimant starts filing
@@ -247,7 +247,7 @@ The system SHALL let any Claimant make "my version" of a Fund's mail, form, file
 - **THEN** the filed Claim still shows the version it used
 
 ### Requirement: Form and PDF generation
-The system SHALL fill the Fund's form template from the Claimant profile and the Claim lines (a no-bill line is one line with its text, amount and remark in the remarks column), and any approver names the form prints are part of the template text, not profile data, grouped by Purpose with lines of no Purpose together, with the rounded total and the amount in words, SHALL render it to PDF with Gotenberg from that template, and for Makerspace the output MUST match the university's current form.
+The system SHALL fill the Fund's form template from the Claimant profile and the Claim lines (a no-bill line is one line with its text, amount and remark in the remarks column), and any approver names the form prints are part of the template text, not profile data, grouped by Purpose with lines of no Purpose together and first (no heading, so they never read as part of a Purpose), with the rounded total and the amount in words, SHALL render it to PDF with Gotenberg from that template, and for Makerspace the output MUST match the university's current form.
 
 #### Scenario: Form content
 - **WHEN** a draft Claim has lines under Purposes "Robotics club" and "O-week"

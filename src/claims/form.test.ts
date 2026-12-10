@@ -109,7 +109,7 @@ describe("Claim form .docx", () => {
 
   it("Same input, byte-identical .docx in any time zone (zip dates are local time)", () => {
     const hashIn = (TZ: string) => {
-      const run = spawnSync("bun", [fileURLToPath(new URL("../../test/form-hash.ts", import.meta.url))], { env: { ...process.env, TZ }, encoding: "utf8" });
+      const run = spawnSync("bun", [fileURLToPath(new URL("../../test/form-hash.ts", import.meta.url))], { env: { ...process.env, TZ }, encoding: "utf8", timeout: 10_000 });
       if (run.status !== 0) throw new Error(run.stderr);
       return run.stdout.trim();
     };
@@ -129,6 +129,17 @@ describe("Claim form .docx", () => {
     zip.file("word/document.xml", xmlOf(TEMPLATE).replace("{fullName}", "{fullName"));
     expect(fillForm(packageOf([line()]), zip.generate({ type: "uint8array" }))).toMatchObject({ ok: false, code: "template_invalid" });
     expect(fillForm(packageOf([line()]), new Uint8Array([1, 2, 3]))).toMatchObject({ ok: false, code: "template_invalid" });
+  });
+
+  it("A corrupt template (bad compressed data, or no word/document.xml) refuses the fill (template_invalid), never throws", () => {
+    const deflated = new PizZip(TEMPLATE).generate({ type: "uint8array", compression: "DEFLATE" });
+    const at = Buffer.from(deflated).indexOf(Buffer.from("word/document.xml")) + "word/document.xml".length;
+    const corrupt = deflated.slice();
+    corrupt.fill(0xff, at + 20, at + 60); // pako throws a plain string for this
+    expect(fillForm(packageOf([line()]), corrupt)).toEqual({ ok: false, code: "template_invalid", unknown: [] });
+    const noBody = new PizZip(TEMPLATE);
+    noBody.remove("word/document.xml");
+    expect(fillForm(packageOf([line()]), noBody.generate({ type: "uint8array" }))).toEqual({ ok: false, code: "template_invalid", unknown: [] });
   });
 });
 
