@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { amountInWords, claimTotal, formatRupees, parseRupees } from "@/src/money/money";
 import type { Mail } from "@/src/books/funds";
 import * as claims from "./claims";
-import { build, claimLabel, claimName, fillMail, fillTemplate, type NameInput, type PackageLine } from "./claims";
+import { build, claimLabel, claimName, fillMail, fillTemplate, type ClaimantProfile, type ClaimLine, type NameInput } from "./claims";
 
 // claims spec. Figures are hand-typed fictional amounts; people are cartoon characters.
 const rs = (text: string) => parseRupees(text)!;
@@ -166,7 +166,8 @@ describe("Claim naming", () => {
 describe("Claim package build", () => {
   const MAKERSPACE_FILES = "{purpose} - {what} {kind}";
   let made = 0;
-  const line = (over: Partial<PackageLine> = {}): PackageLine => ({
+  const PROFILE: ClaimantProfile = { fullName: "Dexter Labworth", employeeCode: "LAB-0042", designation: "Junior Research Fellow" };
+  const line = (over: Partial<ClaimLine> = {}): ClaimLine => ({
     billId: `b${++made}`,
     kind: "invoice",
     what: "Solder",
@@ -180,8 +181,8 @@ describe("Claim package build", () => {
     fileName: null,
     ...over,
   });
-  const files = (lines: PackageLine[], fileNamePattern: string | null = MAKERSPACE_FILES) => {
-    const built = build({ claimant: "Dexter", claimName: "2026/November1", lines }, { mail: null, fileNamePattern });
+  const files = (lines: ClaimLine[], fileNamePattern: string | null = MAKERSPACE_FILES) => {
+    const built = build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern }, PROFILE);
     if (!built.ok) throw new Error(`expected a package, got ${JSON.stringify(built)}`);
     return built.groups.flatMap((g) => g.lines.map((l) => l.file));
   };
@@ -233,15 +234,58 @@ describe("Claim package build", () => {
     });
 
     it("A file-name pattern naming a variable Dues does not fill refuses the build and names it", () => {
-      expect(build({ claimant: "Dexter", claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop}" })).toEqual({
+      expect(build({ claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop}" }, PROFILE)).toEqual({
         ok: false,
+        code: "template_invalid",
         unknown: ["shop"],
       });
+    });
+
+    it("A hyphenated variable such as {shop-name} is refused as unknown, never left in a name", () => {
+      expect(build({ claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop-name}" }, PROFILE)).toEqual({
+        ok: false,
+        code: "template_invalid",
+        unknown: ["shop-name"],
+      });
+    });
+
+    it("Unique always: an edited \"Solder Invoice 1\" is reserved first, so two generated \"Solder Invoice\" take the next free numbers", () => {
+      expect(files([line({ fileName: "Solder Invoice 1" }), line(), line()])).toEqual(["Solder Invoice 1", "Solder Invoice 2", "Solder Invoice 3"]);
+    });
+
+    it("Unique always: with {what}, a Bill described \"Solder 1\" keeps its name and two \"Solder\" step past it", () => {
+      expect(files([line({ what: "Solder 1" }), line(), line()], "{what}")).toEqual(["Solder 1", "Solder 2", "Solder 3"]);
+    });
+
+    it("Two edited names that clash, whatever the case, refuse the build naming both lines", () => {
+      const lines = [line({ billId: "b-kit-1", fileName: "Club Kit" }), line({ billId: "b-other" }), line({ billId: "b-kit-2", fileName: "club kit" })];
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({
+        ok: false,
+        code: "file_name_clash",
+        lines: ["b-kit-1", "b-kit-2"],
+      });
+    });
+
+    it("Safe names: path separators, characters illegal on Windows or macOS and control characters go; leading dots, trailing dots and spaces go; runs of spaces collapse", () => {
+      expect(files([line({ what: '..a/b\\c:d*e?f"g<h>i|j\u0007k  l. ' })], "{what}")).toEqual(["abcdefghijk l"]);
+    });
+
+    it("Safe names apply to edited names too", () => {
+      expect(files([line({ fileName: "..Solder: flux / Nov.  " })])).toEqual(["Solder flux Nov"]);
+    });
+
+    it("A name left empty becomes the Bill kind word, numbered like any other", () => {
+      expect(files([line({ what: "???" })], "{what}")).toEqual(["Invoice"]);
+      expect(files([line({ what: "///" }), line({ what: "..." }), line({ kind: "informal", fileName: ". ." })], "{what}")).toEqual(["Invoice 1", "Invoice 2", "Bill"]);
+    });
+
+    it("An empty part in brackets goes with its brackets: \"({vendor}) {what}\" with no vendor is the description alone", () => {
+      expect(files([line({ vendor: null }), line({ what: "Rivets" })], "({vendor}) {what}")).toEqual(["Solder", "(Gizmo Parts Bazaar) Rivets"]);
     });
   });
 
   describe("Form and breakdown", () => {
-    const built = (lines: PackageLine[], mail: Mail | null = null) => build({ claimant: "Dexter", claimName: "2026/November1", lines }, { mail, fileNamePattern: MAKERSPACE_FILES });
+    const built = (lines: ClaimLine[], mail: Mail | null = null) => build({ claimName: "2026/November1", lines }, { mail, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
 
     it("Form content: lines grouped by Purposes \"Robotics club\" and \"O-week\", the no-Purpose lines together; the rounded total and its words", () => {
       const lines = [
@@ -305,7 +349,16 @@ describe("Claim package build", () => {
 
     it("A Fund with no mail builds with no mail; one whose mail names an unknown variable refuses the build, naming it", () => {
       expect(built([line()])).toMatchObject({ ok: true, mail: null });
-      expect(built([line()], { to: [], cc: [], subject: "{approver}", body: "" })).toEqual({ ok: false, unknown: ["approver"] });
+      expect(built([line()], { to: [], cc: [], subject: "{approver}", body: "" })).toEqual({ ok: false, code: "template_invalid", unknown: ["approver"] });
+    });
+
+    it("Profile data used: the form carries the Claimant's full name, employee code and designation, and {claimant} is the full name", () => {
+      const mail: Mail = { to: [], cc: [], subject: "Claim from {claimant}", body: "" };
+      expect(built([line()], mail)).toMatchObject({
+        ok: true,
+        profile: { fullName: "Dexter Labworth", employeeCode: "LAB-0042", designation: "Junior Research Fellow" },
+        mail: { subject: "Claim from Dexter Labworth" },
+      });
     });
   });
 });
