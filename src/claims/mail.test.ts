@@ -1,7 +1,10 @@
 // Mail paths without a send: the zip and the .eml the Claimant sends themselves (claims "Dues never sends mail"; tasks 4.8d).
 // Fictional data, Cartoon Network names.
 import PizZip from "pizzip";
-import { describe, expect, it } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseRupees, type Money } from "@/src/money/money";
 import { build, type ClaimLine, type ClaimPackage } from "./claims";
 import { mailEml, mailZip, type BillFile } from "./mail";
@@ -239,5 +242,24 @@ describe("mail .eml", () => {
   });
   it("is byte-identical for the same input", () => {
     expect(must(mailEml(packageOf(LINES), FORM, [...FILES])).eml).toEqual(eml);
+  });
+});
+
+describe("Dues never sends mail (claims \"No send path\"; tasks 4.8c)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("building the package, the zip and the .eml makes no network call", () => {
+    const fetched = vi.spyOn(globalThis, "fetch");
+    must(mailZip(packageOf(LINES), FORM, FILES));
+    must(mailEml(packageOf(LINES), FORM, FILES));
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it("no source file holds a way to send mail: no SMTP or mail library, no Gmail send endpoint", () => {
+    const roots = ["../", "../../app/"].map((r) => fileURLToPath(new URL(r, import.meta.url)));
+    const files = roots.flatMap((root) => (readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f)).map((f) => join(root, f)));
+    const SEND = /nodemailer|smtp|sendmail|\/messages\/send|\/drafts\/send|\bsendMessage\b/i;
+    expect(files.length).toBeGreaterThan(10);
+    expect(files.filter((f) => SEND.test(readFileSync(f, "utf8")))).toEqual([]);
   });
 });
