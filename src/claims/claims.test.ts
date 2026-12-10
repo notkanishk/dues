@@ -356,6 +356,25 @@ describe("Claim package build", () => {
         ],
       });
     });
+
+    it("A known file extension is dropped before names are made unique: edited \"Solder Invoice.pdf\" and generated \"Solder Invoice\" are two names", () => {
+      expect(files([line({ fileName: "Solder Invoice.pdf" }), line()])).toEqual(["Solder Invoice", "Solder Invoice 1"]);
+      expect(files([line({ fileName: "photo.JPEG" }), line({ fileName: "scan.png.pdf" }), line({ what: "x.heic" })], "{what}")).toEqual(["photo", "scan", "x"]);
+      expect(build({ claimName: "2026/November1", lines: [line({ billId: "e1", fileName: "Rivets.gif" }), line({ billId: "e2", fileName: "rivets.WEBP" })] }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toMatchObject({ code: "file_name_clash", lines: ["e1", "e2"] });
+    });
+
+    it("An edited name changed by dropping its extension is listed in renamed; an unknown extension stays", () => {
+      const lines = [line({ billId: "b-pdf", fileName: "Solder Invoice.pdf" }), line({ billId: "b-doc", fileName: "Notes.docx" })];
+      const built = build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE);
+      expect(built).toMatchObject({ ok: true, renamed: [{ billId: "b-pdf", typed: "Solder Invoice.pdf", used: "Solder Invoice" }] });
+    });
+
+    it("\"Claim form\" and \"mail\" are reserved: a generated name is numbered, an edited one refuses naming its line, case and Unicode form ignored", () => {
+      expect(files([line({ what: "Claim form" }), line({ what: "MAIL" })], "{what}")).toEqual(["Claim form 1", "MAIL 1"]);
+      expect(files([line({ what: "Claim Form.pdf" })], "{what}")).toEqual(["Claim Form 1"]);
+      const lines = [line({ billId: "ok" }), line({ billId: "bad-form", fileName: "Claim Form" }), line({ billId: "bad-mail", fileName: "mail.PDF" })];
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({ ok: false, code: "file_name_clash", lines: ["bad-form", "bad-mail"] });
+    });
   });
 
   describe("Form and breakdown", () => {
@@ -455,8 +474,8 @@ describe("No send path", () => {
   });
 
   // ponytail: a text scan, not a module graph. Every Claims source (recursively, tests aside) may import only the module's
-  // own files, @/src/money/money, type-only @/src/books/funds, and the form filler and mail files (docxtemplater, pizzip: templating and
-  // zip in memory, no I/O), and names no dynamic import, runtime or network API. The PDF converter lives outside (src/gotenberg).
+  // own files, @/src/money/money, type-only @/src/books/funds, docxtemplater and pizzip (the form's templating and the mail zip,
+  // both in memory, no I/O), and names no dynamic import, runtime or network API. The PDF converter lives outside (src/gotenberg).
   // 4.8d's Gmail draft path will need its own guard: a recording fake of the Gmail client asserting only drafts.create is called.
   it("no Claims source reaches a network, a mailer or a child process", () => {
     const dir = fileURLToPath(new URL(".", import.meta.url));
@@ -477,7 +496,8 @@ describe("No send path", () => {
   });
 
   it.todo("Gmail draft: with the compose scope granted, a Gmail draft exists with the form PDF and Bill files attached and the body from the Fund's mail template, and nothing is sent");
-  // Zip fallback and Gmail blocked (.eml): src/claims/mail.test.ts; both are pure bytes-out and covered by the source scan above.
+  // Zip fallback files and Gmail blocked (.eml): src/claims/mail.test.ts; both are pure bytes-out and covered by the source scan above.
+  it.todo("Zip fallback: a \"copy body\" button beside the zip download copies the body (UI)");
   it.todo("No send path: when any step of building, drafting or downloading a Claim completes, no mail has left the system by Dues");
   it.todo("\"Sent it?\": yes marks the Claim submitted; anything else leaves it a draft");
 });

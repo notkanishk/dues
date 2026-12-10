@@ -13,7 +13,7 @@ export type ConverterUnavailable = { readonly ok: false; readonly code: "convert
 export type PdfConverter = { convert(docx: Uint8Array): Promise<{ readonly ok: true; readonly pdf: Uint8Array } | ConverterUnavailable> };
 
 /**
- * Every part of the filled .docx is dated this, so the same input gives the same bytes (zip entries carry a time).
+ * Every part of the filled .docx and every entry of the mail zip (mail.ts) is dated this, so the same input gives the same bytes (zip entries carry a time).
  * Local midnight, not UTC: pizzip writes the date's local fields, and UTC 1980-01-01 is before the DOS epoch west of UTC.
  */
 export const ZIP_DATE = new Date(1980, 0, 1);

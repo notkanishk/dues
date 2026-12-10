@@ -201,15 +201,20 @@ const clean = (name: string) =>
     .replace(/^[. ]+|[. ]+$/g, "");
 /** A Windows reserved base name (CON, PRN, AUX, NUL, COM1–9, LPT1–9, any case) gets " file". */
 const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/i, "$1 file");
-/** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, not reserved. */
-const safeName = (name: string) => unreserved(clean(cut(clean(name))));
+/** A file extension Dues puts on a Bill file itself (mail.ts) is never part of a name: the Claimant may type it, the pattern may end in it. */
+const noExtension = (name: string) => clean(name.replace(/(\.(pdf|jpe?g|png|webp|heic|gif))+$/i, ""));
+/** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, no known extension, not reserved. */
+const safeName = (name: string) => unreserved(noExtension(clean(cut(clean(name)))));
+/** Names the mail package already holds (mail.ts): the form and mail.txt. */
+const RESERVED = new Set(["claim form", "mail"]);
 
 /**
  * Every line's file name in the package (claims "File names from the Fund's pattern"): none for a No bill; an edited
  * name kept, made safe; otherwise the pattern filled and made safe, the kind word if that leaves nothing. Names are unique
  * in a Claim, case and Unicode form ignored (the Claimant's file system may ignore them): edited names are reserved first,
  * two that clash refuse; a generated name meeting another, or an edited one, takes the next free number, in one style:
- * where the pattern puts {n}, else after the name. Also lists every edited name that came out different.
+ * where the pattern puts {n}, else after the name. A known file extension is dropped from every name (mail.ts adds it by file
+ * type), and "Claim form" and "mail" are reserved for the package's own files: generated, numbered; edited, refused. Also lists every edited name that came out different.
  */
 export function fileNames(lines: readonly ClaimLine[], pattern: string): { readonly ok: true; readonly names: readonly FileName[]; readonly renamed: readonly Renamed[] } | FileNameClash {
   const key = (name: string) => name.normalize("NFC").toLowerCase();
@@ -226,11 +231,11 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string): { reado
     withFile.filter((s) => s.edited),
     (s) => key(s.name),
   );
-  const clashing = [...edited.values()].filter((same) => same.length > 1).flatMap((same) => same.map((s) => s.line.billId));
+  const clashing = withFile.filter((s) => s.edited && (edited.get(key(s.name))!.length > 1 || RESERVED.has(key(s.name)))).map((s) => s.line.billId);
   if (clashing.length) return { ok: false, code: "file_name_clash", lines: clashing };
   const generated = withFile.filter((s) => !s.edited);
   const shared = new Set([...Map.groupBy(generated, (s) => key(s.name))].filter(([, same]) => same.length > 1).map(([k]) => k));
-  const needsNumber = (name: string) => shared.has(key(name)) || edited.has(key(name));
+  const needsNumber = (name: string) => shared.has(key(name)) || edited.has(key(name)) || RESERVED.has(key(name));
   const taken = new Set([...edited.keys(), ...generated.filter((s) => !needsNumber(s.name)).map((s) => key(s.name))]);
   const next = new Map<string, number>();
   const names = slots.map((s): FileName => {
@@ -240,7 +245,7 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string): { reado
     for (let n = next.get(key(s.name)) ?? 1; ; n++) {
       // Where the pattern puts {n}, unless that no longer fits; then after the name, which is already cut.
       const inPattern = s.numberInPattern ? clean(fillName(pattern, { ...s.values, n: String(n) })) : "";
-      const name = inPattern && fits(inPattern) ? unreserved(inPattern) : `${s.name} ${n}`;
+      const name = inPattern && fits(inPattern) ? unreserved(noExtension(inPattern)) : `${s.name} ${n}`;
       if (taken.has(key(name))) continue;
       taken.add(key(name));
       next.set(key(s.name), n + 1);

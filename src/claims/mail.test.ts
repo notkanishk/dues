@@ -12,8 +12,8 @@ const line = (billId: string, over: Partial<ClaimLine> = {}): ClaimLine => ({
   purpose: null, vendor: "Gizmo Parts Bazaar", person: "Dexter", fileName: null, ...over,
 });
 const MAIL = { to: ["accounts@example.org", "dean@example.org"], cc: ["lab@example.org"], subject: "Reimbursement {claim_name}", body: "Dear Sir,\nPlease find {claim_name} for {total}.\n\nThanks,\n{claimant}" };
-const packageOf = (lines: ClaimLine[], mail: typeof MAIL | null = MAIL): ClaimPackage => {
-  const built = build({ claimName: "2026/November1", lines }, { mail, fileNamePattern: null }, { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" });
+const packageOf = (lines: ClaimLine[], mail: typeof MAIL | null = MAIL, fileNamePattern: string | null = null): ClaimPackage => {
+  const built = build({ claimName: "2026/November1", lines }, { mail, fileNamePattern }, { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" });
   if (!built.ok) throw new Error(JSON.stringify(built));
   return built;
 };
@@ -81,7 +81,43 @@ const parse = (eml: Uint8Array) => {
   const parts = chunks.slice(1, -1).map((c) => split(c.replace(/^\r\n/, "").replace(/\r\n$/, "")));
   return { raw, top, boundary, parts, epilogue: chunks.at(-1) };
 };
-const decodeWords = (s: string) => s.replace(/=\?UTF-8\?B\?([^?]+)\?=\s*/g, (_, b) => Buffer.from(b, "base64").toString("utf8"));
+/** RFC 2047: whitespace between two encoded words is dropped, any other kept. */
+const decodeWords = (s: string) => s.replace(/(\?=)\s+(?==\?UTF-8\?B\?)/g, "$1").replace(/=\?UTF-8\?B\?([^?]+)\?=/g, (_, b) => Buffer.from(b, "base64").toString("utf8"));
+/** The file name in a Content-Disposition (unfolded): plain, `filename*=` or numbered `filename*0*=` continuations (RFC 2231). */
+const dispositionName = (d: string) => {
+  const plain = /filename="([^"]*)"/.exec(d);
+  if (plain) return plain[1];
+  const pieces = [...d.matchAll(/filename\*(?:\d+\*)?=([^;]+)/g)].map((p) => p[1]);
+  return decodeURIComponent(pieces.join("").replace(/^UTF-8''/, ""));
+};
+
+describe("attachment names", () => {
+  const names = (lines: ClaimLine[], files: BillFile[], pattern: string | null = null) => {
+    const pkg = packageOf(lines, MAIL, pattern);
+    const zip = Object.keys(new PizZip(must(mailZip(pkg, FORM, files)).zip).files);
+    const raw = text(must(mailEml(pkg, FORM, files)).eml);
+    const eml = [...raw.matchAll(/filename="([^"]+)"/g)].map((x) => x[1]);
+    return { zip, eml };
+  };
+  const pdf = (billId: string): BillFile => ({ billId, bytes: bytes(9), contentType: "application/pdf" });
+  it("a Bill named \"Claim form\" does not overwrite the form: it is numbered, in the zip and the .eml", () => {
+    const got = names([line("c1", { what: "Claim form" })], [pdf("c1")], "{what}");
+    expect(got.zip).toEqual(["Claim form.pdf", "Claim form 1.pdf", "mail.txt"]);
+    expect(got.eml).toEqual(["Claim form.pdf", "Claim form 1.pdf"]);
+  });
+  it("an edited \"Solder Invoice.pdf\" and a generated \"Solder Invoice\" are two entries, each once", () => {
+    const got = names([line("s1", { fileName: "Solder Invoice.pdf" }), line("s2")], [pdf("s1"), pdf("s2")]);
+    expect(got.zip).toEqual(["Claim form.pdf", "Solder Invoice.pdf", "Solder Invoice 1.pdf", "mail.txt"]);
+    expect(got.eml).toEqual(got.zip.filter((n) => n !== "mail.txt"));
+  });
+  it("an edited \"Claim Form\" is refused by the build, not packaged over the form", () => {
+    expect(build({ claimName: "x", lines: [line("f1", { fileName: "Claim Form" })] }, { mail: MAIL, fileNamePattern: null }, { fullName: "J", employeeCode: "1", designation: "d" })).toEqual({ ok: false, code: "file_name_clash", lines: ["f1"] });
+  });
+  it("\"photo.jpeg\" of a JPEG becomes \"photo.jpg\", and an extension of another type is kept as part of the name", () => {
+    const got = names([line("p1", { fileName: "photo.jpeg" }), line("p2", { fileName: "scan.pdf" })], [{ billId: "p1", bytes: bytes(1), contentType: "image/jpeg" }, { billId: "p2", bytes: bytes(2), contentType: "image/png" }]);
+    expect(got.zip).toEqual(["Claim form.pdf", "photo.jpg", "scan.png", "mail.txt"]);
+  });
+});
 
 describe("mail .eml", () => {
   const pkg = packageOf(LINES);
@@ -103,19 +139,20 @@ describe("mail .eml", () => {
     expect(m.parts).toHaveLength(4 + 1);
     expect(m.parts[0].headers.get("content-type")).toBe("text/plain; charset=utf-8");
     expect(text(unb64(m.parts[0].body))).toBe("Dear Sir,\r\nPlease find 2026/November1 for ₹600.00.\r\n\r\nThanks,\r\nJohnny Bravo");
-    expect(m.parts.slice(1).map((p) => p.headers.get("content-type"))).toEqual(["application/pdf", "application/pdf", "image/jpeg", "image/png"]);
+    expect(m.parts.slice(1).map((p) => p.headers.get("content-type")!.split(";")[0])).toEqual(["application/pdf", "application/pdf", "image/jpeg", "image/png"]);
     expect(m.parts.slice(1).map((p) => unb64(p.body))).toEqual([FORM, FILES[0].bytes, FILES[1].bytes, FILES[2].bytes]);
     for (const p of m.parts) expect(p.headers.get("content-transfer-encoding")).toBe("base64");
   });
   it("names ASCII files plainly and non-ASCII files by RFC 2231", () => {
     expect(disposition(1)).toBe('attachment; filename="Claim form.pdf"');
     expect(disposition(2)).toBe("attachment; filename*=UTF-8''Caf%C3%A9%20Invoice.pdf");
-    expect(decodeURIComponent(/filename\*=UTF-8''(.+)$/.exec(disposition(3))![1])).toBe("बिजली बिल.jpg");
+    expect(dispositionName(disposition(3))).toBe("बिजली बिल.jpg");
     expect(disposition(4)).toBe('attachment; filename="Wheels Bill.png"');
   });
   it("uses CRLF only, ASCII only, base64 lines of at most 76 characters, and a boundary only at part starts", () => {
     expect(m.raw.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
     expect(m.raw).toMatch(/^[\x20-\x7e\r\n]*$/);
+    for (const l of m.raw.split("\r\n")) expect(l.length).toBeLessThanOrEqual(78);
     for (const p of m.parts) for (const l of p.body.split("\r\n")) expect(l.length).toBeLessThanOrEqual(76);
     expect(m.parts.some((p) => p.body.length > 76)).toBe(true);
     expect(m.raw.split("\r\n").filter((l) => l.startsWith(`--${m.boundary}`))).toHaveLength(m.parts.length + 1);
@@ -127,8 +164,40 @@ describe("mail .eml", () => {
     const words = subject.replace(/\r\n /g, " ").split(" ");
     expect(words.length).toBeGreaterThan(1);
     for (const w of words) expect(w).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=$/);
-    for (const l of subject.split("\r\n")) expect(l.length + 1).toBeLessThanOrEqual(76);
+    for (const l of subject.split("\r\n")) expect(l.length).toBeLessThanOrEqual(75);
     expect(decodeWords(subject)).toBe("Café bill – बिजली बिल, 2026/November1 and a subject long enough to need more than one encoded word");
+  });
+  it("folds a 1100-character subject: no header line over 78 characters, and unfolded it is the subject", () => {
+    for (const long of ["word ".repeat(220).trim(), "x".repeat(1100), "बिजली ".repeat(180).trim()]) {
+      const raw = text(must(mailEml(packageOf(LINES, { ...MAIL, subject: long }), FORM, FILES)).eml);
+      for (const l of raw.slice(0, raw.indexOf("\r\n\r\n")).split("\r\n")) expect(l.length).toBeLessThanOrEqual(78);
+      expect(decodeWords(split(raw).headers.get("subject")!)).toBe(long);
+    }
+  });
+  it("encodes a non-ASCII display name in To and Cc as RFC 2047 words, the address staying plain", () => {
+    const sent = packageOf(LINES, { ...MAIL, to: ["Minnie Mouse <minnie@example.org>", "बिजली विभाग <accounts@example.org>"], cc: ["Café Lab <lab@example.org>"] });
+    const raw = text(must(mailEml(sent, FORM, FILES)).eml);
+    const h = split(raw).headers;
+    expect(raw.slice(0, raw.indexOf("\r\n\r\n"))).toMatch(/^[\x20-\x7e\r\n]*$/);
+    expect(decodeWords(h.get("to")!)).toBe("Minnie Mouse <minnie@example.org>, बिजली विभाग <accounts@example.org>");
+    expect(decodeWords(h.get("cc")!)).toBe("Café Lab <lab@example.org>");
+    expect(h.get("to")).toContain("<accounts@example.org>");
+  });
+  it("splits a 120-character Hindi file name over RFC 2231 continuations and encoded words, no header line over 78", () => {
+    const hindi = "क".repeat(40) + "ख".repeat(40) + "ग".repeat(40); // 120 characters
+    const lines = [line("h1", { what: hindi }), line("h2")];
+    const pkg = packageOf(lines, MAIL, "{what}");
+    const raw = text(must(mailEml(pkg, FORM, [{ billId: "h1", bytes: bytes(5), contentType: "application/pdf" }, { billId: "h2", bytes: bytes(6), contentType: "image/png" }])).eml);
+    for (const l of raw.split("\r\n")) expect(l.length).toBeLessThanOrEqual(78);
+    const part = parse(new TextEncoder().encode(raw)).parts[2];
+    const disp = part.headers.get("content-disposition")!;
+    const pieces = [...disp.matchAll(/filename\*(\d+)\*=/g)];
+    expect(pieces.map((p) => p[1])).toEqual(pieces.map((_, i) => String(i)));
+    expect(pieces.length).toBeGreaterThan(1);
+    const used = `${pkg.groups[0].lines[0].file}.pdf`; // a name is cut to 200 bytes first (66 of these characters)
+    expect(used.length).toBeGreaterThan(60);
+    expect(dispositionName(disp)).toBe(used);
+    expect(decodeWords(/name="([^"]+)"/.exec(part.headers.get("content-type")!)![1])).toBe(used);
   });
   it("cannot be made to carry a header by a line break in the subject or an address", () => {
     const evil = packageOf(LINES, { ...MAIL, to: ["a@example.org\r\nBcc: x@example.org"], subject: "Hi\r\nBcc: y@example.org" });
