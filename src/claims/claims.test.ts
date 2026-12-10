@@ -455,7 +455,7 @@ describe("No send path", () => {
   });
 
   // ponytail: a text scan, not a module graph. Every Claims source (recursively, tests aside) may import only the module's
-  // own files, @/src/money/money, type-only @/src/books/funds, and the form filler (docxtemplater, pizzip: templating and
+  // own files, @/src/money/money, type-only @/src/books/funds, and the form filler and mail files (docxtemplater, pizzip: templating and
   // zip in memory, no I/O), and names no dynamic import, runtime or network API. The PDF converter lives outside (src/gotenberg).
   // 4.8d's Gmail draft path will need its own guard: a recording fake of the Gmail client asserting only drafts.create is called.
   it("no Claims source reaches a network, a mailer or a child process", () => {
@@ -477,8 +477,7 @@ describe("No send path", () => {
   });
 
   it.todo("Gmail draft: with the compose scope granted, a Gmail draft exists with the form PDF and Bill files attached and the body from the Fund's mail template, and nothing is sent");
-  it.todo("Zip fallback: with no Gmail draft, the Claimant downloads a zip of all the files and \"copy body\" copies the body; the app sends nothing");
-  it.todo("Gmail blocked: the Claimant gets an .eml file and sends it themselves");
+  // Zip fallback and Gmail blocked (.eml): src/claims/mail.test.ts; both are pure bytes-out and covered by the source scan above.
   it.todo("No send path: when any step of building, drafting or downloading a Claim completes, no mail has left the system by Dues");
   it.todo("\"Sent it?\": yes marks the Claim submitted; anything else leaves it a draft");
 });
