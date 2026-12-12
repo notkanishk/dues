@@ -57,6 +57,11 @@ describe("Needs-attention rules", () => {
     expect(itemsFor({ expenses: [draft] })).toEqual([{ rule: "draft_waiting", title: "Draft waiting", expenseId: "e-1" }]);
   });
 
+  it("Draft waiting counts hours, not calendar days: a draft logged late last night, 13 hours ago, raises nothing (owner M3)", () => {
+    const draft = expense({ draft: true, loggedAt: new Date(NOW.getTime() - 13 * HOUR) }); // 9 Dec, 23:00 in Kolkata
+    expect(itemsFor({ expenses: [draft] })).toEqual([]);
+  });
+
   it("Draft not yet due: a draft Expense 20 hours old raises nothing", () => {
     const draft = expense({ draft: true, loggedAt: new Date(NOW.getTime() - 20 * HOUR) });
     expect(itemsFor({ expenses: [draft] })).toEqual([]);
@@ -132,9 +137,27 @@ describe("Invoice waiting reminder", () => {
     expect(itemsFor({ expenses: [shop] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 }]);
   });
 
-  it("once one of its Bills has a document, the Expense is no longer waiting for an invoice", () => {
+  it("keeps waiting while any live Bill lacks a document: one invoiced, one delivered with none, raises Invoice waiting (owner M1)", () => {
     const one = delivered("2026-11-10", [bill({ fulfilledOn: "2026-11-10", amount: rupees(20000), paperlessId: 7 }), bill({ id: "b-2", fulfilledOn: "2026-11-12", amount: rupees(30000) })]);
-    expect(itemsFor({ expenses: [one] })).toEqual([]);
+    expect(itemsFor({ expenses: [one] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 30 }]);
+  });
+
+  it("stops waiting once every live Bill has a document or is an entry without a bill", () => {
+    const done = delivered("2026-11-10", [bill({ fulfilledOn: "2026-11-10", paperlessId: 7, amount: rupees(20000) }), bill({ id: "b-2", kind: "no_bill", fulfilledOn: "2026-11-10", amount: rupees(30000) })]);
+    expect(itemsFor({ expenses: [done] })).toEqual([]);
+  });
+
+  it("Split order: one Bill Fulfilled without a document and one still expected raise both Goods late and Invoice waiting (owner M2, per Bill)", () => {
+    const split = delivered("2026-11-25", [bill({ fulfilledOn: "2026-11-25", amount: rupees(20000) }), bill({ id: "b-2", amount: rupees(30000) })]);
+    expect(itemsFor({ expenses: [split] })).toEqual([
+      { rule: "goods_late", title: "Goods late", expenseId: "e-1", billId: "b-2", days: 15 },
+      { rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 },
+    ]);
+  });
+
+  it("Goods still expected at day 15 raise only Goods late; Invoice waiting comes once they are delivered (owner M2)", () => {
+    expect(itemsFor({ expenses: [expense({ paidOn: "2026-11-25" })] })).toEqual([{ rule: "goods_late", title: "Goods late", expenseId: "e-1", billId: "b-1", days: 15 }]);
+    expect(itemsFor({ expenses: [delivered("2026-11-25", [bill({ fulfilledOn: "2026-12-09" })])] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 }]);
   });
 });
 
@@ -202,6 +225,11 @@ describe("Home lists", () => {
     const delivered = expense({ id: "e-2", kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09" })] });
     const draft = expense({ id: "e-3", draft: true });
     expect(homeLists(snapshot({ expenses: [waiting, delivered, entry("e-4"), draft] })).waitingForInvoice).toEqual([{ expenseId: "e-1" }, { expenseId: "e-2" }]);
+  });
+
+  it("Waiting for invoice keeps an online order with one Bill invoiced and one delivered with none (owner M1)", () => {
+    const split = expense({ bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, amount: rupees(20000) }), bill({ id: "b-2", fulfilledOn: "2026-12-09", amount: rupees(30000) })] });
+    expect(homeLists(snapshot({ expenses: [split] })).waitingForInvoice).toEqual([{ expenseId: "e-1" }]);
   });
 
   it.todo("Invoice with a colleague: a Payment whose Orderer is Daisy, with no Bill arrived, reads \"Invoice with Daisy\" (needs the Orderer: no orderer on an Expense until People exist)");
