@@ -1,0 +1,179 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// Spec tests 5 and 11: the stylesheet keeps the login's token values in both themes, holds still under reduced motion,
+// keeps red out of the light, has no uppercase or hatching, and never dresses the not-yet Docket as a control.
+const css = readFileSync(join(__dirname, "review.css"), "utf8");
+const login = readFileSync(join(__dirname, "../../login/login.css"), "utf8");
+const noComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** The custom properties declared in the first `<scope> {` block, and in the same scope under the light theme. */
+function tokens(src: string, scope: string) {
+  const s = noComments(src);
+  const block = (from: number) => {
+    const open = s.indexOf("{", from);
+    let depth = 0;
+    for (let i = open; i < s.length; i++) {
+      if (s[i] === "{") depth++;
+      else if (s[i] === "}" && --depth === 0) return s.slice(open + 1, i);
+    }
+    return "";
+  };
+  const read = (body: string) => new Map([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim().replace(/\s+/g, " ")]));
+  const dark = read(block(s.indexOf(`${scope} {`)));
+  const media = s.indexOf("@media (prefers-color-scheme: light)");
+  const inner = block(media);
+  const light = read(block(inner.indexOf(`${scope} {`) >= 0 ? media + 1 + inner.indexOf(`${scope} {`) : media));
+  return { dark, light };
+}
+/** Every rule as [selector, body], media blocks flattened. */
+const ruleOf = (sel: string) => rules(css).find(([s]) => s === sel)?.[1] ?? "";
+const rules = (src: string) => [...noComments(src).matchAll(/([^{};]+)\{([^{}]*)\}/g)].map((m) => [m[1].trim(), m[2]] as const);
+
+describe("review.css", () => {
+  const mine = tokens(css, ".review");
+  const theirs = tokens(login, ".login");
+
+  it("every token shared with login.css has the same value, in both themes", () => {
+    let shared = 0;
+    for (const theme of ["dark", "light"] as const)
+      for (const [k, v] of theirs[theme]) {
+        if (!mine[theme].has(k)) continue;
+        shared++;
+        expect(`${theme} ${k}: ${mine[theme].get(k)}`).toBe(`${theme} ${k}: ${v}`);
+      }
+    expect(shared).toBeGreaterThan(30);
+    for (const k of ["--pill-hov", "--pill-prs", "--t-fold", "--t-strike", "--e-settle", "--mat"]) expect(mine.dark.has(k)).toBe(true);
+    expect(mine.light.get("--pill-prs")).toBe("#4A30BC");
+  });
+
+  it("under reduced motion everything holds still", () => {
+    expect(noComments(css)).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{\s*\.review \*, \.review \*::before, \.review \*::after \{ animation: none !important; transition: none !important; scroll-behavior: auto !important; \}/,
+    );
+  });
+
+  it("no red in the tube or the room; no uppercase; no hatching", () => {
+    for (const [sel, body] of rules(css)) if (/\.ts\b|\.room\b|\.tube\b/.test(sel)) expect(`${sel} ${body}`).not.toMatch(/--over|--box-bad/);
+    expect(css).not.toMatch(/text-transform:\s*uppercase/);
+    expect(css).not.toMatch(/repeating-linear-gradient/);
+  });
+
+  it("Settle: a confirmed segment is lit and still, no solid confirmed rung, a tick under the bench, and nothing strikes", () => {
+    const body = (sel: string) => rules(css).find(([s]) => s === sel)?.[1] ?? "";
+    expect(body(".review .ts.lit.confirmed::after")).toMatch(/opacity:\s*0;/);
+    expect(body(".review .ts.lit.confirmed::after")).toMatch(/transition-duration:\s*var\(--t-fold\)/);
+    for (const [sel] of rules(css)) expect(sel).not.toMatch(/\.ts\.w\b/);
+    for (const [sel, b] of rules(css)) if (/\.ts\b|\.room\b|\.tube\b|\.runw\b/.test(sel)) expect(`${sel} ${b}`).not.toMatch(/animation:\s*(?!none)/);
+    expect(body(".review .ct")).toMatch(/top:\s*14px;.*width:\s*1px;.*height:\s*8px;.*background:\s*var\(--ink\)/);
+    expect(body(".review .runw")).toMatch(/padding:\s*6px 24px 0;/);
+  });
+
+  it("a confirmed Bill is \"confirmed\", never \"settled\" (GLOSSARY: settled is an Expense's word)", () => {
+    // scope: every source file of the screen (its tests excluded, they quote the word) and the walk scripts. The
+    // walk's "Settle:" is the option's name, not a state, and does not match. The bench's classes are never "set".
+    const walks = join(__dirname, "../../../scripts");
+    const files = [
+      ...readdirSync(__dirname).filter((f) => /\.(tsx?|css)$/.test(f) && !/\.test\./.test(f)).map((f) => join(__dirname, f)),
+      ...readdirSync(walks).filter((f) => f.startsWith("review-walk")).map((f) => join(walks, f)),
+    ];
+    expect(files.length).toBeGreaterThan(15);
+    for (const f of files) expect([f, readFileSync(f, "utf8").match(/\bsettled\b/gi)]).toEqual([f, null]);
+    for (const f of ["review.css", "bench.tsx"]) expect(readFileSync(join(__dirname, f), "utf8")).not.toMatch(/\blit set\b|\.set\b/);
+  });
+
+  it("the bar's height, the strip's height and the rail's width each have one source", () => {
+    const s = noComments(css);
+    const body = (sel: string) => rules(css).find(([x]) => x === sel)?.[1] ?? "";
+    expect(mine.dark.get("--bar-h")).toBe("48px");
+    expect(mine.dark.get("--strip-h")).toBe("32px");
+    expect(mine.dark.get("--rail-w")).toBe("clamp(360px, 38%, 440px)");
+    expect(body(".review .bar")).toMatch(/height:\s*var\(--bar-h\)/);
+    expect(body(".review .runs")).toMatch(/height:\s*var\(--strip-h\)/);
+    expect(body(".review .runw")).toMatch(/top:\s*var\(--bar-h\);.*height:\s*var\(--strip-h\)/);
+    expect(s.match(/clamp\(360px/g)).toHaveLength(1);
+    expect(s.match(/\b48px\b/g)?.length ?? 0).toBe(1 + (s.match(/- 48px\)/g)?.length ?? 0)); // the token, and the end's side margins
+  });
+
+  it("the not-yet Docket has Milled's shape: 424 wide, 84 tall, radius 22, 27px either side of the words", () => {
+    const dk = rules(css).find(([sel]) => sel === ".review .dk")![1];
+    expect(dk).toMatch(/width:\s*min\(424px, calc\(100vw - 48px\)\)/);
+    expect(dk).toMatch(/min-height:\s*84px/);
+    expect(dk).toMatch(/border-radius:\s*22px/);
+    expect(dk).toMatch(/padding:\s*13px 13px 13px 27px/);
+    expect(rules(css).find(([sel]) => sel === '.review .dk[aria-disabled="true"]')![1]).toMatch(/padding-right:\s*27px/);
+  });
+
+  it("the not-yet Docket has no fill, no shadow and no hover or press", () => {
+    for (const [sel, body] of rules(css)) {
+      if (!/\.dk\b/.test(sel)) continue;
+      expect(sel).not.toMatch(/:hover|:active/);
+      if (/aria-disabled/.test(sel) || sel === ".review .dk") expect(body).not.toMatch(/background(?!:\s*none)|box-shadow|transform/);
+    }
+    // a button's own grey fill and small font never show through
+    const dk = rules(css).find(([sel]) => sel === ".review .dk")![1];
+    expect(dk).toMatch(/background:\s*none/);
+    expect(dk).toMatch(/font:\s*inherit/);
+  });
+
+  it("text zoom: line heights are unitless and buttons and editors grow with their text", () => {
+    expect(noComments(css)).not.toMatch(/\d+(\.\d+)?px\s*\/\s*\d+(\.\d+)?px|line-height:\s*\d+(\.\d+)?px/);
+    for (const [sel, body] of rules(css)) if (/\.btn\b|input\.ed|\.B-ovl-top/.test(sel)) expect(`${sel} ${body}`).not.toMatch(/(^|[\s;{])height:/);
+  });
+
+  it("a disabled control is not pressed: no :active change without excluding it", () => {
+    for (const [sel] of rules(css)) for (const one of sel.split(/,(?![^(]*\))/)) if (/:active/.test(one)) expect(one).toMatch(/:not\([^)]*aria-disabled/);
+    const cand = rules(css).find(([sel]) => /\.cand\b/.test(sel) && /\[aria-disabled="true"\]$/.test(sel));
+    expect(cand?.[1]).toMatch(/cursor:\s*progress/);
+  });
+
+  it("forced colours: the page is untouched, every box edge is a CanvasText ring inside a Canvas ring, the word layer stays unseen, links that are buttons keep an edge", () => {
+    const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.sheet:not\(\.miss\) \{[^}]*forced-color-adjust:\s*none/);
+    expect(fc).not.toMatch(/--page|mask:/); // the document is never restyled
+    const bx = /:is\(\.bx[^{]*\{([^}]*)\}/.exec(fc)![1];
+    expect(bx).toMatch(/forced-color-adjust:\s*none/);
+    expect(bx).toMatch(/border-color:\s*CanvasText/);
+    expect(bx).toMatch(/border-width:\s*calc\(2px \* var\(--zi, 1\)\)/);
+    expect(bx).toMatch(/box-shadow:\s*0 0 0 calc\(2px \* var\(--zi, 1\)\) Canvas\b/);
+    expect(bx).toMatch(/mix-blend-mode:\s*normal/);
+    expect(fc).toMatch(/\.sheet \.it[^{]*\{[^}]*forced-color-adjust:\s*none/);
+    expect(fc).toMatch(/button\.lnk[^{]*\{[^}]*border:\s*1px solid ButtonText/);
+  });
+
+  it("a confirmed or placed box's edge holds 3:1 on the page, dark room included", () => {
+    const body = rules(css).find(([sel]) => sel === ".review .bx:is(.conf, .you)")![1];
+    const a = Number(/rgb\(23 20 31 \/ ([.\d]+)\)/.exec(body)![1]);
+    const lin = (c: number) => ((c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const page = 255 * 0.92; // the dark room's page filter, brightness(.92)
+    const edge = page * (1 - a) + 20 * a;
+    expect((lin(page) + 0.05) / (lin(edge) + 0.05)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("the end's status line takes no room from the centred column, so the heading sits where the comp puts it", () => {
+    const body = rules(css).find(([sel]) => sel === ".review #end .endst")![1];
+    expect(body).toMatch(/position: absolute/);
+    expect(rules(css).find(([sel]) => sel === ".review #end .endw")![1]).toMatch(/position: relative/);
+  });
+
+  it("round 3: the tube and the wash move by transform, so a level change lays nothing out again", () => {
+    const r = rules(css);
+    const tr = (sel: string) => r.filter(([s]) => s === sel || s.split(",").map((x) => x.trim()).includes(sel)).map(([, b]) => /transition:([^;]*)/.exec(b)?.[1] ?? "").join(" ");
+    expect(tr(".review .ts")).toMatch(/transform/);
+    expect(tr(".review .ts")).not.toMatch(/\bleft\b/);
+    expect(tr(".review .ct")).toMatch(/^\s*transform/);
+    const room = r.filter(([s]) => s.startsWith(".review .room.live")).map(([s, b]) => `${s} ${b}`).join("\n");
+    expect(room).not.toMatch(/transition:[^;]*\b(left|top|width|height)\b/);
+    expect(r.find(([s]) => s === ".review .room .wash")![1]).toMatch(/transform: translate\(var\(--wl\), var\(--wt\)\) scale/);
+  });
+
+  it("round 3: forced colours still mark the Bill on the bench in the bar", () => {
+    const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.mk\.cur\s*\{[^}]*Highlight/);
+  });
+
+  it("round 3: one ring: a control inside a ringed field takes the ring from it", () => {
+    expect(ruleOf(".review .ft.f:has(:focus-visible:not(input))")).toMatch(/outline-color: transparent/);
+  });
+});
