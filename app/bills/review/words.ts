@@ -117,7 +117,7 @@ export const BAR = {
   keys: "Keyboard shortcuts",
 };
 export const billWord = { confirmed: "confirmed", review: "to review", stops: "has things to check" } as const;
-export const markLabel = (ref: string, word: string) => `${ref}, ${word}`;
+export const markLabel = (ref: string, word: string, over?: string) => [ref, word, over].filter(Boolean).join(", ");
 export const TITLE = (ref: string) => `Review bill ${ref}${J}Dues`;
 export const TITLE_END = `All bills reviewed${J}Dues`;
 export const segTitle = (ref: string, total: string | null, word: string) => `${ref}, ${total ?? "nothing read"}, ${word}`;
@@ -158,12 +158,32 @@ export const NOT_FOUND_SLOT = "Not found on the page";
 export const confirmedToast = (ref: string) => `Confirmed ${ref}`;
 export const UNDO = "Undo";
 
+// The Bill limit (12 Dec; owner's words). Every form takes the limit formatted: no figure is typed here.
+export const LIMIT_WORDS = {
+  tag: (limit: string) => `Over ${limit}`,
+  why: "Finance usually turns down a single bill this large. You can still claim it.",
+  spoken: (limit: string) => `over ${limit}`, // the last part of a name or the arrival
+  // the Bill on screen says "Total …"; another Bill is named
+  crossed: (over: boolean, limit: string, ref?: string) => `${ref ? `${ref}'s total` : "Total"} is ${over ? "now" : "no longer"} over ${limit}`,
+  // several Bills at once (undo-last): [now over, no longer over], each in batch order
+  crossedN: ([up, down]: [string[], string[]], limit: string) =>
+    [
+      [up, "now"],
+      [down, "no longer"],
+    ]
+      .filter(([refs]) => refs.length)
+      .map(([refs, w]) => `${refs.length} ${refs.length === 1 ? "bill is" : "bills are"} ${w} over ${limit}: ${(refs as string[]).join(", ")}`)
+      .join(". "),
+};
+
 // Spoken only
-export const arrival = (ref: string, n: number, confirmed: boolean, reading = false) => `Bill ${ref}, ${reading ? READING_SPOKEN : n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}`;
+export const arrival = (ref: string, n: number, confirmed: boolean, reading = false, over?: string) =>
+  `Bill ${ref}, ${reading ? READING_SPOKEN : n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}${over ? `, ${over}` : ""}`;
 
 // End of the batch
 export const END = {
   heading: "All bills reviewed.",
+  over: (n: number, limit: string, list: string) => `${n} ${n === 1 ? "is" : "are"} over ${limit}: ${list}`,
   differs: (n: number, list: string) => `${n} ${n === 1 ? "differs from its Payment" : "differ from their Payments"}: ${list}`,
   claim: "Build a Claim",
   ready: (n: number) => `${n} ${n === 1 ? "bill is" : "bills are"} ready for a Claim`,
@@ -231,10 +251,11 @@ export const ARIA = {
 
 /** R3-8: what the one status line says now. A new status, else a new toast, then the arrival if it is new;
  *  an arrival already said is never tacked onto a later message. */
-export type Heard = { s?: number; t?: number; a?: string };
-export function spoken(seen: Heard, now: Heard & { status: string; toast?: string }): string {
+export type Heard = { s?: number; t?: number; a?: string; limitCrossedN?: number };
+export function spoken(seen: Heard, now: Heard & { status: string; toast?: string; limitCrossed?: string }): string {
   const st = !!now.status && now.s !== seen.s, toast = !!now.toast && now.t !== seen.t, arrived = !!now.a && now.a !== seen.a;
-  return [st && now.status, !st && toast && now.toast, arrived && now.a]
+  const crossed = !!now.limitCrossed && now.limitCrossedN !== seen.limitCrossedN; // the Bill limit crossed by an answer: said last, spoken only
+  return [st && now.status, !st && toast && now.toast, arrived && now.a, crossed && now.limitCrossed]
     .filter((x): x is string => !!x)
     .map((x) => x.replace(/\.$/, ""))
     .join(". ");

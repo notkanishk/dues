@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatRupees } from "@/src/money/money";
-import { asGstin, parseAmount, parseDateText } from "./state";
+import type { ReviewBill } from "./bill-review";
+import { asGstin, overLimit, parseAmount, parseDateText, stops, worst } from "./state";
 
 // Spec test 1: the screen prints the comp's figures; printed amounts, dates and GSTINs parse as the comp's did.
 // Spec test 2 (the words for the five bills at rest) is app/bills/review/text.test.ts.
@@ -46,5 +47,41 @@ describe("the seam's side of the line", () => {
     const here = new URL(".", import.meta.url);
     const src = readdirSync(here).filter((f) => f.endsWith(".ts") && !f.includes(".test."));
     expect(src.filter((f) => /from "@\/app\//.test(readFileSync(new URL(f, here), "utf8")))).toEqual([]);
+  });
+});
+
+describe("the Bill limit (12 Dec)", () => {
+  const bill = async () => {
+    const { fixtureReview } = await import("./fixture");
+    const actor = { claimantId: "limit-test", roles: ["claimant"], via: "session" } as const;
+    fixtureReview.address?.(actor, { reset: true });
+    return (await fixtureReview.load(actor)).bills[0];
+  };
+  const withTotal = (b: ReviewBill, paise: number | null, more: Partial<ReviewBill> = {}): ReviewBill => ({
+    ...b,
+    ...more,
+    fields: { ...b.fields, total: { ...b.fields.total, value: paise === null ? null : { paise, currency: "INR" } } },
+  });
+  it.each([
+    [999_999, false],
+    [1_000_000, false],
+    [1_000_001, true],
+    [null, false],
+  ])("a Total of %s paise is over: %s", async (paise, over) => expect(overLimit(withTotal(await bill(), paise))).toBe(over));
+  it("a Total still being read is not judged", async () => {
+    expect(overLimit(withTotal(await bill(), 1_864_342, { reading: "reading" }))).toBe(false);
+  });
+  it("adds nothing to the stops: an over-limit Bill answers as the same Bill under it", async () => {
+    const b = await bill();
+    const twin = (paise: number) => withTotal(b, paise, { payment: { ...b.payment, amount: { paise, currency: "INR" } } });
+    const over = twin(1_864_342), under = twin(999_999);
+    expect(overLimit(over)).toBe(true);
+    expect(stops(over, { bills: [over] })).toEqual(stops(under, { bills: [under] }));
+    expect(worst(over, [over])).toBe(worst(under, [under]));
+    const { primaryInfo } = await import("@/app/bills/review/text");
+    const ui = { focus: "confirm" as const, locating: null, done: false };
+    // the primary is the same plain Confirm, neither disabled nor hinted; only its figure differs
+    expect(primaryInfo(over, { bills: [over] }, ui)).toEqual({ label: "Confirm bill · ₹18,643.42" });
+    expect(primaryInfo(under, { bills: [under] }, ui)).toEqual({ label: "Confirm bill · ₹9,999.99" });
   });
 });

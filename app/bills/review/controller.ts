@@ -11,6 +11,7 @@ import {
   hasText,
   type Focus,
   isStop,
+  overLimit,
   parseAmount,
   parseDateText,
   type Pending,
@@ -18,7 +19,7 @@ import {
   stops,
   validIso,
 } from "@/src/review/state";
-import { arrival, blockedText, shown, valueText } from "./text";
+import { arrival, BILL_LIMIT_TEXT, blockedText, shown, valueText } from "./text";
 import * as W from "./words";
 
 export type Toast = { text: string; t: number; ref: string };
@@ -37,6 +38,10 @@ export type Store = {
   /** The status, when it is the open editor's value being refused; the editor is marked invalid only for this. */
   editError: string;
   statusN: number;
+  /** "Total is now/no longer over …" for the last answer that moved a Bill across the Bill limit; spoken only. */
+  limitCrossed: string;
+  /** Counts those answers, so each crossing is said once, and a repeat is said again. */
+  limitCrossedN: number;
   arrive: string;
   steps: HistoryStep[]; // this visit's, oldest first
   pending: Pending | null;
@@ -93,7 +98,7 @@ export function initial(batch: ReviewBatch, start: string | null): Store {
   const ctx = { bills };
   const s: Store = {
     bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
-    status: "", editError: "", statusN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
+    status: "", editError: "", statusN: 0, limitCrossed: "", limitCrossedN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
     busy: false, undoDialog: null, reason: "bill", tick: 0,
   };
   const b = bills[i];
@@ -116,8 +121,8 @@ export const canUndo = (s: Store) => undoList(s).length > 0;
 /** R3-8: what the one status line says now, and what is then heard. On the end screen only a new status is said
  *  ("Nothing to undo", a refused undo): the end says its own words on arrival, and no toast or arrival talks over them. */
 export function heard(seen: W.Heard, s: Store): { text: string; seen: W.Heard } {
-  const now = { s: s.statusN, t: s.toast?.t, a: s.arrive };
-  const text = s.done ? W.spoken(seen, { s: s.statusN, t: seen.t, a: seen.a, status: s.status }) : W.spoken(seen, { ...now, status: s.status, toast: s.toast?.text });
+  const now = { s: s.statusN, t: s.toast?.t, a: s.arrive, limitCrossedN: s.limitCrossedN };
+  const text = s.done ? W.spoken(seen, { s: s.statusN, t: seen.t, a: seen.a, status: s.status }) : W.spoken(seen, { ...now, status: s.status, toast: s.toast?.text, limitCrossed: s.limitCrossed });
   return { text, seen: now };
 }
 
@@ -173,11 +178,31 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       }
       return;
     }
+    // the Bill limit is judged on the Bills the answer changed, not the one on screen now (the user may have moved on)
+    const before = get().bills;
+    const crossed = before.filter((was) => {
+      const b = r.bills.find((x) => x.ref === was.ref);
+      return b && overLimit(was) !== overLimit(b);
+    }); // batch order
+    const nowOver = new Set(crossed.filter((b) => !overLimit(b)).map((b) => b.ref));
+    const arriveBefore = get().arrive;
     emit({ busy: false, bills: merge(r.bills) }, "none");
     if (r.ok) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
       then(r);
     } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" ? { focus: stops(cur(), ctx())[0], zoom: "field" as const } : {}) });
+    let said = "";
+    if (crossed.length > 1) {
+      const refs = crossed.map((b) => b.ref);
+      said = W.LIMIT_WORDS.crossedN([refs.filter((x) => nowOver.has(x)), refs.filter((x) => !nowOver.has(x))], BILL_LIMIT_TEXT);
+    } else if (crossed.length) {
+      const ref = crossed[0].ref;
+      const over = nowOver.has(ref);
+      const onScreen = cur().ref === ref;
+      // arriving at that Bill already ends "…, over ₹10,000.00": not said twice
+      if (!(over && onScreen && get().arrive !== arriveBefore)) said = W.LIMIT_WORDS.crossed(over, BILL_LIMIT_TEXT, onScreen ? undefined : ref);
+    }
+    if (said) emit({ limitCrossed: said, limitCrossedN: get().limitCrossedN + 1 }, "none");
   }
   const on = (b: ReviewBill) => ({ ref: b.ref, version: b.version, visit: get().visit });
   /** After a change: the next stop, else the primary; a confirmed Bill that changed is back to review (ADR 0009 rule 1). */

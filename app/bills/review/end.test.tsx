@@ -62,7 +62,8 @@ describe("the bar (question A, 11 Dec)", () => {
     fixtureReview.address?.(actor, { reset: true });
     const html = renderToStaticMarkup(<Review batch={await fixtureReview.load(actor)} start={null} />);
     const bar = html.slice(html.indexOf('<header class="bar"'), html.indexOf("</header>"));
-    expect(bar).toContain('<span class="cnt">Bills 1 of 5</span>');
+    // the wordmark and the count share one baseline (12 Dec): one span holds both
+    expect(bar).toMatch(/<span class="who"><a class="brand"[^]*?<\/a><span class="cnt">Bills 1 of 5<\/span><\/span>/);
     expect(bar).not.toMatch(/class="[^"]*\bbk\b|>Home</);
     expect(bar.match(/<a\b[^>]*>/g)).toEqual(['<a class="brand" aria-label="Dues, Home" href="/">']);
     expect(bar.indexOf("<a ")).toBeLessThan(bar.search(/<button\b/)); // the first Tab stop in the bar
@@ -102,5 +103,27 @@ describe("the end keeps the bench's tube and room (S1)", () => {
     expect(done).not.toMatch(/class="ct"/); // no tick once the batch is done
     expect(done.match(/class="ts lit confirmed"/g)).toHaveLength(5);
     expect(open.match(/class="ct"/g)).toHaveLength(1);
+  });
+});
+
+describe("the end lists the Bills over the Bill limit (12 Dec)", () => {
+  const over = (st: Store, ref: string, paise: number): Store => ({
+    ...st,
+    bills: st.bills.map((b) => (b.ref === ref ? { ...b, fields: { ...b.fields, total: { ...b.fields.total, value: { paise, currency: "INR" as const } } } } : b)),
+  });
+  it("one line after the differs line, in batch order with each Total, and said after it", async () => {
+    const { End } = await import("./review");
+    const st = over(await done(), "B-434", 1_240_000);
+    const html = renderToStaticMarkup(<End s={st} say={() => {}} />);
+    expect(html).toMatch(/s-conflict">\d differ[^]*?<\/span><\/span><\/div><div class="endd"><svg class="g s-limit"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="st s-limit">2 are over ₹10,000\.00: <span class="nw">B-431 ₹18,643\.42<\/span>, <span class="nw">B-434 ₹12,400\.00<\/span><\/span><\/div>/);
+    // each Reference stays with its figure: never broken inside "B-433" or between it and its Total, in either line
+    expect(html).toMatch(/s-conflict">\d differ[^<:]*: <span class="nw">B-43\d ₹[\d,.]+ (less|more)<\/span>/);
+    const { endWords } = await import("./review");
+    expect(endWords(st.bills).said).toMatch(/^All bills reviewed\. \d differ[^:]*: [^]*? 2 are over ₹10,000\.00: B-431 ₹18,643\.42, B-434 ₹12,400\.00 Build a Claim /);
+  });
+  it("draws nothing when no Bill is over", async () => {
+    const { End } = await import("./review");
+    const st = over(await done(), "B-431", 1_000_000);
+    expect(renderToStaticMarkup(<End s={st} say={() => {}} />)).not.toContain("s-limit");
   });
 });

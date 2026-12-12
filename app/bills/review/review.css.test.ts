@@ -238,4 +238,16 @@ describe("review.css", () => {
     expect(fc).toMatch(/\.review \.hs \{[^}]*forced-color-adjust:\s*auto/); // .hl's "none" does not reach the rows
     expect(fc).toMatch(/\.review #hist :is\(\.hn, \.hd[^{]*\{[^}]*color:\s*CanvasText/);
   });
+
+  it("the Bill limit is amber, never the Payment's red; the tag is a solid chip; forced colours outline it", () => {
+    const lim = rules(css).filter(([sel]) => /\.lim|s-limit/.test(sel));
+    expect(lim.length).toBeGreaterThan(0);
+    for (const [, body] of lim) expect(body).not.toMatch(/--over/);
+    expect(noComments(css)).toMatch(/\.review \.lim-t \{[^}]*background:\s*var\(--low-fill\);\s*color:\s*var\(--on-low\)/);
+    const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.review \.lim-t \{[^}]*outline:\s*1px solid CanvasText/);
+  });
+  it("the end lines keep each item unbroken", () => {
+    expect(noComments(css)).toMatch(/\.review #end \.endd \.nw \{[^}]*white-space:\s*nowrap/);
+  });
 });

@@ -6,9 +6,9 @@ import { useLayoutEffect, useRef } from "react";
 import { type FieldKey, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
 import { formatRupees, type Money, sum } from "@/src/money/money";
 import { type Ctx, conflict, disp, type Focus, figures, isStop, parseAmount, payRel, pendingOf, sameExpense, stripCurrency } from "@/src/review/state";
-import { Glyph } from "./marks";
+import { Glyph, LimitGlyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
-import { evText, fmtD, payText, primaryInfo, stateText, valueText } from "./text";
+import { evText, fmtD, BILL_LIMIT_TEXT, overWords, payText, primaryInfo, stateText, valueText } from "./text";
 import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
@@ -243,7 +243,7 @@ function groupLabel(v: FieldView, k: FieldKey) {
   const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less)) : "";
   // the gap line says "differs from Payment" itself, so the state words do not say it again
   const state = pay && disp(v.b, k, v.ctx.bills) === "conflict" ? "" : stateText(v.b, k, v.ctx.bills);
-  return [W.NAMES[k], t, state, pay].filter(Boolean).join(", ");
+  return [W.NAMES[k], t, state, pay, k === "total" && overWords(v.b)].filter(Boolean).join(", ");
 }
 /** D2: focus alone opens the detail line only when there is no value to click. */
 const noVal = (v: FieldView, k: FieldKey) => fld(v, k).value === null && !fld(v, k).confirmed;
@@ -321,6 +321,18 @@ function Ev({ v, c = "" }: { v: FieldView; c?: string }) {
   );
 }
 
+/** The Bill limit's mark, under the evidence line: drawn from the Bill as recorded, so never from the keys. */
+const Limit = ({ v }: { v: FieldView }) =>
+  overWords(v.b) ? (
+    <div className="lim">
+      <span className="lim-t">
+        <LimitGlyph />
+        {W.LIMIT_WORDS.tag(BILL_LIMIT_TEXT)}
+      </span>
+      <p className="lim-x">{W.LIMIT_WORDS.why}</p>
+    </div>
+  ) : null;
+
 /** The crop for a field, or the slot that stands for it (Q22). `act` opens the whole bill. */
 export function CropSlot({ v, k, h, cand, act, right }: { v: FieldView; k: FieldKey; h: number; cand?: number; act?: "view"; right?: boolean }) {
   const b = v.b;
@@ -349,6 +361,7 @@ export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolea
           <HeroVal v={v} ed={ed} />
         </div>
         <Ev v={v} c=" B-ev" />
+        <Limit v={v} />
         {(stop || (v.ui.focus === "total" && noVal(v, "total")) || pend(v, "total")) && (
           <div className="detail">
             <Detail v={v} k="total" noState />
@@ -517,6 +530,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
         <HeroVal v={v} ed={ed} />
       </div>
       <Ev v={v} c=" B-ev" />
+      <Limit v={v} />
       {(stop || (v.ui.focus === "total" && noVal(v, "total")) || pend(v, "total")) && (
         <div className="detail" style={{ textAlign: noText ? "left" : "right" }}>
           <Detail v={v} k="total" noState />
