@@ -412,7 +412,8 @@ describe("claude-cli Adapter", () => {
       const second = claudeCli({ runBase: first.runBase, env: { PATH: `${first.dir}:${process.env.PATH}:${FLOCK_SHIM}`, CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token" } });
       vi.mocked(mkdtemp).mockRejectedValueOnce(fsError("ENOSPC"));
       const reads = [first.reader.extract(bill), second.extract(bill), first.reader.extract(bill)];
-      expect((await Promise.all(reads)).map((r) => r.status)).toEqual(["unavailable", "read", "read"]);
+      // ponytail: flock is not FIFO under Bun, so which read takes the lock first (and meets the ENOSPC) varies.
+      expect((await Promise.all(reads)).map((r) => r.status).sort()).toEqual(["read", "read", "unavailable"]);
       expect(first.runs()).toEqual([{ others: [] }, { others: [] }]);
     });
 
