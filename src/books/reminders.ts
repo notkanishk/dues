@@ -95,27 +95,47 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
 /**
  * Home's three lists as data (expense-tracking "Home lists and the Advance block"): Waiting for invoice; Ready to file,
  * every ready Bill with why filing would not take it now (fileBlock, claimableBill's rule), in one File per Claim that
- * would be built, so one per Fund (claims "One Claim per Fund"), in the order first met; Filed awaiting money, submitted
- * Claims not yet reimbursed. A draft Expense is on none of them.
+ * would be built, so one per Fund (claims "One Claim per Fund"), in the order first met, with the Fund's draft Claim merged
+ * in (owner FL4); Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
   const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers };
-  const files = new Map<string, { billId: string; block: FileBlock | null; amount: Money | null }[]>();
+  const drafts = new Map(snapshot.claims.filter((c) => c.status === "draft").map((c) => [c.id, c]));
+  type Line = { billId: string; block: FileBlock | null; amount: Money | null };
+  const files = new Map<string, { lines: Line[]; draft: { claimId: string; lines: Line[] } | null }>();
+  const fileOf = (fundId: string) => files.get(fundId) ?? files.set(fundId, { lines: [], draft: null }).get(fundId)!;
   for (const e of snapshot.expenses) {
     for (const b of e.bills) {
+      const draft = b.claimId ? drafts.get(b.claimId) : undefined;
+      if (draft) {
+        // Its lines as claimView reads them; a Fund has at most one draft Claim (claims "One draft per Fund").
+        const file = fileOf(draft.fundId);
+        file.draft ??= { claimId: draft.id, lines: [] };
+        file.draft.lines.push({ billId: b.id, block: null, amount: claimable(e, b.id).amount });
+        continue;
+      }
       // Shown with its block, never dropped silently (duplicate-guard "Cross-Claimant disclosure"; claims "Default selection").
       const block = fileBlock(slice, b.id);
       if (block === undefined) continue;
-      files.set(e.fundId, [...(files.get(e.fundId) ?? []), { billId: b.id, block, amount: claimable(e, b.id).amount }]);
+      fileOf(e.fundId).lines.push({ billId: b.id, block, amount: claimable(e, b.id).amount });
     }
   }
+  const amounts = (lines: Line[]) => lines.flatMap((l) => (l.amount ? [l.amount] : []));
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
-    // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). A draft Claim the Fund
-    // already has is not in it, though filing adds onto that draft (C3; owner question FL3).
-    readyToFile: [...files].map(([fundId, lines]) => {
-      const fileable = lines.filter((l): l is typeof l & { amount: Money } => l.block === null && l.amount !== null);
-      return { fundId, bills: lines.map(({ billId, block }) => ({ billId, block })), billIds: fileable.map((l) => l.billId), total: claimTotal(fileable.map((l) => l.amount)) };
+    // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). The draft Claim filing adds
+    // onto (C3) is beside them with its own total, never summed in (owner question FL3).
+    readyToFile: [...files].map(([fundId, { lines, draft }]) => {
+      const fileable = lines.filter((l) => l.block === null && l.amount !== null);
+      return {
+        fundId,
+        bills: lines.map(({ billId, block }) => ({ billId, block })),
+        billIds: fileable.map((l) => l.billId),
+        total: claimTotal(amounts(fileable)),
+        // Whether filing would take anything: a Fund with only a draft Claim has no ready Bills, and its File is refused (the draft is what to open).
+        canFile: fileable.length > 0,
+        draft: draft && { claimId: draft.claimId, billIds: draft.lines.map((l) => l.billId), total: claimTotal(amounts(draft.lines)) },
+      };
     }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
   };

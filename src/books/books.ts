@@ -1193,7 +1193,14 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return {
         ok: true as const,
         waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),
-        readyToFile: lists.flatMap((l) => l.readyToFile.map((f) => ({ ...f, claimantId: l.claimantId, bills: f.bills.map((b) => ({ ...b, reference: referenceOf(b.billId) })) }))),
+        readyToFile: lists.flatMap((l) =>
+          l.readyToFile.map((f) => ({
+            ...f,
+            claimantId: l.claimantId,
+            bills: f.bills.map((b) => ({ ...b, reference: referenceOf(b.billId) })),
+            draft: f.draft && { ...f.draft, label: referenceOf(f.draft.claimId), bills: f.draft.billIds.map((billId) => ({ billId, reference: referenceOf(billId) })) },
+          })),
+        ),
         filedAwaitingMoney: lists.flatMap((l) => l.filedAwaitingMoney.map((c) => ({ ...c, claimantId: l.claimantId, label: referenceOf(c.claimId) }))),
       };
     },
