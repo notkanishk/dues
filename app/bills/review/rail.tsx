@@ -473,9 +473,10 @@ function Cell({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
               {groups.length > 1 && (
                 <div className="B-cn">
                   {g.n.length > 1 ? (
-                    <span className="kh" role="img" aria-label={W.ARIA.candidates(g.n)}>
-                      {g.n.join("/")}
-                    </span>
+                    <>
+                      <span className="kh" aria-hidden="true">{g.n.join("/")}</span>
+                      <span className="sr">{W.ARIA.candidates(g.n)}</span>
+                    </>
                   ) : (
                     <span className="kh">{g.n[0]}</span>
                   )}{" "}

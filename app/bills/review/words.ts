@@ -217,9 +217,9 @@ export const ARIA = {
   totalEditor: "Total in rupees",
   dateEditor: "Bill date",
   asPrinted: (k: FieldKey) => `${NAMES[k]} as printed on the page`,
-  candidateCrop: (k: FieldKey, n: string) => `${NAMES[k]}, candidate ${n}, as printed`,
+  candidateCrop: (k: FieldKey, n: number[]) => `${NAMES[k]}, ${ARIA.candidates(n)}, as printed`,
   /** The visible tag stays in the name (WCAG 2.5.3); "1/2" alone is read "one slash two", so the numbers follow in words. */
-  candidates: (n: number[]) => (n.length > 1 ? `${n.join("/")}, candidates ${n.join(" and ")}` : `candidate ${n[0]}`),
+  candidates: (n: number[]) => (n.length > 1 ? `${n.join("/")}, candidates ${n.slice(0, -1).join(", ")} and ${n.at(-1)}` : `candidate ${n[0]}`),
   onPage: (n: number) => `, p.${n}`,
   pageAlt: (ref: string, n: number) => `Bill ${ref}, p.${n}`,
   chooseCandidates: "choose between candidates",
