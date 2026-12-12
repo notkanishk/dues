@@ -280,12 +280,20 @@ describe("the callback", () => {
     await actorOf(response);
   });
 
-  it("a later sign-in refreshes name and email on the same Claimant", async () => {
+  it("a first sign-in starts the full name from the sign-in name, still editable (owner, 12 Dec 2026: PR1)", async () => {
+    const actor = await actorOf(await signIn(tokenFor("claimant", { sub: `sub-${crypto.randomUUID()}` })));
+    expect(await live.profile(actor)).toMatchObject({ name: "Dexter Lab", fullName: "Dexter Lab", employeeCode: "", designation: "", complete: false });
+    expect(await live.updateProfile(actor, { fullName: "Dexter Lab Jr" })).toEqual({ ok: true });
+    expect(await live.profile(actor)).toMatchObject({ fullName: "Dexter Lab Jr" });
+  });
+
+  it("a later sign-in refreshes name and email on the same Claimant, and keeps the full name as the Claimant left it", async () => {
     const sub = `sub-${crypto.randomUUID()}`;
     const first = await actorOf(await signIn(tokenFor("claimant", { sub })));
+    await live.updateProfile(first, { fullName: null });
     const second = await actorOf(await signIn(tokenFor("claimant", { sub, name: "Dexter Lab II", email: "dexter2@example.org" })));
     expect(second.claimantId).toBe(first.claimantId);
-    expect(await live.profile(second)).toMatchObject({ name: "Dexter Lab II", email: "dexter2@example.org" });
+    expect(await live.profile(second)).toMatchObject({ name: "Dexter Lab II", email: "dexter2@example.org", fullName: "" });
   });
 
   it("the session needs Zitadel again once the ID token's lifetime passes", async () => {

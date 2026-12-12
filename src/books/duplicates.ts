@@ -149,7 +149,7 @@ type Q = Pick<NodePgDatabase, "select">;
  * warning names leaves Books): each Bill with an amount on a confirmed Expense that is not closed (or left on its submitted
  * Claim by a close other than as a duplicate), neither cancelled nor reimbursed (its Ledger line stands for it then), and
  * every Ledger line; less the pairs remembered as different. With
- * each Ledger line's Claim name, which names it to its own Claimant.
+ * each Ledger line's Claim name, which names it to its own Claimant, and which Bills are on a submitted Claim.
  */
 export async function openWarnings(q: Q) {
   const billRows = await q
@@ -157,6 +157,8 @@ export async function openWarnings(q: Q) {
       id: bills.id,
       expenseId: bills.expenseId,
       claimantId: expenses.claimantId,
+      claimId: bills.claimId,
+      claimStatus: claims.status,
       billNo: bills.billNo,
       paise: bills.amountPaise,
       date: sql<string | null>`coalesce(${bills.billDate}, ${expenses.paidOn})::text`,
@@ -195,12 +197,14 @@ export async function openWarnings(q: Q) {
     .leftJoin(expenses, eq(bills.expenseId, expenses.id));
   const pairs = await q.select({ a: duplicatePairs.a, b: duplicatePairs.b }).from(duplicatePairs);
   const seen: Seen[] = [
-    ...billRows.map((r): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise! })),
+    ...billRows.map(({ claimId: _, claimStatus: __, ...r }): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise! })),
     ...lines.map(({ claimName: _, ...l }): Seen => ({ ...l, kind: "ledger" })),
   ];
   return {
     warnings: possibleDuplicates(seen, new Set(pairs.map((p) => pairKey(p.a, p.b)))),
     claimNames: new Map(lines.map((l) => [l.id, l.claimName])),
+    /** The Bills on a submitted Claim: with the Ledger lines, what is already claimed; any other Bill (a Draft Claim's too) is only held. */
+    onClaim: new Set(billRows.filter((r) => r.claimId && r.claimStatus !== "draft").map((r) => r.id)),
   };
 }
 
