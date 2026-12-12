@@ -1,0 +1,18 @@
+{
+  "invoices": [
+    {
+      "kind": "tax_invoice",
+      "vendor_name": "Courage Hardware",
+      "vendor_gstin": "29ABCDE1234F1ZW",
+      "bill_number": "INV-0042",
+      "bill_date": "12/11/2026",
+      "grand_total": "4,331.00",
+      "boxes": {
+        "vendor_gstin": { "page": 0, "rect": [53.34, 25.55, 148.37, 37.24] },
+        "bill_number": { "page": 0, "rect": [70.02, 40.55, 112.26, 52.24] },
+        "bill_date": { "page": 0, "rect": [43.9, 55.55, 93.94, 67.24] },
+        "grand_total": { "page": 0, "rect": [75.58, 90.55, 114.5, 102.24] }
+      }
+    }
+  ]
+}
