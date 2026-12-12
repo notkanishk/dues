@@ -48,7 +48,8 @@ function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, 
   });
   const record = () => JSON.parse(readFileSync(join(dir, "record.json"), "utf8"));
   const ran = () => existsSync(join(dir, "record.json"));
-  return { reader, record, ran, runBase };
+  const runs = () => readFileSync(join(dir, "runs.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  return { reader, record, ran, runs, runBase };
 }
 
 const nowhereHardware = {
@@ -356,6 +357,13 @@ describe("claude-cli Adapter", () => {
       expect(ran()).toBe(false);
     });
 
+    it("the run base is missing (no /run/dues-reader tmpfs): unavailable (not_installed), a deploy fault, not a throw", async () => {
+      const { reader, ran, runBase } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      rmSync(runBase, { recursive: true });
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "not_installed" });
+      expect(ran()).toBe(false);
+    });
+
     it.each([
       ["refused", { stdout: apiError(401), exit: 1 }],
       ["a crash", { stderr: "boom", exit: 1 }],
@@ -366,6 +374,27 @@ describe("claude-cli Adapter", () => {
       const { cwd, env } = record();
       expect(existsSync(cwd)).toBe(false);
       expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
+    });
+  });
+
+  describe("one read at a time on a host", () => {
+    it("reads asked for together run one after another, so no bill's run ever sees another bill's dir", async () => {
+      const { reader, runs, runBase } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      const results = await Promise.all([1, 2, 3].map(() => reader.extract(bill)));
+      expect(results.every((r) => r.status === "read")).toBe(true);
+      expect(runs()).toEqual([{ others: [] }, { others: [] }, { others: [] }]);
+      expect(readdirSync(runBase)).toEqual([]);
+    });
+
+    it("across readers too (one tmpfs per worker), and a read that throws lets the next one run", async () => {
+      const first = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      const second = claudeCli({ runBase: first.runBase, env: { PATH: `${join(first.runBase, "..")}:${process.env.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token" } });
+      const real = vi.mocked(mkdtemp).getMockImplementation()!;
+      vi.mocked(mkdtemp).mockImplementationOnce(real).mockRejectedValueOnce(Object.assign(new Error("no space left on device"), { code: "ENOSPC" }));
+      const reads = [first.reader.extract(bill), second.extract(bill), first.reader.extract(bill)];
+      await expect(reads[0]).rejects.toThrow("no space left on device");
+      expect((await Promise.all(reads.slice(1))).map((r) => r.status)).toEqual(["read", "read"]);
+      expect(first.runs()).toEqual([{ others: [] }, { others: [] }]);
     });
   });
 

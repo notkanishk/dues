@@ -62,6 +62,16 @@ function credential(env: Env) {
   return undefined;
 }
 
+// ponytail: one read at a time per process, so only one bill's dirs exist under RUN_BASE at any moment and a
+// hostile bill can't reach another Claimant's. Enough while one worker owns each tmpfs (deploy/compose.yaml);
+// a second worker process sharing one needs a file lock there instead.
+let turn: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(read: () => Promise<T>): Promise<T> {
+  const mine = turn.then(read);
+  turn = mine.catch(() => {});
+  return mine;
+}
+
 type Env = Record<string, string | undefined>;
 type Timing = { timeoutMs: number; killGraceMs: number; resultGraceMs: number };
 
@@ -73,42 +83,46 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
     killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
     resultGraceMs: opts.resultGraceMs ?? RESULT_GRACE_MS,
   };
-  return {
-    async extract(input: ExtractInput): Promise<ExtractResult> {
-      const signIn = credential(env);
-      if (!signIn) return { status: "refused" };
-      const pages = input.images.map((_, i) => `page-${i + 1}.jpg`);
-      const args = [
-        "-p", prompt(pages, input.textLayer !== undefined),
-        "--output-format", "json",
-        "--json-schema", JSON.stringify(z.toJSONSchema(input.schema, { target: "draft-7" })), // the CLI rejects 2020-12
-        "--model", MODEL,
-        "--tools", "Read",
-        "--allowedTools", "Read(./**)",
-        "--disallowedTools", ...DENIED_READS, "mcp__*",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
-        "--permission-mode", "dontAsk",
-        "--max-turns", String(MAX_TURNS),
-        "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
-        ...signIn.bare,
-      ];
-      const made: string[] = []; // removed in `finally`, whichever were made
-      try {
-        const config = await mkdtemp(join(runBase, "config-"));
-        made.push(config);
-        const billDir = await mkdtemp(join(runBase, "bill-"));
-        made.push(billDir);
-        await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
-        if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
-        const childEnv = { PATH: env.PATH, HOME: config, TMPDIR: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
-        const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
-        return classify(run, input.schema);
-      } finally {
-        await Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true })));
-      }
-    },
-  };
+  return { extract: (input) => oneAtATime(() => read(input)) };
+
+  async function read(input: ExtractInput): Promise<ExtractResult> {
+    const signIn = credential(env);
+    if (!signIn) return { status: "refused" };
+    const pages = input.images.map((_, i) => `page-${i + 1}.jpg`);
+    const args = [
+      "-p", prompt(pages, input.textLayer !== undefined),
+      "--output-format", "json",
+      "--json-schema", JSON.stringify(z.toJSONSchema(input.schema, { target: "draft-7" })), // the CLI rejects 2020-12
+      "--model", MODEL,
+      "--tools", "Read",
+      "--allowedTools", "Read(./**)",
+      "--disallowedTools", ...DENIED_READS, "mcp__*",
+      "--strict-mcp-config",
+      "--disable-slash-commands",
+      "--permission-mode", "dontAsk",
+      "--max-turns", String(MAX_TURNS),
+      "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
+      ...signIn.bare,
+    ];
+    const made: string[] = []; // removed in `finally`, whichever were made
+    try {
+      const config = await mkdtemp(join(runBase, "config-")).catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") return undefined; // no RUN_BASE: the tmpfs is missing from this deployment
+        throw err;
+      });
+      if (!config) return { status: "unavailable", reason: "not_installed" };
+      made.push(config);
+      const billDir = await mkdtemp(join(runBase, "bill-"));
+      made.push(billDir);
+      await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
+      if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
+      const childEnv = { PATH: env.PATH, HOME: config, TMPDIR: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
+      const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
+      return classify(run, input.schema);
+    } finally {
+      await Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true })));
+    }
+  }
 }
 
 /** The JSON result is a few KiB; past this the run is killed and the read is `unavailable`. */

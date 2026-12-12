@@ -9,9 +9,10 @@
 //   orphan       answer and exit, leaving a grandchild running
 //   ignoreTerm   ignore SIGTERM, so only SIGKILL stops it
 //   flood        write to stdout without end (64 KiB a millisecond, so an uncapped reader can't eat all RAM)
+// Each run also appends to runs.jsonl what else was in the run base beside its own two dirs.
 // stdout gets a trailing newline, as the real CLI prints it. hang, linger, orphan and flood start a grandchild (`sleep 60`) in the same process group.
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const here = import.meta.dir;
@@ -32,6 +33,9 @@ if (scenario.hang || scenario.linger || scenario.orphan || scenario.flood) {
   record.childPid = spawn("sleep", ["60"], { stdio: "ignore" }).pid;
 }
 writeFileSync(join(here, "record.json"), JSON.stringify(record));
+const mine = [process.cwd(), process.env.CLAUDE_CONFIG_DIR].map((dir) => dir?.split("/").pop());
+const others = readdirSync("..").filter((dir) => !mine.includes(dir));
+appendFileSync(join(here, "runs.jsonl"), `${JSON.stringify({ others })}\n`);
 
 const stay = () => setInterval(() => {}, 1000);
 if (scenario.hang) {
