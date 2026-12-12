@@ -8,7 +8,7 @@ import { historyKey } from "./undo-history";
 // Spec test 10, at the controller's seam: the undo dialog opens on what this visit did, changes nothing until
 // `undo-last` answers ok, and an open "Page and reader disagree" choice is its newest step.
 let n = 0;
-async function screen(opts: { hold?: boolean } = {}) {
+async function screen(opts: { hold?: boolean | ReviewCommand["type"] } = {}) {
   const actor: Actor = { claimantId: `ctl-${n++}`, roles: ["claimant"], via: "session" };
   fixtureReview.address?.(actor, { reset: true });
   const batch = await fixtureReview.load(actor);
@@ -17,7 +17,7 @@ async function screen(opts: { hold?: boolean } = {}) {
   let release: (() => void) | null = null;
   const act = vi.fn(async (cmd: ReviewCommand): Promise<ActResult> => {
     sent.push(cmd);
-    if (opts.hold && cmd.type === "undo-last") await new Promise<void>((r) => (release = r));
+    if (cmd.type === (opts.hold === true ? "undo-last" : opts.hold)) await new Promise<void>((r) => (release = r));
     return fixtureReview.act(actor, cmd);
   });
   const c = controller(
@@ -324,5 +324,114 @@ describe("starting an edit", () => {
     expect(t.get().status).not.toBe("");
     t.c.startEdit("billNo");
     expect(t.get().status).toBe("");
+  });
+});
+
+describe("the Bill limit, crossed by an answer (12 Dec)", () => {
+  it("says the Total is now, or no longer, over it, after anything else it says; nothing while typing", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.startEdit("total"); // B-431, ₹18,643.42: over
+    let seen = heard({}, t.get()).seen;
+    t.c.commitEdit("total", "9,000.00");
+    await t.settle();
+    let h = heard(seen, t.get());
+    expect(h.text).toMatch(/Total is no longer over ₹10,000\.00$/);
+    seen = h.seen;
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "10,000.00"); // exactly the limit: not over, no crossing
+    await t.settle();
+    h = heard(seen, t.get());
+    expect(h.text).not.toMatch(/over ₹10,000/);
+    seen = h.seen;
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "10,000.01");
+    await t.settle();
+    h = heard(seen, t.get());
+    expect(h.text).toMatch(/Total is now over ₹10,000\.00$/);
+    expect(heard(h.seen, t.get()).text).toBe(""); // said once
+  });
+
+  it("judges the Bill the answer changed: undo-last back on another Bill says it is no longer over", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.go(1); // B-432, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "12,000.00");
+    await t.settle();
+    t.c.go(1); // B-433
+    const seen = heard({}, t.get()).seen;
+    t.c.historyOpen();
+    t.c.historyApply();
+    await t.settle();
+    expect(t.get().bills[t.get().idx].ref).toBe("B-432");
+    expect(heard(seen, t.get()).text).toMatch(/^Undone: [^]*Bill B-432, [^]*Total is no longer over ₹10,000\.00$/);
+  });
+  it("judges the Bill the answer changed, even after moving on while it was sent", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen({ hold: "set" });
+    t.c.startEdit("total"); // B-431, over
+    t.c.commitEdit("total", "9,000.00");
+    t.c.go(1);
+    const seen = heard({}, t.get()).seen;
+    t.release();
+    await t.settle();
+    expect(heard(seen, t.get()).text).toBe("B-431's total is no longer over ₹10,000.00");
+  });
+  it("names a Bill that crossed when it is not the one on screen, both ways", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen({ hold: "set" });
+    t.c.go(1); // B-432, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "12,000.00");
+    t.c.go(1);
+    let seen = heard({}, t.get()).seen;
+    t.release();
+    await t.settle();
+    let h = heard(seen, t.get());
+    expect(h.text).toBe("B-432's total is now over ₹10,000.00");
+    seen = h.seen;
+    expect(heard(seen, t.get()).text).toBe(""); // said once
+  });
+  it("several Bills crossing at once are said in one line, batch order, by direction", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.go(1); // B-432, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "12,000.00");
+    await t.settle();
+    t.c.go(1); // B-433, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "13,000.00");
+    await t.settle();
+    t.c.go(1);
+    const seen = heard({}, t.get()).seen;
+    t.c.historyOpen();
+    t.c.historyChoose(2);
+    t.c.historyApply();
+    await t.settle();
+    expect(heard(seen, t.get()).text).toMatch(/2 bills are no longer over ₹10,000\.00: B-432, B-433$/);
+  });
+  it("the several-Bills line counts each direction, singular or plural", async () => {
+    const W = await import("./words");
+    expect(W.LIMIT_WORDS.crossedN([["B-431", "B-433"], ["B-434"]], "₹10,000.00")).toBe(
+      "2 bills are now over ₹10,000.00: B-431, B-433. 1 bill is no longer over ₹10,000.00: B-434",
+    );
+    expect(W.LIMIT_WORDS.crossedN([[], ["B-432", "B-433"]], "₹10,000.00")).toBe("2 bills are no longer over ₹10,000.00: B-432, B-433");
+  });
+  it("arriving at the Bill that crossed over says it once, in the arrival", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.startEdit("total"); // B-431, over
+    t.c.commitEdit("total", "9,000.00");
+    await t.settle();
+    t.c.go(1);
+    const seen = heard({}, t.get()).seen;
+    t.c.historyOpen();
+    t.c.historyApply(); // undo-last: back to B-431, over again
+    await t.settle();
+    const text = heard(seen, t.get()).text;
+    expect(text).toMatch(/Bill B-431, [^]*, over ₹10,000\.00$/);
+    expect(text).not.toMatch(/Total is now over/);
   });
 });

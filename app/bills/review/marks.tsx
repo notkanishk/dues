@@ -35,6 +35,15 @@ export const Glyph = ({ ds }: { ds: Disp }) => (
   </svg>
 );
 
+/** The Bill limit's warning triangle. Not a `Disp`: the limit is not a field state. */
+export const LimitGlyph = ({ className }: { className?: string }) => (
+  <svg className={className} viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M8 2.4 14.4 13.4H1.6Z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    <path d="M8 6.8v3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <circle cx="8" cy="11.7" r=".9" fill="currentColor" />
+  </svg>
+);
+
 /** The bar's mark for a Bill: a disc confirmed, a ring ready, a diamond with things to check. */
 export function Mark({ kind }: { kind: "confirmed" | "review" | "stops" }) {
   return (

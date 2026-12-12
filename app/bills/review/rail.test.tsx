@@ -131,3 +131,30 @@ describe("the phone's peek at the next Bill (round 3)", () => {
     expect(peek).not.toMatch(/<button|<a |tabindex="0"|data-act/i);
   });
 });
+
+describe("the Bill limit (12 Dec)", () => {
+  const lim = /<div class="lim"><span class="lim-t"><svg[^>]*aria-hidden="true"[^>]*>.*?<\/svg>Over ₹10,000\.00<\/span><p class="lim-x">Finance usually turns down a single bill this large\. You can still claim it\.<\/p><\/div>/;
+  const both = async (i: number, more: Partial<UI> = {}) => {
+    const { Rail, Column } = await import("./rail");
+    const bs = await bills();
+    const v = (phone: boolean) => ({ b: bs[i], ctx: { bills: bs }, ui: ui(false, { focus: "total", phone, ...more }) });
+    return [renderToStaticMarkup(<Rail v={v(false)} ed={ed} canUndo={false} />), renderToStaticMarkup(<Column v={v(true)} ed={ed} canUndo={false} next={null} noText={false} />)];
+  };
+  it("B-431 (₹18,643.42) carries the mark under the evidence line, laptop and phone; B-432 (₹2,360.00) does not", async () => {
+    for (const html of await both(0)) expect(html).toMatch(new RegExp(`class="ev B-ev">.*?</div>${lim.source}`));
+    for (const html of await both(1)) expect(html).not.toContain('class="lim');
+  });
+  it("with the editor open the mark stays as recorded, not drawn from the keys", async () => {
+    for (const html of await both(0, { editing: "total" })) expect(html).toMatch(lim);
+  });
+  it("the total's group name ends with the spoken form when over, and is as before when not", async () => {
+    const [over] = await both(0);
+    expect(over).toContain('aria-label="Total, ₹18,643.42, On the page, over ₹10,000.00"');
+    const [under] = await both(1);
+    expect(under).toContain('aria-label="Total, ₹2,360.00, On the page"');
+  });
+  it("words.ts types no limit: the words take it formatted", async () => {
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync(new URL("./words.ts", import.meta.url), "utf8")).not.toMatch(/10,?000/);
+  });
+});

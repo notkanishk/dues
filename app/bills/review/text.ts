@@ -1,7 +1,7 @@
 // The screen's words for the seam's codes: what src/review/state.ts derives, said as the comp says it.
 import { formatRupees, type Money } from "@/src/money/money";
 import type { FieldKey, ReviewBill } from "@/src/review/bill-review";
-import { blockedReason, type Ctx, dayDiff, disp, type Focus, isStop, MONTHS, payRel, pendingOf, shownConf, stops, worst, ymd } from "@/src/review/state";
+import { BILL_LIMIT, blockedReason, type Ctx, dayDiff, disp, type Focus, isStop, MONTHS, overLimit, payRel, pendingOf, shownConf, stops, worst, ymd } from "@/src/review/state";
 import * as W from "./words";
 
 /** "14 Nov 2026" */
@@ -65,7 +65,13 @@ export const billWord = (b: ReviewBill, bills: readonly ReviewBill[]) =>
 
 export const blockedText = (why: "unseen" | "reading") => (why === "unseen" ? W.UNSEEN : W.READING);
 
-export const arrival = (b: ReviewBill, ctx: Ctx) => W.arrival(b.ref, stops(b, ctx).length, b.confirmed, b.reading === "reading" && !b.confirmed);
+/** The Bill limit as the screen writes it, and its spoken last part when this Bill is over it. */
+export const BILL_LIMIT_TEXT = formatRupees(BILL_LIMIT);
+export const overWords = (b: ReviewBill) => (overLimit(b) ? W.LIMIT_WORDS.spoken(BILL_LIMIT_TEXT) : undefined);
+
+export const arrival = (b: ReviewBill, ctx: Ctx) => W.arrival(b.ref, stops(b, ctx).length, b.confirmed, b.reading === "reading" && !b.confirmed, overWords(b));
+/** The bar's mark for a Bill, by name. */
+export const markName = (b: ReviewBill, bills: readonly ReviewBill[]) => W.markLabel(b.ref, billWord(b, bills), overWords(b));
 
 export type Primary = { label: string; disabled?: boolean; hint?: string };
 export function primaryInfo(b: ReviewBill, ctx: Ctx, ui: { focus: Focus | null; locating: FieldKey | null; done: boolean }): Primary {
