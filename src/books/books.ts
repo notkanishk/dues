@@ -53,7 +53,7 @@ import {
   type Rejected,
   type Slice,
 } from "./core";
-import { advancesOf, decideFund, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
+import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, loadFundSlice, isUuid, storeFormTemplate, templatesOf, visible, writeFund } from "./funds";
 import { decidePurpose, isPurposeCommand, listPurposes, preselectedOf, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
 import {
   decidePaymentMethod,
@@ -1139,6 +1139,19 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!mayEnter(actor)) return forbidden;
       const templates = await templatesOf(db, actor, fundId);
       return templates ? { ok: true as const, templates } : notFound;
+    },
+
+    /** Stores a Word file as a form template (owner F1) and gives its key, for EditFund or SetPersonalVersion to name. */
+    async storeFormTemplate(actor: Actor, file: Uint8Array) {
+      if (!mayEnter(actor)) return forbidden;
+      return storeFormTemplate(db, file);
+    },
+
+    /** The Actor's effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. */
+    async formTemplateFile(actor: Actor, fundId: string) {
+      if (!mayEnter(actor)) return forbidden;
+      const read = await formTemplateOf(db, actor, fundId);
+      return read ? { ok: true as const, ...read } : notFound;
     },
 
     /** The Actor's Claims (an admin's by session: every Claimant's, D6), oldest first, each shown by its name or "Draft". */

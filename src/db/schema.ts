@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
 import { CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
-import { type AnyPgColumn, bigint, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
 // writer (app, psql, imports) gets the same time-ordered key without app code.
@@ -243,6 +243,32 @@ export const idempotencyKeys = pgTable("idempotency_keys", {
   at: timestamp("at", { withTimezone: true }).notNull(),
 });
 
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({ dataType: () => "bytea", fromDriver: (b) => new Uint8Array(b), toDriver: (b) => Buffer.from(b) });
+/** The one file type a form template is (claims "a Word file with placeholders"). */
+export const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+/** A form template's size cap: a Word form with a logo is well under 1 MB. */
+export const FORM_TEMPLATE_MAX_BYTES = 5 * 1024 * 1024;
+
+// A Fund's form template as a file (owner F1, 12 Dec 2026: stored in Dues). Never changed once written: a new file is a new
+// row, the same bytes are the same row (sha256, computed by Postgres). Funds and personal versions name one by its key.
+export const formTemplates = pgTable(
+  "form_templates",
+  {
+    id: key(),
+    content: bytea("content").notNull(),
+    contentType: text("content_type").notNull().default(DOCX),
+    sha256: text("sha256")
+      .notNull()
+      .unique()
+      .generatedAlwaysAs(sql`encode(sha256(content), 'hex')`),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("form_templates_content_type", sql`${t.contentType} = ${sql.raw(`'${DOCX}'`)}`),
+    check("form_templates_size", sql`octet_length(${t.content}) <= ${sql.raw(String(FORM_TEMPLATE_MAX_BYTES))}`),
+  ],
+);
+
 // Funds (claims "Funds define how a Claim is made", identity-access "Fund sharing and edit rights"). A Fund's row is its
 // team version; a private Fund is one whose team flag is off. No creator only for Makerspace, which the migration seeds.
 // mail is {to: string[], cc: string[], subject, body}. Notes stay here: no template query selects them.
@@ -254,7 +280,7 @@ export const funds = pgTable(
     name: text("name").notNull(),
     mail: jsonb("mail"),
     notes: text("notes"),
-    formTemplate: text("form_template"),
+    formTemplate: uuid("form_template").references(() => formTemplates.id),
     fileNamePattern: text("file_name_pattern"),
     claimNamePattern: text("claim_name_pattern"),
     whatForHint: text("what_for_hint"),
@@ -274,7 +300,7 @@ export const fundVersions = pgTable(
     fundId: uuid("fund_id").notNull().references(() => funds.id),
     claimantId: uuid("claimant_id").notNull(),
     mail: jsonb("mail"),
-    formTemplate: text("form_template"),
+    formTemplate: uuid("form_template").references(() => formTemplates.id),
     fileNamePattern: text("file_name_pattern"),
     whatForHint: text("what_for_hint"),
     // The team version this one was last set against; behind it means "Team version updated. Compare".

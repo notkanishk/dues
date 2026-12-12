@@ -1,9 +1,11 @@
 // Funds inside Books (design §1 lists the Fund command family there): pure rules first, then the shell's loads, writes
 // and reads. Claims, Purposes and the Advance read Funds in Books' transaction, so they live under the same Actor Seam.
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { claims, expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { claims, expenses, FORM_TEMPLATE_MAX_BYTES, formTemplates, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { isDocx } from "@/src/claims/form";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { Tx } from "./books";
 import { type Actor, advanceLeft, advanceState, isAdmin, MAKERSPACE, own } from "./core";
@@ -166,7 +168,12 @@ export type FundState = {
   /** The Actor's own Advance total; null while off. */
   readonly advance: Money | null;
 };
-export type FundSlice = { readonly newId: string | null; readonly funds: Readonly<Record<string, FundState>> };
+export type FundSlice = {
+  readonly newId: string | null;
+  readonly funds: Readonly<Record<string, FundState>>;
+  /** The command's formTemplate names a stored file (form_templates). */
+  readonly formTemplateStored?: boolean;
+};
 type Rejection = { readonly ok: false; readonly reason: "not_found" | "forbidden" | "invalid_transition" | "validation"; readonly field?: string };
 export type FundDecision = { readonly ok: true; readonly events: readonly FundEvent[] } | Rejection;
 
@@ -179,8 +186,17 @@ const validMail = (v: unknown) => {
   const m = v as Mail;
   return typeof v === "object" && isStrings(m.to) && isStrings(m.cc) && typeof m.subject === "string" && typeof m.body === "string";
 };
-const invalidField = (command: Partial<TeamFields>, keys: readonly (keyof TeamFields)[]) =>
-  keys.find((k) => (k === "mail" ? !validMail(command.mail) : k === "name" ? command.name !== undefined && !command.name?.trim() : !isText(command[k])));
+/** One validator for every path that writes Fund fields; a form template is null or the key of a stored file (owner F1). */
+const invalidField = (command: Partial<TeamFields>, keys: readonly (keyof TeamFields)[], slice: FundSlice) =>
+  keys.find((k) =>
+    k === "mail"
+      ? !validMail(command.mail)
+      : k === "name"
+        ? command.name !== undefined && !command.name?.trim()
+        : k === "formTemplate"
+          ? command.formTemplate != null && !slice.formTemplateStored
+          : !isText(command[k]),
+  );
 const TEAM_FIELDS = ["name", "notes", "claimNamePattern", ...OVERRIDABLE] as const satisfies readonly (keyof TeamFields)[];
 
 /** Only the fields given, and only those whose value changes (compared as values: jsonb does not keep key order). */
@@ -203,7 +219,7 @@ const valuesOf = <T>(changes: Changes<T>) => Object.fromEntries(Object.entries(c
 export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor): FundDecision {
   const ok = (...events: FundEvent[]): FundDecision => ({ ok: true, events });
   if (command.type === "CreateFund") {
-    const bad = invalidField(command, TEAM_FIELDS);
+    const bad = invalidField(command, TEAM_FIELDS, slice);
     if (bad || typeof command.name !== "string") return reject("validation", bad ?? "name");
     const fields: TeamFields = {
       name: command.name.trim(),
@@ -229,7 +245,7 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
   switch (command.type) {
     case "EditFund": {
       if (!mayEditTeam) return reject("forbidden");
-      const bad = invalidField(command, TEAM_FIELDS);
+      const bad = invalidField(command, TEAM_FIELDS, slice);
       if (bad) return reject("validation", bad);
       const changes = changesOf(fund.fields, { ...command, name: command.name?.trim() }, TEAM_FIELDS);
       if (Object.keys(changes).length === 0) return ok(); // nothing changes, nothing is written
@@ -247,7 +263,7 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
       return fund.archived ? ok({ type: "FundUnarchived", fundId: fund.id }) : reject("invalid_transition");
     case "SetPersonalVersion": {
       if (!fund.team) return reject("invalid_transition"); // a private Fund has one version, its creator's
-      const bad = invalidField(command, OVERRIDABLE);
+      const bad = invalidField(command, OVERRIDABLE, slice);
       if (bad) return reject("validation", bad);
       const mine: Overridable = fund.mine ?? { mail: null, formTemplate: null, fileNamePattern: null, whatForHint: null };
       const changes = changesOf(mine, command, OVERRIDABLE);
@@ -300,7 +316,10 @@ export async function loadFundSlice(tx: Tx, actor: Actor, command: FundCommand):
   const ids = idsOf(command);
   const newId =
     command.type === "CreateFund" ? (await tx.execute<{ id: string }>(sql`select uuidv7() as id`)).rows[0]!.id : null;
-  if (ids.length === 0) return { newId, funds: {} };
+  const form = "formTemplate" in command ? command.formTemplate : null;
+  // Stored files are never deleted, so one seen here is still there at the write.
+  const formTemplateStored = isUuid(form) && (await tx.select({ id: formTemplates.id }).from(formTemplates).where(eq(formTemplates.id, form))).length > 0;
+  if (ids.length === 0) return { newId, funds: {}, formTemplateStored };
   // A change to the Fund takes its row for update, so its edits queue. A command on the Actor's own settings only shares
   // it: the Fund stays as read until it commits, and many Claimants' orders and versions never queue on each other.
   const rows = await tx
@@ -326,7 +345,7 @@ export async function loadFundSlice(tx: Tx, actor: Actor, command: FundCommand):
       advance: money(setting?.advancePaise ?? null, "INR"),
     };
   });
-  return { newId, funds: Object.fromEntries(states.map((s) => [s.id, s])) };
+  return { newId, funds: Object.fromEntries(states.map((s) => [s.id, s])), formTemplateStored };
 }
 
 const stateOf = (f: { team: boolean; archived: boolean } | undefined) => (!f ? null : f.archived ? "archived" : f.team ? "team" : "private");
@@ -432,7 +451,8 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<F
   const [row] = await q
     .select({
       team: { mail: funds.mail, formTemplate: funds.formTemplate, fileNamePattern: funds.fileNamePattern, claimNamePattern: funds.claimNamePattern },
-      mine: { mail: fundVersions.mail, formTemplate: fundVersions.formTemplate, fileNamePattern: fundVersions.fileNamePattern },
+      // A not-null column first: Drizzle nulls a left-joined object when its first column is null, which dropped a version with no mail.
+      mine: { basedOn: fundVersions.basedOn, mail: fundVersions.mail, formTemplate: fundVersions.formTemplate, fileNamePattern: fundVersions.fileNamePattern },
     })
     .from(funds)
     .leftJoin(fundVersions, and(eq(fundVersions.fundId, funds.id), eq(fundVersions.claimantId, actor.claimantId)))
@@ -444,6 +464,26 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<F
     fileNamePattern: row.mine?.fileNamePattern ?? row.team.fileNamePattern,
     claimNamePattern: row.team.claimNamePattern,
   };
+}
+
+/**
+ * Stores a form template file (owner F1) and gives its key, for EditFund or SetPersonalVersion to name. The same bytes are
+ * the same file. Refused (validation, formTemplate) unless it is a Word .docx of at most 5 MiB.
+ */
+export async function storeFormTemplate(q: Pick<NodePgDatabase, "insert" | "select">, file: Uint8Array) {
+  if (file.byteLength > FORM_TEMPLATE_MAX_BYTES || !isDocx(file)) return reject("validation", "formTemplate");
+  await q.insert(formTemplates).values({ content: file }).onConflictDoNothing({ target: formTemplates.sha256 });
+  const [row] = await q.select({ id: formTemplates.id }).from(formTemplates).where(eq(formTemplates.sha256, createHash("sha256").update(file).digest("hex")));
+  return { ok: true as const, id: row!.id };
+}
+
+/** The Actor's effective form template file for a Claim of this Fund, as the form builder fills it; null when none is set. */
+export async function formTemplateOf(q: Q, actor: Actor, fundId: string): Promise<{ readonly template: Uint8Array | null } | null> {
+  const templates = await templatesOf(q, actor, fundId);
+  if (!templates) return null;
+  if (!templates.formTemplate) return { template: null };
+  const [row] = await q.select({ content: formTemplates.content }).from(formTemplates).where(eq(formTemplates.id, templates.formTemplate));
+  return { template: row!.content };
 }
 
 // ---- The Advance, read (expense-tracking "Advance balance", "Home lists and the Advance block") --------------------

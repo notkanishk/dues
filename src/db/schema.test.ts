@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { eq, TransactionRollbackError } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -416,5 +416,36 @@ describe("Migration 0026: no personal close reason", () => {
       await client.query("rollback");
       client.release();
     }
+  });
+});
+
+// Owner F1, 12 Dec 2026: form_template becomes the key of a stored Word file. Text that names no file stops the migration.
+describe("Migration 0029: form template files", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0029_form_template_files.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
+
+  it.each(["funds", "fund_versions"])("raises, and changes nothing, while %s holds a form_template", async (table) => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table funds (form_template text)");
+      await client.query("create temp table fund_versions (form_template text)");
+      await client.query(`insert into ${table} values ('travel-form.docx')`);
+      await expect(client.query(migration())).rejects.toMatchObject({ message: expect.stringMatching(/form_template is now a stored file/) });
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
+  it("keeps one row per file: the same bytes twice are refused, the checksum is Postgres's own", async () => {
+    const bytes = Buffer.from(`PK fictional form ${randomUUID()}`);
+    const { rows } = await pool.query("insert into form_templates (content) values ($1) returning sha256", [bytes]);
+    expect(rows[0].sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+    await expect(pool.query("insert into form_templates (content) values ($1)", [bytes])).rejects.toMatchObject({ code: "23505" });
+  });
+
+  it("refuses any content type but a Word .docx, and a file over 5 MiB", async () => {
+    await expect(pool.query("insert into form_templates (content, content_type) values ($1, 'application/pdf')", [Buffer.from(randomUUID())])).rejects.toMatchObject({ code: CHECK_VIOLATION });
+    await expect(pool.query("insert into form_templates (content) values ($1)", [Buffer.alloc(5 * 1024 * 1024 + 1, 1)])).rejects.toMatchObject({ code: CHECK_VIOLATION });
   });
 });

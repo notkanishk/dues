@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
+import PizZip from "pizzip";
 import { db, pool } from "@/src/db/index";
 import { auditLog, funds } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
@@ -17,13 +18,32 @@ const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 
+/** A fictional Word file: just enough .docx for Dues to take it as a form template; `text` makes each one's bytes its own. */
+const docx = (text: string) => {
+  const zip = new PizZip();
+  zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`, { date: new Date(1980, 0, 1) });
+  return zip.generate({ type: "uint8array" });
+};
+const stored = async (text: string) => {
+  const read = await books.storeFormTemplate(claimant(), docx(text));
+  if (!read.ok) throw new Error(`expected a stored template, got ${JSON.stringify(read)}`);
+  return read.id;
+};
+/** Form template files the fixtures name, stored before any test runs. */
+const forms = { travel: "", dexter: "", meet: "" };
+beforeAll(async () => {
+  forms.travel = await stored("Toontown travel form");
+  forms.dexter = await stored("Dexter's own form");
+  forms.meet = await stored("Robotics meet form");
+});
+
 const mail = (to: string, subject = "Claim {claim_name}") => ({ to: [to], cc: [], subject, body: "{breakdown}" });
 const travelGrant = (extra: Partial<CreateFund> = {}): CreateFund => ({
   type: "CreateFund",
   name: "Travel grant",
   mail: mail("grants@toontown.example.org", "Travel claim {claim_name}"),
   notes: "Ask Goofy before filing",
-  formTemplate: "travel-form.docx",
+  formTemplate: forms.travel,
   fileNamePattern: "{what} {n}",
   claimNamePattern: "Travel{n}",
   whatForHint: "e.g. bus to the robotics meet",
@@ -98,7 +118,7 @@ describe("Fund sharing and edit rights", () => {
       mayEditTeam: true,
       effective: {
         mail: mail("grants@toontown.example.org", "Travel claim {claim_name}"),
-        formTemplate: "travel-form.docx",
+        formTemplate: forms.travel,
         fileNamePattern: "{what} {n}",
         claimNamePattern: "Travel{n}",
         whatForHint: "e.g. bus to the robotics meet",
@@ -209,18 +229,18 @@ describe("Personal versions", () => {
   it("My version: a Claimant's own mail, form, file-name pattern and hint are theirs only; other Claimants keep the team version", async () => {
     const [mickey, dexter, courage] = [claimant(), claimant(), claimant()];
     const fundId = await sharedBy(mickey);
-    const mine = { mail: mail("dexter@lab.example.org"), formTemplate: "dexter-form.docx", fileNamePattern: "{n} {what}", whatForHint: "e.g. lab coat" };
+    const mine = { mail: mail("dexter@lab.example.org"), formTemplate: forms.dexter, fileNamePattern: "{n} {what}", whatForHint: "e.g. lab coat" };
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, ...mine }));
 
     expect(await books.fundTemplates(dexter, fundId)).toEqual({
       ok: true,
-      templates: { mail: mine.mail, formTemplate: "dexter-form.docx", fileNamePattern: "{n} {what}", claimNamePattern: "Travel{n}" },
+      templates: { mail: mine.mail, formTemplate: forms.dexter, fileNamePattern: "{n} {what}", claimNamePattern: "Travel{n}" },
     });
     expect((await listed(dexter)).find((f) => f.id === fundId)).toMatchObject({ myVersion: mine, effective: mine, teamUpdated: false });
     for (const other of [mickey, courage]) {
       expect(await books.fundTemplates(other, fundId)).toMatchObject({
         ok: true,
-        templates: { mail: mail("grants@toontown.example.org", "Travel claim {claim_name}"), formTemplate: "travel-form.docx", fileNamePattern: "{what} {n}" },
+        templates: { mail: mail("grants@toontown.example.org", "Travel claim {claim_name}"), formTemplate: forms.travel, fileNamePattern: "{what} {n}" },
       });
       expect((await listed(other)).find((f) => f.id === fundId)).toMatchObject({ myVersion: null, effective: { whatForHint: "e.g. bus to the robotics meet" } });
     }
@@ -300,7 +320,7 @@ describe("Fund fields", () => {
       name: "Robotics meet",
       mail: { to: ["meets@toontown.example.org"], cc: ["office@toontown.example.org"], subject: "Meet {claim_name}", body: "{total} for {bill_count} bills" },
       notes: "File within a week",
-      formTemplate: "meet-form.docx",
+      formTemplate: forms.meet,
       fileNamePattern: "{person} {what}",
       claimNamePattern: "Meet{n}",
       whatForHint: "e.g. arena fee",
@@ -624,3 +644,67 @@ describe("Fund commands in Books' shell", () => {
     }
   });
 });
+
+// Owner F1, 12 Dec 2026: a Fund's form template is a Word file stored in Dues (Postgres), set by the Fund's creator or an
+// admin (or as "my version") and read by the form builder. Fixtures are fictional files made here, never a real form.
+describe("Form template file (F1)", () => {
+  const fileOf = async (actor: Actor, fundId: string) => {
+    const read = await books.formTemplateFile(actor, fundId);
+    if (!read.ok) throw new Error(`expected a template read, got ${JSON.stringify(read)}`);
+    return read.template;
+  };
+
+  it("stores a .docx once: the same bytes again give the same file", async () => {
+    const file = docx("Duckburg grant form");
+    const first = await books.storeFormTemplate(claimant(), file);
+    expect(first).toMatchObject({ ok: true, id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(await books.storeFormTemplate(claimant(), file)).toEqual(first);
+  });
+
+  it("the form builder reads the Fund's file, byte for byte; a personal version's file only for its Claimant; none set, none read", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const fundId = await created(mickey, { formTemplate: null });
+    expect(await fileOf(mickey, fundId)).toBeNull();
+    const team = docx("Toontown team form");
+    const teamId = (await books.storeFormTemplate(mickey, team)) as { id: string };
+    ok(await books.execute(mickey, { type: "EditFund", fundId, formTemplate: teamId.id }));
+    expect(await fileOf(mickey, fundId)).toEqual(team);
+    ok(await books.execute(mickey, { type: "ShareFund", fundId }));
+    ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, formTemplate: forms.dexter })); // a version with no mail of its own
+    expect(await fileOf(dexter, fundId)).toEqual(docx("Dexter's own form"));
+    expect(await fileOf(mickey, fundId)).toEqual(team);
+    expect(await books.formTemplateFile(claimant(), randomUUID())).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("refuses a file that is not a Word .docx, and one over 5 MiB", async () => {
+    const refused = { ok: false, reason: "validation", field: "formTemplate" };
+    expect(await books.storeFormTemplate(claimant(), new TextEncoder().encode("%PDF-1.7 not a form"))).toEqual(refused);
+    const zip = new PizZip();
+    zip.file("notes.txt", "no word/document.xml here");
+    expect(await books.storeFormTemplate(claimant(), zip.generate({ type: "uint8array" }))).toEqual(refused);
+    const big = new PizZip(docx("Big form"));
+    big.file("word/media/image1.png", new Uint8Array(5 * 1024 * 1024)); // stored, not deflated: the file is over 5 MiB
+    expect(await books.storeFormTemplate(claimant(), big.generate({ type: "uint8array", compression: "STORE" }))).toEqual(refused);
+  });
+
+  it("a Fund names only a stored file: any other value is refused, by every path", async () => {
+    const mickey = claimant();
+    const fundId = await created(mickey);
+    ok(await books.execute(mickey, { type: "ShareFund", fundId }));
+    for (const formTemplate of ["travel-form.docx", randomUUID()]) {
+      const refused = { ok: false, reason: "validation", field: "formTemplate" };
+      expect(await books.execute(mickey, travelGrant({ formTemplate }))).toEqual(refused);
+      expect(await books.execute(mickey, { type: "EditFund", fundId, formTemplate })).toEqual(refused);
+      expect(await books.execute(claimant(), { type: "SetPersonalVersion", fundId, formTemplate })).toEqual(refused);
+    }
+  });
+
+  it("the Fund's audit entry names the file it moved to, never its bytes", async () => {
+    const mickey = claimant();
+    const fundId = await created(mickey);
+    ok(await books.execute(mickey, { type: "EditFund", fundId, formTemplate: forms.meet }));
+    const entries = await auditOf(fundId);
+    expect(entries.at(-1)).toMatchObject({ event: "FundEdited", payload: { changes: { formTemplate: { from: forms.travel, to: forms.meet } } } });
+  });
+});
+
