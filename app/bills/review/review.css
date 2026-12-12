@@ -23,6 +23,8 @@
   --tint: rgba(241, 243, 238, .07); --scrim: rgba(0, 0, 0, .58);
   --figw: 500;
   --shadow-sheet: 0 22px 50px rgba(0, 0, 0, .55); --shadow-paper: 0 22px 50px rgba(0, 0, 0, .55);
+  --edge: rgba(255, 255, 255, .09);
+  --mill: inset 0 1px 2px rgba(0, 0, 0, .7), 0 1px 0 rgba(255, 255, 255, .06);
   --page-filter: brightness(.92);
   color-scheme: dark;
 
@@ -70,10 +72,11 @@
     --tint: rgba(23, 20, 31, .06); --scrim: rgba(40, 30, 80, .36);
     --figw: 600;
     --shadow-sheet: 0 22px 50px rgba(40, 30, 80, .18); --shadow-paper: 0 18px 40px rgba(40, 30, 80, .14);
+    --edge: rgba(255, 255, 255, .9);
+    --mill: inset 0 1px 2px rgba(40, 30, 80, .26), 0 1px 0 rgba(255, 255, 255, .9);
     --page-filter: none;
     color-scheme: light;
   }
-  .review .tube::before, .review .hl::before { box-shadow: inset 0 0 0 1px var(--line); }
 }
 
 .review *, .review *::before, .review *::after { box-sizing: border-box; }
@@ -125,8 +128,9 @@
 .review .hero .pa { color: var(--ink-3); font-weight: 300; }
 .review .hero.none { color: var(--ink-3); }
 .review button.hero { background: none; border: 0; padding: 0; cursor: text; text-align: left; }
-.review input.ed { font: 600 15px/1.467 var(--f-t); color: var(--ink); background: var(--pocket); border: 1px solid var(--accent-line); border-radius: 12px; padding: 4px 10px; width: 100%; min-width: 0; min-height: 36px; font-variant-numeric: lining-nums tabular-nums; caret-color: var(--accent); }
-.review input.ed:focus-visible { outline: 0; border-color: var(--focus); } /* one ring: the row's */
+.review input.ed { font: 600 15px/1.467 var(--f-t); color: var(--ink); background: var(--pocket); border: 1px solid transparent; box-shadow: var(--mill); border-radius: 12px; padding: 4px 10px; width: 100%; min-width: 0; min-height: 36px; font-variant-numeric: lining-nums tabular-nums; caret-color: var(--accent); }
+.review input.ed:focus-visible { border-color: var(--accent-line); }
+.review :is(.row, .A-hero, .B-cell, .B-hero, .B-ven).f input.ed:focus-visible { outline: 0; } /* one ring: the field's */
 .review input.ed.big { font: var(--figw) 44px/1.091 var(--f-n); font-size: min(44px, calc(150cqi / var(--n, 8))); letter-spacing: -.02em; min-height: 64px; padding: 4px 12px; }
 .review .ed-err { display: block; font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 4px; text-align: left; }
 .review .st { font: 500 12.5px/1.28 var(--f-t); color: var(--ink-2); }
@@ -244,7 +248,7 @@
 .review .vw.locating .bx { pointer-events: none; }
 .review .vw-chip { position: absolute; left: 0; right: 0; bottom: 0; background: var(--plate); border-top: 1px solid var(--line); padding: 6px 12px; text-align: center; font: 400 12.5px/1.28 var(--f-t); color: var(--ink-2); z-index: 3; }
 .review .vw-cap { position: absolute; left: 0; right: 0; bottom: 0; background: var(--ink); color: var(--bg); padding: 10px 16px; font: 500 14px/1.429 var(--f-t); z-index: 4; text-align: center; }
-/* nothing to show is an empty milled slot (Argon has no hatching) */
+/* nothing to show is an empty slot: flat --slot, no cut (Argon has no hatching) */
 .review .vw-ph { position: absolute; inset: 0; display: grid; place-content: center; gap: 8px; text-align: center; color: var(--ink-2); background: var(--slot); z-index: 2; padding: 16px; }
 .review .vw-ph b { font-weight: 600; color: var(--ink); }
 .review .vw-ph a { color: var(--accent-text); font: 600 13px/1.538 var(--f-t); text-decoration: none; white-space: nowrap; justify-self: center; }
@@ -364,7 +368,7 @@
 @media (min-width: 720px) { .review .runw:not(.end) { width: calc(100% - var(--rail-w)); } }
 .review .runw.under { visibility: hidden; } /* the phone's whole-bill layer is over it */
 .review .tube { position: relative; height: 8px; display: flex; }
-.review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); }
+.review .tube::before { content: ""; position: absolute; inset: -3px; border-radius: 999px; background: var(--slot); box-shadow: var(--mill); }
 /* first paint: flex items in proportion; once laid out, whole pixels */
 .review .tube .ts { position: relative; min-width: 8px; margin-left: var(--g); }
 .review .tube.laid .ts { position: absolute; top: 0; bottom: 0; left: 0; margin-left: 0; } /* placed by translateX (round 3) */
@@ -429,7 +433,7 @@
 @media (max-width: 719px) { .review #toast { left: 50%; max-width: calc(100% - 24px); bottom: calc(168px + env(safe-area-inset-bottom)); } }
 .review #toast button { background: none; border: 1px solid currentColor; border-radius: 999px; color: inherit; padding: 4px 14px; cursor: pointer; font-weight: 600; white-space: nowrap; }
 .review #toast button:focus-visible { outline-color: var(--bg); }
-.review #help { background: var(--plate-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 22px; padding: 20px 24px; margin: auto; width: min(460px, calc(100% - 24px)); max-height: 80dvh; overflow: auto; overscroll-behavior: contain; box-shadow: var(--shadow-sheet); }
+.review #help { background: var(--plate-2); color: var(--ink); border: 1px solid var(--line); border-radius: 22px; padding: 20px 24px; margin: auto; width: min(460px, calc(100% - 24px)); max-height: 80dvh; overflow: auto; overscroll-behavior: contain; box-shadow: inset 0 1px 0 var(--edge), var(--shadow-sheet); }
 .review #help::backdrop { background: var(--scrim); }
 .review :is(#help, #hist) .hh { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .review #help .hh { margin-bottom: 12px; }
@@ -441,7 +445,7 @@
 .review #help .sk input { accent-color: var(--accent-dense); }
 
 /* ---------- the undo history (Q15 · 1): undo opens its history first ---------- */
-.review #hist { background: var(--plate-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 22px; padding: 0; margin: auto; width: min(520px, calc(100% - 24px)); max-height: min(680px, 86dvh); box-shadow: var(--shadow-sheet); overflow: hidden; flex-direction: column; }
+.review #hist { background: var(--plate-2); color: var(--ink); border: 1px solid var(--line); border-radius: 22px; padding: 0; margin: auto; width: min(520px, calc(100% - 24px)); max-height: min(680px, 86dvh); box-shadow: inset 0 1px 0 var(--edge), var(--shadow-sheet); overflow: hidden; flex-direction: column; }
 .review #hist[open] { display: flex; }
 .review #hist::backdrop { background: var(--scrim); }
 .review #hist .hh { flex: none; padding: 20px 24px 12px; }
@@ -450,7 +454,7 @@
 .review #hist .hf .stat { padding: 0 12px; }
 /* the steps, newest first: a radio group ("undo back to here"); down its left edge a tube, lit = what Enter will undo */
 .review .hl { position: relative; isolation: isolate; }
-.review .hl::before { content: ""; position: absolute; left: 4px; top: -2px; bottom: -2px; width: 14px; border-radius: 999px; background: var(--slot); }
+.review .hl::before { content: ""; position: absolute; left: 4px; top: -2px; bottom: -2px; width: 14px; border-radius: 999px; background: var(--slot); box-shadow: var(--mill); }
 .review .hs { position: relative; }
 .review .hs label { display: grid; grid-template-columns: 8px minmax(0, 1fr); column-gap: 20px; padding: 10px 12px 10px 7px; border-radius: 10px; cursor: pointer; transition: background-color var(--t-tint) var(--e-tint); }
 .review .hs input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; margin: 0; }
@@ -486,7 +490,7 @@
 /* ---------- the Docket (Q4 · round 4, 2 · Milled; S4, S5) ----------
  * Slice A ships it not yet a control (S4): Milled's shape, 424 × 84 at radius 22, as a 1px --line hairline. No fill, no
  * lit edge, no shadow, no pocket, no key, no hover, no press; 27px either side of the words, which keep their colours.
- * The live plate (--edge, --mill, --key, its gradient and --shadow-paper) comes with the Claim screen. */
+ * The live plate (its gradient, --key and --shadow-paper) comes with the Claim screen; --edge and --mill are declared on .review. */
 .review .dk { background: none; font: inherit; position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; width: min(424px, calc(100vw - 48px)); margin-top: 20px; min-height: 84px; padding: 13px 13px 13px 27px; border-radius: 22px; text-align: left; color: var(--ink); border: 1px solid var(--line); }
 .review .dk-x { display: grid; min-width: 0; }
 .review .dk-t { font: 500 22px/1.273 var(--f-n); letter-spacing: -.01em; }
@@ -517,6 +521,8 @@
 @media (forced-colors: active) {
   .review .room { display: none; }
   .review :is(.tube, .hl) { forced-color-adjust: none; }
+  .review .tube::before, .review .hl::before { box-shadow: none; }
+  .review #toast { outline: 1px solid CanvasText; outline-offset: -1px; }
   .review .ts::after, .review .hsg::after { display: none; }
   /* a lit segment, confirmed or on the bench, is Highlight; the glow is not drawn; the tick says which bill is on the bench */
   .review .ts.lit, .review .hs.on .hsg { background: Highlight; }
