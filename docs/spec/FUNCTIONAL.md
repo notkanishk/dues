@@ -278,7 +278,7 @@ Any document is logged with zero further steps; matching prevents the same purch
 6. **Never linked:** if both Claimants hold the same Bill (§7 match) and no link exists, **both** are blocked from claiming it and both get "Link as payback?"; never first-claimer-wins.
 
 ### W10. Home
-Home has **+ Add without a bill** (W1) and three lists: **Waiting for invoice** (Expenses with no Bill document yet, except those whose Bill is `no_bill`; "Invoice with <name>" when the Orderer is someone else), **Ready to file** (Bills ready for a Claim; one "File" per Claim that would be built, W7), and **Filed awaiting money** (submitted Claims not yet reimbursed). For each Fund with an Advance on, Home also shows that Fund's Advance left as a primary block (hidden when off): red below zero, amber at 15% or less of the total, green above that. Below zero it carries "₹x of your own money in". Placement and visuals are the designer's, not the spec's.
+Home has **+ Add without a bill** (W1) and three lists: **Waiting for invoice** (Expenses with any live Bill that has no document yet, a `no_bill` Bill never counting; "Invoice with <name>" when the Orderer is someone else), **Ready to file** (Bills ready for a Claim; one "File" per Claim that would be built, W7), and **Filed awaiting money** (submitted Claims not yet reimbursed). For each Fund with an Advance on, Home also shows that Fund's Advance left as a primary block (hidden when off): red below zero, amber at 15% or less of the total, green above that. Below zero it carries "₹x of your own money in". Placement and visuals are the designer's, not the spec's.
 
 ## 5. paperless-ngx setup (to be created by Claude; currently fresh install)
 
@@ -349,11 +349,11 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 
 | Rule | Condition |
 |---|---|
-| Draft waiting | Expense `draft` > 1 day |
+| Draft waiting | Expense `draft` > 24 hours since logged (hours, not calendar days) |
 | Goods late | Bill `expected` > 7 days after paid_on |
 | Refund owed | Refund `expected` > 10 days |
 | Mismatch | Nothing expected (no expected Bill or Refund) but Bills + Refunds ≠ Payment; fires at once. Fix: add a Bill, record a Refund, or correct the amount |
-| Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on: the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
+| Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on with a Fulfilled Bill lacking a document (a Bill still expected is Goods late's, per Bill): the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
 | Needs description | Expense without "what for" (one grouped item; daily nudge) |
 | Couldn't read | Payment proof whose amount couldn't be extracted |
 | Owed to university | Owed to university record `open` |
@@ -361,6 +361,8 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 | Link as payback? | Same Bill held by two Claimants, no Payback link |
 | Claim unpaid | Claim `submitted` > 45 days |
 | Possible duplicate | §7 warn |
+
+Items, the daily nudge and Home show the viewer's own; an admin sees other Claimants' only on an "Everyone" view.
 
 ## 9. Claude Code reading (every Claimant; the app works without it)
 

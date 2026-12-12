@@ -37,13 +37,15 @@ export type AttentionItem =
   | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
   | ({ readonly rule: "link_as_payback"; readonly title: "Link as payback?" } & Omit<DuplicateWarning, "claimantId">);
 
+/** A live Bill still owed its document: not cancelled, not a No bill, none attached. */
+const lacksDocument = (b: ExpenseState["bills"][number]) => !b.cancelled && b.kind !== "no_bill" && b.paperlessId === null;
+
 /**
- * In Waiting for invoice (expense-tracking "Home lists and the Advance block"): an open Expense with no Bill document yet,
- * except one whose Bill is a No bill. Cancelled Bills are not waited for.
+ * In Waiting for invoice (expense-tracking "Home lists and the Advance block"): an open Expense with any live Bill that
+ * lacks a document (owner M1), so a split order keeps waiting until its last invoice arrives.
  */
 export function waitingForInvoice(expense: ExpenseState) {
-  const live = expense.bills.filter((b) => !b.cancelled);
-  return deriveExpense(expense).status === "open" && live.length > 0 && live.every((b) => b.paperlessId === null && b.kind !== "no_bill");
+  return deriveExpense(expense).status === "open" && expense.bills.some(lacksDocument);
 }
 
 /** Whole calendar days from one business date to another ("YYYY-MM-DD"). */
@@ -55,7 +57,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const items: AttentionItem[] = [];
   const undescribed: string[] = [];
   for (const e of snapshot.expenses) {
-    // The spec's scenarios count a draft's day in hours (25 h raises, 20 h does not), not in calendar days.
+    // Counted in hours from logging, not calendar days (reminders "Ageing in the Claimant's zone"; owner M3).
     if (e.draft && !e.closedReason && now.getTime() - e.loggedAt.getTime() > DAY) items.push({ rule: "draft_waiting", title: "Draft waiting", expenseId: e.id });
     const { status, reason } = deriveExpense(e);
     if (status !== "open") continue; // the other rules speak of open Expenses only
@@ -70,8 +72,9 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
       const days = daysFrom(todayIn(zone, r.expectedSince), today);
       if (awaited(r) && days > 10) items.push({ rule: "refund_owed", title: "Refund owed", expenseId: e.id, refundId: r.id, days });
     }
-    // The only invoice reminder: one per Expense however many Bills lack a document, for as long as it waits.
-    if (paidDays !== null && paidDays > 14 && waitingForInvoice(e)) items.push({ rule: "invoice_waiting", title: "Invoice waiting", expenseId: e.id, days: paidDays });
+    // The only invoice reminder: one per Expense however many Bills lack a document, for as long as it waits. Only for
+    // delivered Bills: goods still expected are Goods late's alone (owner M2).
+    if (paidDays !== null && paidDays > 14 && e.bills.some((b) => lacksDocument(b) && b.fulfilledOn)) items.push({ rule: "invoice_waiting", title: "Invoice waiting", expenseId: e.id, days: paidDays });
     // Books' own Mismatch (design §8: reused, not re-derived): nothing expected, yet the Open amount is not zero. At once.
     if (reason?.code === "mismatch") items.push({ rule: "mismatch", title: "Mismatch", expenseId: e.id, amount: reason.amount });
   }

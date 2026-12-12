@@ -501,12 +501,20 @@ async function zoneOf(tx: NodePgDatabase | Tx, claimantId: string): Promise<stri
 const owedScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(owedToUniversity.claimantId, actor.claimantId));
 
 /**
- * What Reminders reads (design §8 "attentionSnapshot"): one snapshot per Claimant in the Actor's scope, in the order their
+ * Whose items and lists a viewer reads (owner M4): their own by default; "everyone" widens an admin by session to every
+ * Claimant's and changes nothing for anyone else.
+ */
+export type View = "own" | "everyone";
+const viewer = (actor: Actor, view: View): Actor => (view === "everyone" ? actor : { ...actor, roles: actor.roles.filter((r) => r !== "admin") });
+
+/**
+ * What Reminders reads (design §8 "attentionSnapshot"): one snapshot per Claimant in the viewer's scope, in the order their
  * first Expense, Claim or record was made, with that Claimant's zone, and every id's Reference (a Claim's: its label).
- * ponytail: loads all of the scope's Expenses on each read (an admin's: every Claimant's) in one `inArray`, which Postgres caps
+ * ponytail: loads all of the view's Expenses on each read (an admin's Everyone view: every Claimant's) in one `inArray`, which Postgres caps
  * at 65,535 ids. Narrow to open ones, or page, before that or if it slows.
  */
-async function attentionSnapshots(q: NodePgDatabase, actor: Actor) {
+async function attentionSnapshots(q: NodePgDatabase, actor: Actor, view: View) {
+  actor = viewer(actor, view);
   const ids = (await q.select({ id: expenses.id }).from(expenses).where(scope(actor))).map((r) => r.id);
   const loaded = (await loadExpenses(q, actor, ids)).sort((a, b) => (a.state.id < b.state.id ? -1 : 1));
   const claimRows = await q.select().from(claims).where(claimScope(actor)).orderBy(claims.id);
@@ -1172,13 +1180,14 @@ export function createBooks({ db, now, enqueue }: Deps) {
     /**
      * The attention list (reminders spec; design §8 `items(actor, now)`): every item whose condition holds at `now`, each
      * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
-     * description: each Expense's). The Actor's own; an admin's by session: every Claimant's (D6). Nothing is stored.
+     * description: each Expense's). The viewer's own; an admin by session sees every Claimant's (D6) only on the Everyone view
+     * (owner M4). Nothing is stored.
      * A Possible duplicate names what its Bill meets: by its Reference (a Ledger line: its Claim's name) when it is the
      * same Claimant's, else only by whom it is already claimed (duplicate-guard "Cross-Claimant disclosure").
      */
-    async items(actor: Actor, now: Date) {
+    async items(actor: Actor, now: Date, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
-      const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
+      const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
       // ponytail: reads every Claimant's open Bills and every Ledger line on each call; index by amount and number form if it slows.
       const { warnings, claimNames } = await openWarnings(db);
       const shared = await sharedBills(db);
@@ -1207,11 +1216,11 @@ export function createBooks({ db, now, enqueue }: Deps) {
 
     /**
      * Home's three lists (expense-tracking "Home lists and the Advance block") as data, each entry with its Claimant and
-     * References: Waiting for invoice, Ready to file (one File per Claimant and Fund) and Filed awaiting money. Same scope as items.
+     * References: Waiting for invoice, Ready to file (one File per Claimant and Fund) and Filed awaiting money. Same view as items.
      */
-    async home(actor: Actor) {
+    async home(actor: Actor, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
-      const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
+      const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
       const lists = [];
       for (const { claimantId, snapshot } of snapshots) {
         // ponytail: two queries per numbered fileable Bill on each read; one batched query by amount if Home slows.
