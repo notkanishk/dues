@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ExtractInput, ExtractResult, Extractor, RawExtraction } from "./extractor";
@@ -14,6 +14,8 @@ export const READ_TIMEOUT_MS = 180_000;
 export const KILL_GRACE_MS = 5_000;
 /** Once the result is printed, whatever is still running is stopped after this. */
 export const RESULT_GRACE_MS = 2_000;
+/** Past timeout + kill grace + this, a run whose stdout is still open is given up on (`timeout`). */
+const DEADLINE_MARGIN_MS = 1_000;
 
 const TEXT_LAYER = "text-layer.txt";
 
@@ -62,6 +64,39 @@ function credential(env: Env) {
   return undefined;
 }
 
+/**
+ * One read at a time on the run base, across processes: each holds an advisory lock (flock(2)) on the run
+ * base dir itself for the whole read, its dirs made, used and removed under it. So a hostile bill can't reach
+ * another Claimant's dirs, whichever process started that read: this worker, scripts/reader-canary.ts, or
+ * dues-claude-status, which takes the same lock with `flock /run/dues-reader/.` (deploy/host/bootstrap.sh).
+ * The lock is held by a `flock` child (util-linux, in the image) that keeps it until its stdin closes, so it
+ * is freed when the read ends or this process dies. When it can't be taken: why, as an `unavailable` reason.
+ * ponytail: if this process is SIGKILLed mid-read, the lock frees while a stopped CLI's group may linger
+ * until the next read's kill; the worker restarting takes the tmpfs with it.
+ */
+async function lock(runBase: string, env: Env): Promise<{ release: () => void } | { unavailable: Unavailable }> {
+  // `dir/.`: flock(1) creates a missing lock file; this way a missing run base fails instead (exit 66).
+  const holder = spawn("flock", [`${runBase}/.`, "sh", "-c", "echo held; exec cat >/dev/null"], {
+    env: { PATH: env.PATH } as Env as NodeJS.ProcessEnv, // PATH only
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  holder.stdin.on("error", () => {}); // it may be gone already when we close it
+  const held = await new Promise<boolean | NodeJS.ErrnoException>((resolve) => {
+    holder.stdout.once("data", () => resolve(true));
+    holder.once("error", (err) => resolve(err));
+    holder.once("exit", () => resolve(false));
+  });
+  if (held === true) return { release: () => holder.stdin.end() };
+  if (held !== false) return { unavailable: held.code === "ENOENT" ? "not_installed" : "transient" }; // no flock
+  // flock could not open the run base: say why.
+  return { unavailable: await stat(runBase).then(() => "transient" as const, (err) => fsFault(err)) };
+}
+
+type Unavailable = Extract<ExtractResult, { status: "unavailable" }>["reason"];
+/** The run base is missing, unwritable or read-only: a deploy fault. Anything else (full, I/O): transient. */
+const fsFault = (err: NodeJS.ErrnoException): Unavailable =>
+  ["ENOENT", "ENOTDIR", "EACCES", "EPERM", "EROFS"].includes(err.code ?? "") ? "not_installed" : "transient";
+
 type Env = Record<string, string | undefined>;
 type Timing = { timeoutMs: number; killGraceMs: number; resultGraceMs: number };
 
@@ -73,42 +108,55 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
     killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
     resultGraceMs: opts.resultGraceMs ?? RESULT_GRACE_MS,
   };
-  return {
-    async extract(input: ExtractInput): Promise<ExtractResult> {
-      const signIn = credential(env);
-      if (!signIn) return { status: "refused" };
-      const pages = input.images.map((_, i) => `page-${i + 1}.jpg`);
-      const args = [
-        "-p", prompt(pages, input.textLayer !== undefined),
-        "--output-format", "json",
-        "--json-schema", JSON.stringify(z.toJSONSchema(input.schema, { target: "draft-7" })), // the CLI rejects 2020-12
-        "--model", MODEL,
-        "--tools", "Read",
-        "--allowedTools", "Read(./**)",
-        "--disallowedTools", ...DENIED_READS, "mcp__*",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
-        "--permission-mode", "dontAsk",
-        "--max-turns", String(MAX_TURNS),
-        "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
-        ...signIn.bare,
-      ];
-      const made: string[] = []; // removed in `finally`, whichever were made
+  return { extract: read };
+
+  async function read(input: ExtractInput): Promise<ExtractResult> {
+    const signIn = credential(env);
+    if (!signIn) return { status: "refused" };
+    const held = await lock(runBase, env);
+    if ("unavailable" in held) return { status: "unavailable", reason: held.unavailable };
+    try {
+      return await readLocked(input, signIn);
+    } finally {
+      held.release();
+    }
+  }
+
+  async function readLocked(input: ExtractInput, signIn: NonNullable<ReturnType<typeof credential>>): Promise<ExtractResult> {
+    const pages = input.images.map((_, i) => `page-${i + 1}.jpg`);
+    const args = [
+      "-p", prompt(pages, input.textLayer !== undefined),
+      "--output-format", "json",
+      "--json-schema", JSON.stringify(z.toJSONSchema(input.schema, { target: "draft-7" })), // the CLI rejects 2020-12
+      "--model", MODEL,
+      "--tools", "Read",
+      "--allowedTools", "Read(./**)",
+      "--disallowedTools", ...DENIED_READS, "mcp__*",
+      "--strict-mcp-config",
+      "--disable-slash-commands",
+      "--permission-mode", "dontAsk",
+      "--max-turns", String(MAX_TURNS),
+      "--settings", JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }),
+      ...signIn.bare,
+    ];
+    const made: string[] = []; // removed in `finally`, whichever were made
+    try {
+      let config: string, billDir: string;
       try {
-        const config = await mkdtemp(join(runBase, "config-"));
-        made.push(config);
-        const billDir = await mkdtemp(join(runBase, "bill-"));
-        made.push(billDir);
+        made.push((config = await mkdtemp(join(runBase, "config-"))));
+        made.push((billDir = await mkdtemp(join(runBase, "bill-"))));
         await Promise.all(input.images.map((bytes, i) => writeFile(join(billDir, pages[i]), bytes)));
         if (input.textLayer !== undefined) await writeFile(join(billDir, TEXT_LAYER), input.textLayer);
-        const childEnv = { PATH: env.PATH, HOME: config, TMPDIR: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
-        const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
-        return classify(run, input.schema);
-      } finally {
-        await Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true })));
+      } catch (err) {
+        return { status: "unavailable", reason: fsFault(err as NodeJS.ErrnoException) };
       }
-    },
-  };
+      const childEnv = { PATH: env.PATH, HOME: config, TMPDIR: config, CLAUDE_CONFIG_DIR: config, ...ISOLATION, ...signIn.vars };
+      const run = await runClaude(args, { cwd: billDir, env: childEnv }, timing);
+      return classify(run, input.schema);
+    } finally {
+      await Promise.all(made.map((dir) => rm(dir, { recursive: true, force: true })));
+    }
+  }
 }
 
 /** The JSON result is a few KiB; past this the run is killed and the read is `unavailable`. */
@@ -132,6 +180,8 @@ const parse = (chunks: Buffer[]) => {
  * Spawns the CLI (argument array, no shell) as the leader of its own process group, so a stop reaches
  * everything it started: SIGTERM, then SIGKILL after the grace period. Stopped on timeout, shortly
  * after its result is printed, at once past MAX_STDOUT_BYTES, and at once (leftovers) when it exits.
+ * A hard deadline (timeout + kill grace + a margin) ends the run as `timeout` even if its stdout is still
+ * held open, by something outside its group, so a read always ends and frees the lock.
  */
 function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): Promise<Run> {
   return new Promise((resolve) => {
@@ -161,6 +211,12 @@ function runClaude(args: string[], opts: { cwd: string; env: Env }, t: Timing): 
     let timedOut = false;
     let overflow = false;
     timers.push(setTimeout(() => ((timedOut = result === undefined), stop()), t.timeoutMs));
+    timers.push(
+      setTimeout(() => {
+        child.stdout.destroy();
+        done({ timedOut: true });
+      }, t.timeoutMs + t.killGraceMs + DEADLINE_MARGIN_MS),
+    );
     child.stdout.on("data", (chunk: Buffer) => {
       if (overflow || result !== undefined) return; // nothing after the result counts
       size += chunk.length;

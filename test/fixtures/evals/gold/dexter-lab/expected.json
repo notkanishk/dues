@@ -1,0 +1,17 @@
+{
+  "invoices": [
+    {
+      "kind": "receipt",
+      "vendor_name": "Dexter Lab Supplies",
+      "vendor_gstin": null,
+      "bill_number": "77",
+      "bill_date": "03-12-2026",
+      "grand_total": "250.00",
+      "boxes": {
+        "bill_number": { "page": 0, "rect": [51.67, 40.55, 62.79, 52.24] },
+        "bill_date": { "page": 0, "rect": [43.9, 55.55, 95.04, 67.24] },
+        "grand_total": { "page": 0, "rect": [45.01, 90.55, 75.59, 102.24] }
+      }
+    }
+  ]
+}

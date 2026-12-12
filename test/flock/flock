@@ -1,0 +1,9 @@
+#!/usr/bin/perl
+# Stand-in for util-linux `flock FILE COMMAND [ARGS...]` where the system has none (macOS). Tests put this
+# dir LAST on PATH, so a real flock(1) wins where there is one (CI, the image). Same kernel lock: flock(2).
+use Fcntl qw(O_RDONLY LOCK_EX);
+$^F = 255; # keep the lock fd open across exec, so COMMAND holds the lock as flock(1)'s child would
+my ($file, @command) = @ARGV;
+sysopen(my $fh, $file, O_RDONLY) or do { print STDERR "flock: cannot open lock file $file: $!\n"; exit 66 };
+flock($fh, LOCK_EX) or exit 1;
+exec { $command[0] } @command or exit 127;
