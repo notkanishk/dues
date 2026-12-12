@@ -73,11 +73,11 @@
 .login .frame { --fit: min(1, tan(atan2(100cqw, 1440px)), tan(atan2(100cqh, 900px))); }
 .login .frame { position: relative; isolation: isolate; overflow: hidden; width: 1440px; height: 900px; zoom: var(--fit); background: var(--bg); text-wrap: pretty; --loop: 1480.2; }
 /* The light runs past the frame into the page (the same --bg), so the frame never shows as a box. The grid, the grain
- * and the room's blurred glow are drawn frame-sized, so they fade out before the frame's edges: --edge and --edge-y. */
+ * and the room's blurred glow are drawn frame-sized, so they fade out before the frame's edges: --fade-x and --fade-y. */
 .login .frame { --fx: 140px; --fy: 140px;
-  --edge: linear-gradient(90deg, transparent, #000 var(--fx), #000 calc(100% - var(--fx)), transparent);
-  --edge-y: linear-gradient(transparent, #000 var(--fy), #000 calc(100% - var(--fy)), transparent); }
-.login .room > svg { mask-image: var(--edge), var(--edge-y); mask-composite: intersect; }
+  --fade-x: linear-gradient(90deg, transparent, #000 var(--fx), #000 calc(100% - var(--fx)), transparent);
+  --fade-y: linear-gradient(transparent, #000 var(--fy), #000 calc(100% - var(--fy)), transparent); }
+.login .room > svg { mask-image: var(--fade-x), var(--fade-y); mask-composite: intersect; }
 /* Where the frame is sure to fit the window, the page never scrolls, so it clips and the frame may let its light out. */
 @supports (zoom: 1) and (width: calc(1cqw * tan(atan2(1px, 1px)))) {
   .login { overflow: clip; }
