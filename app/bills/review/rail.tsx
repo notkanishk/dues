@@ -472,7 +472,14 @@ function Cell({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
               <CropSlot v={v} k={k} h={56} cand={g.i} act="view" />
               {groups.length > 1 && (
                 <div className="B-cn">
-                  <span className="kh">{g.n.join("/")}</span> {g.pl}
+                  {g.n.length > 1 ? (
+                    <span className="kh" role="img" aria-label={W.ARIA.candidates(g.n)}>
+                      {g.n.join("/")}
+                    </span>
+                  ) : (
+                    <span className="kh">{g.n[0]}</span>
+                  )}{" "}
+                  {g.pl}
                 </div>
               )}
             </div>
