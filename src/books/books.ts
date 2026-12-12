@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, claims, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
@@ -53,7 +53,7 @@ import {
   type Rejected,
   type Slice,
 } from "./core";
-import { advancesOf, decideFund, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
+import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
 import { decidePurpose, isPurposeCommand, listPurposes, preselectedOf, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
 import {
   decidePaymentMethod,
@@ -874,7 +874,8 @@ async function write(tx: Tx, event: Event, at: Date) {
 
 // The audit insert meets a racing key first (audit_log_idempotency_key); idempotency_keys_pkey is kept as the backstop.
 // bills_on_claim_number: two Claimants put one Bill on a Claim at once (D5); the rerun sees the other's and is refused.
-const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number"];
+// form_templates_sha256_unique: two admins store the same bytes at once; the rerun finds the other's file and stores nothing.
+const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number", "form_templates_sha256_unique"];
 const isKeyRace = (e: unknown) => {
   const cause = (e as { cause?: { code?: string; constraint?: string } })?.cause;
   return cause?.code === "23505" && KEY_CONSTRAINTS.includes(cause.constraint ?? "");
@@ -943,7 +944,7 @@ async function stageFund(tx: Tx, actor: Actor, command: FundCommand, at: Date): 
     entries: fundEntries(slice, decision.events, actor),
     jobs: [],
     commit: async () => {
-      for (const event of decision.events) await writeFund(tx, event, at);
+      for (const event of decision.events) await writeFund(tx, event, at, command);
     },
   };
 }
@@ -1064,24 +1065,27 @@ export function createBooks({ db, now, enqueue }: Deps) {
     });
   }
 
-  return {
-    /**
-     * Every write. Typed rejections; throws when the database fails, or with OwnersMoved when owners still moved under it
-     * after 3 tries, and then nothing is written.
-     */
-    async execute(actor: Actor, command: AnyCommand, opts: { idempotencyKey?: string } = {}): Promise<Result> {
-      if (!mayEnter(actor)) return forbidden;
-      for (let tries = 1; ; tries++) {
-        try {
-          return await attempt(actor, command, opts.idempotencyKey);
-        } catch (e) {
-          // Two Actors raced on one new key, or a Bill changed owner before the lock: the transaction rolled back; rerun it.
-          // ponytail: 3 tries, then the error reaches the caller; a backoff or more tries if owners ever churn that fast.
-          if (tries < 3 && (isKeyRace(e) || e instanceof OwnersMoved)) continue;
-          throw e;
-        }
+
+  /**
+   * Every write. Typed rejections; throws when the database fails, or with OwnersMoved when owners still moved under it
+   * after 3 tries, and then nothing is written.
+   */
+  async function execute(actor: Actor, command: AnyCommand, opts: { idempotencyKey?: string } = {}): Promise<Result> {
+    if (!mayEnter(actor)) return forbidden;
+    for (let tries = 1; ; tries++) {
+      try {
+        return await attempt(actor, command, opts.idempotencyKey);
+      } catch (e) {
+        // Two Actors raced on one new key, or a Bill changed owner before the lock: the transaction rolled back; rerun it.
+        // ponytail: 3 tries, then the error reaches the caller; a backoff or more tries if owners ever churn that fast.
+        if (tries < 3 && (isKeyRace(e) || e instanceof OwnersMoved)) continue;
+        throw e;
       }
-    },
+    }
+  }
+
+  return {
+    execute,
 
     /**
      * What a command would do, before the Claimant confirms (platform-foundations "Automatic changes are shown", D1): the
@@ -1139,6 +1143,21 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!mayEnter(actor)) return forbidden;
       const templates = await templatesOf(db, actor, fundId);
       return templates ? { ok: true as const, templates } : notFound;
+    },
+
+    /** StoreFormTemplate through execute (an admin only, audited), then the file's key, new or the same bytes' (owner F1). */
+    async storeFormTemplate(actor: Actor, file: Uint8Array) {
+      const result = await execute(actor, { type: "StoreFormTemplate", file });
+      if (!result.ok) return result;
+      const [row] = await db.select({ id: formTemplates.id }).from(formTemplates).where(eq(formTemplates.sha256, sha256Of(file)));
+      return { ok: true as const, id: row!.id };
+    },
+
+    /** The Actor's effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. */
+    async formTemplateFile(actor: Actor, fundId: string) {
+      if (!mayEnter(actor)) return forbidden;
+      const read = await formTemplateOf(db, actor, fundId);
+      return read ? { ok: true as const, ...read } : notFound;
     },
 
     /** The Actor's Claims (an admin's by session: every Claimant's, D6), oldest first, each shown by its name or "Draft". */

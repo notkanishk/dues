@@ -22,6 +22,7 @@ const line = (over: Partial<ClaimLine> = {}): ClaimLine => ({
   remark: null,
   billNo: "GPB-1042",
   billDate: "2026-11-12",
+  paidOn: "2026-11-10",
   purpose: null,
   vendor: "Gizmo Parts Bazaar",
   person: "Dexter",

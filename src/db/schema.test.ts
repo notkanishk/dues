@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { eq, TransactionRollbackError } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -339,12 +339,53 @@ describe("Audit log", () => {
   });
 });
 
-// Owner S1, 12 Dec 2026: Owed to university leaves Dues, but expand/contract: its table and sequence stay (unused, empty)
-// so a rolled-back older build still runs. The follow-up PR after this deploys drops them.
-describe("Owed to university kept for rollback", () => {
-  it("still has its table and sequence", async () => {
-    const { rows } = await pool.query("select to_regclass('public.owed_to_university') is not null as t, to_regclass('public.owed_to_university_reference_seq') is not null as s");
+// Owner S1, 12 Dec 2026: Owed to university left Dues. Contract step of expand/contract (migration 0028): its table and
+// sequence go, but only once the table is empty; while any record exists the migration raises and drops nothing.
+describe("Migration 0028: drop Owed to university", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0028_drop_owed_to_university.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
+  const gone = "select to_regclass('owed_to_university') is null as t, to_regclass('owed_to_university_reference_seq') is null as s";
+
+  it("has dropped its table and sequence", async () => {
+    const { rows } = await pool.query(gone);
     expect(rows[0]).toEqual({ t: true, s: true });
+  });
+
+  // Temporary objects of those names stand in for an old database's, for this session only, rolled back after.
+  const onOldDatabase = async (run: (client: import("pg").PoolClient) => Promise<void>) => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp sequence owed_to_university_reference_seq");
+      await client.query("create temp table owed_to_university (id uuid)");
+      await run(client);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  };
+
+  it("raises, and drops nothing, while the table holds a record", () =>
+    onOldDatabase(async (client) => {
+      await client.query("insert into owed_to_university values (gen_random_uuid())");
+      await expect(client.query(migration())).rejects.toMatchObject({ message: expect.stringMatching(/owed_to_university holds 1 record/) });
+    }));
+
+  it("drops an empty table and its sequence", () =>
+    onOldDatabase(async (client) => {
+      await client.query(migration());
+      const { rows } = await client.query(gone);
+      expect(rows[0]).toEqual({ t: true, s: true });
+    }));
+
+  it("runs again on a database that has neither", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(migration());
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
   });
 });
 
@@ -375,5 +416,60 @@ describe("Migration 0026: no personal close reason", () => {
       await client.query("rollback");
       client.release();
     }
+  });
+});
+
+// Owner F1, 12 Dec 2026: form_template becomes the key of a stored Word file. Text that names no file stops the migration.
+describe("Migration 0029: form template files", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0029_form_template_files.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
+
+  it.each(["funds", "fund_versions"])("raises, and changes nothing, while %s holds a form_template", async (table) => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table funds (form_template text)");
+      await client.query("create temp table fund_versions (form_template text)");
+      await client.query(`insert into ${table} values ('travel-form.docx')`);
+      await expect(client.query(migration())).rejects.toMatchObject({ message: expect.stringMatching(/form_template is now a stored file/) });
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
+  it("runs on an old database whose form_template is text and NULL throughout", async () => {
+    // The public tables put back as before 0029, inside a transaction that is rolled back after.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("alter table funds drop constraint funds_form_template_form_templates_id_fk");
+      await client.query("alter table fund_versions drop constraint fund_versions_form_template_form_templates_id_fk");
+      await client.query("drop table form_templates");
+      await client.query("update funds set form_template = null");
+      await client.query("update fund_versions set form_template = null");
+      await client.query("alter table funds alter column form_template type text");
+      await client.query("alter table fund_versions alter column form_template type text");
+      await client.query(migration());
+      const { rows } = await client.query("select table_name, data_type from information_schema.columns where column_name = 'form_template' and table_schema = 'public' order by table_name");
+      expect(rows).toEqual([
+        { table_name: "fund_versions", data_type: "uuid" },
+        { table_name: "funds", data_type: "uuid" },
+      ]);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
+  it("keeps one row per file: the same bytes twice are refused, the checksum is Postgres's own", async () => {
+    const bytes = Buffer.from(`PK fictional form ${randomUUID()}`);
+    const { rows } = await pool.query("insert into form_templates (content) values ($1) returning sha256", [bytes]);
+    expect(rows[0].sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+    await expect(pool.query("insert into form_templates (content) values ($1)", [bytes])).rejects.toMatchObject({ code: "23505" });
+  });
+
+  it("refuses any content type but a Word .docx, and a file over 5 MiB", async () => {
+    await expect(pool.query("insert into form_templates (content, content_type) values ($1, 'application/pdf')", [Buffer.from(randomUUID())])).rejects.toMatchObject({ code: CHECK_VIOLATION });
+    await expect(pool.query("insert into form_templates (content) values ($1)", [Buffer.alloc(5 * 1024 * 1024 + 1, 1)])).rejects.toMatchObject({ code: CHECK_VIOLATION });
   });
 });

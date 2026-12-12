@@ -155,7 +155,7 @@ The system SHALL compute a Claim's total as the sum of its Claim lines rounded u
 - **THEN** its total is ₹411.00
 
 ### Requirement: Funds define how a Claim is made
-The system SHALL give each Fund a name; a mail builder (To, CC, subject, body), where each Fund keeps its own To and CC and a Claimant's personal version of the Fund can change them, with the variables {claimant}, {claim_name}, {total}, {total_in_words}, {bill_count}, {date_range}, {purpose} and {breakdown}; notes shown only to Dues users and MUST NOT be put in the mail or the form; a form template (a Word file with placeholders, from which the PDF is made); a file-name pattern; a claim-name pattern such as {Month}{n}; a "What for?" hint shown as grey example text on the upload prompt; and an Archive that hides the Fund from the prompt while its history is kept and that the Fund's creator or an admin can undo (unarchive), with the same rights as archiving. Makerspace SHALL be a Fund like any other, first by default, with its template starting as today's Contingency Reimbursement Form. No budget or cap exists for a Fund for now.
+The system SHALL give each Fund a name; a mail builder (To, CC, subject, body), where each Fund keeps its own To and CC and a Claimant's personal version of the Fund can change them, with the variables {claimant}, {claim_name}, {total}, {total_in_words}, {bill_count}, {date_range}, {purpose} and {breakdown}; notes shown only to Dues users and MUST NOT be put in the mail or the form; a form template (a Word file with placeholders, from which the PDF is made, stored in Dues as a file); a file-name pattern; a claim-name pattern such as {Month}{n}; a "What for?" hint shown as grey example text on the upload prompt; and an Archive that hides the Fund from the prompt while its history is kept and that the Fund's creator or an admin can undo (unarchive), with the same rights as archiving. Makerspace SHALL be a Fund like any other, first by default, with its template starting as today's Contingency Reimbursement Form. No budget or cap exists for a Fund for now.
 
 #### Scenario: Own recipients
 - **WHEN** two Funds have different To and CC
@@ -202,11 +202,23 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 
 #### Scenario: Breakdown
 - **WHEN** the body contains {breakdown}
-- **THEN** it lists the Claim's lines grouped by Purpose
+- **THEN** it lists the Claim's lines grouped by Purpose, one "- what: amount" line each, the lines of no Purpose first with no heading and each Purpose's lines under its name
+
+#### Scenario: Date range
+- **WHEN** the body contains {date_range} and the Claim's Bills are dated 3 and 28 November 2026
+- **THEN** it reads "3–28 Nov 2026"; across months "28 Oct – 3 Nov 2026", across years "28 Dec 2026 – 3 Jan 2027", and one date alone when all are the same day
+
+#### Scenario: Date range of No bills
+- **WHEN** the body contains {date_range} and no line of the Claim has a Bill date (every line a No bill)
+- **THEN** it is the range of those lines' Payment dates; with none of those either it is empty, and an empty variable takes one space with it ("Claim {date_range} for" reads "Claim for")
+
+#### Scenario: Several Purposes
+- **WHEN** the subject contains {purpose} and the Claim has lines of "Robotics club" and then "O-week"
+- **THEN** it reads "Robotics club, O-week"
 
 #### Scenario: No-bill line in the breakdown
 - **WHEN** the body contains {breakdown} and a line comes from a no-bill Bill
-- **THEN** that line is marked "no bill"
+- **THEN** that line is marked "no bill": "- Auto to hardware market: ₹60.00 (no bill)"
 
 #### Scenario: Edit before it is made
 - **WHEN** the Claimant changes a word in the draft body

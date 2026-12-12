@@ -1,9 +1,11 @@
 // Funds inside Books (design §1 lists the Fund command family there): pure rules first, then the shell's loads, writes
 // and reads. Claims, Purposes and the Advance read Funds in Books' transaction, so they live under the same Actor Seam.
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { claims, expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { claims, expenses, FORM_TEMPLATE_MAX_BYTES, formTemplates, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { isDocx } from "@/src/claims/form";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { Tx } from "./books";
 import { type Actor, advanceLeft, advanceState, isAdmin, MAKERSPACE, own } from "./core";
@@ -102,7 +104,13 @@ export type HideFund = { readonly type: "HideFund"; readonly fundId: string; rea
  * it on or replaces the total (never a top-up); null turns it off. Never another Claimant's, an admin's included.
  */
 export type SetAdvance = { readonly type: "SetAdvance"; readonly fundId: string; readonly total: Money | null };
-export type FundCommand = CreateFund | EditFund | ShareFund | ArchiveFund | UnarchiveFund | SetPersonalVersion | ResetToTeamVersion | OrderFunds | HideFund | SetAdvance;
+/**
+ * Stores a Word file as a form template (owner F1), for EditFund, CreateFund or SetPersonalVersion to name: an admin only.
+ * The same bytes are the same file, so storing them again changes nothing. ponytail: no idempotency key is needed (the
+ * bytes are their own key) and none should be given: it would keep the command, bytes and all, in idempotency_keys.
+ */
+export type StoreFormTemplate = { readonly type: "StoreFormTemplate"; readonly file: Uint8Array };
+export type FundCommand = CreateFund | EditFund | ShareFund | ArchiveFund | UnarchiveFund | SetPersonalVersion | ResetToTeamVersion | OrderFunds | HideFund | SetAdvance | StoreFormTemplate;
 /** Every Fund command, once: the type makes a new one fail the typecheck until it is listed here. */
 const FUND_COMMAND_TYPES: Record<FundCommand["type"], true> = {
   CreateFund: true,
@@ -115,6 +123,7 @@ const FUND_COMMAND_TYPES: Record<FundCommand["type"], true> = {
   OrderFunds: true,
   HideFund: true,
   SetAdvance: true,
+  StoreFormTemplate: true,
 };
 const FUND_COMMANDS: readonly string[] = Object.keys(FUND_COMMAND_TYPES);
 export const isFundCommand = (command: { type: string }): command is FundCommand => FUND_COMMANDS.includes(command.type);
@@ -136,7 +145,9 @@ export type FundEvent =
   | { readonly type: "FundHidden"; readonly fundId: string; readonly claimantId: string; readonly hidden: boolean }
   | { readonly type: "AdvanceTurnedOn"; readonly fundId: string; readonly claimantId: string; readonly total: Money }
   | { readonly type: "AdvanceTotalChanged"; readonly fundId: string; readonly claimantId: string; readonly from: Money; readonly to: Money }
-  | { readonly type: "AdvanceTurnedOff"; readonly fundId: string; readonly claimantId: string };
+  | { readonly type: "AdvanceTurnedOff"; readonly fundId: string; readonly claimantId: string }
+  /** Its size and checksum only: the audit log never holds the file. */
+  | { readonly type: "FormTemplateStored"; readonly formTemplateId: string; readonly bytes: number; readonly sha256: string };
 /** Every Fund event, once, by whose it is: the Fund's own row, the Actor's settings or their Advance. `satisfies` makes a new event fail the typecheck until it is listed. */
 const EVENT_ON = {
   FundCreated: "fund",
@@ -151,7 +162,8 @@ const EVENT_ON = {
   AdvanceTurnedOn: "advance",
   AdvanceTotalChanged: "advance",
   AdvanceTurnedOff: "advance",
-} as const satisfies Record<FundEvent["type"], "fund" | "settings" | "advance">;
+  FormTemplateStored: "form_template",
+} as const satisfies Record<FundEvent["type"], "fund" | "settings" | "advance" | "form_template">;
 
 export type FundState = {
   readonly id: string;
@@ -166,7 +178,14 @@ export type FundState = {
   /** The Actor's own Advance total; null while off. */
   readonly advance: Money | null;
 };
-export type FundSlice = { readonly newId: string | null; readonly funds: Readonly<Record<string, FundState>> };
+export type FundSlice = {
+  readonly newId: string | null;
+  readonly funds: Readonly<Record<string, FundState>>;
+  /** The command's formTemplate names a stored file (form_templates). */
+  readonly formTemplateStored?: boolean;
+  /** StoreFormTemplate: the key of a stored file with the same bytes, if there is one. */
+  readonly sameFile?: string | null;
+};
 type Rejection = { readonly ok: false; readonly reason: "not_found" | "forbidden" | "invalid_transition" | "validation"; readonly field?: string };
 export type FundDecision = { readonly ok: true; readonly events: readonly FundEvent[] } | Rejection;
 
@@ -179,8 +198,17 @@ const validMail = (v: unknown) => {
   const m = v as Mail;
   return typeof v === "object" && isStrings(m.to) && isStrings(m.cc) && typeof m.subject === "string" && typeof m.body === "string";
 };
-const invalidField = (command: Partial<TeamFields>, keys: readonly (keyof TeamFields)[]) =>
-  keys.find((k) => (k === "mail" ? !validMail(command.mail) : k === "name" ? command.name !== undefined && !command.name?.trim() : !isText(command[k])));
+/** One validator for every path that writes Fund fields; a form template is null or the key of a stored file (owner F1). */
+const invalidField = (command: Partial<TeamFields>, keys: readonly (keyof TeamFields)[], slice: FundSlice) =>
+  keys.find((k) =>
+    k === "mail"
+      ? !validMail(command.mail)
+      : k === "name"
+        ? command.name !== undefined && !command.name?.trim()
+        : k === "formTemplate"
+          ? command.formTemplate != null && !slice.formTemplateStored
+          : !isText(command[k]),
+  );
 const TEAM_FIELDS = ["name", "notes", "claimNamePattern", ...OVERRIDABLE] as const satisfies readonly (keyof TeamFields)[];
 
 /** Only the fields given, and only those whose value changes (compared as values: jsonb does not keep key order). */
@@ -203,7 +231,7 @@ const valuesOf = <T>(changes: Changes<T>) => Object.fromEntries(Object.entries(c
 export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor): FundDecision {
   const ok = (...events: FundEvent[]): FundDecision => ({ ok: true, events });
   if (command.type === "CreateFund") {
-    const bad = invalidField(command, TEAM_FIELDS);
+    const bad = invalidField(command, TEAM_FIELDS, slice);
     if (bad || typeof command.name !== "string") return reject("validation", bad ?? "name");
     const fields: TeamFields = {
       name: command.name.trim(),
@@ -215,6 +243,13 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
       whatForHint: command.whatForHint ?? null,
     };
     return ok({ type: "FundCreated", fundId: slice.newId!, creatorId: actor.claimantId, fields });
+  }
+  if (command.type === "StoreFormTemplate") {
+    if (!isAdmin(actor)) return reject("forbidden");
+    const { file } = command;
+    if (!(file instanceof Uint8Array) || file.byteLength > FORM_TEMPLATE_MAX_BYTES || !isDocx(file)) return reject("validation", "formTemplate");
+    if (slice.sameFile) return ok(); // the same bytes are the same file
+    return ok({ type: "FormTemplateStored", formTemplateId: slice.newId!, bytes: file.byteLength, sha256: sha256Of(file) });
   }
   if (command.type === "OrderFunds") {
     const ids = command.fundIds;
@@ -229,7 +264,7 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
   switch (command.type) {
     case "EditFund": {
       if (!mayEditTeam) return reject("forbidden");
-      const bad = invalidField(command, TEAM_FIELDS);
+      const bad = invalidField(command, TEAM_FIELDS, slice);
       if (bad) return reject("validation", bad);
       const changes = changesOf(fund.fields, { ...command, name: command.name?.trim() }, TEAM_FIELDS);
       if (Object.keys(changes).length === 0) return ok(); // nothing changes, nothing is written
@@ -247,7 +282,7 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
       return fund.archived ? ok({ type: "FundUnarchived", fundId: fund.id }) : reject("invalid_transition");
     case "SetPersonalVersion": {
       if (!fund.team) return reject("invalid_transition"); // a private Fund has one version, its creator's
-      const bad = invalidField(command, OVERRIDABLE);
+      const bad = invalidField(command, OVERRIDABLE, slice);
       if (bad) return reject("validation", bad);
       const mine: Overridable = fund.mine ?? { mail: null, formTemplate: null, fileNamePattern: null, whatForHint: null };
       const changes = changesOf(mine, command, OVERRIDABLE);
@@ -283,7 +318,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The one key check before a lookup: anything else is never in the database, so it loads nothing (not_found). */
 export const isUuid = (id: unknown): id is string => typeof id === "string" && UUID.test(id);
 const idsOf = (command: FundCommand) =>
-  (command.type === "CreateFund" ? [] : command.type === "OrderFunds" ? (Array.isArray(command.fundIds) ? command.fundIds : []) : [command.fundId]).filter(isUuid);
+  (command.type === "OrderFunds" ? (Array.isArray(command.fundIds) ? command.fundIds : []) : "fundId" in command ? [command.fundId] : []).filter(isUuid);
+export const sha256Of = (file: Uint8Array) => createHash("sha256").update(file).digest("hex");
 
 /**
  * Whose lock a Fund command takes (D5): the Fund's creator for a change to the Fund itself, so the creator's and an
@@ -299,8 +335,16 @@ export async function fundOwners(tx: Tx, actor: Actor, command: FundCommand): Pr
 export async function loadFundSlice(tx: Tx, actor: Actor, command: FundCommand): Promise<FundSlice> {
   const ids = idsOf(command);
   const newId =
-    command.type === "CreateFund" ? (await tx.execute<{ id: string }>(sql`select uuidv7() as id`)).rows[0]!.id : null;
-  if (ids.length === 0) return { newId, funds: {} };
+    command.type === "CreateFund" || command.type === "StoreFormTemplate" ? (await tx.execute<{ id: string }>(sql`select uuidv7() as id`)).rows[0]!.id : null;
+  if (command.type === "StoreFormTemplate") {
+    if (!(command.file instanceof Uint8Array)) return { newId, funds: {}, sameFile: null };
+    const [same] = await tx.select({ id: formTemplates.id }).from(formTemplates).where(eq(formTemplates.sha256, sha256Of(command.file)));
+    return { newId, funds: {}, sameFile: same?.id ?? null };
+  }
+  const form = "formTemplate" in command ? command.formTemplate : null;
+  // Stored files are never deleted, so one seen here is still there at the write.
+  const formTemplateStored = isUuid(form) && (await tx.select({ id: formTemplates.id }).from(formTemplates).where(eq(formTemplates.id, form))).length > 0;
+  if (ids.length === 0) return { newId, funds: {}, formTemplateStored };
   // A change to the Fund takes its row for update, so its edits queue. A command on the Actor's own settings only shares
   // it: the Fund stays as read until it commits, and many Claimants' orders and versions never queue on each other.
   const rows = await tx
@@ -326,7 +370,7 @@ export async function loadFundSlice(tx: Tx, actor: Actor, command: FundCommand):
       advance: money(setting?.advancePaise ?? null, "INR"),
     };
   });
-  return { newId, funds: Object.fromEntries(states.map((s) => [s.id, s])) };
+  return { newId, funds: Object.fromEntries(states.map((s) => [s.id, s])), formTemplateStored };
 }
 
 const stateOf = (f: { team: boolean; archived: boolean } | undefined) => (!f ? null : f.archived ? "archived" : f.team ? "team" : "private");
@@ -336,6 +380,8 @@ const stateOf = (f: { team: boolean; archived: boolean } | undefined) => (!f ? n
 // several events whose later ones read earlier ones' effect.
 export function fundEntries(slice: FundSlice, events: readonly FundEvent[], actor: Actor) {
   return events.map((event) => {
+    if (event.type === "FormTemplateStored")
+      return { ownerId: actor.claimantId, event: event.type, entity: "form_template", entityId: event.formTemplateId, fromState: null, toState: null, payload: event };
     if (event.type === "FundsOrdered")
       return { ownerId: actor.claimantId, event: event.type, entity: "fund_order", entityId: actor.claimantId, fromState: null, toState: null, payload: event };
     // The Advance is the Actor's own; its entry keeps every total it ever had (no top-up records).
@@ -365,8 +411,12 @@ export function fundEntries(slice: FundSlice, events: readonly FundEvent[], acto
   });
 }
 
-export async function writeFund(tx: Tx, event: FundEvent, at: Date) {
+/** `command` is the one that made the event: a stored file's bytes come from it, never from the event. */
+export async function writeFund(tx: Tx, event: FundEvent, at: Date, command: FundCommand) {
   switch (event.type) {
+    case "FormTemplateStored":
+      await tx.insert(formTemplates).values({ id: event.formTemplateId, content: (command as StoreFormTemplate).file });
+      return;
     case "FundCreated":
       await tx.insert(funds).values({ id: event.fundId, creatorId: event.creatorId, ...event.fields, createdAt: at });
       return;
@@ -432,7 +482,8 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<F
   const [row] = await q
     .select({
       team: { mail: funds.mail, formTemplate: funds.formTemplate, fileNamePattern: funds.fileNamePattern, claimNamePattern: funds.claimNamePattern },
-      mine: { mail: fundVersions.mail, formTemplate: fundVersions.formTemplate, fileNamePattern: fundVersions.fileNamePattern },
+      // A not-null column first: Drizzle nulls a left-joined object when its first column is null, which dropped a version with no mail.
+      mine: { basedOn: fundVersions.basedOn, mail: fundVersions.mail, formTemplate: fundVersions.formTemplate, fileNamePattern: fundVersions.fileNamePattern },
     })
     .from(funds)
     .leftJoin(fundVersions, and(eq(fundVersions.fundId, funds.id), eq(fundVersions.claimantId, actor.claimantId)))
@@ -444,6 +495,15 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<F
     fileNamePattern: row.mine?.fileNamePattern ?? row.team.fileNamePattern,
     claimNamePattern: row.team.claimNamePattern,
   };
+}
+
+/** The Actor's effective form template file for a Claim of this Fund, as the form builder fills it; null when none is set. */
+export async function formTemplateOf(q: Q, actor: Actor, fundId: string): Promise<{ readonly template: Uint8Array | null } | null> {
+  const templates = await templatesOf(q, actor, fundId);
+  if (!templates) return null;
+  if (!templates.formTemplate) return { template: null };
+  const [row] = await q.select({ content: formTemplates.content }).from(formTemplates).where(eq(formTemplates.id, templates.formTemplate));
+  return { template: row!.content };
 }
 
 // ---- The Advance, read (expense-tracking "Advance balance", "Home lists and the Advance block") --------------------

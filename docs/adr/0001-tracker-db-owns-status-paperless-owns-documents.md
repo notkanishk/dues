@@ -10,3 +10,7 @@ The tracker keeps its own database of Expenses, Refunds, Claims and Statement li
 
 - Documents are linked by paperless document ID; the tracker never copies file contents into its own store.
 - Paperless metadata the tracker writes (tags, custom fields) is a convenience for browsing inside paperless, not the record of truth. If the two disagree, the tracker wins.
+
+## Amendment, 13 Dec 2026
+
+Owner F1 (12 Dec 2026): a Fund's form template, the Word file the Claim form is filled from, is stored in Dues itself, its bytes in Postgres (`form_templates`, migration 0029), not in paperless-ngx. It is configuration Dues reads to make a document, not a document Dues tracks; the filled forms and Bills still go to paperless.

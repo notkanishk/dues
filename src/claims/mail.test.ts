@@ -11,7 +11,7 @@ import { mailEml, mailZip, type BillFile } from "./mail";
 
 const rupees = (text: string): Money => parseRupees(text) ?? (() => { throw new Error(text); })();
 const line = (billId: string, over: Partial<ClaimLine> = {}): ClaimLine => ({
-  billId, kind: "invoice", what: "Solder", amount: rupees("180.00"), remark: null, billNo: "GPB-1042", billDate: "2026-11-12",
+  billId, kind: "invoice", what: "Solder", amount: rupees("180.00"), remark: null, billNo: "GPB-1042", billDate: "2026-11-12", paidOn: "2026-11-10",
   purpose: null, vendor: "Gizmo Parts Bazaar", person: "Dexter", fileName: null, ...over,
 });
 const MAIL = { to: ["accounts@example.org", "dean@example.org"], cc: ["lab@example.org"], subject: "Reimbursement {claim_name}", body: "Dear Sir,\nPlease find {claim_name} for {total}.\n\nThanks,\n{claimant}" };

@@ -26,6 +26,16 @@ const brokenTags = (error: unknown): string[] => {
 };
 const invalid = (unknown: string[]): TemplateInvalid => ({ ok: false, code: "template_invalid", unknown });
 
+const hasDocument = (zip: PizZip) => zip.file("word/document.xml") !== null;
+/** A Word .docx Dues can take as a form template: a zip holding word/document.xml (tags are checked when it is filled). */
+export const isDocx = (file: Uint8Array) => {
+  try {
+    return hasDocument(new PizZip(file));
+  } catch {
+    return false; // pizzip throws plain errors, even strings
+  }
+};
+
 /** "2026-11-03" as the form prints it, "03/11/26" (the spike's form); a blank as "-". */
 const formDate = (iso: string | null) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}` : "-");
 
@@ -60,7 +70,7 @@ export function fillForm(pkg: ClaimPackage, template: Uint8Array): { readonly ok
   let doc: Docxtemplater<PizZip>;
   try {
     const zip = new PizZip(template);
-    if (!zip.file("word/document.xml")) return invalid([]);
+    if (!hasDocument(zip)) return invalid([]);
     doc = new Docxtemplater(zip, { paragraphLoop: true, nullGetter: (part) => (unknown.add(part.value), "") });
   } catch (error) {
     return invalid(brokenTags(error));
