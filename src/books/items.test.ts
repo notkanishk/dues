@@ -37,8 +37,8 @@ const inZone = async (timeZone: string) => {
  * Every item but Possible duplicate: these tests log the same ₹250.00 shop payment for many Claimants, which the duplicate
  * guard rightly warns about across Claimants; its own tests (possible-duplicates.test.ts) give each Claimant an amount of their own.
  */
-const itemsOf = async (actor: Actor, now: Date) => {
-  const read = await books.items(actor, now);
+const itemsOf = async (actor: Actor, now: Date, view?: "everyone") => {
+  const read = await books.items(actor, now, view);
   if (!read.ok) throw new Error(`expected items, got ${JSON.stringify(read)}`);
   return read.items.filter((i) => i.rule !== "possible_duplicate");
 };
@@ -109,19 +109,21 @@ describe("items(actor, now)", () => {
     expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 25 * 3_600_000))).toMatchObject([{ rule: "draft_waiting", expenseId }]);
   });
 
-  it("shows only the Actor's own items; an admin by session sees every Claimant's, each in its own Claimant's name", async () => {
+  it("shows the viewer's own items; an admin sees others' only on the Everyone view, each in its own Claimant's name (owner M4)", async () => {
     const [mickey, donald] = [claimant(), claimant()];
     const mine = await shop(mickey);
     const theirs = await shop(donald);
     const later = new Date(LOGGED.getTime() + 15 * DAY);
-    expect((await itemsOf(mickey, later)).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
-    const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
-    const seen = (await itemsOf(admin, later)).filter((i) => "expenseId" in i && [mine.expenseId, theirs.expenseId].includes(i.expenseId));
-    expect(seen).toMatchObject([
+    const ofThese = (items: Awaited<ReturnType<typeof itemsOf>>) => items.filter((i) => "expenseId" in i && [mine.expenseId, theirs.expenseId].includes(i.expenseId));
+    expect(ofThese(await itemsOf(mickey, later)).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
+    expect(ofThese(await itemsOf(mickey, later, "everyone")).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
+    const admin: Actor = { ...mickey, roles: ["claimant", "admin"] };
+    expect(ofThese(await itemsOf(admin, later)).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
+    expect(ofThese(await itemsOf(admin, later, "everyone"))).toMatchObject([
       { expenseId: mine.expenseId, claimantId: mickey.claimantId },
       { expenseId: theirs.expenseId, claimantId: donald.claimantId },
     ]);
-    expect(await itemsOf({ ...admin, via: "mcp" }, later)).toEqual([]);
+    expect(ofThese(await itemsOf({ ...admin, via: "mcp" }, later, "everyone")).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
   });
 
   it("is forbidden without the claimant role", async () => {
@@ -142,5 +144,19 @@ describe("home(actor)", () => {
       readyToFile: [{ fundId: MAKERSPACE, bills: [{ billId: ready.billId, block: null, reference: expect.stringMatching(/^B-\d+$/) }], billIds: [ready.billId], total: rupees(25000), draft: null, claimantId: mickey.claimantId }],
       filedAwaitingMoney: [],
     });
+  });
+
+  it("shows the viewer's own lists; an admin sees others' only on the Everyone view (owner M4)", async () => {
+    const [mickey, donald] = [claimant(), claimant()];
+    const mine = await shop(mickey);
+    const theirs = await shop(donald);
+    const admin: Actor = { ...mickey, roles: ["claimant", "admin"] };
+    const waiting = async (view?: "everyone") => {
+      const read = await books.home(admin, view);
+      if (!read.ok) throw new Error("expected Home");
+      return read.waitingForInvoice.map((w) => w.expenseId).filter((id) => [mine.expenseId, theirs.expenseId].includes(id));
+    };
+    expect(await waiting()).toEqual([mine.expenseId]);
+    expect(await waiting("everyone")).toEqual([mine.expenseId, theirs.expenseId]);
   });
 });

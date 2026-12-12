@@ -230,4 +230,12 @@ describe("review.css", () => {
     expect(fc).toMatch(/\.review \.tube::before, \.review \.hl::before \{[^}]*box-shadow:\s*none/);
     expect(fc).toMatch(/\.review #toast \{[^}]*outline:\s*1px solid CanvasText/);
   });
+
+  it("MD8: the undo history rows take system colours in forced colours, whichever theme the OS is in", () => {
+    const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.review #hist[^{]*\{[^}]*color:\s*CanvasText/);
+    expect(fc).toMatch(/\.review #hist[^{]*\{[^}]*background:\s*Canvas\b/);
+    expect(fc).toMatch(/\.review \.hs \{[^}]*forced-color-adjust:\s*auto/); // .hl's "none" does not reach the rows
+    expect(fc).toMatch(/\.review #hist :is\(\.hn, \.hd[^{]*\{[^}]*color:\s*CanvasText/);
+  });
 });

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import { fixtureReview } from "@/src/review/fixture";
 import { Editor, Foot, Row, type UI } from "./rail";
+import * as W from "./words";
 
 // While a command is in flight, the control that sent it is aria-disabled and an open editor is read-only.
 async function bills() {
@@ -12,6 +13,22 @@ async function bills() {
 }
 const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", editError: "", cur: true, busy, hover: null, ...more });
 const ed = { commit() {}, cancel() {} };
+
+describe("P3-1: the phone caption of two readings in one place", () => {
+  it("keeps the visible 1/2 inside its spoken name", async () => {
+    const bs = await bills();
+    const { Column } = await import("./rail");
+    const f = bs[1].fields.date; // two readings at one place, a third elsewhere: the caption shows
+    const c = f.candidates!;
+    const b = { ...bs[1], fields: { ...bs[1].fields, date: { ...f, candidates: [...c, { ...c[1], box: { ...c[1].box, rect: c[1].box.rect.map((x) => x + 7) as unknown as typeof c[1]["box"]["rect"] } }] } } };
+    const html = renderToStaticMarkup(<Column v={{ b, ctx: { bills: bs }, ui: ui(false, { phone: true }) }} ed={ed} canUndo={false} next={null} noText={false} />);
+    expect(html).toMatch(/aria-hidden="true">1\/2<\/span><span class="sr">1\/2, candidates 1 and 2</);
+  });
+  it("names three readings in one place the house way", () => {
+    expect(W.ARIA.candidates([1, 2, 3])).toBe("1/2/3, candidates 1, 2 and 3");
+    expect(W.ARIA.candidates([3])).toBe("candidate 3");
+  });
+});
 
 describe("in flight", () => {
   it("the primary and the candidates are aria-disabled, and only then", async () => {
