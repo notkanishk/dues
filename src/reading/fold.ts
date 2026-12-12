@@ -61,8 +61,8 @@ export type FoldInput = {
   today: string;
   /**
    * The Payment matched to the document's Expense (Bill review UX §2.2), from outside this document; none yet
-   * (invoice-first): every unconfirmed total and date stops (`no_payment`). A Payment proof's total always stops
-   * (`no_payment`): its Payment comes from its own reading. `otherBills` (≥ 0; absent on a one-Bill Expense) is the sum of
+   * (invoice-first): every unconfirmed total and date stops (`no_payment`). A Payment proof's total and date always stop
+   * (`no_payment`), when any Reader calls it one: its Payment comes from its own reading. `otherBills` (≥ 0; absent on a one-Bill Expense) is the sum of
    * the Expense's other Bills' totals, confirmed Bills only. The total is clean only when `otherBills` + total equals
    * `amount` exactly: a Bill that leaves room stops. The date must be within `PAYMENT_DAYS` of `date`, an ISO
    * yyyy-mm-dd; any other form never compares. Otherwise `conflict`.
@@ -152,6 +152,8 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
       .sort((a, b) => byText(a.id, b.id) || byText(JSON.stringify([a.family, a.invoice]), JSON.stringify([b.family, b.invoice])));
     const kinds = new Set(held.map((h) => h.invoice.kind));
     const kind: Kind = kinds.has("handwritten_bill") ? "handwritten_bill" : kinds.size === 1 ? [...kinds][0] : "other";
+    // any Reader calling it a Payment proof is enough: its Payment would be its own reading, no second witness
+    const proof = kinds.has("payment_confirmation");
     const onPage = (vendor: string) => (vendor.match(/[a-z]/gi)?.length ?? 0) >= 3 && pageText.some((t) => t.includes(wordsOf(vendor)));
 
     function gather<F extends FoldField>(field: F) {
@@ -249,15 +251,14 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
       // the Payment is the second witness (owner Q42): page labels alone let wrong totals through
       if ((f === "grand_total" || f === "bill_date") && counts.some((n) => n > 1)) reasons.push("several_invoices");
       if (f === "grand_total") {
-        // a Payment proof's Payment is its own reading: equal by construction, no second witness
-        if (!payment || kind === "payment_confirmation") reasons.push("no_payment");
+        if (!payment || proof) reasons.push("no_payment");
         else if (single) {
-          const paise = (single.candidate.value as Money).paise;
-          if ((payment.otherBills?.paise ?? 0) + paise !== payment.amount.paise) reasons.push("conflict");
+          const paise = (single.candidate.value as Money).paise, others = payment.otherBills?.paise ?? 0;
+          if (others < 0 || others + paise !== payment.amount.paise) reasons.push("conflict");
         }
       }
       if (f === "bill_date") {
-        if (!payment || kind === "payment_confirmation") reasons.push("no_payment"); // a proof's Payment date is its own reading
+        if (!payment || proof) reasons.push("no_payment");
         // a Payment date that is not an ISO day never compares: no month-first parse, and NaN never passes
         else if (single && !(validDate(payment.date) && days(single.candidate.value as string, payment.date) <= PAYMENT_DAYS)) reasons.push("conflict");
       }

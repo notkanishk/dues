@@ -677,6 +677,20 @@ describe("the Payment decides a clean total (redesign, owner Q42, 12 Dec 2026)",
     expect(open(read({}, bill, { amount: rupees(1000000), date: "2026-11-12" }).fields.grand_total).reasons).toEqual(["conflict"]);
   });
 
+  it("one Reader calling it a Payment proof is enough: total and date stop even when the kinds disagree", () => {
+    const both = fold({ readings: [
+      reading("r1", "anthropic", invoice({ vendor_gstin: null, bill_date_label: "Invoice Date", grand_total: "₹4,720.00", kind: "payment_confirmation" })),
+      reading("r2", "openai", invoice({ vendor_gstin: null, bill_date_label: "Invoice Date", grand_total: "₹4,720.00", kind: "tax_invoice" })),
+    ], pages: bill, validators: all, today, payment: paid })[0];
+    expect(open(both.fields.grand_total).reasons).toContain("no_payment");
+    expect(open(both.fields.bill_date).reasons).toContain("no_payment");
+  });
+
+  it("a negative otherBills never balances a total above the Payment", () => {
+    const p = read({}, bill, { amount: rupees(372000), date: "2026-11-12", otherBills: rupees(-100000) });
+    expect(open(p.fields.grand_total)).toMatchObject({ status: "stop", reasons: ["conflict"] });
+  });
+
   it("a Payment proof's total and date stop even equal to the Payment: its Payment comes from its own reading, no second witness", () => {
     const p = read({ kind: "payment_confirmation" }, bill);
     expect(open(p.fields.grand_total)).toMatchObject({ status: "stop", value: rupees(472000), reasons: ["no_payment"] });
