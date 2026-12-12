@@ -536,6 +536,12 @@
   .review .sheet:not(.miss) { forced-color-adjust: none; }
   .review :is(.bx, .bx.f, .bx.bad) { forced-color-adjust: none; border-color: CanvasText; border-width: calc(2px * var(--zi, 1)); box-shadow: 0 0 0 calc(2px * var(--zi, 1)) Canvas; mix-blend-mode: normal; } /* :is() outranks .bx.total and its kin */
   .review .bx.other { opacity: 1; }
+  /* MD8: .hl above switches the OS palette off for its tube, and that inherits into the rows, which then kept the app's ink
+     on a Canvas the OS had repainted (light OS on a dark app, or the reverse). The rows take the system colours back. */
+  .review #hist { color: CanvasText; background: Canvas; }
+  .review .hs { forced-color-adjust: auto; }
+  .review #hist :is(.hn, .hd, .hd .k, .hd b, .hend) { color: CanvasText; }
+  .review #hist .hd .ar { stroke: CanvasText; }
   .review .bx:focus-visible { outline-color: Highlight; }
   .review .sheet .it { forced-color-adjust: none; }
   /* "Point to it", "Edit" and the other text buttons keep a button's edge */
