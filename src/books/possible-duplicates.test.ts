@@ -153,13 +153,21 @@ describe("Possible duplicate in items(actor, now)", () => {
     expect(await duplicatesOf(mickey)).toMatchObject([{ billId: again, otherId: left }]);
   });
 
-  it("Cross-Claimant Bills: each Claimant is asked about their own Bill, and told only by whom the other is held", async () => {
+  it("Cross-Claimant Bills: each Claimant is asked about their own Bill, and told only by whom the other is held, or claimed once on a Claim", async () => {
     const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const mine = await shop(mickey, paise, "2026-11-20");
     const theirs = await shop(dexter, paise, "2026-11-24");
-    expect(await duplicatesOf(mickey)).toMatchObject([{ billId: mine, otherId: theirs, claimedBy: "Dexter" }]);
-    expect(await duplicatesOf(dexter)).toMatchObject([{ billId: theirs, otherId: mine, claimedBy: "Mickey" }]);
+    const [held] = await duplicatesOf(mickey);
+    expect(held).toMatchObject({ billId: mine, otherId: theirs, heldBy: "Dexter" });
+    expect(held).not.toHaveProperty("claimedBy");
+    expect(await duplicatesOf(dexter)).toMatchObject([{ billId: theirs, otherId: mine, heldBy: "Mickey" }]);
+    // On a Claim (even a draft one) the other side is claimed (owner, 12 Dec 2026: W2).
+    await db.update(bills).set({ kind: "informal", paperlessId: 7 }).where(eq(bills.id, theirs));
+    ok(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs] }));
+    const [claimed] = await duplicatesOf(mickey);
+    expect(claimed).toMatchObject({ billId: mine, otherId: theirs, claimedBy: "Dexter" });
+    expect(claimed).not.toHaveProperty("heldBy");
   });
 });
 

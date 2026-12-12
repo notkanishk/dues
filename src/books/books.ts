@@ -1135,13 +1135,14 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
      * description: each Expense's). The Actor's own; an admin's by session: every Claimant's (D6). Nothing is stored.
      * A Possible duplicate names what its Bill meets: by its Reference (a Ledger line: its Claim's name) when it is the
-     * same Claimant's, else only by whom it is already claimed (duplicate-guard "Cross-Claimant disclosure").
+     * same Claimant's, else only by whom it is already claimed (a Ledger line, or a Bill on a Claim) or else held
+     * (duplicate-guard "Cross-Claimant disclosure"; owner, 12 Dec 2026: W2).
      */
     async items(actor: Actor, now: Date) {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor);
       // ponytail: reads every Claimant's open Bills and every Ledger line on each call; index by amount and number form if it slows.
-      const { warnings, claimNames } = await openWarnings(db);
+      const { warnings, claimNames, onClaim } = await openWarnings(db);
       const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
       const others = [...new Set(warnings.map((w) => w.otherClaimantId))];
       const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
@@ -1153,7 +1154,17 @@ export function createBooks({ db, now, enqueue }: Deps) {
               ? item.otherClaimantId === claimantId
                 ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
                 : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
-                  { rule: item.rule, title: item.title, billId: item.billId, otherId: item.otherId, claimantId, reference: referenceOf(item.billId), claimedBy: names.get(item.otherClaimantId) ?? null }
+                  {
+                    rule: item.rule,
+                    title: item.title,
+                    billId: item.billId,
+                    otherId: item.otherId,
+                    claimantId,
+                    reference: referenceOf(item.billId),
+                    ...(claimNames.has(item.otherId) || onClaim.has(item.otherId)
+                      ? { claimedBy: names.get(item.otherClaimantId) ?? null }
+                      : { heldBy: names.get(item.otherClaimantId) ?? null }),
+                  }
               : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
