@@ -465,8 +465,8 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
         q
           .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${expenses.amountPaise})` })
           .from(expenses)
-          // A duplicate is the same payment logged twice (FUNCTIONAL §7), so it is no Payment; personal and written off
-          // stay spent (W2.9).
+          // A duplicate is the same payment logged twice (FUNCTIONAL §7), so it is no Payment; written off
+          // stays spent (W2.9).
           // Drafts are held out too: "draft Expenses MUST NOT lower it" (expense-tracking, Advance balance; decision A1).
           .where(
             and(

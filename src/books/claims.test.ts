@@ -501,11 +501,11 @@ describe("Draft edits", () => {
     const mickey = claimant();
     const a = await entry(mickey, 25000);
     claimIdOf(await books.execute(mickey, create(a.billId))); // its No bill on the draft: no choice to make (D2)
-    const close: Command = { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} };
+    const close: Command = { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {} };
     expect(ok(await books.preview(mickey, close)).events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillCancelled", "ExpenseClosed", "DraftClaimRemoved"]);
     expect(await books.preview(mickey, close)).toMatchObject({
       ok: true,
-      jobs: [retagJob({ expenseId: a.expenseId }, ["personal"])],
+      jobs: [retagJob({ expenseId: a.expenseId }, [])],
     });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]); // previewed, not closed
   });
@@ -516,7 +516,7 @@ describe("Draft edits", () => {
     const b = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
     // Closing e-a loads only e-a's Bills from the command; e-b's must still count, or the draft would go with b on it.
-    const closed = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} }));
+    const closed = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {} }));
     expect(closed.events.map((e) => e.type)).not.toContain("DraftClaimRemoved");
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
     const returned = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: b.expenseId, reason: "duplicate", refunds: {} }));
@@ -639,7 +639,7 @@ describe("Closing and returning while on a draft", () => {
     const a = await entry(mickey, 25000);
     const b = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
-    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {} }));
     expect(await statusOf(mickey, a.expenseId)).toEqual(["cancelled"]);
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "draft", lines: [{ billId: b.billId }], total: rupees(6000) } });
     expect((await db.select({ claimId: bills.claimId }).from(bills).where(eq(bills.id, a.billId)))[0]).toEqual({ claimId: null });
@@ -654,8 +654,8 @@ describe("Closing and returning while on a draft", () => {
     const mickey = claimant();
     const a = await entry(mickey, 25000);
     const claimId = await sentClaim(mickey, a.billId);
-    expect(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "personal", refunds: {} })).toEqual({ ok: false, reason: "needs_choice", billIds: [a.billId] });
-    expect(await books.closeChoices(mickey, a.expenseId, "personal")).toMatchObject({ ok: true, bills: [{ billId: a.billId, choices: ["keep", "leave"], recallFirst: claimId }] });
+    expect(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {} })).toEqual({ ok: false, reason: "needs_choice", billIds: [a.billId] });
+    expect(await books.closeChoices(mickey, a.expenseId, "written_off")).toMatchObject({ ok: true, bills: [{ billId: a.billId, choices: ["keep", "leave"], recallFirst: claimId }] });
   });
 
   it("returning a Bill on a draft Claim drops it from that Claim's lines and total", async () => {
@@ -682,30 +682,30 @@ describe("Closing per Bill with a document", () => {
   };
   const retag = (expenseId: string, addTags: string[]) => retagJob({ expenseId }, addTags);
   type Close = Extract<Command, { type: "CloseExpense" }>;
-  const closeOf = (expenseId: string, bills?: Close["bills"], reason: Close["reason"] = "personal"): Close => ({ type: "CloseExpense", expenseId, reason, refunds: {}, ...(bills && { bills }) });
+  const closeOf = (expenseId: string, bills?: Close["bills"], reason: Close["reason"] = "written_off"): Close => ({ type: "CloseExpense", expenseId, reason, refunds: {}, ...(bills && { bills }) });
   const writeOffsOf = (expenseId: string) =>
     db.select({ refundId: writeOffs.refundId, billId: writeOffs.billId, closeReason: writeOffs.closeReason, amountPaise: writeOffs.amountPaise }).from(writeOffs).where(eq(writeOffs.expenseId, expenseId));
 
   it("Nothing preselected: the choices read lists B-431 with all three, and a close without a choice is refused naming it, leaving no trace", async () => {
     const mickey = claimant();
     const a = await e213(mickey);
-    const read = await books.closeChoices(mickey, a.expenseId, "personal");
+    const read = await books.closeChoices(mickey, a.expenseId, "written_off");
     expect(read).toEqual({ ok: true, bills: [{ billId: a.billId, reference: expect.stringMatching(/^B-[1-9]\d*$/), amount: rupees(73000), status: "ready", choices: ["keep", "move", "drop"] }], keepAtMost: rupees(277000), refunds: [] });
     await refusedLeavesNoTrace(mickey, closeOf(a.expenseId), { ok: false, reason: "needs_choice", billIds: [a.billId] });
-    expect(await books.closeChoices(claimant(), a.expenseId, "personal")).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.closeChoices(claimant(), a.expenseId, "written_off")).toEqual({ ok: false, reason: "not_found" });
   });
 
-  it("Keep it: the ₹2,040.00 without a document is written off as personal in one write_offs row, B-431 stays ready, E-213 stays open", async () => {
+  it("Keep it: the ₹2,040.00 without a document is written off with that reason in one write_offs row, B-431 stays ready, E-213 stays open", async () => {
     const mickey = claimant();
     const a = await e213(mickey);
     const jobs = enqueued.length;
     // Listed before confirming (D1): the write-off, and no retag, before anything changes.
     const close = closeOf(a.expenseId, { [a.billId]: { choice: "keep" } });
-    const listed = { ok: true, events: [{ type: "ExpenseRemainderWrittenOff", expenseId: a.expenseId, reason: "personal", amount: rupees(204000) }] };
+    const listed = { ok: true, events: [{ type: "ExpenseRemainderWrittenOff", expenseId: a.expenseId, reason: "written_off", amount: rupees(204000) }] };
     expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [] });
     expect(await writeOffsOf(a.expenseId)).toEqual([]);
     expect(await books.execute(mickey, close)).toEqual(listed);
-    expect(await writeOffsOf(a.expenseId)).toEqual([{ refundId: null, billId: null, closeReason: "personal", amountPaise: 204000 }]);
+    expect(await writeOffsOf(a.expenseId)).toEqual([{ refundId: null, billId: null, closeReason: "written_off", amountPaise: 204000 }]);
     expect(enqueued).toHaveLength(jobs); // not closed: its documents keep their tags
     expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "open", closedReason: null, openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: [{ status: "ready" }] } });
     expect(await commandRows(mickey, "CloseExpense")).toMatchObject([{ event: "ExpenseRemainderWrittenOff", entity: "expense", entityId: a.expenseId, fromState: "open", toState: "open" }]);
@@ -718,7 +718,7 @@ describe("Closing per Bill with a document", () => {
     ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId }));
     await db.update(bills).set({ paperlessId: 8 }).where(eq(bills.id, b.billId));
     const close = closeOf(a.expenseId, { [a.billId]: { choice: "keep" }, [b.billId]: { choice: "drop" } });
-    const job = retagJob({ billId: b.billId, paperlessId: 8 }, ["personal"]);
+    const job = retagJob({ billId: b.billId, paperlessId: 8 }, []);
     expect(await books.preview(mickey, close)).toMatchObject({ ok: true, jobs: [job] });
     const jobs = enqueued.length;
     ok(await books.execute(mickey, close));
@@ -759,11 +759,11 @@ describe("Closing per Bill with a document", () => {
       events: [
         { type: "BillRemovedFromClaim", billId: a.billId, expenseId: a.expenseId },
         { type: "BillCancelled", billId: a.billId, expenseId: a.expenseId, reason: "cancelled" },
-        { type: "ExpenseClosed", expenseId: a.expenseId, reason: "personal" },
+        { type: "ExpenseClosed", expenseId: a.expenseId, reason: "written_off" },
         { type: "DraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: expect.any(String) },
       ],
     };
-    expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, ["personal"])] });
+    expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]);
     expect(await books.execute(mickey, close)).toEqual(listed);
     expect(await statusOf(mickey, a.expenseId)).toEqual(["cancelled"]);
@@ -774,7 +774,7 @@ describe("Closing per Bill with a document", () => {
     const mickey = claimant();
     const a = await e213(mickey);
     const claimId = await sentClaim(mickey, a.billId);
-    expect(await books.closeChoices(mickey, a.expenseId, "personal")).toMatchObject({ ok: true, bills: [{ billId: a.billId, choices: ["keep", "leave"], recallFirst: claimId }] });
+    expect(await books.closeChoices(mickey, a.expenseId, "written_off")).toMatchObject({ ok: true, bills: [{ billId: a.billId, choices: ["keep", "leave"], recallFirst: claimId }] });
     await refusedLeavesNoTrace(mickey, closeOf(a.expenseId, { [a.billId]: { choice: "drop" } }), { ok: false, reason: "locked" });
     expect(ok(await books.execute(mickey, closeOf(a.expenseId, { [a.billId]: { choice: "keep" } }))).events.map((e) => e.type)).toContain("ExpenseRemainderWrittenOff");
     expect(await statusOf(mickey, a.expenseId)).toContain("claimed");
@@ -784,7 +784,7 @@ describe("Closing per Bill with a document", () => {
     const mickey = claimant();
     const a = await e213(mickey);
     await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "lost", amountPaise: 100 })).rejects.toThrow();
-    await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "personal", billId: a.billId, amountPaise: 100 })).rejects.toThrow();
+    await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "written_off", billId: a.billId, amountPaise: 100 })).rejects.toThrow();
   });
 });
 
@@ -928,13 +928,13 @@ describe("Submitting, recall and Reimbursement", () => {
     ok(await books.execute(mickey, { type: "MarkReimbursed", claimId: first, reimbursedOn: "2026-12-20" }));
     // Settled once reimbursed, so not closable; corrected up, it is open again (a mismatch) and the close asks about it.
     await db.update(expenses).set({ amountPaise: 80000 }).where(eq(expenses.id, paid.expenseId));
-    const drop = { type: "CloseExpense", expenseId: paid.expenseId, reason: "personal", refunds: {}, bills: { [paid.billId]: { choice: "drop" } } } as const;
+    const drop = { type: "CloseExpense", expenseId: paid.expenseId, reason: "written_off", refunds: {}, bills: { [paid.billId]: { choice: "drop" } } } as const;
     expect((await books.preview(mickey, drop)).ok).toBe(true);
     expect(ok(await books.execute(mickey, drop)).events.map((e) => e.type)).toEqual(["ExpenseClosed"]);
     expect(await expenseOf(mickey, paid.expenseId)).toMatchObject({ status: "closed", bills: [{ status: "reimbursed" }] });
 
     const second = await sentClaim(mickey, left.billId);
-    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: left.expenseId, reason: "personal", refunds: {}, bills: { [left.billId]: { choice: "leave" } } }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: left.expenseId, reason: "written_off", refunds: {}, bills: { [left.billId]: { choice: "leave" } } }));
     expect(ok(await books.execute(mickey, { type: "MarkReimbursed", claimId: second, reimbursedOn: "2026-12-22" })).events.map((e) => e.type)).toEqual(["BillReimbursed", "ClaimReimbursed"]);
   });
 
@@ -961,19 +961,19 @@ describe("Submitting, recall and Reimbursement", () => {
     return { expenseId: a.expenseId, kept: a.billId, left: second!.id, claimId: await sentClaim(mickey, a.billId, second!.id) };
   };
   const leaving = (expenseId: string, kept: string, left: string) =>
-    ({ type: "CloseExpense", expenseId, reason: "personal", refunds: {}, bills: { [kept]: { choice: "keep" }, [left]: { choice: "leave" } } }) as const;
-  /** twoSent, closed as personal keeping B-431 and leaving B-432 on the Claim. */
+    ({ type: "CloseExpense", expenseId, reason: "written_off", refunds: {}, bills: { [kept]: { choice: "keep" }, [left]: { choice: "leave" } } }) as const;
+  /** twoSent, closed as written off keeping B-431 and leaving B-432 on the Claim. */
   const keptAndLeft = async (mickey: Actor) => {
     const { expenseId, kept, left, claimId } = await twoSent(mickey);
     expect(ok(await books.execute(mickey, leaving(expenseId, kept, left))).events.map((e) => e.type)).toEqual(["BillLeftOnClaim"]);
     return { expenseId, left, claimId };
   };
-  const leftRetag = (billId: string) => ({ name: "paperless.setTags", data: { billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } });
+  const leftRetag = (billId: string) => ({ name: "paperless.setTags", data: { billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: [] } });
 
   it("Close keeping B-431 and leaving B-432 on the submitted Claim: a recall's confirm lists taking B-432 off, cancelling it, writing off its ₹500.00 and retagging its document; reimbursed instead, B-432's document is not retagged reimb:reimbursed", async () => {
     const mickey = claimant();
     const { left, claimId } = await keptAndLeft(mickey);
-    // Recalling would take B-432 off, cancel it and write off its ₹500.00 as personal: listed before confirming
+    // Recalling would take B-432 off, cancel it and write off its ₹500.00 with the close reason: listed before confirming
     // (platform-foundations "Automatic changes are shown").
     expect(await books.preview(mickey, { type: "RecallClaim", claimId })).toMatchObject({
       ok: true,
@@ -981,7 +981,7 @@ describe("Submitting, recall and Reimbursement", () => {
         { type: "ClaimRecalled" },
         { type: "BillRemovedFromClaim", billId: left },
         { type: "BillCancelled", billId: left, reason: "cancelled" },
-        { type: "ExpenseRemainderWrittenOff", reason: "personal", amount: rupees(50000) },
+        { type: "ExpenseRemainderWrittenOff", reason: "written_off", amount: rupees(50000) },
       ],
       jobs: [claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)],
     });
@@ -995,7 +995,7 @@ describe("Submitting, recall and Reimbursement", () => {
     ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
     expect(enqueued.slice(-2)).toEqual([claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)]);
     expect(await expenseOf(mickey, expenseId)).toMatchObject({ status: "open", openAmount: rupees(0) });
-    expect((await db.select().from(writeOffs).where(eq(writeOffs.expenseId, expenseId))).map((w) => [w.closeReason, w.amountPaise])).toEqual([["personal", 50000]]);
+    expect((await db.select().from(writeOffs).where(eq(writeOffs.expenseId, expenseId))).map((w) => [w.closeReason, w.amountPaise])).toEqual([["written_off", 50000]]);
   });
 
   it("One Bill on two Claimants' Claims at once fails closed (design D5, bills_on_claim_number): exactly one holds it, the other is blocked", async () => {

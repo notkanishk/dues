@@ -222,7 +222,7 @@ describe("Check match and Claim unpaid", () => {
     expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
     expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
     // The payer's own Expense a draft or closed: the offer would be refused, so "can't link", not "offer".
-    for (const own of [{ draft: true }, { closedReason: "personal" as const }]) {
+    for (const own of [{ draft: true }, { closedReason: "written_off" as const }]) {
       const mine = expense({ id: "e-a", claimantId: a, payback: true, bills: [bill({ id: "b-a" })], ...own });
       expect(itemsFor({ expenses: [mine], shared: [shared[0]!] })).toEqual([expect.objectContaining({ next: "payback_not_open" })]);
     }

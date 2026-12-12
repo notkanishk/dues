@@ -880,15 +880,15 @@ describe("Closing an Expense", () => {
   };
   const retag = (expenseId: string, addTags: string[]) => retagJob({ expenseId }, addTags);
 
-  it("Close as personal: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
+  it("Close as written off: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
     const mickey = claimant();
     const { expenseId, refundId } = await withRefund(mickey);
     jobs.length = 0;
 
-    ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "personal", refunds: { [refundId]: "written_off" } }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "written_off", refunds: { [refundId]: "written_off" } }));
 
     const expense = await read(mickey, expenseId);
-    expect(expense).toMatchObject({ status: "closed", closedReason: "personal", reason: null });
+    expect(expense).toMatchObject({ status: "closed", closedReason: "written_off", reason: null });
     expect(expense.bills.map((b) => [b.amount?.paise, b.status, b.cancelReason])).toEqual([
       [130000, "cancelled", "cancelled"],
       [120000, "cancelled", "cancelled"],
@@ -896,7 +896,7 @@ describe("Closing an Expense", () => {
     expect(expense.refunds).toMatchObject([{ amount: rupees(50000), status: "written_off", refundedOn: null }]);
     // ₹3,000.00 − no live Bills − no Refunds left in Σ Refunds − ₹500.00 written off.
     expect(expense.openAmount).toEqual(rupees(250000));
-    expect(jobs).toEqual([retag(expenseId, ["personal"])]);
+    expect(jobs).toEqual([retag(expenseId, [])]);
     expect((await auditRowsOf(mickey)).slice(-4).map((r) => [r.event, r.entity, r.fromState, r.toState])).toEqual([
       ["BillCancelled", "bill", "expected", "cancelled"],
       ["BillCancelled", "bill", "expected", "cancelled"],
@@ -934,7 +934,7 @@ describe("Closing an Expense", () => {
     const { expenseId } = await withRefund(mickey);
     const before = await auditRowsOf(mickey);
     jobs.length = 0;
-    expect(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "personal", refunds: {} })).toEqual({
+    expect(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "written_off", refunds: {} })).toEqual({
       ok: false,
       reason: "validation",
       field: "refunds",
@@ -1230,7 +1230,7 @@ describe("Authorization at the Actor Seam", () => {
     CorrectExpense: { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000), purposeId: t.purposeId, whatFor: "PLA filament" },
     CorrectBill: { type: "CorrectBill", billId: t.fulfilledBillId, remarks: "Edited" },
     ConfirmDiffers: { type: "ConfirmDiffers", billId: t.fulfilledBillId },
-    CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "personal", refunds: { [t.refundId]: "expected" } },
+    CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "written_off", refunds: { [t.refundId]: "expected" } },
     CloseOrder: { type: "CloseOrder", billId: t.expectedBillId, choice: "not_claiming" },
     UndoCloseOrder: { type: "UndoCloseOrder", billId: t.expectedBillId },
     MoveBill: { type: "MoveBill", billId: t.fulfilledBillId, toExpenseId: otherExpenseId },

@@ -310,7 +310,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     });
 
     it("an offer while Mickey's Payback is a draft or closed: his item says why instead of offering", async () => {
-      for (const own of [{ draft: true }, { closedReason: "personal" }]) {
+      for (const own of [{ draft: true }, { closedReason: "written_off" }]) {
         const { mickey, payback } = await sharedBill();
         await db.update(expenses).set(own).where(eq(expenses.id, payback.expenseId));
         expect(await books.execute(mickey, offer(payback.billId))).toEqual({ ok: false, reason: "invalid_transition" });
@@ -412,7 +412,7 @@ describe("Undo of the link", () => {
   it("the colleague can always undo: Mickey closing his Payback afterwards does not trap Dexter's Expense", async () => {
     const world = await sharedBill();
     await linked(world);
-    ok(await books.execute(world.mickey, { type: "CloseExpense", expenseId: world.payback.expenseId, reason: "personal", refunds: {}, bills: { [world.payback.billId]: { choice: "drop" } } }));
+    ok(await books.execute(world.mickey, { type: "CloseExpense", expenseId: world.payback.expenseId, reason: "written_off", refunds: {}, bills: { [world.payback.billId]: { choice: "drop" } } }));
     // "drop" cancels Mickey's copy, so Dexter's shares it with no one: claimable, as after a return.
     expect(ok(await books.execute(world.dexter, undo(world.theirs.billId))).events).toContainEqual(expect.objectContaining({ type: "BillMergeUndone", claimable: true }));
     expect(await expenseRead(world.dexter, world.theirs.expenseId)).toMatchObject({ status: "open", paidBackBy: null });

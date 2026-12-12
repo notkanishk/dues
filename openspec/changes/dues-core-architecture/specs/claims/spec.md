@@ -442,7 +442,7 @@ The system SHALL let a Claimant recall a submitted Claim to draft for editing an
 
 #### Scenario: A Bill left on it is cancelled
 - **WHEN** a submitted Claim holding B-432, left on it when its Expense closed (Leave on Claim), is recalled
-- **THEN** B-432 comes off the Claim and is cancelled, and its document loses `reimb:claimed` as the close that left it would have retagged it (gaining `personal` when that close was personal)
+- **THEN** B-432 comes off the Claim and is cancelled, and its document loses `reimb:claimed` as the close that left it would have retagged it
 - **AND** if that close kept another Bill, so the Expense is still open, what B-432 covered is written off with that close's reason, never more than the Open amount then shows: a gap a correction made since stays a mismatch (expense-tracking "Keep it, then a gap reopens")
 - **AND** the confirm step lists all of that before anything changes (platform-foundations "Automatic changes are shown")
 

@@ -103,7 +103,7 @@ When one action of a Claimant changes other things too (a Bill leaves a draft Cl
 - **THEN** the confirm step lists that the draft has no Bills left and is removed, before anything changes
 
 #### Scenario: Listed before confirming a close
-- **WHEN** a Claimant is about to close E-214 as personal while its No bill of ₹250.00, which needs no choice, is on the Makerspace draft
+- **WHEN** a Claimant is about to close E-214 as written off while its No bill of ₹250.00, which needs no choice, is on the Makerspace draft
 - **THEN** the confirm step lists taking the No bill off the draft, cancelling it, and retagging E-214's documents in paperless-ngx before anything changes
 
 #### Scenario: Listed before confirming a recall

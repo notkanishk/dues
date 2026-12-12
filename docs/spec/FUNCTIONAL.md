@@ -124,13 +124,13 @@ Per Claimant and payee: the type the Claimant gave (shop, online order, paying s
 ```
 draft ──confirm──▶ open ──Open amount = 0 and all Bills reimbursed/cancelled──▶ settled
   │                  │
-  └──discard──▶ closed ◀──mark personal / duplicate / written off──┘
+  └──discard──▶ closed ◀──mark duplicate / written off──┘
 ```
 - `draft`: created from an Amazon pick or a Back-fill and not yet confirmed by the Claimant. Shared payment confirmations (W1) and bills (W4) skip `draft` and open the Expense directly.
 - `open`: confirmed, Open amount ≠ 0 or some Bill not yet reimbursed.
 - **Corrections:** amount, payee, date and Payment method stay editable until one of the Expense's Bills is on a submitted Claim; every edit goes to the audit log.
 - **Written-off remainder.** On an Order that stays open, the expected Bill's remainder can be closed as written off (W2.9, "Not claiming"): the Bill is cancelled, no Refund is expected, and the amount is the written off term of the Open amount, so the Order can settle. It is not an Expense closing and is not blocked by Bills on submitted Claims.
-- **Closing** (personal / duplicate / written off) asks what happens to each expected Refund (still expected, or written off) and cancels Bills without a document that are on no submitted or reimbursed Claim, taking any on a draft Claim off it first; each Bill with a document, and each No bill on a submitted or reimbursed Claim, gets a choice, nothing preselected: Keep it (only the part no kept Bill or counted Refund covers closes, written off), Move it to another payment, or Don't claim it (off a draft and cancelled; on a submitted Claim, recall it first or leave it on the Claim as sent; reimbursed, it stays reimbursed and nothing more is recorded: any money owed back is sorted outside Dues). See expense-tracking "Closing an Expense". In paperless the documents lose their `reimb:*` tag; closing as personal also adds `personal` (written only by Dues, only here), duplicate and written off add no tag.
+- **Closing** (duplicate / written off; owner S5, 12 Dec 2026: a personal purchase is never logged, so there is no personal close, and a mistaken entry is deleted while not on a sent Claim) asks what happens to each expected Refund (still expected, or written off) and cancels Bills without a document that are on no submitted or reimbursed Claim, taking any on a draft Claim off it first; each Bill with a document, and each No bill on a submitted or reimbursed Claim, gets a choice, nothing preselected: Keep it (only the part no kept Bill or counted Refund covers closes, written off), Move it to another payment, or Don't claim it (off a draft and cancelled; on a submitted Claim, recall it first or leave it on the Claim as sent; reimbursed, it stays reimbursed and nothing more is recorded: any money owed back is sorted outside Dues). See expense-tracking "Closing an Expense". In paperless the documents lose their `reimb:*` tag and gain none.
 - **Why it's open** (shown everywhere, drives reminders): `awaiting goods` (Bills expected, not fulfilled) · `refund owed` (Refund expected, other than a partial Refund claimed in full, which is handled outside Dues) · `bill missing` (fulfilled, no document; never for a `no_bill` Bill) · `mismatch ₹X` (nothing expected any more, but Bills + Refunds ≠ Payment) · `ready to file` (open; nothing expected or missing its document; no Refund expected other than one claimed in full; Open amount ₹0.00; nothing claimed and not yet reimbursed; at least one Bill ready; reimbursed and cancelled Bills don't block it) · `in claim` (all covered, a Bill claimed and not yet reimbursed, waiting for Reimbursement). `ready to file` and `in claim` never both apply. Reasons are chosen in the order awaiting goods, refund owed, bill missing, mismatch, in claim, ready to file.
 
 ### 3.2 Bill
@@ -298,7 +298,7 @@ Rule: a dashboard list is one that should be empty, and filters read link fields
 
 **Document types:** Invoice · Informal bill · Payment proof · Claim form.
 
-**Tags:** `inbox` (paperless's own inbox flag, on every consumed document, removed when linked) · `reimb:ready` · `reimb:claimed` · `reimb:reimbursed` · `personal` (written only by Dues, §3.1).
+**Tags:** `inbox` (paperless's own inbox flag, on every consumed document, removed when linked) · `reimb:ready` · `reimb:claimed` · `reimb:reimbursed`. Dues writes no `personal` tag (owner S5, 12 Dec 2026).
 
 **Correspondents:** vendors (auto-learned; created on confirm in W4).
 

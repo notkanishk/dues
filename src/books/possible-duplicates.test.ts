@@ -148,7 +148,7 @@ describe("Possible duplicate in items(actor, now)", () => {
     const paise = unique();
     const left = await shop(mickey, paise, "2026-11-19");
     await submitted(mickey, left);
-    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: await expenseOf(left), reason: "personal", refunds: {}, bills: { [left]: { choice: "leave" } } }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: await expenseOf(left), reason: "written_off", refunds: {}, bills: { [left]: { choice: "leave" } } }));
     const again = await shop(mickey, paise, "2026-11-21");
     expect(await duplicatesOf(mickey)).toMatchObject([{ billId: again, otherId: left }]);
   });

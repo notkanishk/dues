@@ -260,8 +260,8 @@ describe("Closing what is left of an Order (W2.9)", () => {
 
   it("records on a Bill left on its submitted Claim the reason of the close that left it, one of the three close reasons", async () => {
     const expense = await logExpense(mickey);
-    const [bill] = await db.insert(bills).values({ expenseId: expense.id, amountPaise: 27000, leftOnClaim: "personal" }).returning();
-    expect(bill!.leftOnClaim).toBe("personal");
+    const [bill] = await db.insert(bills).values({ expenseId: expense.id, amountPaise: 27000, leftOnClaim: "written_off" }).returning();
+    expect(bill!.leftOnClaim).toBe("written_off");
     await refusedWith(CHECK_VIOLATION, db.insert(bills).values({ expenseId: expense.id, amountPaise: 1, leftOnClaim: "shrugged" }));
   });
 
@@ -371,6 +371,36 @@ describe("Migration 0026: Owed to university dropped", () => {
       await client.query("create temp sequence owed_to_university_reference_seq");
       await client.query(migration());
       expect((await client.query("select to_regclass('owed_to_university') as t")).rows[0]).toEqual({ t: null });
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+});
+
+// Owner S5, 12 Dec 2026: personal purchases are never logged, so "personal" is no close reason. Its migration stops rather
+// than guess what a closed-as-personal row should become.
+describe("Migration 0027: no personal close reason", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0027_no_personal_close_reason.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
+
+  it("refuses personal on an Expense, a write-off and a Bill left on its Claim", async () => {
+    const expense = await logExpense(mickey);
+    await refusedWith(CHECK_VIOLATION, db.update(expenses).set({ closedReason: "personal" }).where(eq(expenses.id, expense.id)));
+    await refusedWith(CHECK_VIOLATION, db.insert(writeOffs).values({ expenseId: expense.id, closeReason: "personal", amountPaise: 100 }));
+    await refusedWith(CHECK_VIOLATION, db.insert(bills).values({ expenseId: expense.id, kind: "invoice", amountPaise: 600, leftOnClaim: "personal" }));
+  });
+
+  it.each(["expenses", "write_offs", "bills"])("raises, and changes nothing, while %s holds a personal row", async (table) => {
+    // Temporary tables of those names shadow the public ones for this session only, as an old database would hold them.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table expenses (closed_reason text)");
+      await client.query("create temp table write_offs (close_reason text)");
+      await client.query("create temp table bills (left_on_claim text)");
+      const column = { expenses: "closed_reason", write_offs: "close_reason", bills: "left_on_claim" }[table];
+      await client.query(`insert into ${table} (${column}) values ('personal')`);
+      await expect(client.query(migration())).rejects.toMatchObject({ message: expect.stringMatching(/personal/) });
     } finally {
       await client.query("rollback");
       client.release();

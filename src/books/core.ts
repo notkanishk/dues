@@ -133,7 +133,7 @@ export type CorrectBill = {
 /** The Claimant confirms the document shows the edited values: the "differs from the document" mark is cleared. */
 export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId: string };
 /**
- * Closes a draft or open Expense as personal, duplicate or written off (expense-tracking "Closing an Expense" (D2);
+ * Closes a draft or open Expense as duplicate or written off (owner S5: a personal purchase is never logged) (expense-tracking "Closing an Expense" (D2);
  * the close code below cites it as "(D2)"). The Claimant answers for each expected Refund: it stays expected, or it is
  * written off; and chooses for each Fulfilled Bill with a document (D2), with nothing preselected. Every other live Bill is cancelled, off any draft
  * Claim first.
@@ -146,7 +146,7 @@ export type CloseExpense = {
   /** One choice for each Bill with a document that is not cancelled (closeChoices lists them); omitted: none chosen. */
   readonly bills?: Readonly<Record<string, BillCloseChoice>>;
 };
-export type CloseReason = "personal" | "duplicate" | "written_off";
+export type CloseReason = "duplicate" | "written_off";
 /**
  * What becomes of one Fulfilled Bill with a document, or any Bill on a submitted or reimbursed Claim, as its Expense
  * closes (D2). keep: it stays where it is, and the Expense stays open with it. move: as MoveBill moves it. drop (Don't
@@ -213,7 +213,7 @@ export function advanceState(total: Money | null, left: Money | null): AdvanceSt
 /** The remark a leftover's No bill starts with (FUNCTIONAL §2 Bill, W2.9); the Claimant can edit it. */
 export const NO_INVOICE_REMARK = "No invoice from seller";
 /** The close reasons, for decide and for the database's checks of every column that stores one. */
-export const CLOSE_REASONS = ["personal", "duplicate", "written_off"] as const satisfies readonly CloseReason[];
+export const CLOSE_REASONS = ["duplicate", "written_off"] as const satisfies readonly CloseReason[];
 // Every CloseReason is listed: this line stops compiling when one is missing.
 const _everyCloseReason: readonly (typeof CLOSE_REASONS)[number][] = [] as CloseReason[];
 /**
@@ -994,9 +994,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       }
       return ok(
         [...events, { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason }],
-        // Documents lose their reimb:* tag; only personal adds one (FUNCTIONAL §3.1). The Reaction finds them by Expense ID,
+        // Documents lose their reimb:* tag and gain none (FUNCTIONAL §3.1). The Reaction finds them by Expense ID,
         // but a Bill an earlier close left on its Claim keeps the tags that close gave it.
-        [{ name: "paperless.setTags", data: { expenseId: expense.id, ...closeTags(command.reason), ...(leftBefore.length && { exceptBillIds: leftBefore }) } }],
+        [{ name: "paperless.setTags", data: { expenseId: expense.id, ...CLOSE_TAGS, ...(leftBefore.length && { exceptBillIds: leftBefore }) } }],
       );
     }
     case "CloseOrder": {
@@ -1302,7 +1302,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         ],
         // Their Expense closes, so its documents lose their reimb:* tags as any close's do. ponytail: a kept document is
         // the Payback's Bill's now and is retagged with it too; its tags as the Payback's are open (tasks 5.6).
-        [{ name: "paperless.setTags", data: { expenseId: mine.id, ...closeTags("paid_back") } }],
+        [{ name: "paperless.setTags", data: { expenseId: mine.id, ...CLOSE_TAGS } }],
       );
     }
     case "UndoPaybackLink": {
@@ -1977,7 +1977,7 @@ const writtenOffAndRetagged = (expense: ExpenseState, byClose: readonly { reason
   const events: Event[] = [];
   const jobs: Job[] = [];
   for (const { reason, upTo, bills } of byClose) {
-    for (const { id, paperlessId } of bills) if (paperlessId !== null) jobs.push({ name: "paperless.setTags", data: { billId: id, paperlessId, ...closeTags(reason) } });
+    for (const { id, paperlessId } of bills) if (paperlessId !== null) jobs.push({ name: "paperless.setTags", data: { billId: id, paperlessId, ...CLOSE_TAGS } });
     if (!open || open.paise <= 0) continue;
     const amount = upTo && upTo.paise < open.paise ? upTo : open;
     events.push({ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason, amount });
@@ -1998,8 +1998,8 @@ function closable(slice: Slice, expenseId: string) {
   if (status !== "draft" && status !== "open") return reject("invalid_transition");
   return { ok: true as const, expense };
 }
-/** A closed document loses its reimb:* tag; only personal adds one (FUNCTIONAL §3.1). */
-const closeTags = (reason: CloseReason | "paid_back") => ({ removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: reason === "personal" ? ["personal"] : [] });
+/** A closed document loses its reimb:* tag and gains none (FUNCTIONAL §3.1; owner S5: no personal tag). */
+const CLOSE_TAGS = { removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: [] as string[] };
 /**
  * keepAtMost: the most a close's kept Bills' claimable amounts may total, so its Open amount ends at ₹0.00, never below:
  * the Payment less the Refunds the Open amount counts, what is already written off and the Bills an earlier close left on
