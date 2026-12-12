@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fixtureReview } from "@/src/review/fixture";
 import { conflict, isStop, payRel, stops } from "@/src/review/state";
-import { arrival, evText, primaryInfo, stateText } from "./text";
+import { arrival, evText, markName, primaryInfo, stateText } from "./text";
 
 // Spec test 2: the seam's codes for the five fixture bills at rest, in the comp's words.
 const actor = { claimantId: "text-test", roles: ["claimant"], via: "session" } as const;
@@ -74,6 +74,19 @@ describe("arriving at a Bill still being read (round 3)", () => {
     const bills = await batch();
     const b = { ...bills[0], reading: "reading" as const };
     expect(arrival(b, { bills })).toBe("Bill B-431, reading the bill");
-    expect(arrival(bills[0], { bills })).toBe("Bill B-431, ready to confirm");
+    expect(arrival(bills[0], { bills })).toBe("Bill B-431, ready to confirm, over ₹10,000.00");
+  });
+});
+
+describe("the Bill limit, spoken (12 Dec)", () => {
+  it("the arrival ends with it when over, and is word for word as before when not", async () => {
+    const bills = await batch();
+    expect(arrival(bills[0], { bills })).toBe("Bill B-431, ready to confirm, over ₹10,000.00");
+    expect(arrival(bills[1], { bills })).toBe("Bill B-432, 1 to check");
+  });
+  it("the bar mark's name ends with it when over", async () => {
+    const bills = await batch();
+    expect(markName(bills[0], bills)).toBe("B-431, to review, over ₹10,000.00");
+    expect(markName(bills[1], bills)).toBe("B-432, has things to check");
   });
 });

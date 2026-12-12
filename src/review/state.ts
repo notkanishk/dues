@@ -114,3 +114,9 @@ export const defaultStart = (b: ReviewBill, ctx: Ctx): Focus => (b.confirmed ? "
 /** The same value, as the comp compares a pointed value with the one read (835). */
 export const sameValue = (a: Money | string | null, b: Money | string) =>
   a !== null && (isMoney(a) || isMoney(b) ? paise(a) === paise(b) : String(a).toLowerCase() === String(b).toLowerCase());
+
+/** The Bill limit (GLOSSARY): Finance usually turns down a single Bill over it. A warning, never a stop.
+ *  ponytail: one limit for the one Fund; per-Fund when a second Fund differs, and only `overLimit` changes. */
+export const BILL_LIMIT: Money = { paise: 1_000_000, currency: "INR" };
+/** The Total the hero shows is over the limit: strictly greater, and only once there is a figure to judge. */
+export const overLimit = (b: ReviewBill) => !(b.reading === "reading" && !b.fields.total.confirmed) && (paise(b.fields.total.value) ?? 0) > BILL_LIMIT.paise;

@@ -3,18 +3,19 @@
 // Bill review's shell: the store (one reducer; its controller is controller.ts), global keys, the bar, the laptop and
 // phone layouts, the end of the batch, the toast, the Keys dialog, the undo history and the one live region.
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from "react";
-import { formatRupees } from "@/src/money/money";
+import { formatRupees, type Money } from "@/src/money/money";
 import type { FieldKey, ReviewBatch, ReviewBill } from "@/src/review/bill-review";
-import { blockedReason, clamp, type Ctx, type Focus, hasText, payRel, stops, worst } from "@/src/review/state";
+import { blockedReason, clamp, type Ctx, type Focus, hasText, overLimit, payRel, stops, worst } from "@/src/review/state";
 import { act, reload } from "./actions";
 import { Room, Tube, benchModel, useBench } from "./bench";
 import { canUndo, type Controller, controller, heard, initial, NAV, SINGLE_KEYS_STORAGE, type Store, undoList } from "./controller";
 import { Docket } from "./docket";
-import { Brand, Glyph, Mark } from "./marks";
+import { Brand, Glyph, LimitGlyph, Mark } from "./marks";
 import { drawLeader, useLeader, useViewer } from "./page-view";
 import { type ViewHooks, type Viewer, type ViewState } from "./viewer";
 import { Column, Foot, Rail, type UI } from "./rail";
 import { UndoHistory } from "./undo-history";
+import { LIMIT, markName } from "./text";
 import * as W from "./words";
 
 const phoneQ = "(max-width: 719px)";
@@ -84,7 +85,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     const h = heard(seen.current, ref.current);
     seen.current = h.seen;
     if (h.text) say(h.text);
-  }, [s.statusN, s.toast, s.arrive, s.status, s.done, say]);
+  }, [s.statusN, s.toast, s.arrive, s.status, s.done, s.crossN, say]);
 
   useEffect(() => {
     document.title = s.done ? W.TITLE_END : W.TITLE(s.bills[s.idx].ref);
@@ -375,7 +376,7 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
               aria-current={x.ref === b.ref || undefined}
               data-act="openbill"
               data-ref={x.ref}
-              aria-label={W.markLabel(x.ref, kind === "confirmed" ? W.billWord.confirmed : kind === "review" ? W.billWord.review : W.billWord.stops)}
+              aria-label={markName(x, s.bills)}
             >
               <Mark kind={kind} />
             </button>
@@ -511,19 +512,26 @@ function Phone({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
 
 // ---------- the end of the batch (B2; Docket) ----------
 
-export function End({ s, say }: { s: Store; say(t: string): void }) {
-  const end = useRef<HTMLElement>(null);
-  const ctx = { bills: s.bills };
-  const d = s.bills.filter((b) => b.confirmed && payRel(b, ctx.bills).k === "diff");
-  const n = s.bills.filter((b) => b.confirmed).length;
+/** The end's lines, and all it says on arrival: the differs line, then the Bills over the Bill limit, batch order. */
+export function endWords(bills: readonly ReviewBill[]) {
+  const done = bills.filter((b) => b.confirmed);
   const gapOf = (b: ReviewBill) => {
-    const r = payRel(b, ctx.bills);
+    const r = payRel(b, bills);
     return r.k === "diff" ? W.gap(formatRupees(r.by), r.less) : "";
   };
+  const d = done.filter((b) => payRel(b, bills).k === "diff");
+  const o = done.filter(overLimit);
   const differs = d.length ? W.END.differs(d.length, d.map((b) => `${b.ref} ${gapOf(b)}`).join(", ")) : "";
+  const over = o.length ? W.END.over(o.length, LIMIT, o.map((b) => `${b.ref} ${formatRupees(b.fields.total.value as Money)}`).join(", ")) : "";
+  return { n: done.length, differs, over, said: [W.END.heading, differs, over, W.END.claim, W.END.ready(done.length), W.END.nothing].filter(Boolean).join(" ") };
+}
+
+export function End({ s, say }: { s: Store; say(t: string): void }) {
+  const end = useRef<HTMLElement>(null);
+  const { n, differs, over, said } = endWords(s.bills);
   useEffect(() => {
     end.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
-    say([W.END.heading, differs, W.END.claim, W.END.ready(n), W.END.nothing].filter(Boolean).join(" "));
+    say(said);
     // said once, on arrival
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -534,6 +542,12 @@ export function End({ s, say }: { s: Store; say(t: string): void }) {
         <div className="endd">
           <Glyph ds="conflict" />
           <span className="st s-conflict">{differs}</span>
+        </div>
+      )}
+      {over && (
+        <div className="endd">
+          <LimitGlyph className="g s-limit" />
+          <span className="st s-limit">{over}</span>
         </div>
       )}
       <Docket ready={n} />

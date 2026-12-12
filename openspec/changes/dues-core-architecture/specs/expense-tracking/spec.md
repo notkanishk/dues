@@ -593,6 +593,22 @@ The system SHALL mark an Order's Expense settled when its Bills plus Refunds equ
 - **WHEN** the Refund of ₹300.00 is expected and not received
 - **THEN** the Expense is not settled (see "Settling needs received Refunds")
 
+### Requirement: Bill limit warning
+The system SHALL mark in bill review every Bill whose Total, as the screen shows it, is strictly greater than the Bill limit (₹10,000.00 for the one Fund today), judging each Bill on its own Total, never a file's sum or the Payment. The mark MUST be a warning only: it MUST NOT add a stop, block a confirm or keep the Bill off a Claim. It SHALL follow the recorded Total, never the keys being typed, and the end of the batch SHALL list the confirmed Bills over the limit by Reference and Total.
+
+#### Scenario: Over the limit
+- **WHEN** a Bill's Total is ₹10,000.01
+- **THEN** bill review shows "Over ₹10,000.00" and "Finance usually turns down a single bill this large. You can still claim it."
+- **AND** the Claimant can confirm and claim it as before
+
+#### Scenario: At the limit
+- **WHEN** a Bill's Total is exactly ₹10,000.00
+- **THEN** no mark is shown
+
+#### Scenario: An invoice of several in one file
+- **WHEN** a file holds two invoices of ₹6,490.00 and ₹12,400.00
+- **THEN** only the ₹12,400.00 Bill is marked
+
 ### Requirement: Bill corrections after a document is attached
 The system SHALL keep a Bill's amount, Bill number and date editable after its document is attached, SHALL show "differs from the document" from the edit until the Claimant confirms the document says so, SHALL write each edit to the audit log, and MUST lock these fields once the Bill is on a submitted Claim.
 

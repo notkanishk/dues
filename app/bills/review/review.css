@@ -325,6 +325,13 @@
 .review .A-hero .B-read { margin-top: 0; }
 .review :is(.B-read.L, .A-hero:has(.strip .crop.slot) .B-read) { text-align: left; }
 .review :is(.B-read.L ~ .B-ev, .A-hero:has(.strip .crop.slot) .B-ev) { justify-content: flex-start; }
+/* the Bill limit: ink only. Amber is the Check's; --over is the Payment's red */
+.review .lim { display: grid; justify-items: end; gap: 6px; margin-top: 12px; padding-right: 12px; text-align: right; }
+.review .lim-t { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 8px 0 6px; border-radius: 4px; background: var(--ink); color: var(--bg); font: 600 12.5px/1.28 var(--f-t); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.review .lim-t svg { width: 14px; height: 14px; flex: none; }
+.review .lim-x { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); text-wrap: balance; }
+/* a left-aligned hero (no text layer, or an empty slot) takes the mark on its left */
+.review :is(.B-read.L ~ .lim, .A-hero:has(.strip .crop.slot) .lim) { justify-items: start; text-align: left; padding-right: 0; }
 .review .B-grid { display: grid; grid-template-columns: 1fr; gap: 16px 24px; margin-top: 24px; }
 .review .B-cell { padding: 8px; border-radius: 10px; min-width: 0; transition: background-color var(--t-tint) var(--e-tint); }
 .review :is(.B-cell, .B-hero, .B-ven):is(.f, .h) { background: var(--accent-soft); }
@@ -421,6 +428,8 @@
 .review #end .endd { display: flex; gap: 8px; justify-content: center; align-items: flex-start; }
 .review #end .endd .g { margin-top: 2px; }
 .review #end .endd .st { font: 500 14px/1.429 var(--f-t); font-variant-numeric: lining-nums tabular-nums; }
+/* the end's Bill limit line: the differs line's form, in ink */
+.review :is(.g, .st).s-limit { color: var(--ink); }
 .review #end .endq { color: var(--ink-2); }
 .review #end .endu { margin-top: 8px; position: relative; }
 /* the batch would not load (error.tsx): the end's ground and heading, one message and Try again */
@@ -524,6 +533,7 @@
   .review :is(.tube, .hl) { forced-color-adjust: none; }
   .review .tube::before, .review .hl::before { box-shadow: none; }
   .review #toast { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .review .lim-t { outline: 1px solid CanvasText; outline-offset: -1px; }
   .review .ts::after, .review .hsg::after { display: none; }
   /* a lit segment, confirmed or on the bench, is Highlight; the glow is not drawn; the tick says which bill is on the bench */
   .review .ts.lit, .review .hs.on .hsg { background: Highlight; }

@@ -326,3 +326,29 @@ describe("starting an edit", () => {
     expect(t.get().status).toBe("");
   });
 });
+
+describe("the Bill limit, crossed by an answer (12 Dec)", () => {
+  it("says the Total is now, or no longer, over it, after anything else it says; nothing while typing", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.startEdit("total"); // B-431, ₹18,643.42: over
+    let seen = heard({}, t.get()).seen;
+    t.c.commitEdit("total", "9,000.00");
+    await t.settle();
+    let h = heard(seen, t.get());
+    expect(h.text).toMatch(/Total is no longer over ₹10,000\.00$/);
+    seen = h.seen;
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "10,000.00"); // exactly the limit: not over, no crossing
+    await t.settle();
+    h = heard(seen, t.get());
+    expect(h.text).not.toMatch(/over ₹10,000/);
+    seen = h.seen;
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "10,000.01");
+    await t.settle();
+    h = heard(seen, t.get());
+    expect(h.text).toMatch(/Total is now over ₹10,000\.00$/);
+    expect(heard(h.seen, t.get()).text).toBe(""); // said once
+  });
+});

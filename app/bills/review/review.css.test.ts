@@ -238,4 +238,12 @@ describe("review.css", () => {
     expect(fc).toMatch(/\.review \.hs \{[^}]*forced-color-adjust:\s*auto/); // .hl's "none" does not reach the rows
     expect(fc).toMatch(/\.review #hist :is\(\.hn, \.hd[^{]*\{[^}]*color:\s*CanvasText/);
   });
+
+  it("the Bill limit is ink only: no .lim rule names the Check's amber or the Payment's red; forced colours outline the tag", () => {
+    const lim = rules(css).filter(([sel]) => /\.lim|s-limit/.test(sel));
+    expect(lim.length).toBeGreaterThan(0);
+    for (const [, body] of lim) expect(body).not.toMatch(/--low|--over/);
+    const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
+    expect(fc).toMatch(/\.review \.lim-t \{[^}]*outline:\s*1px solid CanvasText/);
+  });
 });

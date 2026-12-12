@@ -83,6 +83,10 @@ _Avoid_: ID, tracker ID, invoice number
 The unit that is claimed: usually a document that proves part or all of an Expense to the university. Once its document is attached, or it is saved without one, it is one of four kinds: Invoice, Informal bill, Payment proof, No bill. An expected Bill has no kind yet.
 _Avoid_: Receipt, voucher
 
+**Bill limit**:
+The amount above which Finance usually turns down a single Bill, ₹10,000.00 today. A Bill over it is marked, never blocked.
+_Avoid_: cap, threshold, ceiling
+
 **Fulfilled**:
 A Bill whose goods have all arrived (or whose service is done). Only Fulfilled Bills can go on a Claim.
 _Avoid_: Delivered, complete

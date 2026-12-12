@@ -11,6 +11,7 @@ import {
   hasText,
   type Focus,
   isStop,
+  overLimit,
   parseAmount,
   parseDateText,
   type Pending,
@@ -18,7 +19,7 @@ import {
   stops,
   validIso,
 } from "@/src/review/state";
-import { arrival, blockedText, shown, valueText } from "./text";
+import { arrival, blockedText, LIMIT, shown, valueText } from "./text";
 import * as W from "./words";
 
 export type Toast = { text: string; t: number; ref: string };
@@ -37,6 +38,9 @@ export type Store = {
   /** The status, when it is the open editor's value being refused; the editor is marked invalid only for this. */
   editError: string;
   statusN: number;
+  /** The Bill limit crossed by the last answer, counted so each crossing is said once; never shown. */
+  cross: string;
+  crossN: number;
   arrive: string;
   steps: HistoryStep[]; // this visit's, oldest first
   pending: Pending | null;
@@ -93,7 +97,7 @@ export function initial(batch: ReviewBatch, start: string | null): Store {
   const ctx = { bills };
   const s: Store = {
     bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
-    status: "", editError: "", statusN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
+    status: "", editError: "", statusN: 0, cross: "", crossN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
     busy: false, undoDialog: null, reason: "bill", tick: 0,
   };
   const b = bills[i];
@@ -116,8 +120,8 @@ export const canUndo = (s: Store) => undoList(s).length > 0;
 /** R3-8: what the one status line says now, and what is then heard. On the end screen only a new status is said
  *  ("Nothing to undo", a refused undo): the end says its own words on arrival, and no toast or arrival talks over them. */
 export function heard(seen: W.Heard, s: Store): { text: string; seen: W.Heard } {
-  const now = { s: s.statusN, t: s.toast?.t, a: s.arrive };
-  const text = s.done ? W.spoken(seen, { s: s.statusN, t: seen.t, a: seen.a, status: s.status }) : W.spoken(seen, { ...now, status: s.status, toast: s.toast?.text });
+  const now = { s: s.statusN, t: s.toast?.t, a: s.arrive, x: s.crossN };
+  const text = s.done ? W.spoken(seen, { s: s.statusN, t: seen.t, a: seen.a, status: s.status }) : W.spoken(seen, { ...now, status: s.status, toast: s.toast?.text, cross: s.cross });
   return { text, seen: now };
 }
 
@@ -173,7 +177,10 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       }
       return;
     }
+    const seenBill = cur(), was = overLimit(seenBill);
     emit({ busy: false, bills: merge(r.bills) }, "none");
+    const now = get().bills.find((b) => b.ref === seenBill.ref);
+    if (now && overLimit(now) !== was) emit({ cross: W.LIMIT.crossed(!was, LIMIT), crossN: get().crossN + 1 }, "none");
     if (r.ok) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
       then(r);
