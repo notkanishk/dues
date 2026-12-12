@@ -202,11 +202,19 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 
 #### Scenario: Breakdown
 - **WHEN** the body contains {breakdown}
-- **THEN** it lists the Claim's lines grouped by Purpose
+- **THEN** it lists the Claim's lines grouped by Purpose, one "- what: amount" line each, the lines of no Purpose first with no heading and each Purpose's lines under its name
+
+#### Scenario: Date range
+- **WHEN** the body contains {date_range} and the Claim's Bills are dated 3 and 28 November 2026
+- **THEN** it reads "3–28 Nov 2026"; across months "28 Oct – 3 Nov 2026", across years "28 Dec 2026 – 3 Jan 2027", and one date alone when all are the same day
+
+#### Scenario: Several Purposes
+- **WHEN** the subject contains {purpose} and the Claim has lines of "Robotics club" and then "O-week"
+- **THEN** it reads "Robotics club, O-week"
 
 #### Scenario: No-bill line in the breakdown
 - **WHEN** the body contains {breakdown} and a line comes from a no-bill Bill
-- **THEN** that line is marked "no bill"
+- **THEN** that line is marked "no bill": "- Auto to hardware market: ₹60.00 (no bill)"
 
 #### Scenario: Edit before it is made
 - **WHEN** the Claimant changes a word in the draft body

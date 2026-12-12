@@ -22,7 +22,14 @@ describe("Claim totals", () => {
 // claims "The mail holds only what the Fund's template puts there"; FUNCTIONAL §2 Fund "mail".
 describe("Fund templates", () => {
   const mail = (subject: string, body: string): Mail => ({ to: ["accounts@example.test"], cc: ["mickey@example.test"], subject, body });
-  const claim = { claimant: "Dexter", claimName: "2026/November1", lines: [rs("1,180.25"), rs("1,000.00"), rs("180.00")] };
+  type MailLine = Parameters<typeof fillMail>[1]["lines"][number];
+  const ml = (amount: string, over: Partial<MailLine> = {}): MailLine => ({ amount: rs(amount), what: "Solder", kind: "invoice", purpose: null, billDate: "2026-11-12", ...over });
+  const claim = { claimant: "Dexter", claimName: "2026/November1", lines: [ml("1,180.25"), ml("1,000.00"), ml("180.00")] };
+  const body = (template: string, lines: MailLine[]) => {
+    const filled = fillMail(mail("", template), { ...claim, lines });
+    if (!filled.ok) throw new Error(`expected a mail, got ${JSON.stringify(filled)}`);
+    return filled.mail.body;
+  };
 
   it("Variables filled: name, bill count, total and the total in words", () => {
     const filled = fillMail(mail("Claim {claim_name}", "Claim {claim_name}: {bill_count} bills, {total} ({total_in_words})"), claim);
@@ -57,11 +64,40 @@ describe("Fund templates", () => {
     expect(fillTemplate("{ } {} {a b}", {})).toEqual({ ok: true, text: "{ } {} {a b}" });
   });
 
-  it.todo("{date_range}: format not decided (owner question)");
-  it.todo("{purpose}: format not decided (owner question)");
-  // The breakdown's data (lines grouped by Purpose, a No bill marked) is built: "Claim package build" › "Form and breakdown". Its text is not.
-  it.todo("Breakdown: when the body contains {breakdown}, it lists the Claim's lines grouped by Purpose (text format not decided)");
-  it.todo("No-bill line in the breakdown: a line from a no-bill Bill is marked \"no bill\" in the {breakdown} text (text format not decided)");
+  // Owner K2, 12 Dec 2026 ("as recommended"): {date_range} from the Bill dates.
+  describe("{date_range}: the Claim's Bill dates, earliest to latest", () => {
+    const range = (...dates: (string | null)[]) => body("{date_range}", dates.map((billDate) => ml("10.00", { billDate })));
+    it.each([
+      [["2026-11-28", "2026-11-03", "2026-11-12"], "3–28 Nov 2026"],
+      [["2026-10-28", "2026-11-03"], "28 Oct – 3 Nov 2026"],
+      [["2027-01-03", "2026-12-28"], "28 Dec 2026 – 3 Jan 2027"],
+      [["2026-11-03", "2026-11-03"], "3 Nov 2026"],
+      [["2026-11-03"], "3 Nov 2026"],
+      [["2026-09-01", null, "2026-09-30"], "1–30 Sep 2026"], // a line with no date is left out
+      [[null], ""],
+    ])("%j reads %j", (dates, expected) => expect(range(...dates)).toBe(expected));
+  });
+
+  it("{purpose}: the Claim's Purposes in the order first met, joined with \", \"; lines of no Purpose add nothing", () => {
+    const lines = [ml("1.00"), ml("1.00", { purpose: "Robotics club" }), ml("1.00", { purpose: "O-week" }), ml("1.00", { purpose: "Robotics club" })];
+    expect(body("For {purpose}", lines)).toBe("For Robotics club, O-week");
+    expect(body("For {purpose}", [ml("1.00")])).toBe("For ");
+  });
+
+  it("Breakdown: one line per Claim line, \"- what: amount\", grouped by Purpose as the form is (no Purpose first, no heading; then each Purpose under its name)", () => {
+    const lines = [
+      ml("1,180.25", { what: "Servo", purpose: "Robotics club" }),
+      ml("180.00", { what: "Solder" }),
+      ml("1,000.00", { what: "Banner", purpose: "O-week" }),
+      ml("40.00", { what: "Wheels", purpose: "Robotics club" }),
+    ];
+    expect(body("{breakdown}", lines)).toBe(["- Solder: ₹180.00", "", "Robotics club", "- Servo: ₹1,180.25", "- Wheels: ₹40.00", "", "O-week", "- Banner: ₹1,000.00"].join("\n"));
+  });
+
+  it("No-bill line in the breakdown: marked \"(no bill)\"", () => {
+    expect(body("{breakdown}", [ml("60.00", { what: "Auto to hardware market", kind: "no_bill", billDate: null })])).toBe("- Auto to hardware market: ₹60.00 (no bill)");
+  });
+
   it.todo("Edit before it is made: the Claimant changes a word in the draft body; the draft that is made carries the change and the Fund's template is unchanged");
   it.todo("Sample claim: a Fund's preview shows the form and the mail side by side, filled from a sample claim");
   it.todo("Use my last claim: the preview is filled from the Claimant's last Claim of that Fund");
@@ -474,6 +510,14 @@ describe("Claim package build", () => {
     it("A Fund with no mail builds with no mail; one whose mail names an unknown variable refuses the build, naming it", () => {
       expect(built([line()])).toMatchObject({ ok: true, mail: null });
       expect(built([line()], { to: [], cc: [], subject: "{approver}", body: "" })).toEqual({ ok: false, code: "template_invalid", unknown: ["approver"] });
+    });
+
+    it("Mail from the Claim's lines: {date_range}, {purpose} and {breakdown} filled from the same lines as the form", () => {
+      const mail: Mail = { to: [], cc: [], subject: "{purpose} {date_range}", body: "{breakdown}" };
+      expect(built([line({ purpose: "O-week", what: "Banner", billDate: "2026-11-03", amount: rs("410.40") })], mail)).toMatchObject({
+        ok: true,
+        mail: { subject: "O-week 3 Nov 2026", body: "O-week\n- Banner: ₹410.40" },
+      });
     });
 
     it("Profile data used: the form carries the Claimant's full name, employee code and designation, and {claimant} is the full name", () => {

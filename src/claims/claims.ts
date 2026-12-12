@@ -16,22 +16,60 @@ export function fillTemplate(template: string, values: Readonly<Record<string, s
   return unknown.size ? { ok: false, unknown: [...unknown] } : { ok: true, text };
 }
 
-/** What the mail variables are made from. */
-export type MailClaim = { readonly claimant: string; readonly claimName: string; readonly lines: readonly Money[] };
+/** What the mail variables are made from: the Claim's lines as the package has them. */
+export type MailClaim = {
+  readonly claimant: string;
+  readonly claimName: string;
+  readonly lines: readonly Pick<ClaimLine, "amount" | "what" | "kind" | "purpose" | "billDate">[];
+};
+
+/** Lines of no Purpose together and first; then each Purpose in the order first met (the form's and the breakdown's order). */
+const byPurpose = <T extends { readonly purpose: string | null }>(items: readonly T[]) =>
+  [...Map.groupBy(items, (i) => i.purpose)].sort((a, b) => Number(b[0] === null) - Number(a[0] === null)); // stable
+
+const DATE_PART = { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" } as const;
+/**
+ * {date_range} (owner K2): the earliest to the latest Bill date, "3–28 Nov 2026", "28 Oct – 3 Nov 2026",
+ * "28 Dec 2026 – 3 Jan 2027", or one date alone; lines with no date are left out, none at all is "".
+ */
+function dateRange(dates: readonly string[]): string {
+  if (!dates.length) return "";
+  const sorted = [...dates].sort(); // "YYYY-MM-DD" sorts as text
+  const [from, to] = [sorted[0], sorted.at(-1)!].map((d) => new Date(`${d}T00:00:00Z`));
+  const parts = (d: Date) => Object.fromEntries(new Intl.DateTimeFormat("en", DATE_PART).formatToParts(d).map((p) => [p.type, p.value]));
+  const [a, b] = [parts(from), parts(to)];
+  if (from.getTime() === to.getTime()) return `${b.day} ${b.month} ${b.year}`;
+  if (a.year !== b.year) return `${a.day} ${a.month} ${a.year} – ${b.day} ${b.month} ${b.year}`;
+  if (a.month !== b.month) return `${a.day} ${a.month} – ${b.day} ${b.month} ${b.year}`;
+  return `${a.day}–${b.day} ${b.month} ${b.year}`;
+}
+
+/**
+ * {breakdown}: the Claim's lines grouped as on the form, one "- what: amount" each, a No bill marked "(no bill)"; each
+ * Purpose's group under its name, the lines of no Purpose first with no heading, groups apart by a blank line.
+ */
+const breakdown = (lines: MailClaim["lines"]) =>
+  byPurpose(lines)
+    .map(([purpose, same]) =>
+      [...(purpose === null ? [] : [purpose]), ...same.map((l) => `- ${l.what}: ${formatRupees(l.amount)}${l.kind === "no_bill" ? " (no bill)" : ""}`)].join("\n"),
+    )
+    .join("\n\n");
 
 /**
  * The Fund's mail filled for one Claim: subject and body from the template and nothing else; To and CC as the Fund
  * (or the Claimant's version of it) has them. Refused, naming each, if subject or body holds a variable Dues does not fill.
  */
 export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | Unknown {
-  const total = claimTotal(claim.lines);
-  // {date_range}, {purpose}, {breakdown} wait for their formats (open owner question, tasks.md 4.8e); until then they refuse like unknowns.
+  const total = claimTotal(claim.lines.map((l) => l.amount));
   const values = {
     claimant: claim.claimant,
     claim_name: claim.claimName,
     total: formatRupees(total),
     total_in_words: amountInWords(total),
     bill_count: String(claim.lines.length),
+    date_range: dateRange(claim.lines.flatMap((l) => (l.billDate ? [l.billDate] : []))),
+    purpose: byPurpose(claim.lines).flatMap(([p]) => (p === null ? [] : [p])).join(", "),
+    breakdown: breakdown(claim.lines),
   };
   const subject = fillTemplate(mail.subject, values);
   const body = fillTemplate(mail.body, values);
@@ -300,7 +338,7 @@ export function build(
 ): ClaimPackage | TemplateInvalid | MissingProfileField | FileNameClash {
   const pattern = templates.fileNamePattern ?? DEFAULT_FILE_NAME;
   const unknownFile = [...pattern.matchAll(VARIABLE)].map((m) => m[1]).filter((v) => !FILE_VARIABLES.includes(v));
-  const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines.map((l) => l.amount) });
+  const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines });
   const unknown = [...new Set([...unknownFile, ...(mail && !mail.ok ? mail.unknown : [])])];
   if (unknown.length) return { ok: false, code: "template_invalid", unknown };
   const blank = blankProfileFields(profile);
@@ -315,8 +353,7 @@ export function build(
     const line: FormLine = { billId: l.billId, date: l.billDate, billNo: l.billNo, what: l.what, amount: l.amount, remark: l.remark, noBill: l.kind === "no_bill", file: "name" in file ? file.name : null };
     return { purpose: l.purpose, line };
   });
-  const byPurpose = Map.groupBy(formLines, (f) => f.purpose);
-  const groups = [...byPurpose].map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) })).sort((a, b) => Number(b.purpose === null) - Number(a.purpose === null)); // stable: Purposes keep first-met order
+  const groups = byPurpose(formLines).map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) }));
   const total = claimTotal(claim.lines.map((l) => l.amount));
   return { ok: true, profile, form, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
 }
