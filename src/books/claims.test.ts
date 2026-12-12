@@ -242,11 +242,17 @@ describe("Filing by Fund", () => {
       { fundId: travel, billIds: [c], total: rupees(41100) }, // ₹410.40 → ₹411.00, every Fund
     ]);
     await refusedLeavesNoTrace(mickey, create(a, c), { ok: false, reason: "invalid_transition" });
+    const claimIds = [];
     for (const file of files) {
       const claimId = claimIdOf(await books.execute(mickey, create(...file.billIds)));
       expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { fundId: file.fundId, status: "draft", total: file.total, lines: file.billIds.map((billId) => ({ billId })) } });
+      claimIds.push(claimId);
     }
-    expect(await filesOf(mickey)).toEqual([]);
+    // Each draft Claim stays on Home, in its Fund's File, with its own total (owner FL4).
+    expect(await filesOf(mickey)).toMatchObject([
+      { fundId: MAKERSPACE_ID, billIds: [], total: rupees(0), draft: { claimId: claimIds[0], billIds: [a, b], total: rupees(236100) } },
+      { fundId: travel, billIds: [], total: rupees(0), draft: { claimId: claimIds[1], billIds: [c], total: rupees(41100) } },
+    ]);
   });
 
   it("Ready to file keeps a Bill whose number and amount are on the Ledger, with its block, out of the File's Bills and total, so the File files", async () => {
@@ -266,6 +272,8 @@ describe("Filing by Fund", () => {
       ],
       billIds: [clean],
       total: rupees(25000),
+      canFile: true,
+      draft: null,
     });
     expect(ok(await books.execute(mickey, create(...file!.billIds))).events[0]).toMatchObject({ type: "ClaimCreated" });
     expect(await books.execute(mickey, create(blocked.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });

@@ -11,7 +11,6 @@ export type FileMissing = { readonly ok: false; readonly code: "file_missing"; r
 /** The Fund has no mail template, so there is no To, Subject or body for an .eml. */
 export type NoMail = { readonly ok: false; readonly code: "no_mail" };
 
-const FORM_NAME = "Claim form.pdf";
 const MAIL_NAME = "mail.txt";
 /** Two entries a mail app or file system would take for one file: case and Unicode form ignored. */
 const entryKey = (name: string) => name.normalize("NFC").toLowerCase();
@@ -23,10 +22,11 @@ type Attachment = { readonly name: string; readonly bytes: Uint8Array; readonly 
 /** The form PDF, then every Bill file in package order under its package name plus its extension; or the lines whose file is missing. */
 function attachments(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly all: readonly Attachment[] } | FileMissing | FileNameClash {
   const byBill = new Map(files.map((f) => [f.billId, f]));
-  const all: Attachment[] = [{ name: FORM_NAME, bytes: formPdf, type: "application/pdf" }];
+  const form = `${pkg.form}.pdf`;
+  const all: Attachment[] = [{ name: form, bytes: formPdf, type: "application/pdf" }];
   const missing: string[] = [];
   const clash: string[] = [];
-  const taken = new Set([entryKey(FORM_NAME), entryKey(MAIL_NAME)]);
+  const taken = new Set([entryKey(form), entryKey(MAIL_NAME)]);
   for (const l of pkg.groups.flatMap((g) => g.lines)) {
     if (l.file === null) continue; // a No bill has no file
     const f = byBill.get(l.billId);
