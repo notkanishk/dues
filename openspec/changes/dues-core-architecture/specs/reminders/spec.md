@@ -55,6 +55,10 @@ The system SHALL raise an attention item for each of these conditions: Draft wai
 - **WHEN** the paying Claimant offers the link
 - **THEN** the colleague's "Link as payback?" becomes "Paid you back?" with yes and no
 
+#### Scenario: No yes while the payer's Expense is a draft or closed
+- **WHEN** the paying Claimant offered the link and their Payback Expense is a draft or closed
+- **THEN** the colleague is not asked "Paid you back?": their "Link as payback?" shows waiting, and nothing of the paying Claimant's Expense is shown
+
 #### Scenario: Possible duplicate
 - **WHEN** a duplicate-guard warning is open
 - **THEN** "Possible duplicate" is raised

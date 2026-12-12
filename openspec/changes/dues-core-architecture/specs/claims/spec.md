@@ -450,6 +450,15 @@ The system SHALL let a Claimant recall a submitted Claim to draft for editing an
 - **WHEN** a Bill returned before submission was cancelled and the Claim is recalled
 - **THEN** that Bill cannot return to the Claim (see expense-tracking)
 
+#### Scenario: A Bill returned after submission comes off
+- **WHEN** a submitted Claim of ₹400.00 and ₹600.00 lines is recalled after the ₹600.00 Bill was returned
+- **THEN** the returned Bill comes off the Claim, as its expected Refund covers it, and the Claim resubmitted totals ₹400.00
+
+#### Scenario: A partial Refund recorded while sent refiles net
+- **WHEN** a submitted Claim holding a No bill of ₹1,000.00 with a partial Refund of ₹200.00 recorded while it was sent is recalled
+- **THEN** the Refund is claimed net from then on and expected until received, and the line reads ₹800.00 with remark "No bill (cash); ₹200.00 refunded" (two remarks on one line are joined with "; ", owner K5)
+- **AND** a partial Refund the Claimant chose to claim in full before submitting stays claimed in full
+
 ### Requirement: Reimbursement completes a Claim
 The system SHALL, when the Claimant marks a submitted Claim reimbursed with the amount actually received (default: the Claim total), move its Bills to reimbursed, append its Claim lines to the Ledger, re-tag the documents `reimb:reimbursed` and record the reimbursed-on date, and a Reimbursement SHALL pay the Claim in full as one credit.
 

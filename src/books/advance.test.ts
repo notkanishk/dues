@@ -258,7 +258,6 @@ describe("Closing an Expense with the Advance on", () => {
   it.each([
     ["duplicate", "counts the payment once: two ₹2,500.00 Expenses, one closed as duplicate, leave ₹7,500.00", 750_000],
     ["written_off", "stays spent: two ₹2,500.00 Expenses, one closed as written off, leave ₹5,000.00", 500_000],
-    ["written_off", "stays spent: two ₹2,500.00 Expenses, one closed as written off, leave ₹5,000.00", 500_000],
   ] as const)("closed as %s %s", async (reason, _, left) => {
     const mickey = claimant();
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));

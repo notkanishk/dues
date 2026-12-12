@@ -33,8 +33,8 @@ export type AttentionItem =
   | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
   | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
   /**
-   * Who acts next (owner PB1, PB6): offer, this side is the Payback and an offer would be made; waiting, the other side is,
-   * or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
+   * Who acts next (owner PB1, PB6): offer, this side is the Payback and an offer would be made; waiting, the other side is
+   * (its Expense open and this one askable, or its Expense a draft or closed, so it acts first), or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
    * can be made (orchestrator, 13 Dec 2026): three_holders, "can't link: held by 3"; both_paybacks, "other side already a
    * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first";
    * payback_not_open, this side is the Payback but its Expense is a draft or closed (offered or not; it wins over waiting), so the offer or its yes would be refused, "can't
@@ -110,7 +110,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
   for (const s of snapshot.shared ?? [])
     items.push(
-      s.otherOffered && s.otherPayback && s.otherHolders === 1 && askable(s.billId)
+      s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId)
         ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
         : {
             rule: "link_as_payback",
@@ -130,7 +130,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                         ? "offer"
                         : !s.otherPayback
                           ? "mark_payback"
-                          : askable(s.billId)
+                          : askable(s.billId) || !s.otherOpen // the payer's Expense a draft or closed: theirs to act on first
                             ? "waiting"
                             : "fix_expense",
           },

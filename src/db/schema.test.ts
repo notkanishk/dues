@@ -339,49 +339,19 @@ describe("Audit log", () => {
   });
 });
 
-// Owner S1, 12 Dec 2026: Owed to university leaves Dues. Its migration stops rather than drop a record it holds.
-describe("Migration 0026: Owed to university dropped", () => {
-  const migration = () => readFileSync(new URL("../../drizzle/0026_drop_owed_to_university.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
-
-  it("is gone: no table and no sequence", async () => {
-    const { rows } = await pool.query("select to_regclass('public.owed_to_university') as t, to_regclass('public.owed_to_university_reference_seq') as s");
-    expect(rows[0]).toEqual({ t: null, s: null });
-  });
-
-  it("raises, and drops nothing, when a database still holds a record", async () => {
-    // A temporary table of that name shadows the (dropped) public one for this session only, as an old database would hold it.
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      await client.query("create temp table owed_to_university (id uuid, amount_paise bigint not null)");
-      await client.query("create temp sequence owed_to_university_reference_seq");
-      await client.query("insert into owed_to_university values (gen_random_uuid(), 60000)");
-      await expect(client.query(migration())).rejects.toMatchObject({ message: expect.stringMatching(/owed_to_university holds 1 record/) });
-    } finally {
-      await client.query("rollback");
-      client.release();
-    }
-  });
-
-  it("drops an empty one", async () => {
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      await client.query("create temp table owed_to_university (id uuid, amount_paise bigint not null)");
-      await client.query("create temp sequence owed_to_university_reference_seq");
-      await client.query(migration());
-      expect((await client.query("select to_regclass('owed_to_university') as t")).rows[0]).toEqual({ t: null });
-    } finally {
-      await client.query("rollback");
-      client.release();
-    }
+// Owner S1, 12 Dec 2026: Owed to university leaves Dues, but expand/contract: its table and sequence stay (unused, empty)
+// so a rolled-back older build still runs. The follow-up PR after this deploys drops them.
+describe("Owed to university kept for rollback", () => {
+  it("still has its table and sequence", async () => {
+    const { rows } = await pool.query("select to_regclass('public.owed_to_university') is not null as t, to_regclass('public.owed_to_university_reference_seq') is not null as s");
+    expect(rows[0]).toEqual({ t: true, s: true });
   });
 });
 
 // Owner S5, 12 Dec 2026: personal purchases are never logged, so "personal" is no close reason. Its migration stops rather
 // than guess what a closed-as-personal row should become.
-describe("Migration 0027: no personal close reason", () => {
-  const migration = () => readFileSync(new URL("../../drizzle/0027_no_personal_close_reason.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
+describe("Migration 0026: no personal close reason", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0026_no_personal_close_reason.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
 
   it("refuses personal on an Expense, a write-off and a Bill left on its Claim", async () => {
     const expense = await logExpense(mickey);

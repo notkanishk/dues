@@ -116,8 +116,8 @@ export const bills = pgTable(
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
     // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
     claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
-    // Don't claim it, left on its submitted Claim by a close: that close's reason (a recall that cancels it writes off what
-    // it covered with it). Null: not left.
+    // Don't claim it, left on its submitted or reimbursed Claim by a close: that close's reason, so no later close asks again
+    // (a recall that cancels it writes off what it covered with it). Null: not left.
     leftOnClaim: text("left_on_claim"),
     // An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's
     // order. Null: none open. Kept off every Claim until confirmed or moved to one of them.
@@ -168,12 +168,15 @@ export const refunds = pgTable(
     receivedPaise: bigint("received_paise", { mode: "number" }),
     // How a partial Refund's Bill is claimed (owner decision O4): net of it, or in full with the money back handled outside Dues.
     claimAs: text("claim_as"),
+    // Recorded while its Bill was on a submitted Claim, so claimed in full only until that Claim is recalled (then net).
+    whileSent: boolean("while_sent").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
     check("refunds_reference_format", referenceFormat("R")),
     check("refunds_received", sql`(${t.refundedOn} is null) = (${t.receivedPaise} is null) and ${t.receivedPaise} > 0`),
     check("refunds_claim_as", sql`(${t.reason} = 'partial') = (${t.claimAs} is not null) and ${t.claimAs} in ('net', 'full')`),
+    check("refunds_while_sent", sql`not ${t.whileSent} or ${t.claimAs} = 'full'`),
     check("refunds_reason", sql`${t.reason} in ('cancelled', 'returned', 'partial')`),
     unique("refunds_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (refund_id, expense_id) key
   ],
@@ -204,6 +207,28 @@ export const writeOffs = pgTable(
     foreignKey({ name: "write_offs_bill_expense_fk", columns: [t.billId, t.expenseId], foreignColumns: [bills.id, bills.expenseId] }),
     index("write_offs_expense_id_idx").on(t.expenseId),
   ],
+);
+
+export const owedToUniversityReferenceSeq = pgSequence("owed_to_university_reference_seq");
+
+// Unused since owner S1 (12 Dec 2026): Owed to university left Dues. Kept, empty, so a rolled-back older build still
+// runs (expand/contract); the follow-up PR after this deploys drops it with a fail-closed guard.
+export const owedToUniversity = pgTable(
+  "owed_to_university",
+  {
+    id: key(),
+    reference: reference(),
+    claimantId: uuid("claimant_id").notNull(),
+    billId: uuid("bill_id").notNull().references(() => bills.id),
+    claimId: uuid("claim_id")
+      .notNull()
+      .references((): AnyPgColumn => claims.id),
+    amountPaise: amountPaise().notNull(),
+    currency: currency(),
+    repaidOn: date("repaid_on"),
+    createdAt: createdAt(),
+  },
+  () => [check("owed_to_university_reference_format", referenceFormat("O"))],
 );
 
 // Append-only (design D2): one row per event Books decides, written before the state rows in the

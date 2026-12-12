@@ -318,6 +318,16 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       }
     });
 
+    it("a yes once Mickey's Payback became a draft or closed after his offer: Dexter is not asked, he waits", async () => {
+      for (const own of [{ draft: true }, { closedReason: "written_off" }]) {
+        const { mickey, dexter, payback, theirs } = await sharedBill();
+        ok(await books.execute(mickey, offer(payback.billId)));
+        await db.update(expenses).set(own).where(eq(expenses.id, payback.expenseId));
+        expect(await itemsOf(dexter, "paid_you_back")).toEqual([]);
+        expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, next: "waiting" })]);
+      }
+    });
+
     it("three Claimants: an offer once Courage holds a copy too, even after Dexter's copy was merged", async () => {
       const world = await sharedBill();
       await linked(world);

@@ -114,7 +114,7 @@ describe("Building a draft Claim", () => {
         name: null,
         label: "Draft", // a Claim without a built package shows only "Draft" (Claim naming)
         lines: [
-          { billId: a.billId, expenseId: a.expenseId, whatFor: "Auto to hardware market", amount: rupees(6000), remark: null },
+          { billId: a.billId, expenseId: a.expenseId, whatFor: "Auto to hardware market", amount: rupees(6000), remark: "No bill (cash)" },
           { billId: b.billId, amount: rupees(25000) },
           { billId: c.billId, amount: rupees(118025) },
         ],
@@ -922,7 +922,44 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { total: rupees(100000) } });
   });
 
-  it("Closing: Don't claim it on a reimbursed Claim records nothing for the Bill; left on a submitted one, its reimbursement records nothing more (owner S1)", async () => {
+  it("Recall after a return: the returned Bill leaves the Claim, so the resubmitted total is only what is still claimed, counted once", async () => {
+    const mickey = claimant();
+    const kept = await invoice(mickey, 40000, `SI-${randomUUID().slice(0, 8)}`);
+    const back = await invoice(mickey, 60000, `SI-${randomUUID().slice(0, 8)}`);
+    const claimId = await sentClaim(mickey, kept.billId, back.billId);
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: back.billId }));
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: kept.billId, amount: rupees(40000) }], total: rupees(40000) } });
+    expect(await expenseOf(mickey, back.expenseId)).toMatchObject({ bills: [{ status: "cancelled" }], refunds: [{ status: "expected" }] });
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-12-02" }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "submitted", total: rupees(40000) } });
+  });
+
+  it("Recall after a partial Refund recorded while sent: the Bill refiles net, ₹800.00 with its remarks joined by \"; \" (K5), and the Refund is awaited", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 100000);
+    const claimId = await sentClaim(mickey, a.billId);
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: a.billId, amount: rupees(20000), reason: "partial" }));
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({
+      ok: true,
+      claim: { lines: [{ billId: a.billId, amount: rupees(80000), remark: "No bill (cash); ₹200.00 refunded" }], total: rupees(80000) },
+    });
+    expect(await expenseOf(mickey, a.expenseId)).toMatchObject({ openAmount: rupees(0), refunds: [{ claimAs: "net", status: "expected" }] });
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-12-02" }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "submitted", total: rupees(80000) } });
+  });
+
+  it("Recall keeps a partial Refund the Claimant chose to claim in full on the draft: the Bill refiles at ₹1,000.00", async () => {
+    const mickey = claimant();
+    const b = await invoice(mickey, 100000, `SI-${randomUUID().slice(0, 8)}`);
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: b.billId, amount: rupees(20000), reason: "partial", claimAs: "full" }));
+    const claimId = await sentClaim(mickey, b.billId);
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ amount: rupees(100000), remark: null }], total: rupees(100000) } });
+  });
+
+  it("Closing: Don't claim it on a reimbursed Claim records only that decision for the Bill; left on a submitted one, its reimbursement records nothing more (owner S1)", async () => {
     const mickey = claimant();
     const paid = await invoice(mickey, 73000, `SI-${randomUUID().slice(0, 8)}`);
     const left = await invoice(mickey, 73000, `SI-${randomUUID().slice(0, 8)}`);
@@ -932,7 +969,7 @@ describe("Submitting, recall and Reimbursement", () => {
     await db.update(expenses).set({ amountPaise: 80000 }).where(eq(expenses.id, paid.expenseId));
     const drop = { type: "CloseExpense", expenseId: paid.expenseId, reason: "written_off", refunds: {}, bills: { [paid.billId]: { choice: "drop" } } } as const;
     expect((await books.preview(mickey, drop)).ok).toBe(true);
-    expect(ok(await books.execute(mickey, drop)).events.map((e) => e.type)).toEqual(["ExpenseClosed"]);
+    expect(ok(await books.execute(mickey, drop)).events.map((e) => e.type)).toEqual(["BillLeftOnClaim", "ExpenseClosed"]); // only the decision, so no later close asks again
     expect(await expenseOf(mickey, paid.expenseId)).toMatchObject({ status: "closed", bills: [{ status: "reimbursed" }] });
 
     const second = await sentClaim(mickey, left.billId);

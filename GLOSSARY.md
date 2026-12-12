@@ -51,7 +51,7 @@ The part of an Expense's Payment not yet covered by a Bill at its Claimable amou
 _Avoid_: Balance, pending, outstanding
 
 **Claimed in full**:
-How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left. A partial Refund on a Bill already on a submitted Claim is always claimed in full, as the Claim was sent at the printed amount; any money owed back to the university is sorted outside Dues.
+How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left. A partial Refund on a Bill already on a submitted Claim is claimed in full while that Claim stands, as it was sent at the printed amount (any money owed back to the university is sorted outside Dues); once the Claim is recalled, the Bill is claimed net of it.
 _Avoid_: Gross, ignore the refund
 
 **Claim the difference**:
@@ -92,7 +92,7 @@ A Bill whose goods have all arrived (or whose service is done). Only Fulfilled B
 _Avoid_: Delivered, complete
 
 **Check**:
-A doubt Dues raises, only as it takes in a bill, when the Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
+A doubt Dues raises, only as it takes in a Bill, when the Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
 _Avoid_: Flag, ambiguity, review
 
 **Reading**:
@@ -122,7 +122,7 @@ One submitted form of one Fund and the Bills sent with it, filed by one Claimant
 _Avoid_: Batch, report, reimbursement
 
 **Recall**:
-Taking a submitted Claim back to draft to change and send it again, before it is reimbursed. It keeps its name; a Draft Claim of the same Fund made since joins it, and a Bill left on it is taken off and cancelled.
+Taking a submitted Claim back to draft to change and send it again, before it is reimbursed. It keeps its name; a Draft Claim of the same Fund made since joins it, a Bill left on it is taken off and cancelled, and a Bill returned since it was sent comes off it.
 _Avoid_: Withdraw, unsubmit, reopen
 
 **Leave on Claim**:

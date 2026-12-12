@@ -206,7 +206,7 @@ describe("Check match and Claim unpaid", () => {
 
   it("Link as payback: the same Bill held by two Claimants with no link raises Link as payback? for both", () => {
     const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
-    const side = { payback: false, offered: false, vendor: "Sample Tools", otherPayback: false, otherOffered: false, otherPayment: null, otherHolders: 1 };
+    const side = { payback: false, offered: false, vendor: "Sample Tools", otherPayback: false, otherOffered: false, otherOpen: true, otherPayment: null, otherHolders: 1 };
     const shared = [
       { ...side, billId: "b-a", claimantId: a, otherId: "b-b", otherClaimantId: b, payback: true },
       { ...side, billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, otherPayback: true },
@@ -227,19 +227,23 @@ describe("Check match and Claim unpaid", () => {
       expect(itemsFor({ expenses: [mine], shared: [shared[0]!] })).toEqual([expect.objectContaining({ next: "payback_not_open" })]);
     }
     // Offered, then the payer's Expense became a draft or closed: the payer's "can't link" wins over waiting (orchestrator,
-    // 13 Dec 2026), as the colleague's yes would be refused. The colleague's side is unchanged: still waiting.
+    // 13 Dec 2026), as the colleague's yes would be refused.
     for (const own of [{ draft: true }, { closedReason: "written_off" as const }]) {
       const mine = expense({ id: "e-a", claimantId: a, payback: true, bills: [bill({ id: "b-a" })], ...own });
       expect(itemsFor({ expenses: [mine], shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "payback_not_open" })]);
     }
     expect(itemsFor({ expenses: [theirs], shared: [{ ...shared[1]!, otherOffered: true, otherHolders: 1 }] }).map((i) => i.rule)).toEqual(["paid_you_back"]);
+    // The colleague is never asked a yes that would be refused (paybacks spec): the payer's Expense a draft or closed, they wait.
+    expect(itemsFor({ expenses: [theirs], shared: [{ ...shared[1]!, otherOffered: true, otherOpen: false }] })).toEqual([
+      { rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherClaimantId: a, next: "waiting" },
+    ]);
     expect(itemsFor({ expenses: [theirs], shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "waiting" })]);
   });
 
   it("Paid you back?: once the Payback's Claimant offers, the colleague is asked yes or no with the Payment and their own vendor", () => {
     const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
     const payment = { paise: 90_000, currency: "INR" as const };
-    const offered = { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, payback: false, offered: false, vendor: "Sample Tools", otherPayback: true, otherOffered: true, otherPayment: payment, otherHolders: 1 };
+    const offered = { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, payback: false, offered: false, vendor: "Sample Tools", otherPayback: true, otherOffered: true, otherOpen: true, otherPayment: payment, otherHolders: 1 };
     const theirs = expense({ id: "e-b", claimantId: b, bills: [bill({ id: "b-b" })] });
     expect(itemsFor({ expenses: [theirs], shared: [offered] })).toEqual([{ rule: "paid_you_back", title: "Paid you back?", billId: "b-b", otherClaimantId: a, amount: payment, vendor: "Sample Tools" }]);
     // Never a yes the link would refuse: their Expense holds another Bill too (PB3), or a third Claimant holds a copy.

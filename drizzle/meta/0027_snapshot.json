@@ -1,6 +1,6 @@
 {
-  "id": "0626b059-2bea-485f-a81a-216df10d0ae7",
-  "prevId": "60f91521-873d-42b8-a8aa-57130b4d2feb",
+  "id": "3d5e1d09-13f3-4a53-aada-0869f6ce1fc2",
+  "prevId": "aec2d35d-d20c-422f-b9a3-e63484bbbae7",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1368,6 +1368,116 @@
       },
       "isRLSEnabled": false
     },
+    "public.owed_to_university": {
+      "name": "owed_to_university",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "reference": {
+          "name": "reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "claimant_id": {
+          "name": "claimant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bill_id": {
+          "name": "bill_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "claim_id": {
+          "name": "claim_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_paise": {
+          "name": "amount_paise",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "char(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'INR'"
+        },
+        "repaid_on": {
+          "name": "repaid_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "owed_to_university_bill_id_bills_id_fk": {
+          "name": "owed_to_university_bill_id_bills_id_fk",
+          "tableFrom": "owed_to_university",
+          "tableTo": "bills",
+          "columnsFrom": [
+            "bill_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "owed_to_university_claim_id_claims_id_fk": {
+          "name": "owed_to_university_claim_id_claims_id_fk",
+          "tableFrom": "owed_to_university",
+          "tableTo": "claims",
+          "columnsFrom": [
+            "claim_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "owed_to_university_reference_unique": {
+          "name": "owed_to_university_reference_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "reference"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "owed_to_university_reference_format": {
+          "name": "owed_to_university_reference_format",
+          "value": "reference ~ '^O-[1-9][0-9]*$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.payment_methods": {
       "name": "payment_methods",
       "schema": "",
@@ -1620,6 +1730,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "while_sent": {
+          "name": "while_sent",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1688,6 +1805,10 @@
         "refunds_claim_as": {
           "name": "refunds_claim_as",
           "value": "(\"refunds\".\"reason\" = 'partial') = (\"refunds\".\"claim_as\" is not null) and \"refunds\".\"claim_as\" in ('net', 'full')"
+        },
+        "refunds_while_sent": {
+          "name": "refunds_while_sent",
+          "value": "not \"refunds\".\"while_sent\" or \"refunds\".\"claim_as\" = 'full'"
         },
         "refunds_reason": {
           "name": "refunds_reason",
@@ -1954,6 +2075,16 @@
     },
     "public.expense_reference_seq": {
       "name": "expense_reference_seq",
+      "schema": "public",
+      "increment": "1",
+      "startWith": "1",
+      "minValue": "1",
+      "maxValue": "9223372036854775807",
+      "cache": "1",
+      "cycle": false
+    },
+    "public.owed_to_university_reference_seq": {
+      "name": "owed_to_university_reference_seq",
       "schema": "public",
       "increment": "1",
       "startWith": "1",

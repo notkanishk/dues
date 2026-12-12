@@ -1,5 +1,5 @@
 {
-  "id": "60f91521-873d-42b8-a8aa-57130b4d2feb",
+  "id": "aec2d35d-d20c-422f-b9a3-e63484bbbae7",
   "prevId": "4fc2083b-50d2-41be-95bb-bfe9158ad803",
   "version": "7",
   "dialect": "postgresql",
@@ -413,7 +413,7 @@
         },
         "bills_left_on_claim": {
           "name": "bills_left_on_claim",
-          "value": "\"bills\".\"left_on_claim\" in ('personal', 'duplicate', 'written_off')"
+          "value": "\"bills\".\"left_on_claim\" in ('duplicate', 'written_off')"
         },
         "bills_could_also_be": {
           "name": "bills_could_also_be",
@@ -932,7 +932,7 @@
         },
         "expenses_closed_reason": {
           "name": "expenses_closed_reason",
-          "value": "\"expenses\".\"closed_reason\" in ('personal', 'duplicate', 'written_off')"
+          "value": "\"expenses\".\"closed_reason\" in ('duplicate', 'written_off')"
         }
       },
       "isRLSEnabled": false
@@ -1364,6 +1364,116 @@
         "ledger_lines_source": {
           "name": "ledger_lines_source",
           "value": "\"ledger_lines\".\"source\" in ('claim', 'import')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.owed_to_university": {
+      "name": "owed_to_university",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "uuidv7()"
+        },
+        "reference": {
+          "name": "reference",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "claimant_id": {
+          "name": "claimant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bill_id": {
+          "name": "bill_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "claim_id": {
+          "name": "claim_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "amount_paise": {
+          "name": "amount_paise",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "currency": {
+          "name": "currency",
+          "type": "char(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'INR'"
+        },
+        "repaid_on": {
+          "name": "repaid_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "owed_to_university_bill_id_bills_id_fk": {
+          "name": "owed_to_university_bill_id_bills_id_fk",
+          "tableFrom": "owed_to_university",
+          "tableTo": "bills",
+          "columnsFrom": [
+            "bill_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "owed_to_university_claim_id_claims_id_fk": {
+          "name": "owed_to_university_claim_id_claims_id_fk",
+          "tableFrom": "owed_to_university",
+          "tableTo": "claims",
+          "columnsFrom": [
+            "claim_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "owed_to_university_reference_unique": {
+          "name": "owed_to_university_reference_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "reference"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "owed_to_university_reference_format": {
+          "name": "owed_to_university_reference_format",
+          "value": "reference ~ '^O-[1-9][0-9]*$'"
         }
       },
       "isRLSEnabled": false
@@ -1933,7 +2043,7 @@
         },
         "write_offs_close_reason": {
           "name": "write_offs_close_reason",
-          "value": "\"write_offs\".\"close_reason\" in ('personal', 'duplicate', 'written_off')"
+          "value": "\"write_offs\".\"close_reason\" in ('duplicate', 'written_off')"
         }
       },
       "isRLSEnabled": false
@@ -1954,6 +2064,16 @@
     },
     "public.expense_reference_seq": {
       "name": "expense_reference_seq",
+      "schema": "public",
+      "increment": "1",
+      "startWith": "1",
+      "minValue": "1",
+      "maxValue": "9223372036854775807",
+      "cache": "1",
+      "cycle": false
+    },
+    "public.owed_to_university_reference_seq": {
+      "name": "owed_to_university_reference_seq",
       "schema": "public",
       "increment": "1",
       "startWith": "1",

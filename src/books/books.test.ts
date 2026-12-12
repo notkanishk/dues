@@ -1283,7 +1283,8 @@ describe("Authorization at the Actor Seam", () => {
     const before = await snapshot(mickey, t);
     const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, ...touching } = everyCommand(t);
     for (const command of Object.values(touching)) {
-      expect(await books.execute(dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
+      // Only Intake raises a Check (owner C2), checked first: as Intake, Dexter still finds nothing of Mickey's.
+      expect(await books.execute(command.type === "RaiseCheck" ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
     }
     // Dexter's own Bill into Mickey's Expense, and Mickey's Order read as Dexter.
     expect(await books.execute(dexter, everyCommand(own, t.expenseId).MoveBill)).toEqual({ ok: false, reason: "not_found" });
@@ -1300,7 +1301,9 @@ describe("Authorization at the Actor Seam", () => {
       const minnie: Actor = { ...admin(), via };
       const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, ...touching } = everyCommand(t);
       for (const command of Object.values(touching)) {
-        expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: "not_found" });
+        // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's.
+        const refused = command.type === "RaiseCheck" && via === "mcp" ? "forbidden" : "not_found";
+        expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: refused });
       }
       expect(await books.expense(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
       expect(await books.order(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
@@ -1600,11 +1603,13 @@ describe("Authorization at the Actor Seam", () => {
           Promise.all([books.expense(reader, w.t.expenseId), books.order(reader, w.t.expenseId), books.expense(reader, w.other)]);
         for (let k = 0; k < names.length; k++) {
           const name = names[(start + k) % names.length]!;
+          // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
+          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" ? { ...owner, via: "intake" } : actor);
           // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
           const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
           const rows = await ownerRows(mickey);
           const [tried, read, page] = await Promise.all([
-            books.execute(who, everyCommand(own.t, own.other)[name]),
+            books.execute(as(who), everyCommand(own.t, own.other)[name]),
             books.expense(who, own.t.expenseId),
             books.order(who, own.other),
           ]);
@@ -1613,7 +1618,7 @@ describe("Authorization at the Actor Seam", () => {
           expect(await ownerRows(mickey)).toBe(rows);
           expect(await readsBy(who)).toBe(0);
 
-          const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(w.actor, everyCommand(w.t, w.other)[name])));
+          const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(as(w.actor, w.owner), everyCommand(w.t, w.other)[name])));
           expect(same(byAdmin), `${name}, step ${k} from ${names[start]}`).toBe(same(byOwner));
           outcomes.add(`${name}:${byOwner!.ok ? "ok" : byOwner!.reason}`);
           const [ownReads, adminReads] = [await readsBy(mickey), await readsBy(minnie)];
@@ -1631,9 +1636,7 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts).
-    // RaiseCheck, which only Intake issues (owner C2): forbidden alike to the owner and the admin, by session, so
-    // ConfirmMatch has no Check to confirm here (claims.test.ts "Checks").
-    const unreachable = ["RaiseCheck", "ConfirmMatch", "CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 180_000); // every command, four Actors each, against a remote test database
@@ -1671,7 +1674,7 @@ describe("Authorization at the Actor Seam", () => {
       for (const command of commands) {
         // LogExpense and LogNoBillEntry with every id real are the commands here that may go through.
         if ((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !("fundId" in command) && !("purposeId" in command) && !("paymentMethodId" in command)) continue;
-        const result = await books.execute(mickey, command);
+        const result = await books.execute(command.type === "RaiseCheck" ? { ...mickey, via: "intake" } : mickey, command); // only Intake raises a Check (C2)
         expect(result.ok ? "ok" : result.reason, `${command.type} ${JSON.stringify(command)}`).toMatch(/^(not_found|validation)$/);
       }
     }

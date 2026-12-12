@@ -20,7 +20,6 @@ import {
   type ClaimStatus,
   claimView,
   closeChoices,
-  closeChoiceCount,
   type CloseExpense,
   type Duplicate,
   closeBillChoices,
@@ -164,6 +163,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         received: r.refundedOn !== null,
         receivedAmount: money(r.receivedPaise, r.currency), // null until received
         claimAs: r.claimAs as ClaimAs | null, // the refunds_claim_as check keeps it one of these, on a partial Refund only
+        whileSent: r.whileSent,
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
     const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
@@ -242,9 +242,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "UndoPaybackLink": // the other side's Expense joins through paybackSide, never here
       return [0, await expenseOf(tx, bills, command.billId)];
     case "CloseExpense": {
-      // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may need a Fund's new draft (C3).
+      // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
+      // draft (C3).
       const moves = closeMoves(command);
-      return [closeChoiceCount(command, "move"), [command.expenseId, ...moves.map(([, to]) => to)]];
+      return [moves.length, [command.expenseId, ...moves.map(([, to]) => to)]];
     }
   }
 }
@@ -636,6 +637,7 @@ function entityOf(event: Event): [Entity, string] {
     case "RefundReceived":
     case "RefundWrittenOff":
     case "RefundWithdrawn":
+    case "RefundClaimedNet":
       return ["refund", event.refundId];
   }
 }
@@ -752,6 +754,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         currency: event.amount.currency,
         reason: event.reason,
         claimAs: event.claimAs ?? null,
+        whileSent: event.whileSent ?? false,
         createdAt: at,
       });
       return;
@@ -821,6 +824,9 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     case "RefundWithdrawn":
       await tx.delete(refunds).where(eq(refunds.id, event.refundId));
+      return;
+    case "RefundClaimedNet":
+      await tx.update(refunds).set({ claimAs: "net", whileSent: false }).where(eq(refunds.id, event.refundId));
       return;
     case "BillWithdrawn":
       await tx.delete(bills).where(eq(bills.id, event.billId));
