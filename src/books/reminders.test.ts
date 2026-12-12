@@ -226,6 +226,14 @@ describe("Check match and Claim unpaid", () => {
       const mine = expense({ id: "e-a", claimantId: a, payback: true, bills: [bill({ id: "b-a" })], ...own });
       expect(itemsFor({ expenses: [mine], shared: [shared[0]!] })).toEqual([expect.objectContaining({ next: "payback_not_open" })]);
     }
+    // Offered, then the payer's Expense became a draft or closed: the payer's "can't link" wins over waiting (orchestrator,
+    // 13 Dec 2026), as the colleague's yes would be refused. The colleague's side is unchanged: still waiting.
+    for (const own of [{ draft: true }, { closedReason: "written_off" as const }]) {
+      const mine = expense({ id: "e-a", claimantId: a, payback: true, bills: [bill({ id: "b-a" })], ...own });
+      expect(itemsFor({ expenses: [mine], shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "payback_not_open" })]);
+    }
+    expect(itemsFor({ expenses: [theirs], shared: [{ ...shared[1]!, otherOffered: true, otherHolders: 1 }] }).map((i) => i.rule)).toEqual(["paid_you_back"]);
+    expect(itemsFor({ expenses: [theirs], shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "waiting" })]);
   });
 
   it("Paid you back?: once the Payback's Claimant offers, the colleague is asked yes or no with the Payment and their own vendor", () => {

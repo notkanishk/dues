@@ -37,7 +37,7 @@ export type AttentionItem =
    * or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
    * can be made (orchestrator, 13 Dec 2026): three_holders, "can't link: held by 3"; both_paybacks, "other side already a
    * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first";
-   * payback_not_open, this side is the Payback but its Expense is a draft or closed, so the offer would be refused, "can't
+   * payback_not_open, this side is the Payback but its Expense is a draft or closed (offered or not; it wins over waiting), so the offer or its yes would be refused, "can't
    * link: your Expense is a draft or closed".
    */
   | {
@@ -122,17 +122,17 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                 ? "three_holders"
                 : s.payback && s.otherPayback
                   ? "both_paybacks"
-                  : s.offered
-                    ? "waiting"
-                    : s.payback
-                      ? notOpen(s.billId)
-                        ? "payback_not_open"
-                        : "offer"
-                      : !s.otherPayback
-                        ? "mark_payback"
-                        : askable(s.billId)
-                          ? "waiting"
-                          : "fix_expense",
+                  : s.payback && notOpen(s.billId) // the payer's own Expense a draft or closed, offered or not: "can't link" wins
+                    ? "payback_not_open"
+                    : s.offered
+                      ? "waiting"
+                      : s.payback
+                        ? "offer"
+                        : !s.otherPayback
+                          ? "mark_payback"
+                          : askable(s.billId)
+                            ? "waiting"
+                            : "fix_expense",
           },
     );
   return items;
