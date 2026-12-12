@@ -188,6 +188,15 @@ describe("Resolving a warning", () => {
     ]);
   });
 
+  it("a pair remembered as different is locked in the database: never updated, deleted or truncated (owner, 12 Dec 2026: W4)", async () => {
+    const [a, b] = [randomUUID(), randomUUID()].sort() as [string, string];
+    await db.insert(duplicatePairs).values({ a, b });
+    await expect(db.update(duplicatePairs).set({ createdAt: NOW }).where(eq(duplicatePairs.a, a))).rejects.toMatchObject({ cause: { code: "23001" } }); // restrict_violation
+    await expect(db.delete(duplicatePairs).where(eq(duplicatePairs.a, a))).rejects.toMatchObject({ cause: { code: "23001" } });
+    await expect(pool.query("truncate duplicate_pairs")).rejects.toMatchObject({ code: "23001" });
+    expect(await db.select().from(duplicatePairs).where(eq(duplicatePairs.a, a))).toHaveLength(1);
+  });
+
   it("Other pairs unaffected: a third payment matching one of the pair raises a new item for the new pair", async () => {
     const mickey = claimant();
     const paise = unique();
