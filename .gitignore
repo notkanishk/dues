@@ -36,3 +36,6 @@ test-results/
 dist/
 *.tsbuildinfo
 next-env.d.ts
+
+# Gold sets hold real bills: keep them outside the repo (evals/README.md)
+/evals/gold*/
