@@ -39,12 +39,12 @@ const invoice = async (actor: Actor, paise: number, billNo: string, paidOn = "20
   return billId;
 };
 /** This Bill made ready (an Informal bill with its document, no number) and put on a named Claim, submitted on 25 Nov. */
-const submitted = async (actor: Actor, billId: string) => {
+const submitted = async (actor: Actor, billId: string, submit = true) => {
   await db.update(bills).set({ kind: "informal", paperlessId: 7 }).where(eq(bills.id, billId));
   const created = ok(await books.execute(actor, { type: "CreateClaim", billIds: [billId] })).events[0];
   if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
   await db.update(claims).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claims.id, created.claimId));
-  ok(await books.execute(actor, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+  if (submit) ok(await books.execute(actor, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
   return created.claimId;
 };
 /** ...and reimbursed: its Claim line goes into the Ledger as reimbursement writes it (no bill date: none was read). */
@@ -153,13 +153,24 @@ describe("Possible duplicate in items(actor, now)", () => {
     expect(await duplicatesOf(mickey)).toMatchObject([{ billId: again, otherId: left }]);
   });
 
-  it("Cross-Claimant Bills: each Claimant is asked about their own Bill, and told only by whom the other is held", async () => {
+  it("Cross-Claimant Bills: each Claimant is asked about their own Bill, and told only by whom the other is held, or claimed once on a submitted Claim", async () => {
     const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const mine = await shop(mickey, paise, "2026-11-20");
     const theirs = await shop(dexter, paise, "2026-11-24");
-    expect(await duplicatesOf(mickey)).toMatchObject([{ billId: mine, otherId: theirs, claimedBy: "Dexter" }]);
-    expect(await duplicatesOf(dexter)).toMatchObject([{ billId: theirs, otherId: mine, claimedBy: "Mickey" }]);
+    const [held] = await duplicatesOf(mickey);
+    expect(held).toMatchObject({ billId: mine, otherId: theirs, heldBy: "Dexter" });
+    expect(held).not.toHaveProperty("claimedBy");
+    expect(await duplicatesOf(dexter)).toMatchObject([{ billId: theirs, otherId: mine, heldBy: "Mickey" }]);
+    // On a Draft Claim it is still only held; once that Claim is submitted it is claimed (owner, 12 Dec 2026: W2 revised).
+    const claimId = await submitted(dexter, theirs, false);
+    const [draft] = await duplicatesOf(mickey);
+    expect(draft).toMatchObject({ billId: mine, otherId: theirs, heldBy: "Dexter" });
+    expect(draft).not.toHaveProperty("claimedBy");
+    ok(await books.execute(dexter, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+    const [claimed] = await duplicatesOf(mickey);
+    expect(claimed).toMatchObject({ billId: mine, otherId: theirs, claimedBy: "Dexter" });
+    expect(claimed).not.toHaveProperty("heldBy");
   });
 });
 
@@ -178,6 +189,15 @@ describe("Resolving a warning", () => {
     expect(await db.select().from(auditLog).where(and(eq(auditLog.command, "ResolveDuplicate"), eq(auditLog.entityId, second)))).toMatchObject([
       { actorId: mickey.claimantId, ownerId: mickey.claimantId, event: "DuplicateResolved", entity: "bill", fromState: "possible_duplicate", toState: "different" },
     ]);
+  });
+
+  it("a pair remembered as different is locked in the database: never updated, deleted or truncated (owner, 12 Dec 2026: W4)", async () => {
+    const [a, b] = [randomUUID(), randomUUID()].sort() as [string, string];
+    await db.insert(duplicatePairs).values({ a, b });
+    await expect(db.update(duplicatePairs).set({ createdAt: NOW }).where(eq(duplicatePairs.a, a))).rejects.toMatchObject({ cause: { code: "23001" } }); // restrict_violation
+    await expect(db.delete(duplicatePairs).where(eq(duplicatePairs.a, a))).rejects.toMatchObject({ cause: { code: "23001" } });
+    await expect(pool.query("truncate duplicate_pairs")).rejects.toMatchObject({ code: "23001" });
+    expect(await db.select().from(duplicatePairs).where(eq(duplicatePairs.a, a))).toHaveLength(1);
   });
 
   it("Other pairs unaffected: a third payment matching one of the pair raises a new item for the new pair", async () => {
