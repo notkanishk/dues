@@ -1,7 +1,7 @@
 // Funds inside Books (design §1 lists the Fund command family there): pure rules first, then the shell's loads, writes
 // and reads. Claims, Purposes and the Advance read Funds in Books' transaction, so they live under the same Actor Seam.
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, or, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { claims, expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
 import { type Money, money, sum, zero } from "@/src/money/money";
@@ -474,6 +474,8 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
               inArray(expenses.fundId, on),
               eq(expenses.draft, false),
               sql`${expenses.closedReason} is distinct from 'duplicate'`,
+              // Paid back by a colleague's Payback, it counts in their Advance, not twice (owner PB5).
+              isNull(expenses.paidBackBy),
             ),
           )
           .groupBy(expenses.fundId),
@@ -483,7 +485,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           .from(refunds)
           .innerJoin(expenses, eq(expenses.id, refunds.expenseId))
           // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).
-          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`))
+          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`, isNull(expenses.paidBackBy)))
           .groupBy(expenses.fundId),
         q
           // Each Reimbursement at the amount actually received (claims "Amount received recorded"); a Claim is one Fund's.

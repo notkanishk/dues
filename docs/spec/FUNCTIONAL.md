@@ -110,7 +110,7 @@ Identity from Zitadel (subject, name, email). Profile fields the form needs: ful
 ### Advance (a personal amount on a Fund)
 Lives inside a Fund: per Claimant and Fund, never shared (not even with an admin, an exception to "admin may see everything"), off by default. When on, the Claimant enters one total (₹, paise) for that Fund. No top-up or return records: they edit the total. The Fund chip on the prompt reads "Makerspace" and, with the Advance on, "Makerspace · Advance".
 
-`Advance left (Fund) = Advance total − Σ Payments + Σ Refunds received + Σ Reimbursements received`, over the Claimant's Expenses of that Fund. A draft Expense does not lower it, and an Expense closed as duplicate counts for neither its Payment nor its Refunds. A Payment lowers it. A Refund or a Reimbursement received raises it by the amount actually received. It can go below zero: the Claimant has their own money in. Funds and Purposes work the same whether the Advance is on or off.
+`Advance left (Fund) = Advance total − Σ Payments + Σ Refunds received + Σ Reimbursements received`, over the Claimant's Expenses of that Fund. A draft Expense does not lower it, and an Expense closed as duplicate, or as paid back by a colleague's Payback (W9), counts for neither its Payment nor its Refunds; undoing the link counts it again. A Payment lowers it. A Refund or a Reimbursement received raises it by the amount actually received. It can go below zero: the Claimant has their own money in. Funds and Purposes work the same whether the Advance is on or off.
 
 ### Payee memory
 Per Claimant and payee: the type the Claimant gave (shop, online order, paying someone back) and the vendors the payee has stood for (alias, e.g. a gateway name for a shop). Both are used to guess kind and to match Bills (W4).
@@ -273,10 +273,10 @@ Any document is logged with zero further steps; matching prevents the same purch
 ### W9. Payback to a colleague
 1. Colleague paid the vendor; Claimant pays the colleague back (W1).
 2. Expense records `payback = true` (the Claimant answered "Paying someone back" for that payee, W1), payee = colleague, vendor = the shop/site once a Bill arrives (kept separately), orderer = colleague. Dues expects a Bill of that amount from any vendor; the vendor check is skipped and it matches on amount and date (W4).
-3. If the colleague is also a Claimant and logged that vendor payment as their own Expense, T offers to link it: their Expense closes as "paid back by <Claimant>" and its Bills move to the Payback Expense. Otherwise Bills come from the colleague (forwarded invoice) → W4.
+3. If the colleague is also a Claimant and logged that vendor payment as their own Expense, T offers to link it (and may withdraw the offer until it is answered) and the colleague, and only they, confirms ("Mickey says he paid you back ₹900 for Sample Tools: yes / no"); until they do, nothing of theirs moves or shows, and T sees only "held by <colleague>". On yes their Expense closes as "paid back by <Claimant>" and leaves their Advance, and their copy of the Bill merges into the Payback's (one Bill; a document only their copy had is kept). Only that purchase joins: the yes is refused while their Expense holds other Bills, and they are not asked it then. After a no, T may offer again. A Bill three Claimants hold is never linked. Otherwise Bills come from the colleague (forwarded invoice) → W4.
 4. A Bill in a colleague's name files as is; no note is needed. The form shows only the invoice (date, bill no, description, amount). Payback, payee, Orderer and Payment method never appear on the form; they live in the app only.
-5. **Undo:** the link can be undone (colleague's Expense reopens, Bills move back) until any of those Bills is on a submitted Claim; then it is locked.
-6. **Never linked:** if both Claimants hold the same Bill (§7 match) and no link exists, **both** are blocked from claiming it and both get "Link as payback?"; never first-claimer-wins.
+5. **Undo:** either Claimant can undo the link (colleague's Expense reopens with their copy, a kept document goes back) until the Payback's Bill is on a submitted Claim; then it is locked until that Claim is recalled. Nothing else T does to their Bill after the link (move, close, cancel, refund, Check) stops the colleague's undo.
+6. **Never linked:** if both Claimants hold the same Bill (§7 match) and no link exists, **both** are blocked from claiming it and both get "Link as payback?"; never first-claimer-wins. If neither logged a Payback, either may say "this was a Payback" to make their own side one.
 
 ### W10. Home
 Home has **+ Add without a bill** (W1) and three lists: **Waiting for invoice** (Expenses with any live Bill that has no document yet, a `no_bill` Bill never counting; "Invoice with <name>" when the Orderer is someone else), **Ready to file** (Bills ready for a Claim; one "File" per Claim that would be built, W7), and **Filed awaiting money** (submitted Claims not yet reimbursed). For each Fund with an Advance on, Home also shows that Fund's Advance left as a primary block (hidden when off): red below zero, amber at 15% or less of the total, green above that. Below zero it carries "₹x of your own money in". Placement and visuals are the designer's, not the spec's.
@@ -360,6 +360,7 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 | Owed to university | Owed to university record `open` |
 | Check match | Bill attached with another candidate Expense, not yet confirmed |
 | Link as payback? | Same Bill held by two Claimants, no Payback link |
+| Paid you back? | The paying Claimant offered a link; the colleague answers yes or no |
 | Claim unpaid | Claim `submitted` > 45 days |
 | Possible duplicate | §7 warn |
 

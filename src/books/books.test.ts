@@ -1249,6 +1249,11 @@ describe("Authorization at the Actor Seam", () => {
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
     MarkRepaid: { type: "MarkRepaid", owedId: t.owedId, repaidOn: "2026-12-01" },
+    MarkAsPayback: { type: "MarkAsPayback", expenseId: t.expenseId },
+    OfferPaybackLink: { type: "OfferPaybackLink", billId: t.fulfilledBillId },
+    WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
+    AnswerPaybackLink: { type: "AnswerPaybackLink", billId: t.fulfilledBillId, answer: "yes" },
+    UndoPaybackLink: { type: "UndoPaybackLink", billId: t.fulfilledBillId },
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1629,11 +1634,12 @@ describe("Authorization at the Actor Seam", () => {
       }),
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
-    // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2).
-    const unreachable = ["CorrectBill", "ConfirmDiffers"];
+    // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
+    // commands, which need two Claimants holding one Bill (paybacks.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
-  }, 120_000); // every command, four Actors each, against a remote test database
+  }, 180_000); // every command, four Actors each, against a remote test database
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();

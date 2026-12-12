@@ -208,11 +208,46 @@ describe("Owed to university, Check match and Claim unpaid", () => {
     const warning = { billId: "b-1", claimantId: owed.claimantId, otherId: "b-0", otherClaimantId: owed.claimantId };
     expect(itemsFor({ duplicates: [warning] })).toEqual([{ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-1", otherId: "b-0", otherClaimantId: owed.claimantId }]);
   });
+
+  it("Link as payback: the same Bill held by two Claimants with no link raises Link as payback? for both", () => {
+    const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+    const side = { payback: false, offered: false, vendor: "Sample Tools", otherPayback: false, otherOffered: false, otherPayment: null, otherHolders: 1 };
+    const shared = [
+      { ...side, billId: "b-a", claimantId: a, otherId: "b-b", otherClaimantId: b, payback: true },
+      { ...side, billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, otherPayback: true },
+    ];
+    // The Payback's side offers, the other waits (owner PB1); neither a Payback: both may say "this was a Payback" (PB6).
+    expect(itemsFor({ shared: [shared[0]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-a", otherClaimantId: b, next: "offer" }]);
+    const theirs = expense({ id: "e-b", claimantId: b, bills: [bill({ id: "b-b" })] });
+    expect(itemsFor({ expenses: [theirs], shared: [shared[1]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherClaimantId: a, next: "waiting" }]);
+    // Why no link can be made, instead of offer or waiting (orchestrator, 13 Dec 2026).
+    expect(itemsFor({ shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "fix_expense" })]); // their yes would be refused (PB3)
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherPayback: true }] })).toEqual([expect.objectContaining({ next: "both_paybacks" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "three_holders" })]);
+    expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
+    // The payer's own Expense a draft or closed: the offer would be refused, so "can't link", not "offer".
+    for (const own of [{ draft: true }, { closedReason: "personal" as const }]) {
+      const mine = expense({ id: "e-a", claimantId: a, payback: true, bills: [bill({ id: "b-a" })], ...own });
+      expect(itemsFor({ expenses: [mine], shared: [shared[0]!] })).toEqual([expect.objectContaining({ next: "payback_not_open" })]);
+    }
+  });
+
+  it("Paid you back?: once the Payback's Claimant offers, the colleague is asked yes or no with the Payment and their own vendor", () => {
+    const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+    const payment = { paise: 90_000, currency: "INR" as const };
+    const offered = { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, payback: false, offered: false, vendor: "Sample Tools", otherPayback: true, otherOffered: true, otherPayment: payment, otherHolders: 1 };
+    const theirs = expense({ id: "e-b", claimantId: b, bills: [bill({ id: "b-b" })] });
+    expect(itemsFor({ expenses: [theirs], shared: [offered] })).toEqual([{ rule: "paid_you_back", title: "Paid you back?", billId: "b-b", otherClaimantId: a, amount: payment, vendor: "Sample Tools" }]);
+    // Never a yes the link would refuse: their Expense holds another Bill too (PB3), or a third Claimant holds a copy.
+    const asked = (s: Partial<AttentionSnapshot>) => itemsFor(s).map((i) => i.rule);
+    expect(asked({ expenses: [{ ...theirs, bills: [...theirs.bills, bill({ id: "b-c" })] }], shared: [offered] })).toEqual(["link_as_payback"]);
+    expect(asked({ expenses: [theirs], shared: [{ ...offered, otherHolders: 2 }] })).toEqual(["link_as_payback"]);
+  });
 });
 
 describe("Rules whose data Dues does not hold yet", () => {
   it.todo("Couldn't read: a Payment proof with no extracted amount raises Couldn't read (needs Intake's payment-proof Expenses and their flag, document-intake \"Couldn't read this payment\")");
-  it.todo("Link as payback: two Claimants holding the same Bill with no link raise Link as payback? for both (needs Payback links, tasks 5.5 and 5.6)");
 });
 
 describe("Home lists", () => {

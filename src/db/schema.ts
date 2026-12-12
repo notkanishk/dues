@@ -59,6 +59,9 @@ export const expenses = pgTable(
     notes: text("notes"),
     draft: boolean("draft").notNull().default(false),
     closedReason: text("closed_reason"),
+    // Closed as "paid back by" this Payback Expense once the colleague confirmed the link (owner PB1); null again once the
+    // link is undone. Another Claimant's Expense.
+    paidBackBy: uuid("paid_back_by").references((): AnyPgColumn => expenses.id),
     createdAt: createdAt(),
   },
   (t) => [
@@ -119,6 +122,12 @@ export const bills = pgTable(
     // An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's
     // order. Null: none open. Kept off every Claim until confirmed or moved to one of them.
     couldAlsoBe: uuid("could_also_be").array(),
+    // The colleague's copy of a shared Bill, merged by a confirmed Payback link into this Payback Bill (owner PB2): it stays
+    // on their closed Expense, out of every guard and Claim, until the link is undone. Null: not merged.
+    paidBackInto: uuid("paid_back_into").references((): AnyPgColumn => bills.id),
+    // The paying Claimant offered to link this Payback Bill to the colleague holding it too (owner PB1); cleared by their
+    // answer. Nothing of the colleague's changes until they say yes.
+    paybackOffered: boolean("payback_offered").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
