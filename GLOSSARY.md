@@ -43,15 +43,23 @@ A Claimant's Payment to a colleague who already paid a vendor for the lab. The P
 _Avoid_: Reimbursing someone, refund to colleague
 
 **Refund**:
-Money a vendor returns for an Expense after a cancellation or return. An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected.
+Money a vendor returns for an Expense after a cancellation, a return, or part of a delivered Bill (a partial Refund). An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected; a shortfall can be claimed as a No bill. A partial Refund's Bill is claimed net of it, or Claimed in full.
 _Avoid_: Reversal, cashback
 
 **Open amount**:
-The part of an Expense's Payment not yet covered by a Bill or a Refund: goods still coming, a refund still owed, or a bill not yet in hand. An Expense is settled when its Open amount is zero, every Refund has arrived and every Bill is reimbursed or cancelled.
+The part of an Expense's Payment not yet covered by a Bill at its Claimable amount, a Refund, or an amount written off: goods still coming, a refund still owed, or a bill not yet in hand. A partial Refund claimed in full is outside it. An Expense is settled when its Open amount is zero, every Refund Dues waits for has arrived and every Bill is reimbursed or cancelled.
 _Avoid_: Balance, pending, outstanding
 
+**Claimed in full**:
+How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left. A partial Refund on a Bill already on a submitted Claim is always claimed in full, as the Claim was sent at the printed amount; there the money back is tracked as Owed to university.
+_Avoid_: Gross, ignore the refund
+
+**Claim the difference**:
+Filing the shortfall of a Refund received for less than expected (a shortfall) as a ready No bill remarked "Refund short by ₹20.00", once per Refund, while that gap is still in the Open amount.
+_Avoid_: Top-up, adjustment
+
 **Ready to file**:
-The reason an open Expense shows once nothing is expected or missing, no Refund is expected, its Open amount is zero, nothing is claimed and awaiting Reimbursement, and at least one Bill is ready. Reimbursed and cancelled Bills do not block it. It gives way to in claim once a Bill is claimed.
+The reason an open Expense shows once nothing is expected or missing, no Refund is expected (one claimed in full is handled outside Dues and never waited for), its Open amount is zero, nothing is claimed and awaiting Reimbursement, and at least one Bill is ready. Reimbursed and cancelled Bills do not block it. It gives way to in claim once a Bill is claimed.
 
 **Fund**:
 Where an Expense's money comes from and how it is claimed: a name, a mail and form template, and optionally the Claimant's own Advance. Each Fund files as its own Claim. Each Claimant orders their Funds, and the first in their order is the default Fund; Makerspace is first until they reorder.
@@ -79,6 +87,10 @@ _Avoid_: Receipt, voucher
 A Bill whose goods have all arrived (or whose service is done). Only Fulfilled Bills can go on a Claim.
 _Avoid_: Delivered, complete
 
+**Check**:
+A doubt Dues raises when a Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
+_Avoid_: Flag, ambiguity, review
+
 **Reading**:
 One reader's account of what a document says, as printed: from a provider Dues calls, or from a Claimant's own Claude Code. Readings only propose; the Claimant confirms.
 _Avoid_: OCR result, parse, extraction
@@ -105,16 +117,32 @@ _Avoid_: Cash memo, self-bill
 One submitted form of one Fund and the Bills sent with it, filed by one Claimant and named by the Fund's claim-name pattern, e.g. 2026/September1; once submitted the name never changes, even after a recall.
 _Avoid_: Batch, report, reimbursement
 
+**Recall**:
+Taking a submitted Claim back to draft to change and send it again, before it is reimbursed. It keeps its name; a Draft Claim of the same Fund made since joins it, and a Bill left on it is taken off and cancelled.
+_Avoid_: Withdraw, unsubmit, reopen
+
+**Leave on Claim**:
+A choice when closing an Expense whose Bill is on a submitted Claim: not claiming the Bill, but leaving it on that Claim as sent instead of recalling it. Once the Claim is reimbursed, the Bill's amount is Owed to university.
+_Avoid_: Keep, abandon
+
+**Draft Claim**:
+A Claim still being put together, before it is submitted. A Claimant has at most one per Fund, and it exists only while it holds a Bill: the first Bill added makes it, and it goes when the last one leaves.
+_Avoid_: Empty draft, basket
+
 **Claim line**:
-One row on a Claim; always exactly one Fulfilled Bill at its amount.
+One row on a Claim; always exactly one Fulfilled Bill at its Claimable amount.
 _Avoid_: Row, entry
+
+**Claimable amount**:
+What a Bill is claimed for: its printed amount less the partial Refunds on it claimed net, remarked "₹200.00 refunded". The Bill itself keeps its printed amount.
+_Avoid_: Net amount, adjusted amount
 
 **Reimbursement**:
 The single bank credit from the university that pays a Claim in full.
 _Avoid_: Payout, settlement
 
 **Owed to university**:
-Money a Claimant must give back because a Bill they already claimed was later returned and refunded to them; settled by repaying it.
+Money a Claimant must give back because a Bill on a submitted Claim was later returned, or partly refunded, to them; or because a Bill they chose not to claim was paid anyway: one left on its submitted Claim (Leave on Claim), once that Claim is reimbursed, or one on a reimbursed Claim (Don't claim it). A Bill's line is owed back once in all. Settled by repaying it.
 _Avoid_: Clawback, negative claim
 
 **Ledger**:
@@ -130,3 +158,9 @@ _Avoid_: Transaction, entry
 **Back-fill**:
 Recording Expenses after the fact from a bank or card statement, for payments that were never logged when they happened.
 _Avoid_: Retro upload, reconciliation, import
+
+## Attention
+
+**Attention item**:
+Something in a Claimant's books that needs them now, such as goods late, a refund owed or a Claim unpaid. It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
+_Avoid_: Notification, alert, task, to-do

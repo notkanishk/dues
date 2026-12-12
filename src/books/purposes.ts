@@ -120,18 +120,10 @@ export function preselect(fundIds: readonly string[], active: readonly { readonl
  * An admin's is their own: no other Claimant's Purpose or private Fund.
  */
 export async function promptOf(q: Q, actor: Actor) {
-  const offered = (await listFunds(q, actor, "prompt")).filter((f) => !f.hidden && !f.archived);
-  const fundIds = offered.map((f) => f.id);
-  const active = (
-    await q
-      .select({ id: purposes.id, name: purposes.name, fundId: purposes.fundId })
-      .from(purposes)
-      .where(and(eq(purposes.claimantId, actor.claimantId), eq(purposes.active, true)))
-      .orderBy(purposes.id)
-  ).filter((p) => fundIds.includes(p.fundId));
-  const chosen = preselect(fundIds, active);
+  const { offered, active, ...chosen } = await choicesOf(q, actor);
   // Default Cash (decision P1): the Actor's own active method labelled "Cash", case-insensitive and trimmed; none if
-  // they have none. The oldest when several are. Nothing is seeded, so a new Claimant has none.
+  // they have none. The oldest when several are. Nothing is seeded, so a new Claimant has none. The prompt's only: a
+  // command takes the method it names, checked under the lock (an archived one is refused), so writes never read this.
   const [cash] = await q
     .select({ id: paymentMethods.id })
     .from(paymentMethods)
@@ -146,4 +138,23 @@ export async function promptOf(q: Q, actor: Actor) {
     preselectedPurposeId: chosen.purposeId,
     preselectedPaymentMethodId: cash?.id ?? null,
   };
+}
+
+/** Where LogExpense and LogNoBillEntry put a payment that names neither Fund nor Purpose: what the prompt preselects. */
+export async function preselectedOf(q: Q, actor: Actor) {
+  const { fundId, purposeId } = await choicesOf(q, actor);
+  return { fundId, purposeId };
+}
+
+async function choicesOf(q: Q, actor: Actor) {
+  const offered = (await listFunds(q, actor, "prompt")).filter((f) => !f.hidden && !f.archived);
+  const fundIds = offered.map((f) => f.id);
+  const active = (
+    await q
+      .select({ id: purposes.id, name: purposes.name, fundId: purposes.fundId })
+      .from(purposes)
+      .where(and(eq(purposes.claimantId, actor.claimantId), eq(purposes.active, true)))
+      .orderBy(purposes.id)
+  ).filter((p) => fundIds.includes(p.fundId));
+  return { offered, active, ...preselect(fundIds, active) };
 }

@@ -1,18 +1,19 @@
 ## ADDED Requirements
 
 ### Requirement: Claim record
-The system SHALL record each Claim with an id, owning Claimant, the one Fund it files, name, status (draft, submitted or reimbursed), latest submitted-on date, reimbursed-on date, total, amount actually received, the snapshot of the Fund's templates it used and the paperless-ngx document of its form, and a Claimant SHALL be able to have several draft Claims.
+The system SHALL record each Claim with an id, owning Claimant, the one Fund it files, name, status (draft, submitted or reimbursed), latest submitted-on date, reimbursed-on date, total, amount actually received, the snapshot of the Fund's templates it used and the paperless-ngx document of its form. A Claimant SHALL have at most one draft Claim per Fund, so adding a Bill never asks which draft it goes on; submitted and reimbursed Claims of that Fund may stand beside it.
 
-#### Scenario: Several drafts
-- **WHEN** a Claimant creates a second draft Claim
-- **THEN** both exist as drafts
+#### Scenario: One draft per Fund
+- **WHEN** a Claimant who has a draft Claim of the Makerspace Fund starts another Claim of the Makerspace Fund
+- **THEN** no second draft is made: the Bills go on the existing draft
+- **AND** a draft Claim of the Fund "Travel grant" may be started beside it
 
 #### Scenario: Owner only
 - **WHEN** a Claimant lists Claims
 - **THEN** only their own Claims are returned
 
 ### Requirement: Claim eligibility of Bills
-The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its exact amount. A no-bill Bill is ready without a document and can be claimed.
+The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its claimable amount, exact in paise: its amount less the partial Refunds on it claimed net, with the remark "₹200.00 refunded" when there are any (see expense-tracking "Partial Refund on a delivered Bill"). A no-bill Bill is ready without a document and can be claimed.
 
 #### Scenario: Not ready
 - **WHEN** a Claimant adds an expected Bill to a Claim
@@ -42,6 +43,18 @@ The system SHALL allow only ready Bills on a Claim and MUST block a Bill that ma
 - **WHEN** a Bill of ₹1,180.25 is added
 - **THEN** its Claim line is ₹1,180.25 in paise precision
 
+#### Scenario: Line net of a partial Refund
+- **WHEN** a Bill printed ₹1,000.00 with a partial Refund of ₹200.00 claimed net is added
+- **THEN** its Claim line is ₹800.00 with remark "₹200.00 refunded"
+
+#### Scenario: Line filed in full
+- **WHEN** the same Bill's partial Refund is claimed in full
+- **THEN** its Claim line is ₹1,000.00 with no refund remark
+
+#### Scenario: Line for a Refund short
+- **WHEN** the no-bill Bill from "Claim the difference" of ₹20.00 is added
+- **THEN** its Claim line is ₹20.00 with remark "Refund short by ₹20.00"
+
 ### Requirement: Building a draft Claim
 The system SHALL create a draft Claim from the Bills a Claimant selects, with all ready Bills selected by default, and SHALL run the duplicate check across all Claimants when Bills are added. Each Fund MUST file as its own Claim, with its own total and its own "File" in Ready to file, and Purposes MUST be breakdown groups inside that Fund's Claim. Review MUST happen at filing time in one sitting: the Claimant reviews every ready-to-file Bill, then the filled form and the mail breakdown.
 
@@ -56,7 +69,7 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 
 #### Scenario: Purposes group inside a Fund's Claim
 - **WHEN** a Fund's ready Bills sit under Purposes "Robotics club" and "O-week" and under no Purpose
-- **THEN** they file as one Claim whose lines are grouped by those Purposes, with the no-Purpose lines together
+- **THEN** they file as one Claim whose lines are grouped by those Purposes, with the no-Purpose lines together and first, under no heading
 
 #### Scenario: One sitting
 - **WHEN** a Claimant starts filing
@@ -70,16 +83,49 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 - **WHEN** an Expense moves to a Purpose in another Fund while its Bill is on a draft Claim of the first Fund
 - **THEN** the Bill is taken off that draft and put on the draft Claim of its new Fund
 
+#### Scenario: Bill moved to another Fund while on a draft
+- **WHEN** a Bill on the Makerspace draft is moved to an Expense in the Fund "Travel grant"
+- **THEN** the Bill is taken off that draft and put on the "Travel grant" draft Claim, made if it has none, and the duplicate check runs as it goes on
+
+#### Scenario: Moved to another Fund with an open Check
+- **WHEN** a Bill on the Makerspace draft whose Check is still open is moved, or its Expense is moved, into the Fund "Travel grant"
+- **THEN** the Bill moves and is taken off the Makerspace draft, but joins no draft of "Travel grant" while its Check is open
+- **AND** the result names both as the action's events: the Bill taken off its draft, and the draft removed if it held no other Bill
+
 #### Scenario: Move inside the same Fund
 - **WHEN** an Expense moves to another Purpose of the same Fund while its Bill is on a draft Claim
 - **THEN** the Bill stays on that Claim and moves to the new Purpose's group
 
+### Requirement: A draft Claim exists only while it holds a Bill
+The system SHALL create a Fund's draft Claim when the first Bill of that Fund is added to a Claim, and SHALL remove the draft in the same action whenever its last Bill leaves it, by any path (removed, returned, closed, moved or detached off it, or its Expense moved to another Fund or left without a "what for"). The removal SHALL be recorded in the audit log and named in the action's result (see platform-foundations "Automatic changes are shown"). No draft Claim MUST ever be left without a Bill.
+
+#### Scenario: First Bill creates the draft
+- **WHEN** a Claimant adds a ready Bill of the Makerspace Fund and the Fund has no draft Claim
+- **THEN** a draft Claim of the Makerspace Fund is created holding that Bill
+
+#### Scenario: Last Bill removed
+- **WHEN** a Claimant removes B-431, the only Bill on the Makerspace draft
+- **THEN** B-431 is ready again and the draft is removed in the same action
+- **AND** the result says the draft had no Bills left and is gone
+
+#### Scenario: Last Bill leaves by another path
+- **WHEN** the only Bill on a draft is returned, or its Expense is closed or moved to another Fund
+- **THEN** the draft is removed in the same action, and the result names it
+
+#### Scenario: Other Bills keep the draft
+- **WHEN** one of two Bills on a draft leaves it
+- **THEN** the draft stays, holding the other Bill
+
 ### Requirement: Draft edits only
-The system SHALL allow Bills to be added to or removed from a Claim only while it is a draft, and a Bill removed from a draft MUST return to ready.
+The system SHALL allow Bills to be added to or removed from a Claim only while it is a draft, and a Bill removed from a draft MUST return to ready. The system SHALL let a Claimant discard a draft Claim: every Bill on it returns to ready and the draft is gone; the audit log keeps that it existed.
 
 #### Scenario: Remove from draft
 - **WHEN** a Bill is removed from a draft Claim
 - **THEN** its status becomes ready and it no longer records the Claim
+
+#### Scenario: Discard draft
+- **WHEN** a Claimant discards a draft Claim holding two Bills
+- **THEN** both Bills are ready again and the draft is gone
 
 #### Scenario: Submitted Claim
 - **WHEN** a Claimant adds a Bill to a submitted Claim
@@ -201,7 +247,7 @@ The system SHALL let any Claimant make "my version" of a Fund's mail, form, file
 - **THEN** the filed Claim still shows the version it used
 
 ### Requirement: Form and PDF generation
-The system SHALL fill the Fund's form template from the Claimant profile and the Claim lines (a no-bill line is one line with its text, amount and remark in the remarks column), and any approver names the form prints are part of the template text, not profile data, grouped by Purpose with lines of no Purpose together, with the rounded total and the amount in words, SHALL render it to PDF with Gotenberg from that template, and for Makerspace the output MUST match the university's current form.
+The system SHALL fill the Fund's form template from the Claimant profile and the Claim lines (a no-bill line is one line with its text, amount and remark in the remarks column), and any approver names the form prints are part of the template text, not profile data, grouped by Purpose with lines of no Purpose together and first (no heading, so they never read as part of a Purpose), with the rounded total and the amount in words, SHALL render it to PDF with Gotenberg from that template, and for Makerspace the output MUST match the university's current form.
 
 #### Scenario: Form content
 - **WHEN** a draft Claim has lines under Purposes "Robotics club" and "O-week"
@@ -289,6 +335,19 @@ The system SHALL name each Bill's file that has one in the package from the Fund
 - **WHEN** the Claimant edits one file's name at the filing review
 - **THEN** that name is used for that file and kept
 
+#### Scenario: Edited names clash
+- **WHEN** the Claimant edits two file names at the filing review to "Club Kit" and "club kit", or to "Café" typed in two Unicode forms
+- **THEN** the package is not built, the case and Unicode form being ignored, and both lines are named so the Claimant can fix one
+
+#### Scenario: Names the package keeps
+- **WHEN** a name, edited or generated, ends in .pdf, .jpg, .jpeg, .png, .webp, .heic or .gif, or is "Claim form" or "mail"
+- **THEN** the extension is dropped from the name, the file type's own extension being added to the file, and listed with what was typed when edited
+- **AND** a generated "Claim form" or "mail" is numbered, an edited one refuses the build naming its line
+
+#### Scenario: Edited name made safe is shown
+- **WHEN** the Claimant edits a file's name to "Solder: flux" and making it safe gives "Solder flux"
+- **THEN** the filing review shows the name as typed and the name used
+
 ### Requirement: Dues never sends mail
 The system MUST NOT send mail by itself, in any scenario, by any path. It SHALL only prepare a Gmail draft or give the Claimant files, and the Claimant sends.
 
@@ -299,12 +358,14 @@ The system MUST NOT send mail by itself, in any scenario, by any path. It SHALL 
 
 #### Scenario: Zip fallback
 - **WHEN** a Gmail draft is not available
-- **THEN** the Claimant downloads a zip of all the files and a "copy body" button copies the body
+- **THEN** the Claimant downloads a zip holding "Claim form.pdf", each Bill's file under its file name with its extension, and "mail.txt" with To, CC, Subject and the body (left out when the Fund has no mail), and a "copy body" button copies the body
+- **AND** a Bill's file that is missing refuses the zip, naming its line
 - **AND** the app sends nothing
 
 #### Scenario: Gmail blocked
 - **WHEN** Gmail is blocked
-- **THEN** the Claimant gets an .eml file and sends it themselves
+- **THEN** the Claimant gets an .eml file, an unsent draft with To, Cc, Subject and body and the form and each Bill's file attached under the same names as in the zip, and sends it themselves
+- **AND** a Fund with no mail template, or a missing Bill file, refuses the .eml
 
 #### Scenario: No send path
 - **WHEN** any step of building, drafting or downloading a Claim completes
@@ -378,6 +439,12 @@ The system SHALL let a Claimant recall a submitted Claim to draft for editing an
 #### Scenario: Reimbursed Claim
 - **WHEN** a Claimant recalls a reimbursed Claim
 - **THEN** the system refuses
+
+#### Scenario: A Bill left on it is cancelled
+- **WHEN** a submitted Claim holding B-432, left on it when its Expense closed (Leave on Claim), is recalled
+- **THEN** B-432 comes off the Claim and is cancelled, and its document loses `reimb:claimed` as the close that left it would have retagged it (gaining `personal` when that close was personal)
+- **AND** if that close kept another Bill, so the Expense is still open, what B-432 covered is written off with that close's reason, never more than the Open amount then shows: a gap a correction made since stays a mismatch (expense-tracking "Keep it, then a gap reopens")
+- **AND** the confirm step lists all of that before anything changes (platform-foundations "Automatic changes are shown")
 
 #### Scenario: Returned Bill stays cancelled
 - **WHEN** a Bill returned before submission was cancelled and the Claim is recalled

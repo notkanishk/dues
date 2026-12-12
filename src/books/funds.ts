@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { claims, expenses, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { Tx } from "./books";
 import { type Actor, advanceLeft, advanceState, isAdmin, MAKERSPACE, own } from "./core";
@@ -137,7 +137,21 @@ export type FundEvent =
   | { readonly type: "AdvanceTurnedOn"; readonly fundId: string; readonly claimantId: string; readonly total: Money }
   | { readonly type: "AdvanceTotalChanged"; readonly fundId: string; readonly claimantId: string; readonly from: Money; readonly to: Money }
   | { readonly type: "AdvanceTurnedOff"; readonly fundId: string; readonly claimantId: string };
-const ADVANCE_EVENTS: readonly string[] = ["AdvanceTurnedOn", "AdvanceTotalChanged", "AdvanceTurnedOff"] satisfies FundEvent["type"][];
+/** Every Fund event, once, by whose it is: the Fund's own row, the Actor's settings or their Advance. `satisfies` makes a new event fail the typecheck until it is listed. */
+const EVENT_ON = {
+  FundCreated: "fund",
+  FundEdited: "fund",
+  FundShared: "fund",
+  FundArchived: "fund",
+  FundUnarchived: "fund",
+  PersonalVersionSet: "settings",
+  PersonalVersionReset: "settings",
+  FundsOrdered: "settings",
+  FundHidden: "settings",
+  AdvanceTurnedOn: "advance",
+  AdvanceTotalChanged: "advance",
+  AdvanceTurnedOff: "advance",
+} as const satisfies Record<FundEvent["type"], "fund" | "settings" | "advance">;
 
 export type FundState = {
   readonly id: string;
@@ -325,7 +339,7 @@ export function fundEntries(slice: FundSlice, events: readonly FundEvent[], acto
     if (event.type === "FundsOrdered")
       return { ownerId: actor.claimantId, event: event.type, entity: "fund_order", entityId: actor.claimantId, fromState: null, toState: null, payload: event };
     // The Advance is the Actor's own; its entry keeps every total it ever had (no top-up records).
-    if (ADVANCE_EVENTS.includes(event.type))
+    if (EVENT_ON[event.type] === "advance")
       return {
         ownerId: actor.claimantId,
         event: event.type,
@@ -338,7 +352,7 @@ export function fundEntries(slice: FundSlice, events: readonly FundEvent[], acto
     const fund = slice.funds[event.fundId];
     const before = event.type === "FundCreated" ? undefined : fund;
     const after = event.type === "FundCreated" ? { team: false, archived: false } : event.type === "FundShared" ? { ...fund!, team: true } : event.type === "FundArchived" ? { ...fund!, archived: true } : event.type === "FundUnarchived" ? { ...fund!, archived: false } : fund;
-    const onTheFund = ["FundCreated", "FundEdited", "FundShared", "FundArchived", "FundUnarchived"].includes(event.type);
+    const onTheFund = EVENT_ON[event.type] === "fund";
     return {
       ownerId: onTheFund ? (event.type === "FundCreated" ? event.creatorId : (fund!.creatorId ?? actor.claimantId)) : actor.claimantId,
       event: event.type,
@@ -446,7 +460,7 @@ const paise = (rows: { fundId: string; paise: string | null }[]) =>
 export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
   const fundList = await listFunds(q, actor, "prompt");
   const on = fundList.flatMap((f) => (f.advance ? [f.id] : []));
-  const [payments, received] = on.length
+  const [payments, received, reimbursed] = on.length
     ? await Promise.all([
         q
           .select({ fundId: expenses.fundId, paise: sql<string | null>`sum(${expenses.amountPaise})` })
@@ -471,8 +485,15 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).
           .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`))
           .groupBy(expenses.fundId),
-      ]).then(([p, r]) => [paise(p), paise(r)])
-    : [new Map<string, Money>(), new Map<string, Money>()];
+        q
+          // Each Reimbursement at the amount actually received (claims "Amount received recorded"); a Claim is one Fund's.
+          // The Actor's own Claims: an Advance is personal, an admin's included (identity-access).
+          .select({ fundId: claims.fundId, paise: sql<string | null>`sum(${claims.receivedPaise})` })
+          .from(claims)
+          .where(and(eq(claims.claimantId, actor.claimantId), inArray(claims.fundId, on), sql`${claims.receivedPaise} is not null`))
+          .groupBy(claims.fundId),
+      ]).then(([p, r, c]) => [paise(p), paise(r), paise(c)])
+    : [new Map<string, Money>(), new Map<string, Money>(), new Map<string, Money>()];
   return fundList.map((f) => {
     const total = f.advance;
     const left = total
@@ -480,7 +501,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           total,
           payments: payments.get(f.id) ?? zero,
           refundsReceived: received.get(f.id) ?? zero,
-          reimbursementsReceived: zero, // ponytail: no Claims yet; Claims plug Σ Reimbursements received for this Fund in here
+          reimbursementsReceived: reimbursed.get(f.id) ?? zero,
         })
       : null;
     return { fundId: f.id, name: f.name, total, left, state: advanceState(total, left) };

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { and, count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, expenses, refunds, writeOffs } from "@/src/db/schema";
+import { retagJob } from "@/test/retag";
+import { auditLog, bills, claims, expenses, refunds, writeOffs } from "@/src/db/schema";
 import { createBooks, lockClaimant, type Result } from "./books";
 import { type Actor, type Command, type LogExpense, MAKERSPACE } from "./core";
 
@@ -342,20 +343,20 @@ describe("Order flow", () => {
   });
 
   // ₹3,000.00 Order after the first delivery: expected remainder ₹1,800.00, Fulfilled ₹1,200.00.
-  const delivered = async (actor: Actor) => {
+  const fulfilled = async (actor: Actor) => {
     const placed = await order(actor, 300000);
     const split = ok(
       await books.execute(actor, { type: "SplitExpectedBill", billId: placed.expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }),
     );
     const added = split.events[1];
     if (added?.type !== "BillAdded") throw new Error("expected BillAdded");
-    return { ...placed, deliveredBillId: added.billId };
+    return { ...placed, fulfilledBillId: added.billId };
   };
   const refundsOf = async (actor: Actor, id: string) => (await read(actor, id)).refunds.map((r) => [r.amount.paise, r.reason, r.status]);
 
   it("Partial cancellation, then Cancel everything left: ₹500.00 of ₹1,800.00, then the ₹1,300.00 remainder", async () => {
     const mickey = claimant();
-    const { expenseId, expectedBillId } = await delivered(mickey);
+    const { expenseId, expectedBillId } = await fulfilled(mickey);
 
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(50000) }));
     expect(await billsOf(mickey, expenseId)).toEqual([
@@ -395,7 +396,7 @@ describe("Order flow", () => {
 
   it("refuses cancelling more than the remainder, or a cancelled Bill, and changes nothing", async () => {
     const mickey = claimant();
-    const { expenseId, expectedBillId } = await delivered(mickey);
+    const { expenseId, expectedBillId } = await fulfilled(mickey);
     expect(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(180001) })).toEqual({
       ok: false,
       reason: "validation",
@@ -430,8 +431,8 @@ describe("Order flow", () => {
 
   it("Refund received, then settling: a ₹3,000.00 Order with ₹1,200.00 returned and ₹1,800.00 cancelled settles once both Refunds are in", async () => {
     const mickey = claimant();
-    const { expenseId, expectedBillId, deliveredBillId } = await delivered(mickey);
-    ok(await books.execute(mickey, { type: "ReturnBill", billId: deliveredBillId }));
+    const { expenseId, expectedBillId, fulfilledBillId } = await fulfilled(mickey);
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: fulfilledBillId }));
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [returned, cancelled] = (await read(mickey, expenseId)).refunds;
 
@@ -461,19 +462,19 @@ describe("Order flow", () => {
 
   it("stores why each Bill was cancelled and which Bill each Refund came from: a return is told apart from a cancel", async () => {
     const mickey = claimant();
-    const { expenseId, expectedBillId, deliveredBillId } = await delivered(mickey);
+    const { expenseId, expectedBillId, fulfilledBillId } = await fulfilled(mickey);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(50000) }));
-    ok(await books.execute(mickey, { type: "ReturnBill", billId: deliveredBillId }));
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: fulfilledBillId }));
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
 
     const expense = await read(mickey, expenseId);
     expect(expense.bills.map((b) => [b.id, b.cancelReason])).toEqual([
       [expectedBillId, "cancelled"],
-      [deliveredBillId, "returned"],
+      [fulfilledBillId, "returned"],
     ]);
     expect(expense.refunds.map((r) => [r.amount.paise, r.reason, r.billId])).toEqual([
       [50000, "cancelled", expectedBillId],
-      [120000, "returned", deliveredBillId],
+      [120000, "returned", fulfilledBillId],
       [130000, "cancelled", expectedBillId],
     ]);
   });
@@ -488,6 +489,102 @@ describe("Order flow", () => {
     ok(await books.execute(mickey, mark));
     expect(await books.execute(mickey, { ...mark, refundedOn: "2026-11-25" })).toEqual({ ok: false, reason: "invalid_transition" });
     expect((await read(mickey, expenseId)).refunds).toMatchObject([{ refundedOn: "2026-11-24", status: "received" }]);
+  });
+
+  // Owner decision O4 (3 Dec 2026): money back on a Fulfilled Bill, claimed net by default or in full.
+  describe("Partial Refund on a Fulfilled Bill (O4)", () => {
+    // A ₹1,000.00 shop Expense whose Invoice is attached: one ready Bill.
+    const invoiced = async (actor: Actor) => {
+      const expenseId = expenseIdOf(await books.execute(actor, logExpense("shop", 100000)));
+      // No command attaches a document yet (LogDocument, Phase 2): the link goes in directly.
+      await db.update(bills).set({ paperlessId: 7, kind: "invoice" }).where(eq(bills.expenseId, expenseId));
+      const [billId] = (await read(actor, expenseId)).bills.map((b) => b.id);
+      return { expenseId, billId: billId! };
+    };
+
+    it("claimed net: ₹1,000.00 with ₹200.00 back → the Bill stays ₹1,000.00, ₹800.00 claimable \"₹200.00 refunded\", ready to file once the money is in", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      const made = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
+      expect(made.events).toMatchObject([{ type: "RefundExpected", expenseId, billId, amount: rupees(20000), reason: "partial", claimAs: "net" }]);
+      expect(await read(mickey, expenseId)).toMatchObject({
+        status: "open",
+        openAmount: rupees(0),
+        reason: { code: "refund_owed" },
+        bills: [{ id: billId, amount: rupees(100000), claimable: rupees(80000), claimRemark: "₹200.00 refunded", status: "ready" }],
+        refunds: [{ amount: rupees(20000), reason: "partial", claimAs: "net", billId, status: "expected" }],
+      });
+      const [refund] = (await read(mickey, expenseId)).refunds;
+      ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" }));
+      // Settled once the ₹800.00 is reimbursed: pinned on the pure core until Claims.
+      expect(await read(mickey, expenseId)).toMatchObject({ status: "open", openAmount: rupees(0), reason: { code: "ready_to_file" } });
+      expect((await auditRowsOf(mickey)).slice(2).map((r) => [r.command, r.event, r.entity, r.fromState, r.toState])).toEqual([
+        ["ExpectRefund", "RefundExpected", "refund", null, "expected"],
+        ["MarkRefundReceived", "RefundReceived", "refund", "expected", "received"],
+      ]);
+    });
+
+    // Owner, 4 Dec 2026: "will manage the difference outside of Dues". Claimed in full, the Refund is history only.
+    it("filed in full: the ₹1,000.00 is claimable with no remark, the ₹200.00 recorded for history only, ready to file at once; never marked received", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial", claimAs: "full" }));
+      const [refund] = (await read(mickey, expenseId)).refunds;
+      expect(refund).toMatchObject({ reason: "partial", claimAs: "full" });
+      const before = await auditRowsOf(mickey);
+      expect(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" })).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(await auditRowsOf(mickey)).toEqual(before);
+      expect(await read(mickey, expenseId)).toMatchObject({
+        openAmount: rupees(0),
+        reason: { code: "ready_to_file" },
+        bills: [{ amount: rupees(100000), claimable: rupees(100000), claimRemark: null, status: "ready" }],
+      });
+    });
+
+    it("the Order page carries each Refund's claimAs, and shows one claimed in full as handled outside Dues", async () => {
+      const mickey = claimant();
+      const { expenseId, expectedBillId } = await order(mickey, 80000);
+      const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(50000), fulfilledOn: "2026-11-21" }));
+      const billId = split.events.flatMap((e) => (e.type === "BillAdded" ? [e.billId] : []))[0]!;
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(10000), reason: "partial", claimAs: "full" }));
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(5000), reason: "partial" }));
+      expect(await books.order(mickey, expenseId)).toMatchObject({
+        ok: true,
+        order: {
+          refunds: [
+            { amount: rupees(10000), reason: "partial", claimAs: "full", status: "handled_outside", commands: [] },
+            { amount: rupees(5000), reason: "partial", claimAs: "net", status: "expected", commands: ["MarkRefundReceived"] },
+          ],
+        },
+      });
+    });
+
+    it("a Bill with nothing back is claimable at its amount; Item cancelled has no choice", async () => {
+      const mickey = claimant();
+      const { expenseId } = await invoiced(mickey);
+      expect(await read(mickey, expenseId)).toMatchObject({ bills: [{ claimable: rupees(100000), claimRemark: null }] });
+      const placed = await order(mickey, 80000);
+      ok(await books.execute(mickey, { type: "CancelBill", billId: placed.expectedBillId }));
+      expect((await read(mickey, placed.expenseId)).refunds).toMatchObject([{ reason: "cancelled", claimAs: null }]);
+    });
+
+    it("refuses all that is left of the Bill or more, the expected Bill, and an unknown choice, and changes nothing", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
+      const before = await auditRowsOf(mickey);
+      // All that is left (₹800.00) is a Return, not a partial Refund.
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80000), reason: "partial", claimAs: "full" })).toEqual({ ok: false, reason: "validation", field: "amount" });
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(100), reason: "partial", claimAs: "half" as never })).toEqual({ ok: false, reason: "validation", field: "claimAs" });
+      const placed = await order(mickey, 80000);
+      const afterOrder = await auditRowsOf(mickey);
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId: placed.expectedBillId, amount: rupees(100), reason: "partial" })).toEqual({ ok: false, reason: "invalid_transition" });
+      expect((await read(mickey, expenseId)).refunds).toHaveLength(1);
+      expect(await auditRowsOf(mickey)).toEqual(afterOrder);
+      expect(afterOrder.slice(0, before.length)).toEqual(before);
+    });
+
+    // With Claims, a partial Refund on a submitted Claim records Owed to university: claims.test.ts (2.15c-owed).
   });
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
@@ -531,6 +628,79 @@ describe("Order flow", () => {
     const [refund] = (await read(mickey, expenseId)).refunds;
     ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(82000) }));
     expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(-2000), reason: { code: "mismatch", amount: rupees(-2000) } });
+  });
+
+  // Owner decision A3b: the shortfall is reimbursed.
+  it("Claim the difference: ₹800.00 expected, ₹780.00 received → a ₹20.00 No bill \"Refund short by ₹20.00\", ready to file; twice is refused; undo takes it back", async () => {
+    const mickey = claimant();
+    const { expenseId, expectedBillId } = await order(mickey, 80000);
+    ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
+    const [refund] = (await read(mickey, expenseId)).refunds;
+    ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(78000) }));
+
+    const made = ok(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id }));
+    expect(made.events).toMatchObject([{ type: "BillAdded", expenseId, kind: "no_bill", amount: rupees(2000), remarks: "Refund short by ₹20.00", fromRefundId: refund!.id }]);
+    // Settled once the ₹20.00 is reimbursed: pinned on the pure core until Claims.
+    expect(await read(mickey, expenseId)).toMatchObject({
+      status: "open",
+      openAmount: rupees(0),
+      reason: { code: "ready_to_file" },
+      bills: [{ status: "cancelled" }, { kind: "no_bill", amount: rupees(2000), claimable: rupees(2000), remarks: "Refund short by ₹20.00", fulfilledOn: "2026-11-19", status: "ready" }],
+    });
+    expect((await auditRowsOf(mickey)).at(-1)).toMatchObject({ command: "ClaimRefundShortfall", event: "BillAdded", entity: "bill", fromState: null, toState: "ready" });
+    const page = await books.order(mickey, expenseId);
+    expect(page).toMatchObject({ ok: true, order: { refunds: [{ id: refund!.id, commands: ["UndoClaimRefundShortfall"] }] } });
+
+    const before = await auditRowsOf(mickey);
+    expect(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await books.execute(claimant(), { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "not_found" });
+    expect(await auditRowsOf(mickey)).toEqual(before);
+
+    ok(await books.execute(mickey, { type: "UndoClaimRefundShortfall", refundId: refund!.id }));
+    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(2000), reason: { code: "mismatch", amount: rupees(2000) }, bills: [{ status: "cancelled" }] });
+    expect((await auditRowsOf(mickey)).at(-1)).toMatchObject({ command: "UndoClaimRefundShortfall", event: "BillWithdrawn", fromState: "ready", toState: null });
+    ok(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id }));
+    expect((await read(mickey, expenseId)).bills).toHaveLength(2);
+  });
+
+  // Reviewer P1-1: moved or detached, the No bill left the Refund's Expense, Claim the difference was offered again, and
+  // the second claim hit bills_from_refund_id_unique (a 500). The shortfall's No bill stays with its Refund.
+  describe("a shortfall's No bill stays with its Refund", () => {
+    const shortfallBill = async (actor: Actor) => {
+      const { expenseId, expectedBillId } = await order(actor, 80000);
+      ok(await books.execute(actor, { type: "CancelBill", billId: expectedBillId }));
+      const [refund] = (await read(actor, expenseId)).refunds;
+      ok(await books.execute(actor, { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24", amount: rupees(78000) }));
+      const made = ok(await books.execute(actor, { type: "ClaimRefundShortfall", refundId: refund!.id }));
+      if (made.events[0]?.type !== "BillAdded") throw new Error("expected BillAdded");
+      return { expenseId, refundId: refund!.id, billId: made.events[0].billId };
+    };
+    const refusedAndUnchanged = async (actor: Actor, command: Command, at: Awaited<ReturnType<typeof shortfallBill>>) => {
+      const before = await auditRowsOf(actor);
+      expect(await books.execute(actor, command)).toEqual({ ok: false, reason: "invalid_transition" });
+      expect(await auditRowsOf(actor)).toEqual(before);
+      expect((await read(actor, at.expenseId)).bills.at(-1)).toMatchObject({ id: at.billId, status: "ready" });
+      expect(await books.execute(actor, { type: "ClaimRefundShortfall", refundId: at.refundId })).toEqual({ ok: false, reason: "invalid_transition" });
+    };
+
+    it("is not moved to another Order", async () => {
+      const mickey = claimant();
+      const at = await shortfallBill(mickey);
+      const other = await order(mickey, 50000);
+      await refusedAndUnchanged(mickey, { type: "MoveBill", billId: at.billId, toExpenseId: other.expenseId }, at);
+    });
+
+    it("is not detached", async () => {
+      const mickey = claimant();
+      const at = await shortfallBill(mickey);
+      await refusedAndUnchanged(mickey, { type: "DetachBill", billId: at.billId }, at);
+    });
+
+    it("is not returned", async () => {
+      const mickey = claimant();
+      const at = await shortfallBill(mickey);
+      await refusedAndUnchanged(mickey, { type: "ReturnBill", billId: at.billId }, at);
+    });
   });
 
   it("refuses a received amount of ₹0.00 or below, and changes nothing", async () => {
@@ -629,7 +799,7 @@ describe("Expense corrections", () => {
     expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ amount: rupees(125000), status: "expected" }] });
   });
 
-  it("refuses a Payment correction that leaves nothing expected: ₹3,000.00 with ₹1,200.00 delivered, to ₹1,200.00 or ₹1,000.00", async () => {
+  it("refuses a Payment correction that leaves nothing expected: ₹3,000.00 with ₹1,200.00 Fulfilled, to ₹1,200.00 or ₹1,000.00", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }));
@@ -676,9 +846,9 @@ describe("Bill corrections", () => {
     expect(await auditRowsOf(mickey)).toHaveLength(2);
   });
 
-  it("a delivered Bill corrected on an Order still expecting goods moves the difference to the expected Bill", async () => {
+  it("a Fulfilled Bill corrected on an Order still expecting goods moves the difference to the expected Bill", async () => {
     const mickey = claimant();
-    // ₹3,000.00 Order, ₹1,200.00 delivered with its Invoice document: ₹1,800.00 still expected.
+    // ₹3,000.00 Order, ₹1,200.00 Fulfilled with its Invoice document: ₹1,800.00 still expected.
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     const split = ok(
       await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }),
@@ -702,7 +872,7 @@ describe("Bill corrections", () => {
 
 // Closing an Expense (expense-tracking; FUNCTIONAL §3.1), through execute. A submitted Claim is pinned on the pure core.
 describe("Closing an Expense", () => {
-  // ₹3,000.00 Order: ₹1,200.00 delivered, then ₹500.00 of the ₹1,800.00 remainder cancelled (an expected Refund).
+  // ₹3,000.00 Order: ₹1,200.00 Fulfilled, then ₹500.00 of the ₹1,800.00 remainder cancelled (an expected Refund).
   const withRefund = async (actor: Actor) => {
     const { expenseId, expectedBillId } = await order(actor, 300000);
     ok(await books.execute(actor, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }));
@@ -710,10 +880,7 @@ describe("Closing an Expense", () => {
     const expense = await read(actor, expenseId);
     return { expenseId, refundId: expense.refunds[0]!.id };
   };
-  const retag = (expenseId: string, add: string[]) => ({
-    name: "paperless.setTags",
-    data: { expenseId, remove: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], add },
-  });
+  const retag = (expenseId: string, addTags: string[]) => retagJob({ expenseId }, addTags);
 
   it("Close as personal: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
     const mickey = claimant();
@@ -782,13 +949,13 @@ describe("Closing an Expense", () => {
 
 // The Order page and closing what is left of an Order (W2.9), through execute and the order() query. Spec figures.
 describe("The Order page", () => {
-  // A ₹4,870.00 Order for "PLA filament and nozzles" with Invoices of the given amounts delivered.
-  const orderWith = async (actor: Actor, ...delivered: number[]) => {
+  // A ₹4,870.00 Order for "PLA filament and nozzles" with Invoices of the given amounts Fulfilled.
+  const orderWith = async (actor: Actor, ...fulfilled: number[]) => {
     const logged = ok(await books.execute(actor, logExpense("online", 487000, { whatFor: "PLA filament and nozzles", orderRef: "402-0000000-0000042" })));
     const [e, b] = logged.events;
     if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected an Order");
     const billIds: string[] = [];
-    for (const paise of delivered) {
+    for (const paise of fulfilled) {
       const split = ok(await books.execute(actor, { type: "SplitExpectedBill", billId: b.billId, amount: rupees(paise), fulfilledOn: "2026-11-21" }));
       billIds.push((split.events[1] as { billId: string }).billId);
     }
@@ -1008,7 +1175,7 @@ describe("The Order page", () => {
 describe("Authorization at the Actor Seam", () => {
   const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 
-  // One Claimant's Order with a delivered Bill, its expected remainder and an expected Refund, so every command has a target.
+  // One Claimant's Order with a Fulfilled Bill, its expected remainder and an expected Refund, so every command has a target.
   const books3000 = async (actor: Actor) => {
     const placed = await order(actor, 300000);
     const split = ok(
@@ -1022,7 +1189,33 @@ describe("Authorization at the Actor Seam", () => {
     // The owner's own Purpose in Makerspace, made after the Order so the Order is in none: CorrectExpense links to it.
     const made = ok(await books.execute(actor, { type: "CreatePurpose", name: "Robotics trip", fundId: MAKERSPACE })).events[0];
     if (made?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
-    return { ...placed, deliveredBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId };
+    // Two entries without a bill, ready at once: one on a draft Claim, one ready for it (tasks 4.1, 4.2).
+    const entry = async () => {
+      const logged = ok(await books.execute(actor, { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-19", whatFor: "Auto to hardware market" }));
+      const bill = logged.events[1];
+      if (bill?.type !== "BillAdded") throw new Error("expected BillAdded");
+      return bill.billId;
+    };
+    // A draft of these Bills, named as its package build will name it (task 4.8): no command names one yet.
+    const draft = async (billIds: string[], name: string) => {
+      const created = ok(await books.execute(actor, { type: "CreateClaim", billIds })).events[0];
+      if (created?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
+      await db.update(claims).set({ name, nameMonth: "2026-11" }).where(eq(claims.id, created.claimId));
+      return created.claimId;
+    };
+    const sent = async (name: string) => {
+      const billId = await entry();
+      const claimId = await draft([billId], name);
+      ok(await books.execute(actor, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+      return { billId, claimId };
+    };
+    // A submitted Claim to recall or reimburse, and an Owed to university record from a return on another, to repay.
+    const sentClaimId = (await sent("2026/November1")).claimId;
+    const owed = ok(await books.execute(actor, { type: "ReturnBill", billId: (await sent("2026/November2")).billId })).events.find((e) => e.type === "OwedToUniversityRecorded");
+    if (owed?.type !== "OwedToUniversityRecorded") throw new Error("expected OwedToUniversityRecorded");
+    const [claimedBillId, readyBillId] = [await entry(), await entry()];
+    const claimId = await draft([claimedBillId], "2026/November3");
+    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId, owedId: owed.owedId };
   };
   type Target = Awaited<ReturnType<typeof books3000>>;
 
@@ -1033,16 +1226,29 @@ describe("Authorization at the Actor Seam", () => {
     SplitExpectedBill: { type: "SplitExpectedBill", billId: t.expectedBillId, amount: rupees(100), fulfilledOn: "2026-11-22" },
     ExpectRefund: { type: "ExpectRefund", billId: t.expectedBillId, amount: rupees(100) },
     CancelBill: { type: "CancelBill", billId: t.expectedBillId },
-    ReturnBill: { type: "ReturnBill", billId: t.deliveredBillId },
-    MarkRefundReceived: { type: "MarkRefundReceived", refundId: t.refundId, refundedOn: "2026-11-25" },
+    ReturnBill: { type: "ReturnBill", billId: t.fulfilledBillId },
+    // ₹490.00 of the ₹500.00 expected, so Claim the difference has a shortfall to claim (A3b).
+    MarkRefundReceived: { type: "MarkRefundReceived", refundId: t.refundId, refundedOn: "2026-11-25", amount: rupees(49000) },
+    ClaimRefundShortfall: { type: "ClaimRefundShortfall", refundId: t.refundId },
+    UndoClaimRefundShortfall: { type: "UndoClaimRefundShortfall", refundId: t.refundId },
     CorrectExpense: { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000), purposeId: t.purposeId, whatFor: "PLA filament" },
-    CorrectBill: { type: "CorrectBill", billId: t.deliveredBillId, remarks: "Edited" },
-    ConfirmDiffers: { type: "ConfirmDiffers", billId: t.deliveredBillId },
+    CorrectBill: { type: "CorrectBill", billId: t.fulfilledBillId, remarks: "Edited" },
+    ConfirmDiffers: { type: "ConfirmDiffers", billId: t.fulfilledBillId },
     CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "personal", refunds: { [t.refundId]: "expected" } },
     CloseOrder: { type: "CloseOrder", billId: t.expectedBillId, choice: "not_claiming" },
     UndoCloseOrder: { type: "UndoCloseOrder", billId: t.expectedBillId },
-    MoveBill: { type: "MoveBill", billId: t.deliveredBillId, toExpenseId: otherExpenseId },
-    DetachBill: { type: "DetachBill", billId: t.deliveredBillId },
+    MoveBill: { type: "MoveBill", billId: t.fulfilledBillId, toExpenseId: otherExpenseId },
+    DetachBill: { type: "DetachBill", billId: t.fulfilledBillId },
+    RaiseCheck: { type: "RaiseCheck", billId: t.fulfilledBillId, couldAlsoBe: [otherExpenseId] },
+    ConfirmMatch: { type: "ConfirmMatch", billId: t.fulfilledBillId },
+    CreateClaim: { type: "CreateClaim", billIds: [t.readyBillId] },
+    AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
+    RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },
+    DiscardClaim: { type: "DiscardClaim", claimId: t.claimId },
+    SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
+    RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
+    MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
+    MarkRepaid: { type: "MarkRepaid", owedId: t.owedId, repaidOn: "2026-12-01" },
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1084,7 +1290,7 @@ describe("Authorization at the Actor Seam", () => {
     expect(await books.expense(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.order(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await snapshot(mickey, t)).toEqual(before);
-  });
+  }, 15_000); // one round trip per command: 23 commands outrun the 5s default on a remote test database
 
   it("an admin over MCP or Intake carries only their own Claimant's scope: another Claimant's data is not_found", async () => {
     const mickey = claimant();
@@ -1100,7 +1306,7 @@ describe("Authorization at the Actor Seam", () => {
       expect(await books.order(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     }
     expect(await snapshot(mickey, t)).toEqual(before);
-  });
+  }, 30_000);
 
   it("Admin change audited: an admin reads another Claimant's Expense in full and corrects ₹3,000.00 to ₹3,100.00; actor is the admin, owner the Claimant", async () => {
     const mickey = claimant();
@@ -1138,6 +1344,27 @@ describe("Authorization at the Actor Seam", () => {
     // Each opening is its own entry.
     await books.expense(minnie, t.expenseId);
     expect(await readsBy(minnie)).toBe(3);
+  });
+
+  it("no unaudited admin read (X2): when the read entry cannot be written, an admin's Expense or Order read fails and returns nothing; own reads still work", async () => {
+    const [mickey, minnie] = [claimant(), admin()];
+    const t = await books3000(mickey);
+    // The same database, except that writing an audit row fails.
+    const failing = new Proxy(db, {
+      get: (target, p, receiver) =>
+        p === "insert"
+          ? (table: unknown) => {
+              if (table === auditLog) throw new Error("audit log unavailable");
+              return target.insert(table as never);
+            }
+          : Reflect.get(target, p, receiver),
+    });
+    const unaudited = createBooks({ db: failing, now: () => NOW, enqueue: async () => {} });
+    await expect(unaudited.expense(minnie, t.expenseId)).rejects.toThrow("audit log unavailable");
+    await expect(unaudited.order(minnie, t.expenseId)).rejects.toThrow("audit log unavailable");
+    expect(await readsBy(minnie)).toBe(0);
+    expect((await unaudited.expense(mickey, t.expenseId)).ok).toBe(true);
+    expect((await unaudited.order(mickey, t.expenseId)).ok).toBe(true);
   });
 
   it("Own reads not logged (X2): a Claimant opening their own Expense or Order, and an admin opening their own, write nothing", async () => {
@@ -1218,10 +1445,9 @@ describe("Authorization at the Actor Seam", () => {
   it("an admin moving a Bill from one Claimant's Expense to another's is refused as invalid_transition and nothing changes", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const minnie = admin();
-    const from = await books3000(mickey);
-    const to = await books3000(dexter);
+    const [from, to] = await Promise.all([books3000(mickey), books3000(dexter)]);
     const before = [await snapshot(mickey, from), await snapshot(dexter, to)];
-    expect(await books.execute(minnie, { type: "MoveBill", billId: from.deliveredBillId, toExpenseId: to.expenseId })).toEqual({
+    expect(await books.execute(minnie, { type: "MoveBill", billId: from.fulfilledBillId, toExpenseId: to.expenseId })).toEqual({
       ok: false,
       reason: "invalid_transition",
     });
@@ -1229,7 +1455,7 @@ describe("Authorization at the Actor Seam", () => {
     expect(await auditRowsOf(minnie)).toEqual([]);
   });
 
-  // A writer holds Mickey's lock and, once released by move(), puts Mickey's delivered Bill into another Expense.
+  // A writer holds Mickey's lock and, once released by move(), puts Mickey's Fulfilled Bill into another Expense.
   const holdAndMove = async (owner: Actor, billId: string, toExpenseId: string) => {
     let go!: () => void;
     const went = new Promise<void>((r) => (go = r));
@@ -1255,8 +1481,8 @@ describe("Authorization at the Actor Seam", () => {
     const from = await books3000(mickey);
     const to = await order(mickey, 500000);
     const elsewhere = await order(dexter, 500000);
-    const move = await holdAndMove(mickey, from.deliveredBillId, elsewhere.expenseId);
-    const moving = books.execute(minnie, { type: "MoveBill", billId: from.deliveredBillId, toExpenseId: to.expenseId });
+    const move = await holdAndMove(mickey, from.fulfilledBillId, elsewhere.expenseId);
+    const moving = books.execute(minnie, { type: "MoveBill", billId: from.fulfilledBillId, toExpenseId: to.expenseId });
     expect(await settle(moving)).toBe("waiting");
     const releaseDexter = await holdLocks(dexter.claimantId);
     await move();
@@ -1272,8 +1498,8 @@ describe("Authorization at the Actor Seam", () => {
     const minnie = admin();
     const from = await books3000(mickey);
     const elsewhere = await order(dexter, 500000);
-    const move = await holdAndMove(mickey, from.deliveredBillId, elsewhere.expenseId);
-    const returning = books.execute(minnie, { type: "ReturnBill", billId: from.deliveredBillId });
+    const move = await holdAndMove(mickey, from.fulfilledBillId, elsewhere.expenseId);
+    const returning = books.execute(minnie, { type: "ReturnBill", billId: from.fulfilledBillId });
     expect(await settle(returning)).toBe("waiting");
     await move();
     const returned = ok(await returning);
@@ -1289,8 +1515,8 @@ describe("Authorization at the Actor Seam", () => {
     // Both commands read their owners, then queue behind a writer holding both locks, so they meet at the locks.
     const release = await holdLocks(mickey.claimantId, dexter.claimantId);
     const moves = [
-      books.execute(minnie, { type: "MoveBill", billId: m.deliveredBillId, toExpenseId: d.expenseId }),
-      books.execute(goofy, { type: "MoveBill", billId: d.deliveredBillId, toExpenseId: m.expenseId }),
+      books.execute(minnie, { type: "MoveBill", billId: m.fulfilledBillId, toExpenseId: d.expenseId }),
+      books.execute(goofy, { type: "MoveBill", billId: d.fulfilledBillId, toExpenseId: m.expenseId }),
     ];
     expect(await settle(Promise.all(moves))).toBe("waiting");
     await release();
@@ -1304,7 +1530,7 @@ describe("Authorization at the Actor Seam", () => {
     const mickey = claimant();
     const minnie = admin();
     const t = await books3000(mickey);
-    const detached = ok(await books.execute(minnie, { type: "DetachBill", billId: t.deliveredBillId }));
+    const detached = ok(await books.execute(minnie, { type: "DetachBill", billId: t.fulfilledBillId }));
     const logged = detached.events.find((e) => e.type === "ExpenseLogged");
     if (logged?.type !== "ExpenseLogged") throw new Error("expected a new Expense");
     expect(logged.claimantId).toBe(mickey.claimantId);
@@ -1354,7 +1580,7 @@ describe("Authorization at the Actor Seam", () => {
   // and a role-less Actor, trying the same command and reads on Mickey's books before each step, get not_found or
   // forbidden and change nothing: no entry is written with Mickey as owner, and the two worlds never drift apart.
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
-    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", deliveredBillId: "x", refundId: "x", purposeId: "x" })) as Command["type"][];
+    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x", owedId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
     const same = (x: unknown) => JSON.stringify(x).replace(ids, "#");
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
@@ -1404,9 +1630,10 @@ describe("Authorization at the Actor Seam", () => {
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2).
+    const unreachable = ["CorrectBill", "ConfirmDiffers"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
-    expect(accepted).toEqual(names.filter((n) => n !== "CorrectBill" && n !== "ConfirmDiffers"));
-  }, 60_000);
+    expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
+  }, 120_000); // every command, four Actors each, against a remote test database
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();
@@ -1415,7 +1642,7 @@ describe("Authorization at the Actor Seam", () => {
     for (const id of ["constructor", "__proto__", "toString"]) {
       const all = everyCommand(t, id);
       const commands = [
-        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, deliveredBillId: id, refundId: id, purposeId: id })),
+        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id, sentClaimId: id, owedId: id })),
         all.MoveBill,
         { ...all.CloseExpense, refunds: { [id]: "expected" as const } },
         logExpense("shop", 100, { fundId: id }),

@@ -1,0 +1,73 @@
+// The duplicate guard's number rules (duplicate-guard "Block rules", "Warn rules", "No match"): pure, one pair at a time.
+
+/** A Bill or Ledger line as the number rules see it. seller: GSTIN or name; null when unknown (as on old Ledger lines). */
+export type BillSeen = { readonly billNo: string | null; readonly paise: number; readonly seller: string | null };
+export type BillNoMatch = "block" | "warn" | "none";
+
+/**
+ * The characters a Bill number ignores, as the inside of a regex bracket expression that JavaScript and Postgres read
+ * alike: every space JavaScript's \s matches (NBSP, U+202F and U+FEFF among them), the separators / . _ # and -, and the
+ * dashes U+2010 to U+2015. One list for normaliseBillNo and the bills_on_claim_number index (schema.ts, migration 0020).
+ */
+export const BILL_NO_IGNORED = String.raw`\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-`;
+const IGNORED = new RegExp(`[${BILL_NO_IGNORED}]`, "g");
+/**
+ * A Bill number with case and the ignored characters dropped. ponytail: case is folded by toLowerCase here and lower() in
+ * the index, which agree on ASCII letters only; Bill numbers are ASCII in practice.
+ */
+export const normaliseBillNo = (billNo: string) => billNo.toLowerCase().replace(IGNORED, "");
+
+// OCR look-alikes read as one: O and 0; I, l and 1; S and 5; B and 8; Z and 2.
+const LOOK_ALIKE: Record<string, string> = { i: "1", l: "1", s: "5", b: "8", z: "2" };
+/** Each run of digits without its leading zeros. */
+const dropZeros = (s: string) => s.replace(/(^|\D)0+(?=\d)/g, "$1");
+/**
+ * Look-alikes read as digits. O reads as 0 only where it touches a digit and no letter (B0O8, 10O): a real O beside a
+ * letter, as in PO-1, SO42 or INVO5, stays a letter.
+ */
+const asDigits = (s: string) =>
+  s
+    .replace(/o+/g, (os, at: number) => {
+      const [before, after] = [s[at - 1] ?? "", s[at + os.length] ?? ""];
+      const touches = /\d/.test(before + after) && !/[a-z]/.test(before + after);
+      return touches ? "0".repeat(os.length) : os;
+    })
+    .replace(/[ilsbz]/g, (c) => LOOK_ALIKE[c]!);
+/**
+ * The forms a normalised number may stand for: as is, zeros dropped, look-alikes read as digits, and both, in either
+ * order, since each order finds pairs the other misses (I0042 and 10042 meet only reading first, SI0042 and SI42 only
+ * dropping first).
+ */
+const forms = (normal: string) => {
+  const [zeros, digits] = [dropZeros(normal), asDigits(normal)];
+  return new Set([normal, zeros, digits, dropZeros(digits), asDigits(zeros)]);
+};
+/** Every form a Bill number may stand for (none for no number): two numbers meet only if they share one. */
+export const billNoForms = (billNo: string | null): ReadonlySet<string> => {
+  const normal = normaliseBillNo(billNo ?? "");
+  return normal ? forms(normal) : new Set();
+};
+const meet = (na: string, nb: string) => {
+  const fb = forms(nb);
+  return [...forms(na)].some((f) => fb.has(f));
+};
+
+const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
+
+/**
+ * Whether two Bills are the same Bill by number: "block" only when near certain, "warn" when it may be, else "none".
+ * ponytail: the financial year needs no rule of its own: it is read from the number only, and two numbers whose years
+ * differ never match, strictly or loosely. The ±7-day rule for Bills with no number is not here (no number to compare).
+ */
+export function compareBills(a: BillSeen, b: BillSeen): BillNoMatch {
+  const [na, nb] = [normaliseBillNo(a.billNo ?? ""), normaliseBillNo(b.billNo ?? "")];
+  if (!na || !nb) return "none"; // an empty number, or one of separators only, is no number
+  const [sa, sb] = [sellerOf(a.seller), sellerOf(b.seller)];
+  const sameSeller = !sa || !sb || sa === sb; // unknown on either side counts as the same
+  if (na === nb) {
+    if (a.paise === b.paise) return na.length < 4 ? "warn" : sameSeller ? "block" : "warn"; // two known sellers: owner, 10 Dec 2026
+    return sameSeller ? "warn" : "none"; // a revised invoice or credit note
+  }
+  if (meet(na, nb)) return sameSeller ? "warn" : "none";
+  return "none";
+}

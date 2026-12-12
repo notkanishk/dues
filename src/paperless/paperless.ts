@@ -28,8 +28,8 @@ export type PaperlessDocument = {
 export type Annotation = {
   type?: string;
   correspondent?: string;
-  addTags?: string[];
-  removeTags?: string[];
+  addTags?: readonly string[];
+  removeTags?: readonly string[];
   fields?: Record<string, string | number | null>;
 };
 

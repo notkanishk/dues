@@ -3,6 +3,10 @@
 # .image.env holds DUES_IMAGE=dues:<12-char commit>, built on the host; secrets come from /opt/dues/.env.
 # The bill reader's credential (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, written by dues-claude-login)
 # lives apart, in /opt/dues/reader.env, which only the worker loads. Never put it in .env.
+# Sign-in: .env holds APP_ORIGIN (and DUES_DEMO_LOGIN=1 on dev only); prod's Zitadel client (OIDC_ISSUER, OIDC_CLIENT_ID,
+# OIDC_CLIENT_SECRET) lives in /opt/dues/oidc.env, which only web loads. web refuses to start without one or the other.
+# /opt/dues/web.env holds SESSION_KEY (64 hex chars), which keys the stored session hashes; only web loads it, and it is
+# required, so neither the worker nor anyone with database access alone can plant a session.
 # Every service has a healthcheck so `--wait` means "healthy", not just "started".
 name: dues
 
@@ -40,7 +44,12 @@ services:
   web:
     image: ${DUES_IMAGE:?DUES_IMAGE is set by dues-deploy in .image.env}
     restart: unless-stopped
-    env_file: .env # DATABASE_URL
+    # .env: DATABASE_URL, APP_ORIGIN, and DUES_DEMO_LOGIN=1 on dev. web.env: SESSION_KEY. oidc.env: the Zitadel client, prod only.
+    env_file:
+      - .env
+      - web.env
+      - path: oidc.env
+        required: false
     environment:
       GOTENBERG_URL: http://gotenberg:3000
     ports:

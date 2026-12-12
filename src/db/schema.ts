@@ -1,4 +1,6 @@
 import { sql } from "drizzle-orm";
+import { BILL_NO_IGNORED } from "../books/bill-numbers";
+import { CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -14,6 +16,8 @@ const reference = () =>
     .unique()
     .$defaultFn(() => sql`default`);
 const referenceFormat = (letter: string) => sql.raw(`reference ~ '^${letter}-[1-9][0-9]*$'`);
+// The close reasons as an SQL list, so each column that stores one is checked against core's one list.
+const closeReasons = sql.raw(CLOSE_REASONS.map((r) => `'${r}'`).join(", "));
 
 // Money is integer paise plus a currency code (platform-foundations). bigint in the database;
 // read as a JS number, exact up to 2^53 paise. Nullable on Expenses and Bills: a payment whose
@@ -61,7 +65,7 @@ export const expenses = pgTable(
     check("expenses_reference_format", referenceFormat("E")),
     check("expenses_kind", sql`${t.kind} in ('online', 'shop', 'service')`),
     check("expenses_source", sql`${t.source} in ('manual', 'document', 'amazon', 'back-fill')`),
-    check("expenses_closed_reason", sql`${t.closedReason} in ('personal', 'duplicate', 'written_off')`),
+    check("expenses_closed_reason", sql`${t.closedReason} in (${closeReasons})`),
     foreignKey({
       name: "expenses_purpose_fk",
       columns: [t.purposeId, t.fundId, t.claimantId],
@@ -105,6 +109,16 @@ export const bills = pgTable(
     closedAs: text("closed_as"),
     // A leftover's No bill (Claim without a bill) names the expected Bill it came from, so undo finds it.
     fromBillId: uuid("from_bill_id").references((): AnyPgColumn => bills.id),
+    // A shortfall's No bill (Claim the difference, owner decision A3b) names the Refund received short; one per Refund.
+    fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
+    // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
+    claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
+    // Don't claim it, left on its submitted Claim by a close: that close's reason (a recall that cancels it writes off what
+    // it covered with it); Owed to university once that Claim is reimbursed. Null: not left.
+    leftOnClaim: text("left_on_claim"),
+    // An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's
+    // order. Null: none open. Kept off every Claim until confirmed or moved to one of them.
+    couldAlsoBe: uuid("could_also_be").array(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -112,7 +126,18 @@ export const bills = pgTable(
     check("bills_kind", sql`${t.kind} in ('invoice', 'informal', 'payment_proof', 'no_bill')`),
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
+    check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
+    check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
+    unique("bills_from_refund_id_unique").on(t.fromRefundId),
+    index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
+    // Design D5: the duplicate guard's block, backed by the database, so two Claimants putting one Bill on a Claim at once
+    // fail closed. Its number normalised as normaliseBillNo does (bill-numbers.ts, BILL_NO_IGNORED), 4+ characters, the
+    // same amount. ponytail: no seller is stored yet, so every seller is unknown and this is the whole block rule; once
+    // sellers are, two known different sellers only warn, and the seller joins this key.
+    uniqueIndex("bills_on_claim_number")
+      .on(sql`lower(regexp_replace(${t.billNo}, ${sql.raw(`'[${BILL_NO_IGNORED}]'`)}, '', 'g'))`, t.amountPaise)
+      .where(sql`${t.claimId} is not null and ${t.cancelledAt} is null and length(regexp_replace(${t.billNo}, ${sql.raw(`'[${BILL_NO_IGNORED}]'`)}, '', 'g')) >= 4`),
   ],
 );
 
@@ -132,19 +157,24 @@ export const refunds = pgTable(
     refundedOn: date("refunded_on"),
     // What actually came back (owner decision A3); set with refunded_on, and amount_paise stays what was expected.
     receivedPaise: bigint("received_paise", { mode: "number" }),
+    // How a partial Refund's Bill is claimed (owner decision O4): net of it, or in full with the money back handled outside Dues.
+    claimAs: text("claim_as"),
     createdAt: createdAt(),
   },
   (t) => [
     check("refunds_reference_format", referenceFormat("R")),
     check("refunds_received", sql`(${t.refundedOn} is null) = (${t.receivedPaise} is null) and ${t.receivedPaise} > 0`),
+    check("refunds_claim_as", sql`(${t.reason} = 'partial') = (${t.claimAs} is not null) and ${t.claimAs} in ('net', 'full')`),
     check("refunds_reason", sql`${t.reason} in ('cancelled', 'returned', 'partial')`),
     unique("refunds_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (refund_id, expense_id) key
   ],
 );
 
 // Every written-off amount, one row each; Σ amount_paise per Expense is the "Σ written off" of the Open amount (FUNCTIONAL §1).
-// A row names either a Refund written off on closing (refund_id) or the expected Bill whose remainder "Not claiming"
-// closed (bill_id, W2.9); undo of Not claiming removes that row.
+// A row names exactly one of: a Refund written off on closing (refund_id), the expected Bill whose remainder "Not
+// claiming" closed (bill_id, W2.9; undo of Not claiming removes that row), or the close reason of a close that kept a
+// Bill and wrote off the Open amount left (close_reason; expense-tracking "Closing an Expense" (D2)). Migration 0019
+// loosened write_offs_names_one from two kinds to these three.
 export const writeOffs = pgTable(
   "write_offs",
   {
@@ -152,13 +182,15 @@ export const writeOffs = pgTable(
     expenseId: uuid("expense_id").notNull().references(() => expenses.id),
     refundId: uuid("refund_id").unique(), // a Refund is written off once, and only on its own Expense (the key below)
     billId: uuid("bill_id").unique(), // an expected Bill's remainder likewise, once and on its own Expense
+    closeReason: text("close_reason"),
     amountPaise: amountPaise().notNull(),
     currency: currency(),
     createdAt: createdAt(),
   },
   (t) => [
     check("write_offs_amount", sql`${t.amountPaise} > 0`),
-    check("write_offs_names_one", sql`num_nonnulls(${t.refundId}, ${t.billId}) = 1`),
+    check("write_offs_names_one", sql`num_nonnulls(${t.refundId}, ${t.billId}, ${t.closeReason}) = 1`),
+    check("write_offs_close_reason", sql`${t.closeReason} in (${closeReasons})`),
     foreignKey({ name: "write_offs_refund_expense_fk", columns: [t.refundId, t.expenseId], foreignColumns: [refunds.id, refunds.expenseId] }),
     foreignKey({ name: "write_offs_bill_expense_fk", columns: [t.billId, t.expenseId], foreignColumns: [bills.id, bills.expenseId] }),
     index("write_offs_expense_id_idx").on(t.expenseId),
@@ -167,7 +199,7 @@ export const writeOffs = pgTable(
 
 export const owedToUniversityReferenceSeq = pgSequence("owed_to_university_reference_seq");
 
-// open until repaid_on is set, then repaid. The Claim link arrives with the Claims table.
+// open until repaid_on is set, then repaid (expense-tracking "Return after submission creates Owed to university").
 export const owedToUniversity = pgTable(
   "owed_to_university",
   {
@@ -175,6 +207,10 @@ export const owedToUniversity = pgTable(
     reference: reference(),
     claimantId: uuid("claimant_id").notNull(),
     billId: uuid("bill_id").notNull().references(() => bills.id),
+    // The submitted or reimbursed Claim the Bill was sent on.
+    claimId: uuid("claim_id")
+      .notNull()
+      .references((): AnyPgColumn => claims.id),
     amountPaise: amountPaise().notNull(),
     currency: currency(),
     repaidOn: date("repaid_on"),
@@ -307,4 +343,119 @@ export const paymentMethods = pgTable(
     unique("payment_methods_link_target").on(t.id, t.claimantId), // so the database refuses another Claimant's method on an Expense
     index("payment_methods_claimant_id_idx").on(t.claimantId),
   ],
+);
+
+// Claimants (identity-access "Sign-in through Zitadel"): one row per person who signed in with the `claimant` role, keyed
+// on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
+// Full name, employee code and designation are the Claimant's own (identity-access "Claimant profile"); null until entered,
+// never written by sign-in.
+// ponytail: Books' claimant_id columns, those above and claims.claimant_id and ledger_lines.claimant_id below, stay
+// without a foreign key: every Books test makes Actors with random Claimant IDs and no row behind them. Add the FKs
+// once those tests create their Claimants here.
+export const claimants = pgTable("claimants", {
+  id: key(),
+  sub: text("sub").notNull().unique(),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+  timeZone: text("time_zone").notNull().default(DEFAULT_TIME_ZONE),
+  fullName: text("full_name"),
+  employeeCode: text("employee_code"),
+  designation: text("designation"),
+  createdAt: createdAt(),
+});
+
+// Server-side sessions (ADR 0010): the cookie holds a random token, this table only its SHA-256 (hex). Roles are read
+// once at sign-in. A session ends 7 days after last use, 30 days after sign-in, or when the Zitadel token's lifetime
+// passes (zitadel_expires_at; null for a demo session, which is refused wherever OIDC settings exist).
+export const sessions = pgTable(
+  "sessions",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    claimantId: uuid("claimant_id")
+      .notNull()
+      .references(() => claimants.id, { onDelete: "cascade" }),
+    roles: text("roles").array().notNull(),
+    source: text("source").notNull(),
+    zitadelExpiresAt: timestamp("zitadel_expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    check("sessions_source", sql`(${t.source} = 'zitadel' and ${t.zitadelExpiresAt} is not null) or (${t.source} = 'demo' and ${t.zitadelExpiresAt} is null)`),
+    index("sessions_claimant_id_idx").on(t.claimantId),
+  ],
+);
+
+// Claims (claims "Claim record"): one Claimant's, of one Fund. Status is stored (draft, submitted, reimbursed); a
+// Bill's membership is bills.claim_id. Name and the month it was named in stay null until the package is built
+// (claims "Claim naming"); until then the Claim shows as "Draft". Submitted: the latest submitted-on date and the total
+// rounded up, stored; reimbursed: the date and the amount received. The template snapshot and the form document arrive
+// with the package (task 4.8).
+export const claims = pgTable(
+  "claims",
+  {
+    id: key(),
+    claimantId: uuid("claimant_id").notNull(),
+    fundId: uuid("fund_id")
+      .notNull()
+      .references(() => funds.id),
+    status: text("status").notNull().default("draft"),
+    name: text("name"),
+    nameMonth: text("name_month"),
+    submittedOn: date("submitted_on"), // the latest submission; kept through a recall
+    totalPaise: bigint("total_paise", { mode: "number" }), // Σ lines rounded up, as submitted
+    reimbursedOn: date("reimbursed_on"),
+    receivedPaise: bigint("received_paise", { mode: "number" }),
+    currency: currency(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("claims_status", sql`${t.status} in ('draft', 'submitted', 'reimbursed')`),
+    // Never submitted unnamed, nor without its date and total; reimbursed exactly when its date and amount are set.
+    check("claims_submitted", sql`${t.status} = 'draft' or (${t.name} is not null and ${t.submittedOn} is not null and ${t.totalPaise} is not null)`),
+    check("claims_reimbursed", sql`(${t.status} = 'reimbursed') = (${t.reimbursedOn} is not null) and (${t.reimbursedOn} is null) = (${t.receivedPaise} is null)`),
+    check("claims_named", sql`(${t.name} is null) = (${t.nameMonth} is null)`),
+    index("claims_claimant_id_idx").on(t.claimantId),
+    // One draft per Fund (claims "Claim record", C3): a Claimant's Bills of a Fund go on its one draft.
+    uniqueIndex("claims_one_draft_per_fund").on(t.claimantId, t.fundId).where(sql`${t.status} = 'draft'`),
+  ],
+);
+
+// The Ledger (design D9; duplicate-guard "Ledger of submitted Claim lines"): every Claim line ever reimbursed, and
+// imported history with no Bill behind it. Append-only: triggers in the migration refuse UPDATE, DELETE and TRUNCATE.
+export const ledgerLines = pgTable(
+  "ledger_lines",
+  {
+    id: key(),
+    claimantId: uuid("claimant_id").notNull(),
+    claimName: text("claim_name").notNull(),
+    billNo: text("bill_no"),
+    billDate: date("bill_date"),
+    description: text("description"),
+    amountPaise: amountPaise().notNull(),
+    currency: currency(),
+    billId: uuid("bill_id").references(() => bills.id),
+    checksum: text("checksum"),
+    source: text("source").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("ledger_lines_source", sql`${t.source} in ('claim', 'import')`),
+    index("ledger_lines_bill_no_idx").on(t.billNo),
+    // A Bill is in the Ledger once (design §1 invariant; D5): a Claim's lines are appended only when it is reimbursed.
+    uniqueIndex("ledger_lines_bill_id_unique").on(t.billId).where(sql`${t.billId} is not null`),
+  ],
+);
+
+// "Different", remembered per pair forever (duplicate-guard "Resolving a warning"): a Bill and another Bill or a Ledger
+// line, stored once whichever way round it was named (a < b), so (a, b) and (b, a) are one pair. Each warning itself is
+// computed on read (duplicates.ts). No foreign keys: either side may be a Bill or a Ledger line.
+export const duplicatePairs = pgTable(
+  "duplicate_pairs",
+  {
+    a: uuid("a").notNull(),
+    b: uuid("b").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.a, t.b] }), check("duplicate_pairs_ordered", sql`${t.a} < ${t.b}`)],
 );
