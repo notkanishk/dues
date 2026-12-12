@@ -279,7 +279,7 @@ Any document is logged with zero further steps; matching prevents the same purch
 6. **Never linked:** if both Claimants hold the same Bill (§7 match) and no link exists, **both** are blocked from claiming it and both get "Link as payback?"; never first-claimer-wins.
 
 ### W10. Home
-Home has **+ Add without a bill** (W1) and three lists: **Waiting for invoice** (Expenses with no Bill document yet, except those whose Bill is `no_bill`; "Invoice with <name>" when the Orderer is someone else), **Ready to file** (Bills ready for a Claim; one "File" per Claim that would be built, W7), and **Filed awaiting money** (submitted Claims not yet reimbursed). For each Fund with an Advance on, Home also shows that Fund's Advance left as a primary block (hidden when off): red below zero, amber at 15% or less of the total, green above that. Below zero it carries "₹x of your own money in". Placement and visuals are the designer's, not the spec's.
+Home has **+ Add without a bill** (W1) and three lists: **Waiting for invoice** (Expenses with any live Bill that has no document yet, a `no_bill` Bill never counting; "Invoice with <name>" when the Orderer is someone else), **Ready to file** (Bills ready for a Claim; one "File" per Claim that would be built, W7), and **Filed awaiting money** (submitted Claims not yet reimbursed). For each Fund with an Advance on, Home also shows that Fund's Advance left as a primary block (hidden when off): red below zero, amber at 15% or less of the total, green above that. Below zero it carries "₹x of your own money in". Placement and visuals are the designer's, not the spec's.
 
 ## 5. paperless-ngx setup (to be created by Claude; currently fresh install)
 
@@ -344,17 +344,17 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 - **Warn**: numbers equal only after dropping leading zeros or reading OCR look-alikes as one, or both in either order (O reads as 0 only where it touches a digit and no letter: PO-1, SO42, INVO5 keep a real O); same number and amount but 3 characters or fewer; same number and seller, another amount; same number and amount from two known different sellers. Also: same amount within ±7 days and similar vendor, no bill_no to compare — checked against open Bills **and the Ledger** (catches Informal bills and Payment proofs, which have no number). An empty or separator-only number counts as no number. Resolve "same thing" (merge/close one) or "different" (remembered per pair, permanently; that pair never warns again).
 - A Payback and the colleague's linked Expense are one purchase, not duplicates (W9 merges them).
 - **No match**: two known different sellers whose numbers differ in more than separators; another financial year (read from the number only).
-- Cross-Claimant hits show only that the Bill is already claimed and by whom, not the other Claimant's details.
+- Cross-Claimant hits show only that the Bill is already claimed (in the Ledger or on a Claim) or, on no Claim yet, held, and by whom, not the other Claimant's details.
 
 ## 8. Reminders ("needs attention" rules)
 
 | Rule | Condition |
 |---|---|
-| Draft waiting | Expense `draft` > 1 day |
+| Draft waiting | Expense `draft` > 24 hours since logged (hours, not calendar days) |
 | Goods late | Bill `expected` > 7 days after paid_on |
 | Refund owed | Refund `expected` > 10 days |
 | Mismatch | Nothing expected (no expected Bill or Refund) but Bills + Refunds ≠ Payment; fires at once. Fix: add a Bill, record a Refund, or correct the amount |
-| Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on: the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
+| Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on with a Fulfilled Bill lacking a document (a Bill still expected is Goods late's, per Bill): the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
 | Needs description | Expense without "what for" (one grouped item; daily nudge) |
 | Couldn't read | Payment proof whose amount couldn't be extracted |
 | Owed to university | Owed to university record `open` |
@@ -362,6 +362,8 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 | Link as payback? | Same Bill held by two Claimants, no Payback link |
 | Claim unpaid | Claim `submitted` > 45 days |
 | Possible duplicate | §7 warn |
+
+Items, the daily nudge and Home show the viewer's own; an admin sees other Claimants' only on an "Everyone" view.
 
 ## 9. Claude Code reading (every Claimant; the app works without it)
 
