@@ -2290,6 +2290,57 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(3000), reason: { code: "mismatch", amount: rupees(3000) } });
   });
 
+  // B-432 left on 2026/December1 with ₹200.00 back recorded while it was sent (claimed in full), then B-431 corrected ₹30.00 lower.
+  const leftWithRefunds = (...paise: number[]) => {
+    let slice = run(b432Sent(), close("written_off", { "b-2": { choice: "keep" }, "b-3": { choice: "leave" } })).slice;
+    paise.forEach((p, i) => (slice = ok(run(slice, { type: "ExpectRefund", billId: "b-3", amount: rupees(p), reason: "partial" }, [`r-${i + 1}`]))));
+    return run(slice, { type: "CorrectBill", billId: "b-2", amount: rupees(70000) }).slice;
+  };
+  const ok = (r: ReturnType<typeof run>) => {
+    expect(r.decision.ok).toBe(true);
+    return r.slice;
+  };
+
+  it("Keep it, then a gap reopens, with a partial Refund recorded while sent: recall claims it net and writes off only B-432's ₹300.00 still open, so the ₹30.00 mismatch stays open", () => {
+    const recalled = run(leftWithRefunds(20000), { type: "RecallClaim", claimId: "c-1" });
+    expect(recalled.decision).toMatchObject({
+      ok: true,
+      events: [
+        recalledRef,
+        { type: "BillRemovedFromClaim", billId: "b-3" },
+        { type: "BillCancelled", billId: "b-3" },
+        { type: "RefundClaimedNet", refundId: "r-1" },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(30000) },
+        { type: "DraftClaimRemoved" },
+      ],
+    });
+    // The ₹30.00 stays open; its reason reads the Refund still expected first.
+    expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(3000) });
+  });
+
+  it("Two partial Refunds recorded while sent (₹200.00 and ₹100.00): recall claims both net and writes off only B-432's ₹200.00 left; the ₹30.00 mismatch stays open", () => {
+    const recalled = run(leftWithRefunds(20000, 10000), { type: "RecallClaim", claimId: "c-1" });
+    expect(recalled.decision).toMatchObject({
+      ok: true,
+      events: [
+        recalledRef,
+        { type: "BillRemovedFromClaim", billId: "b-3" },
+        { type: "BillCancelled", billId: "b-3" },
+        { type: "RefundClaimedNet", refundId: "r-1" },
+        { type: "RefundClaimedNet", refundId: "r-2" },
+        { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(20000) },
+        { type: "DraftClaimRemoved" },
+      ],
+    });
+    expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(3000) });
+  });
+
+  it("Recall twice: once recalled the Claim is gone (emptied), so a second recall is refused and writes off nothing more", () => {
+    const once = run(leftWithRefunds(20000), { type: "RecallClaim", claimId: "c-1" }).slice;
+    expect(run(once, { type: "RecallClaim", claimId: "c-1" }).decision.ok).toBe(false);
+    expect(derived(once)).toMatchObject({ openAmount: rupees(3000) });
+  });
+
   it("Recall writes off each left Bill with its own close's reason: B-432 and B-433 left by two closes", () => {
     // B-432 (₹500.00, b-3) and B-433 (₹200.00, b-4) delivered with their documents, both on c-1; B-431 ready.
     const split = run(run(e213(), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(50000), fulfilledOn: "2026-11-22" }, ["b-3"]).slice, { type: "SplitExpectedBill", billId: "b-1", amount: rupees(20000), fulfilledOn: "2026-11-23" }, ["b-4"]).slice;

@@ -1254,7 +1254,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const writeOffs = [...new Set(leftBills.map(({ e }) => e.id))].map((id) =>
         writtenOffAndRetagged(
           after.expenses[id]!,
-          leftBills.filter(({ e }) => e.id === id).map(({ e, b }) => ({ reason: b.leftOnClaim!, upTo: claimableOf(e, b).amount!, bills: [b] })),
+          // Its limit read after RefundClaimedNet: a partial Refund recorded while sent is net now, so never write off what it covers.
+          leftBills.filter(({ e }) => e.id === id).map(({ b }) => ({ reason: b.leftOnClaim!, upTo: claimableOf(after.expenses[id]!, b).amount!, bills: [b] })),
         ),
       );
       return ok(
