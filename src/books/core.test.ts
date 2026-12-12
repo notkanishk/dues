@@ -953,6 +953,8 @@ describe("Open amount and settled invariants, for any generated slice", () => {
           // A return or a partial Refund on a Bill on a submitted Claim: its Refund only, nothing owed back (owner S1).
           if (event.type === "RefundExpected" && billBefore(event.billId).claim === "submitted") seen.onSent[command.type]++;
         }
+        // Only Intake's RaiseCheck raises a Check (owner C2); none of these commands does.
+        for (const event of decision.events) expect(event.type).not.toBe("CheckRaised");
         slice = decision.events.reduce(apply, ids);
         // Three in four Fulfilled Bills a split makes come with their document, as LogDocument will attach one (Phase 2).
         const split = decision.events.find((e) => e.type === "BillAdded" && command.type === "SplitExpectedBill");
@@ -1086,9 +1088,9 @@ const order = (paise: number): Slice => {
   return logged.events.reduce(apply, fresh);
 };
 // Runs one command with the given fresh ids; returns the decision and the folded slice.
-const run = (slice: Slice, command: Command, newIds: string[] = []) => {
+const run = (slice: Slice, command: Command, newIds: string[] = [], actor: Actor = mickey) => {
   const withIds = { ...slice, newIds };
-  const decision = decide(withIds, command, mickey, now);
+  const decision = decide(withIds, command, actor, now);
   return { decision, slice: decision.ok ? decision.events.reduce(apply, withIds) : slice };
 };
 const derived = (slice: Slice) => deriveExpense(slice.expenses["e-1"]!);
@@ -2856,10 +2858,13 @@ describe("Checks", () => {
   const raise = (billId = "b-1", couldAlsoBe: readonly string[] = ["e-3", "e-2"]) => ({ type: "RaiseCheck", billId, couldAlsoBe }) as const;
   const confirm = (billId = "b-1") => ({ type: "ConfirmMatch", billId }) as const;
   const create = (...billIds: string[]) => ({ type: "CreateClaim", billIds }) as const;
-  const checked = () => run(three(), raise()).slice;
+  // Only Intake raises a Check (owner C2): it acts as the document owner's Claimant.
+  const intake: Actor = { ...mickey, via: "intake" };
+  const raising = (slice: Slice, command: Command = raise()) => run(slice, command, [], intake);
+  const checked = () => raising(three()).slice;
 
   it("Check raised: the Bill stays on the better fit and names the others it could also be, in Matching's order", () => {
-    const { decision, slice } = run(three(), raise());
+    const { decision, slice } = raising(three(), raise());
     expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "CheckRaised", billId: "b-1", expenseId: "e-1", couldAlsoBe: ["e-3", "e-2"] }] });
     expect(billOf(slice, "b-1")).toMatchObject({ couldAlsoBe: ["e-3", "e-2"] });
     expect(slice.expenses["e-1"]!.bills.map((b) => b.id)).toEqual(["b-1"]);
@@ -2903,7 +2908,7 @@ describe("Checks", () => {
     let slice = run({ ...order(300000), expenses: { "e-1": { ...order(300000).expenses["e-1"]!, whatFor: "Servo" } } }, { type: "SplitExpectedBill", billId: "b-1", amount: rupees(120000), fulfilledOn: "2026-11-19" }, ["b-2"]).slice;
     billOf(slice, "b-2").paperlessId = 7;
     slice = shop(slice, "e-2", "b-9", 120000);
-    slice = run(slice, raise("b-2", ["e-2"])).slice;
+    slice = raising(slice, raise("b-2", ["e-2"])).slice;
     expect(amounts(slice)).toEqual([180000, 120000]); // split now: ₹1,800.00 still expected
     expect(run(slice, create("b-2"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
     const moved = run(slice, { type: "MoveBill", billId: "b-2", toExpenseId: "e-2" }).slice;
@@ -2919,17 +2924,26 @@ describe("Checks", () => {
     ["an Expense outside the Actor's slice", raise("b-1", ["e-9"]), { ok: false, reason: "not_found" }],
     ["a Bill outside the Actor's slice", raise("b-8"), { ok: false, reason: "not_found" }],
   ])("RaiseCheck refuses %s", (_, command, rejection) => {
-    expect(run(three(), command).decision).toEqual(rejection);
+    expect(raising(three(), command).decision).toEqual(rejection);
+  });
+
+  it.each([
+    ["a signed-in Claimant", mickey],
+    ["an admin by session", { ...mickey, roles: ["claimant", "admin"] } as Actor],
+    ["a Claude Code token", { ...mickey, via: "mcp" } as Actor],
+  ])("only Intake raises a Check (owner C2): %s is forbidden, and nothing changes", (_, actor) => {
+    expect(run(three(), raise(), [], actor).decision).toEqual({ ok: false, reason: "forbidden" });
+    expect(raising(three()).decision).toMatchObject({ ok: true, events: [{ type: "CheckRaised" }] });
   });
 
   it("RaiseCheck refuses a Bill that already has one, one on a Claim, one on a submitted Claim, and an expected Bill", () => {
-    expect(run(checked(), raise()).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(raising(checked(), raise()).decision).toEqual({ ok: false, reason: "invalid_transition" });
     const drafted = run(three(), create("b-1"), ["c-1"]).slice;
-    expect(run(drafted, raise()).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(raising(drafted, raise()).decision).toEqual({ ok: false, reason: "invalid_transition" });
     drafted.claims!["c-1"]!.status = "submitted";
     billOf(drafted, "b-1").claim = "submitted";
-    expect(run(drafted, raise()).decision).toEqual({ ok: false, reason: "locked" });
-    expect(run(shop(order(300000), "e-2", "b-9", 300000), raise("b-1", ["e-2"])).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(raising(drafted, raise()).decision).toEqual({ ok: false, reason: "locked" });
+    expect(raising(shop(order(300000), "e-2", "b-9", 300000), raise("b-1", ["e-2"])).decision).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
   it("ConfirmMatch refuses a Bill with no open Check, and one outside the Actor's slice", () => {
@@ -3589,6 +3603,7 @@ describe("Claim drafts", () => {
         }
         slice = decision.events.reduce(apply, { ...before, newIds });
         meet(command.type);
+        for (const event of decision.events) expect(event.type, "only Intake raises a Check (owner C2)").not.toBe("CheckRaised");
         if (command.type === "CorrectExpense") corrected.add(command.expenseId);
         if (command.type === "CorrectBill") corrected.add(expenseOf(command.billId)!.id);
         for (const event of decision.events) {

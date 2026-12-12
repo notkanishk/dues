@@ -20,6 +20,8 @@ const fund = async (actor: Actor, name = "Travel grant") => {
 };
 const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
+/** Intake acting as the document owner's Claimant: the only Actor that raises a Check (owner C2). */
+const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 
 const ok = (result: Result): Extract<Result, { ok: true }> => {
@@ -283,7 +285,7 @@ describe("Filing by Fund", () => {
     const mickey = claimant();
     const no = `GPB-${randomUUID().slice(0, 8)}`;
     const [x, y, other] = [await invoice(mickey, 118000, no), await invoice(mickey, 118000, no), await invoice(mickey, 118000, `GPB-${randomUUID().slice(0, 8)}`)];
-    ok(await books.execute(mickey, { type: "RaiseCheck", billId: x.billId, couldAlsoBe: [other.expenseId] }));
+    ok(await books.execute(intake(mickey), { type: "RaiseCheck", billId: x.billId, couldAlsoBe: [other.expenseId] }));
     const [file] = await filesOf(mickey);
     expect(file).toMatchObject({ bills: [{ billId: y.billId, block: null }, { billId: other.billId, block: null }], billIds: [y.billId, other.billId] });
     expect(ok(await books.execute(mickey, create(y.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
@@ -1019,13 +1021,13 @@ describe("Submitting, recall and Reimbursement", () => {
 });
 
 // Checks through Books' Interface, with the Check stored (bill-matching "Anything else raises a Check", claims "Open Check",
-// reminders "Check match"; tasks 3.9, 3.10). Intake will raise them (3.7, 3.8); here RaiseCheck stands in for it.
+// reminders "Check match"; tasks 3.9, 3.10). Only Intake raises them (owner C2; 3.7, 3.8): here its Actor issues RaiseCheck.
 describe("Checks (tasks 3.9, 3.10)", () => {
   const no = () => `GPB-${randomUUID().slice(0, 8)}`;
   /** Mickey's Invoice attached to the better fit, with a Check that it could also be a second ₹1,180.00 Expense. */
   const checked = async (actor: Actor) => {
     const [fit, other] = [await invoice(actor, 118000, no()), await invoice(actor, 118000, no())];
-    ok(await books.execute(actor, { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [other.expenseId] }));
+    ok(await books.execute(intake(actor), { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [other.expenseId] }));
     return { ...fit, other };
   };
   const checkItems = async (actor: Actor) => {
@@ -1064,7 +1066,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   it("raising and confirming are audited on the Bill in the command's transaction; the Check stores the Expenses in Matching's order", async () => {
     const mickey = claimant();
     const [fit, second, third] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
-    ok(await books.execute(mickey, { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [third.expenseId, second.expenseId] }));
+    ok(await books.execute(intake(mickey), { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [third.expenseId, second.expenseId] }));
     expect(await db.select({ couldAlsoBe: bills.couldAlsoBe }).from(bills).where(eq(bills.id, fit.billId))).toEqual([{ couldAlsoBe: [third.expenseId, second.expenseId] }]);
     ok(await books.execute(mickey, { type: "ConfirmMatch", billId: fit.billId }));
     const rows = [...(await commandRows(mickey, "RaiseCheck")), ...(await commandRows(mickey, "ConfirmMatch"))];
@@ -1079,18 +1081,26 @@ describe("Checks (tasks 3.9, 3.10)", () => {
     const { billId } = await checked(mickey);
     const theirs = await invoice(dexter, 118000, no());
     await refusedLeavesNoTrace(dexter, { type: "ConfirmMatch", billId }, { ok: false, reason: "not_found" });
-    await refusedLeavesNoTrace(dexter, { type: "RaiseCheck", billId, couldAlsoBe: [theirs.expenseId] }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(intake(dexter), { type: "RaiseCheck", billId, couldAlsoBe: [theirs.expenseId] }, { ok: false, reason: "not_found" });
     const mine = await invoice(mickey, 118000, no());
-    await refusedLeavesNoTrace(mickey, { type: "RaiseCheck", billId: mine.billId, couldAlsoBe: [theirs.expenseId] }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(intake(mickey), { type: "RaiseCheck", billId: mine.billId, couldAlsoBe: [theirs.expenseId] }, { ok: false, reason: "not_found" });
     ok(await books.execute(minnie, { type: "ConfirmMatch", billId }));
     expect(await checkItems(mickey)).toEqual([]);
+  });
+
+  it("Only Intake raises a Check (owner C2): the Claimant, an admin by session and a Claude Code token are forbidden and write nothing", async () => {
+    const [mickey, minnie] = [claimant(), admin()];
+    const [fit, other] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
+    const raise = { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [other.expenseId] } as const;
+    for (const actor of [mickey, minnie, { ...mickey, via: "mcp" } as Actor]) await refusedLeavesNoTrace(actor, raise, { ok: false, reason: "forbidden" });
+    ok(await books.execute(intake(mickey), raise));
   });
 
   it("A Bill on a submitted Claim never moves, and takes no Check", async () => {
     const mickey = claimant();
     const [sent, other] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
     await sentClaim(mickey, sent.billId);
-    await refusedLeavesNoTrace(mickey, { type: "RaiseCheck", billId: sent.billId, couldAlsoBe: [other.expenseId] }, { ok: false, reason: "locked" });
+    await refusedLeavesNoTrace(intake(mickey), { type: "RaiseCheck", billId: sent.billId, couldAlsoBe: [other.expenseId] }, { ok: false, reason: "locked" });
     await refusedLeavesNoTrace(mickey, { type: "MoveBill", billId: sent.billId, toExpenseId: other.expenseId }, { ok: false, reason: "locked" });
   });
 });

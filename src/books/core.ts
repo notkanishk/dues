@@ -177,8 +177,8 @@ export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; rea
 export type DetachBill = { readonly type: "DetachBill"; readonly billId: string };
 /**
  * A Check on a Bill attached to its best candidate (bill-matching "Anything else raises a Check"): couldAlsoBe names the
- * Claimant's other Expenses it could also be, in Matching's order (attachWithCheck's others). Intake raises it as it
- * attaches the Bill (tasks 3.7, 3.8); until then the Bill is kept off every Claim.
+ * Claimant's other Expenses it could also be, in Matching's order (attachWithCheck's others). Only Intake raises it, as it
+ * attaches the Bill (owner C2; tasks 3.7, 3.8): any other Actor is forbidden. Until confirmed the Bill is kept off every Claim.
  */
 export type RaiseCheck = { readonly type: "RaiseCheck"; readonly billId: string; readonly couldAlsoBe: readonly string[] };
 /** The Claimant confirms the Bill belongs where it is: its Check is cleared. A move to an Expense the Check names clears it too (MoveBill). */
@@ -1117,7 +1117,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const others = command.couldAlsoBe;
       if (!Array.isArray(others) || others.length === 0 || !others.every((id) => typeof id === "string") || new Set(others).size !== others.length) return rejectField("couldAlsoBe");
       const found = findBill(slice, command.billId);
-      if (!found.ok) return found;
+      if (!found.ok) return found; // another Claimant's Bill is not_found for everyone, as one that does not exist
+      // Only Intake raises a Check, as it attaches the Bill (owner C2); a Claimant, an admin or a token is forbidden.
+      if (actor.via !== "intake") return reject("forbidden");
       const { expense, bill } = found;
       if (others.includes(expense.id)) return rejectField("couldAlsoBe");
       // Only a Bill the Check can be answered for: one that can move (MoveBill's own rule), off every Claim, with no Check yet.

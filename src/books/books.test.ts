@@ -1631,7 +1631,9 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
+    // RaiseCheck, which only Intake issues (owner C2): forbidden alike to the owner and the admin, by session, so
+    // ConfirmMatch has no Check to confirm here (claims.test.ts "Checks").
+    const unreachable = ["RaiseCheck", "ConfirmMatch", "CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 180_000); // every command, four Actors each, against a remote test database

@@ -92,7 +92,7 @@ A Bill whose goods have all arrived (or whose service is done). Only Fulfilled B
 _Avoid_: Delivered, complete
 
 **Check**:
-A doubt Dues raises when a Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
+A doubt Dues raises, only as it takes in a bill, when the Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
 _Avoid_: Flag, ambiguity, review
 
 **Reading**:
