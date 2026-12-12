@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { canned } from "./canned";
 import type { ExtractInput, ExtractResult, Extractor } from "./extractor";
 import type { Page, Quad, Source } from "./page-text";
@@ -82,8 +82,32 @@ describe("reader: outcomes (3.2c)", () => {
     const { extractor } = recording({ status: "unavailable", reason: "transient" });
     const read = reader(extractor);
     expect(await read.read(input, READ_RETRY.attempts - 1)).toEqual({ kind: "retry", afterMs: 2 * 60_000 });
-    expect(await read.read(input, READ_RETRY.attempts)).toEqual({ kind: "couldnt_read", reason: "unavailable" });
+    expect(await read.read(input, READ_RETRY.attempts)).toEqual({ kind: "couldnt_read", reason: "unavailable", cause: "transient" });
     expect(READ_RETRY.attempts).toBe(4);
+  });
+
+  it("couldn't read after the last attempt keeps why the reader was unavailable", async () => {
+    const { extractor } = recording({ status: "unavailable", reason: "not_installed" });
+    expect(await reader(extractor).read(input, READ_RETRY.attempts)).toEqual({ kind: "couldnt_read", reason: "unavailable", cause: "not_installed" });
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])("attempt %s is not a read count (they start at 1): rejected, the Extractor not called", async (attempt) => {
+    const { extractor, calls } = recording(readIt);
+    await expect(reader(extractor).read(input, attempt)).rejects.toThrow(RangeError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refused: says so once in the log, so someone signs in", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const read = reader(recording({ status: "refused" }).extractor);
+      await read.read(input, 1);
+      await read.read(input, 1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0].join(" ")).toMatch(/signed out.*dues-claude-login/i);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("refused: couldn't read, and no document reaches the reader again until someone signs in (a new worker)", async () => {

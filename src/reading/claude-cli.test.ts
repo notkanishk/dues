@@ -1,30 +1,35 @@
+import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { claudeCli } from "./claude-cli";
 import { RawExtraction } from "./extractor";
 
 // The claude-cli Adapter, driven against a fake `claude` on PATH (test/fake-claude/claude).
 // Fictional bills only: invented shops, cartoon characters, made-up figures.
 
-// The real mkdtemp, wrapped so one test can make the second dir fail.
+// The real mkdtemp and writeFile, wrapped so a test can make one fail.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...real, mkdtemp: vi.fn(real.mkdtemp) };
+  return { ...real, mkdtemp: vi.fn(real.mkdtemp), writeFile: vi.fn(real.writeFile) };
 });
+const fsError = (code: string) => Object.assign(new Error(`${code} (fake)`), { code });
 
 const FAKE = join(import.meta.dirname, "../../test/fake-claude/claude");
+/** Last on PATH: a stand-in flock(1) where the system has none (macOS); a real one wins. */
+const FLOCK_SHIM = join(import.meta.dirname, "../../test/flock");
 
 type Scenario = {
   stdout?: string; stderr?: string; exit?: number; signal?: string;
-  hang?: boolean; linger?: boolean; orphan?: boolean; ignoreTerm?: boolean; flood?: boolean;
+  hang?: boolean; escape?: boolean; linger?: boolean; orphan?: boolean; ignoreTerm?: boolean; flood?: boolean;
 };
 type Timing = { timeoutMs?: number; killGraceMs?: number; resultGraceMs?: number };
 
 const fakeDirs: string[] = [];
 afterEach(() => {
+  vi.resetAllMocks(); // back to the real implementations, no leftover mockOnce
   for (const dir of fakeDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -39,7 +44,7 @@ function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, 
   const reader = claudeCli({
     runBase,
     env: {
-      PATH: `${dir}:${process.env.PATH}`,
+      PATH: `${dir}:${process.env.PATH}:${FLOCK_SHIM}`,
       DATABASE_URL: "postgres://mickey:cheese@postgres:5432/dues",
       CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token",
       ...env,
@@ -49,7 +54,7 @@ function fake(scenario: Scenario, env: Record<string, string | undefined> = {}, 
   const record = () => JSON.parse(readFileSync(join(dir, "record.json"), "utf8"));
   const ran = () => existsSync(join(dir, "record.json"));
   const runs = () => readFileSync(join(dir, "runs.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  return { reader, record, ran, runs, runBase };
+  return { reader, record, ran, runs, runBase, dir };
 }
 
 const nowhereHardware = {
@@ -347,12 +352,28 @@ describe("claude-cli Adapter", () => {
       expect(await reader.extract(bill)).toEqual({ status: "read", extraction: { invoices: [smudged] } });
     });
 
-    it("the second dir cannot be made: the first is removed, the CLI never runs, the error passes on", async () => {
+    it("the second dir cannot be made (tmpfs full): the first is removed, the CLI never runs, unavailable (transient)", async () => {
       const { reader, ran, runBase } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
       const real = vi.mocked(mkdtemp).getMockImplementation()!;
-      vi.mocked(mkdtemp).mockImplementationOnce(real).mockRejectedValueOnce(Object.assign(new Error("no space left on device"), { code: "ENOSPC" }));
+      vi.mocked(mkdtemp).mockImplementationOnce(real).mockRejectedValueOnce(fsError("ENOSPC"));
 
-      await expect(reader.extract(bill)).rejects.toThrow("no space left on device");
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "transient" });
+      expect(readdirSync(runBase)).toEqual([]);
+      expect(ran()).toBe(false);
+    });
+
+    it.each([
+      ["mkdtemp", "EACCES", "not_installed"],
+      ["mkdtemp", "EROFS", "not_installed"],
+      ["writeFile", "EROFS", "not_installed"],
+      ["writeFile", "ENOSPC", "transient"],
+      ["writeFile", "EIO", "transient"],
+    ] as const)("%s fails with %s: unavailable (%s), never a throw, nothing left behind", async (call, code, reason) => {
+      const { reader, ran, runBase } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      if (call === "mkdtemp") vi.mocked(mkdtemp).mockRejectedValueOnce(fsError(code));
+      else vi.mocked(writeFile).mockRejectedValueOnce(fsError(code));
+
+      expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason });
       expect(readdirSync(runBase)).toEqual([]);
       expect(ran()).toBe(false);
     });
@@ -386,15 +407,31 @@ describe("claude-cli Adapter", () => {
       expect(readdirSync(runBase)).toEqual([]);
     });
 
-    it("across readers too (one tmpfs per worker), and a read that throws lets the next one run", async () => {
+    it("across readers too, and a read that fails lets the next one run", async () => {
       const first = fake({ stdout: success({ invoices: [nowhereHardware] }) });
-      const second = claudeCli({ runBase: first.runBase, env: { PATH: `${join(first.runBase, "..")}:${process.env.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token" } });
-      const real = vi.mocked(mkdtemp).getMockImplementation()!;
-      vi.mocked(mkdtemp).mockImplementationOnce(real).mockRejectedValueOnce(Object.assign(new Error("no space left on device"), { code: "ENOSPC" }));
+      const second = claudeCli({ runBase: first.runBase, env: { PATH: `${first.dir}:${process.env.PATH}:${FLOCK_SHIM}`, CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token" } });
+      vi.mocked(mkdtemp).mockRejectedValueOnce(fsError("ENOSPC"));
       const reads = [first.reader.extract(bill), second.extract(bill), first.reader.extract(bill)];
-      await expect(reads[0]).rejects.toThrow("no space left on device");
-      expect((await Promise.all(reads.slice(1))).map((r) => r.status)).toEqual(["read", "read"]);
+      expect((await Promise.all(reads)).map((r) => r.status)).toEqual(["unavailable", "read", "read"]);
       expect(first.runs()).toEqual([{ others: [] }, { others: [] }]);
+    });
+
+    it("across processes: while another process holds the run base's lock (the canary, dues-claude-status), the read waits", async () => {
+      const { reader, ran, runBase } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
+      // What dues-claude-status does: `flock /run/dues-reader/. …` around its own claude call.
+      const { stdin, stdout } = spawn("flock", [`${runBase}/.`, "sh", "-c", "echo held; exec cat >/dev/null"], {
+        env: { ...process.env, PATH: `${process.env.PATH}:${FLOCK_SHIM}` },
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      await new Promise((held) => stdout.once("data", held));
+
+      const read = reader.extract(bill);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(ran()).toBe(false);
+      expect(readdirSync(runBase)).toEqual([]);
+
+      stdin.end(); // the other process is done
+      expect(await read).toEqual({ status: "read", extraction: { invoices: [nowhereHardware] } });
     });
   });
 
@@ -449,6 +486,22 @@ describe("claude-cli Adapter", () => {
       await gone(pid, childPid);
       expect(existsSync(cwd)).toBe(false);
       expect(existsSync(env.CLAUDE_CONFIG_DIR)).toBe(false);
+    });
+
+    it("a run whose stdout stays open after the kill (a process outside its group holds it): unavailable (timeout) by a hard deadline", async () => {
+      const { reader, record, dir } = fake({ hang: true, escape: true, ignoreTerm: true }, {}, { timeoutMs: 300, killGraceMs: 300 });
+      const started = Date.now();
+      let escapedPid: number | undefined;
+      try {
+        expect(await reader.extract(bill)).toEqual({ status: "unavailable", reason: "timeout" });
+        expect(Date.now() - started).toBeLessThan(3000);
+        escapedPid = record().escapedPid;
+        // The lock is free again: the next read runs.
+        writeFileSync(join(dir, "scenario.json"), JSON.stringify({ stdout: success({ invoices: [nowhereHardware] }) }));
+        expect(await reader.extract(bill)).toMatchObject({ status: "read" });
+      } finally {
+        process.kill(escapedPid ?? record().escapedPid, "SIGKILL");
+      }
     });
 
     it("nothing the CLI started outlives the read", async () => {

@@ -1,4 +1,4 @@
-import { RawExtraction, type Extractor } from "./extractor";
+import { RawExtraction, type ExtractResult, type Extractor } from "./extractor";
 import { linesOf } from "./locator";
 import type { Page, Unavailable } from "./page-text";
 
@@ -25,9 +25,11 @@ export type ReadOutcome =
   | { kind: "retry"; afterMs: number }
   /**
    * Store no Reading; the document shows "couldn't read". signed_out: the reader answered `refused`;
-   * unavailable: out of attempts; suspicious: the bill tried to make the reader do more than read.
+   * unavailable: out of attempts, `cause` the last attempt's reason; suspicious: the bill tried to make the
+   * reader do more than read.
    */
-  | { kind: "couldnt_read"; reason: "signed_out" | "unavailable" | "invalid" | "model_refusal" | "suspicious" };
+  | { kind: "couldnt_read"; reason: "unavailable"; cause: Extract<ExtractResult, { status: "unavailable" }>["reason"] }
+  | { kind: "couldnt_read"; reason: "signed_out" | "invalid" | "model_refusal" | "suspicious" };
 
 export type ReadInput = {
   /** Rendered page images (JPEG), at most 4. */
@@ -39,21 +41,28 @@ export type ReadInput = {
 /**
  * Build one per worker process. Once the Extractor answers `refused` this reader sends it nothing more:
  * signing in again (`dues-claude-login`) recreates the worker, and with it a fresh reader.
- * `attempt` counts this document's reads, from 1.
+ * `attempt` counts this document's reads, from 1 (not pg-boss's retry count, which starts at 0); anything
+ * else is a RangeError.
  */
 export function reader(extractor: Extractor) {
   let signedOut = false;
   return {
     async read(input: ReadInput, attempt: number): Promise<ReadOutcome> {
+      if (!Number.isInteger(attempt) || attempt < 1) throw new RangeError(`attempt counts reads from 1, got ${attempt}`);
       if (signedOut) return { kind: "couldnt_read", reason: "signed_out" };
       const text = textOf(input.pages);
       const result = await extractor.extract({ images: input.images, schema: RawExtraction, ...(text && { textLayer: text }) });
       switch (result.status) {
         case "read": return { kind: "reading", extraction: result.extraction };
-        case "refused": signedOut = true; return { kind: "couldnt_read", reason: "signed_out" };
+        case "refused":
+          if (!signedOut) console.warn("bill reader: signed out; no bill is read until someone runs dues-claude-login");
+          signedOut = true;
+          return { kind: "couldnt_read", reason: "signed_out" };
         case "contract_mismatch": return { kind: "couldnt_read", reason: result.reason };
         case "unavailable":
-          return attempt < READ_RETRY.attempts ? { kind: "retry", afterMs: READ_RETRY.afterMs[result.reason] } : { kind: "couldnt_read", reason: "unavailable" };
+          return attempt < READ_RETRY.attempts
+            ? { kind: "retry", afterMs: READ_RETRY.afterMs[result.reason] }
+            : { kind: "couldnt_read", reason: "unavailable", cause: result.reason };
       }
     },
   };
