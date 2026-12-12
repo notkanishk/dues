@@ -2,7 +2,7 @@ import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
 import { labelWords, locate, pageLabels, type Field, type Located } from "./locator";
 import type { Page } from "./page-text";
-import { printedDate, printedRupees } from "./printed";
+import { printedDate, printedRupees, validDate } from "./printed";
 import { validate, type ReadingView, type Validator, type ValidatorName } from "./validators";
 
 // The Readings fold (design §3 "Readings", ADR 0006): every Reading of a document so far, its PageText pages, the
@@ -10,8 +10,8 @@ import { validate, type ReadingView, type Validator, type ValidatorName } from "
 // order-independent. Invariants: a confirmed field is returned as confirmed, whatever the Readings say; conversion never
 // guesses (an ambiguous date has no value, only candidates); a field is clean only when nothing doubts it; handwritten
 // bills, null totals and Readings that differ always stop; agreement adds a signal, never removes a stop; a value is
-// clean only under its own label on the page; a total is clean only on a one-invoice document and when it agrees with the
-// matched Payment, a date only within 10 days of it (owner Q42, 12 Dec 2026: page labels alone cannot guarantee a total).
+// clean only under its own label on the page; a total or date is clean only on a one-invoice document, a total only when
+// it spends the matched Payment exactly, a date only within 10 days of it (owner Q42, 12 Dec 2026: page labels alone cannot guarantee a total).
 
 type Invoice = RawExtraction["invoices"][number];
 type Kind = Invoice["kind"];
@@ -60,10 +60,12 @@ export type FoldInput = {
   /** Today's date (ISO yyyy-mm-dd), for the bill date's plausibility. */
   today: string;
   /**
-   * The Payment matched to the document's Expense (Bill review UX §2.2); none yet (invoice-first): every unconfirmed
-   * total and date stops (`no_payment`). The total must equal `amount`; on an Order, `otherBills` (the sum of its other
-   * Bills' totals, present only on an Order) plus the total must be at most `amount`. The date must be within
-   * `PAYMENT_DAYS` of `date` (ISO). Otherwise `conflict`.
+   * The Payment matched to the document's Expense (Bill review UX §2.2), from outside this document; none yet
+   * (invoice-first): every unconfirmed total and date stops (`no_payment`). A Payment proof's total always stops
+   * (`no_payment`): its Payment comes from its own reading. `otherBills` (≥ 0; absent on a one-Bill Expense) is the sum of
+   * the Expense's other Bills' totals, confirmed Bills only. The total is clean only when `otherBills` + total equals
+   * `amount` exactly: a Bill that leaves room stops. The date must be within `PAYMENT_DAYS` of `date`, an ISO
+   * yyyy-mm-dd; any other form never compares. Otherwise `conflict`.
    */
   payment?: { amount: Money; date: string; otherBills?: Money } | null;
 };
@@ -105,7 +107,7 @@ const said = (label: string | null) => labelWords(label ?? "").join(" ");
  * design (Bill review UX §2.2): a bill number is clean only under an invoice label ("Invoice No", "Bill No", "Inv #",
  * "Tax Invoice No"); a Payment proof's is the UPI reference, the `upi-reference` validator's. The reader's label must
  * also be the one on the page before the box (the Locator's `labelled`). A receipt's own "Bill No." is clean by design
- * (owner question).
+ * (owner Q38).
  */
 const invoiceLabel = (label: string | null) => /\b(invoice|inv|bill)\b/.test(said(label)) &&
   !/\b(against|original|proforma|credit note|debit note|ref|reference|order|po|e ?way|ack\w*|challan)\b/.test(said(label));
@@ -128,7 +130,7 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /**
  * The proposal, one per invoice (Readings align by invoice position). `[]` means nothing read: no Readings, or Readings
  * with no invoices; the caller tells that apart from a document it has not read. Reading ids are unique; duplicates
- * stop every field (`duplicate_reading`). Several invoices in the document stop every total (`several_invoices`).
+ * stop every field (`duplicate_reading`). Several invoices in the document stop every total and date (`several_invoices`).
  */
 export function fold({ readings, pages, validators, confirmed = [], today, payment = null }: FoldInput): InvoiceProposal[] {
   const counts = readings.map((r) => r.extraction.invoices.length);
@@ -245,17 +247,19 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
         if (date > today || date < oldest(today)) reasons.push("implausible_date");
       }
       // the Payment is the second witness (owner Q42): page labels alone let wrong totals through
+      if ((f === "grand_total" || f === "bill_date") && counts.some((n) => n > 1)) reasons.push("several_invoices");
       if (f === "grand_total") {
-        if (counts.some((n) => n > 1)) reasons.push("several_invoices");
-        if (!payment) reasons.push("no_payment");
+        // a Payment proof's Payment is its own reading: equal by construction, no second witness
+        if (!payment || kind === "payment_confirmation") reasons.push("no_payment");
         else if (single) {
           const paise = (single.candidate.value as Money).paise;
-          if (payment.otherBills ? payment.otherBills.paise + paise > payment.amount.paise : paise !== payment.amount.paise) reasons.push("conflict");
+          if ((payment.otherBills?.paise ?? 0) + paise !== payment.amount.paise) reasons.push("conflict");
         }
       }
       if (f === "bill_date") {
         if (!payment) reasons.push("no_payment");
-        else if (single && days(single.candidate.value as string, payment.date) > PAYMENT_DAYS) reasons.push("conflict");
+        // a Payment date that is not an ISO day never compares: no month-first parse, and NaN never passes
+        else if (single && !(validDate(payment.date) && days(single.candidate.value as string, payment.date) <= PAYMENT_DAYS)) reasons.push("conflict");
       }
       for (const [name, s] of Object.entries(mine)) if (s === "fail") reasons.push(name as ValidatorName);
       return {

@@ -562,8 +562,10 @@ describe("property: decoys on the page", () => {
           bill_date_label: pick(["Invoice Date", "Invoice Date", "Date", "Date of Supply", "PO Date", "Due Date", null]),
           bill_number: pick(["CRG-0042", "CRG-0042", "ORD-7781", null]), bill_number_label: pick(["Invoice No.", "Invoice No.", "Order No.", null]),
         }))));
-      // the matched Payment: none yet, the bill's own amount, a pre-tax amount, or an Order with room for this Bill
-      const payment: FoldInput["payment"] = pick([null, paid(472000), paid(472000), paid(472000), paid(472000), paid(472000, "2026-11-25"), paid(400000), { ...paid(1000000), otherBills: rupees(528000) }]);
+      // the matched Payment: none yet, the bill's own amount, a pre-tax amount, an Order this Bill completes, an Order or
+      // a one-Bill Expense with room left
+      const payment: FoldInput["payment"] = pick([null, paid(472000), paid(472000), paid(472000), paid(472000), paid(472000, "2026-11-25"), paid(400000),
+        { ...paid(1000000), otherBills: rupees(528000) }, { ...paid(1000000), otherBills: rupees(0) }, { ...paid(1000000), otherBills: rupees(400000) }, paid(1000000)]);
       const input = { readings, pages, validators: all, today, payment };
       const out = fold(input);
       expect(fold({ ...input, readings: shuffle(readings) })).toEqual(out);
@@ -575,10 +577,12 @@ describe("property: decoys on the page", () => {
         if (t.status === "clean") {
           seen.total++;
           expect(p.kind).not.toBe("handwritten_bill");
+          expect(p.kind).not.toBe("payment_confirmation"); // its Payment is not a second witness
           expect([...counts]).toEqual([1]); // one invoice in the document
           expect(payment).not.toBeNull();
-          if (payment!.otherBills) expect(payment!.otherBills.paise + t.value!.paise).toBeLessThanOrEqual(payment!.amount.paise);
-          else expect(t.value!.paise).toBe(payment!.amount.paise);
+          // the Payment is spent exactly: what it leaves after the other confirmed Bills is this total, no more
+          const left = payment!.amount.paise - (payment!.otherBills?.paise ?? 0);
+          expect(t.value!.paise).toBe(left);
           expect(t.value!.paise).toBe(expected); // the unique, or the largest and last, total-labelled amount on the page
           for (const r of mine) if (r.grand_total != null) expect(printedRupees(r.grand_total)?.paise).toBe(t.value!.paise);
           expect(mine.some((r) => r.grand_total != null && ALLOWED.includes(words(r.grand_total_label)))).toBe(true);
@@ -586,6 +590,7 @@ describe("property: decoys on the page", () => {
         }
         if (d.status === "clean" && d.value !== null) {
           seen.date++;
+          expect([...counts]).toEqual([1]); // one invoice in the document
           // the page always has two date labels, so only a label naming the invoice or bill is clean
           expect(mine.some((r) => r.bill_date != null && /\b(invoice|inv|bill) dated?\b|\bdate of (invoice|bill)\b/.test(words(r.bill_date_label)))).toBe(true);
           expect(yOf(d.located)).toBe(80);
@@ -658,11 +663,22 @@ describe("the Payment decides a clean total (redesign, owner Q42, 12 Dec 2026)",
     expect(open(read({}, bill, { ...paid, amount: rupees(471999) }).fields.grand_total).reasons).toEqual(["conflict"]);
   });
 
-  it("an Order: the Bills sum to no more than the Payment is clean, more stops", () => {
+  it("an Order: the confirmed Bills and this total sum exactly to the Payment is clean; room left or too much stops", () => {
     const order = (other: number) => open(read({}, bill, { amount: rupees(1000000), date: "2026-11-12", otherBills: rupees(other) }).fields.grand_total);
-    expect(order(0).status).toBe("clean");
-    expect(order(528000).status).toBe("clean"); // ₹5,280.00 + ₹4,720.00 = the Payment
+    expect(order(0).reasons).toEqual(["conflict"]); // ₹4,720.00 of a ₹10,000.00 Payment: room left
+    expect(order(527999).reasons).toEqual(["conflict"]);
+    expect(order(528000)).toMatchObject({ status: "clean", reasons: [] }); // ₹5,280.00 + ₹4,720.00 = the Payment
     expect(order(528001).reasons).toEqual(["conflict"]);
+  });
+
+  it("a one-Bill Expense: otherBills ₹0.00 is the same as none, the total must equal the Payment", () => {
+    expect(open(read({}, bill, { ...paid, otherBills: rupees(0) }).fields.grand_total)).toMatchObject({ status: "clean", reasons: [] });
+    expect(open(read({}, bill, { amount: rupees(1000000), date: "2026-11-12" }).fields.grand_total).reasons).toEqual(["conflict"]);
+  });
+
+  it("a Payment proof's total stops even equal to the Payment: its Payment comes from its own reading, no second witness", () => {
+    const p = read({ kind: "payment_confirmation" }, bill);
+    expect(open(p.fields.grand_total)).toMatchObject({ status: "stop", value: rupees(472000), reasons: ["no_payment"] });
   });
 
   it.each<[string, string | null]>([
@@ -671,6 +687,20 @@ describe("the Payment decides a clean total (redesign, owner Q42, 12 Dec 2026)",
     const d = open(read({}, bill, { ...paid, date }).fields.bill_date);
     if (reason) expect(d.reasons).toEqual([reason]);
     else expect(d).toMatchObject({ status: "clean", reasons: [] });
+  });
+
+  it.each(["", "garbage", "12/11/2026", "2026-02-30"])("a Payment date that is not an ISO day (%j) stops the bill date; month-first is never guessed", (date) => {
+    // dated 4 Dec 2026: "12/11/2026" read month-first is 11 Dec, a week away, so only refusing it stops
+    const dec = [page(at(20, "Courage", "Hardware"), at(60, "Invoice", "No.", "CRG-0042"), at(80, "Invoice", "Date:", "4", "Dec", "2026"), at(140, "Grand", "Total", "₹4,720.00"))];
+    const d = open(read({ bill_date: "4 Dec 2026" }, dec, { ...paid, date }).fields.bill_date);
+    expect(d).toMatchObject({ status: "stop", value: "2026-12-04", reasons: ["conflict"] });
+    expect(open(read({ bill_date: "4 Dec 2026" }, dec, { ...paid, date: "2026-12-01" }).fields.bill_date).status).toBe("clean");
+  });
+
+  it("several invoices in one document stop every date too, not only the total", () => {
+    const readings = [reading("r1", "anthropic", invoice({ vendor_gstin: null, bill_date_label: "Invoice Date", grand_total: "₹2,360.00" }), second)];
+    const out = fold({ readings, pages: twoInvoices, validators: all, today, payment: { amount: rupees(708000), date: "2026-11-12" } });
+    for (const p of out) expect(open(p.fields.bill_date).reasons).toContain("several_invoices");
   });
 
   it("agreeing with the Payment never clears a page stop", () => {
