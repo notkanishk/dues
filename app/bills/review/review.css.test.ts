@@ -157,11 +157,12 @@ describe("review.css", () => {
     expect(rules(css).find(([sel]) => sel === ".review #end .endw")![1]).toMatch(/position: relative/);
   });
 
-  it("round 3: the tube and the wash move by transform, so a level change lays nothing out again", () => {
+  it("round 3: the tube, the strip and the wash move by transform, so a level change lays nothing out again", () => {
     const r = rules(css);
     const tr = (sel: string) => r.filter(([s]) => s === sel || s.split(",").map((x) => x.trim()).includes(sel)).map(([, b]) => /transition:([^;]*)/.exec(b)?.[1] ?? "").join(" ");
-    expect(tr(".review .ts")).toMatch(/transform/);
-    expect(tr(".review .ts")).not.toMatch(/\bleft\b/);
+    // a segment's place and length, and the strip's run-out, are played by transform from bench.tsx (FLIP): no CSS
+    // transition on the strip, the tube or a segment lays out a width or a left
+    for (const [sel, b] of r) if (/\.ts\b|\.runw\b|\.tube\b|\.ct\b/.test(sel)) expect(`${sel} ${b}`).not.toMatch(/transition(-property)?:[^;]*\b(width|left)\b/);
     expect(tr(".review .ct")).toMatch(/^\s*transform/);
     const room = r.filter(([s]) => s.startsWith(".review .room.live")).map(([s, b]) => `${s} ${b}`).join("\n");
     expect(room).not.toMatch(/transition:[^;]*\b(left|top|width|height)\b/);

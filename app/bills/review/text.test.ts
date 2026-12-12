@@ -73,7 +73,7 @@ describe("arriving at a Bill still being read (round 3)", () => {
   it("says it is being read, not that it is ready to confirm", async () => {
     const bills = await batch();
     const b = { ...bills[0], reading: "reading" as const };
-    expect(arrival(b, { bills })).toBe("Bill B-431, Reading the bill…");
+    expect(arrival(b, { bills })).toBe("Bill B-431, reading the bill");
     expect(arrival(bills[0], { bills })).toBe("Bill B-431, ready to confirm");
   });
 });

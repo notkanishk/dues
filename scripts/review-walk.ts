@@ -112,6 +112,25 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
   report.push({ title: "7 · phone walk (390 × 844)", rows: await run<Row[]>(walk.phone) });
 }
 
+// R3-4 on the phone: a focused field sits fully above the pinned footer, on arrival by J and at every Tab after it
+{
+  const rows: Row[] = [];
+  const inView = `(() => { const a = document.activeElement, f = a?.closest(".ft:not(.btn)"); if (!f) return ""; const r = f.getBoundingClientRect(), s = document.querySelector(".B-scroll").getBoundingClientRect(), p = document.querySelector(".B-pin").getBoundingClientRect();
+    return (r.top >= s.top - 1 && r.bottom <= p.top + 1 ? "in " : "OUT ") + f.dataset.key + " " + Math.round(r.top) + "-" + Math.round(r.bottom) + " pin " + Math.round(p.top); })()`;
+  await fresh(PHONE, "bill=B-434");
+  await key("j");
+  await Bun.sleep(1200); // the column's rise and the smooth scroll settle
+  const seen = [await evaluate<string>(inView)];
+  for (let i = 0; i < 4; i++) {
+    await press("Tab");
+    await Bun.sleep(700);
+    seen.push(await evaluate<string>(inView));
+  }
+  const fields = seen.filter(Boolean);
+  rows.push({ id: "PH15", name: "R3-4: J onto B-435 and four Tabs on: each focused field fully above the pinned footer", pass: fields.length >= 3 && fields.every((x) => x.startsWith("in ")), got: fields.join("; ") });
+  report.push({ title: "R3-4 on the phone (390 × 844)", rows });
+}
+
 // the bar (round 2): the wordmark is the way Home on the laptop; on the phone the bar fits, both themes, 5 and 12 Bills
 {
   const rows: Row[] = [];
@@ -186,7 +205,7 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
   await Bun.sleep(900);
   {
     const r = await evaluate<{ live: string; names: string[] }>(`({ live: document.querySelector("#live").textContent.trim(), names: [...document.querySelectorAll("#vroot .ft[role=group]")].map((e) => e.getAttribute("aria-label")) })`);
-    ok("R3-2", "1440 ?sim=reading: \"Bill B-431, Reading the bill…\"; every field named as being read", r.live === "Bill B-431, Reading the bill…" && r.names.length === 5 && r.names.every((n) => n.endsWith(", Reading the bill…")), r);
+    ok("R3-2", "1440 ?sim=reading: \"Bill B-431, reading the bill\"; every field named as being read, mid-sentence in lower case", r.live === "Bill B-431, reading the bill" && r.names.length === 5 && r.names.every((n) => n.endsWith(", reading the bill")), r);
   }
   // 6: Shift+Tab from the Bill number row lands on candidate 2 inside the Date row
   await fresh(LAPTOP, "bill=B-432");
@@ -244,9 +263,10 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
   const rows: Row[] = [];
   await fresh(LAPTOP);
   await run(walk.confirmAll, 1);
-  const r = await run<{ end: boolean; same: boolean; low: number; frames: number; segs: number; from: number; to: number; between: number }>(walk.lastConfirm);
+  const r = await run<{ end: boolean; same: boolean; low: number; frames: number; segs: number; from: number; to: number; between: number; layouts: number }>(walk.lastConfirm);
   rows.push({ id: "13a", name: "the last confirm reaches the end on the same room, strip and segment nodes", pass: r.end && r.same && r.segs === 5, got: JSON.stringify(r) });
   rows.push({ id: "13d", name: "the tube runs out to the screen's edge over frames, not in one jump (round 3)", pass: r.to > r.from && r.between >= 3, got: `${r.from} -> ${r.to}, ${r.between} frames between` });
+  rows.push({ id: "13e", name: "the run-out moves by transform alone: no width is laid out frame by frame", pass: r.layouts === 1, got: `${r.layouts} laid-out widths seen` });
   rows.push({ id: "13b", name: "no segment below opacity 1 at any frame of the arrival", pass: r.low === 1 && r.frames > 10, got: `lowest ${r.low} over ${r.frames} frames` });
   await fresh({ ...LAPTOP, motion: "reduce" });
   await run(walk.confirmAll, 1);

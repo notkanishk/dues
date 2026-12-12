@@ -35,6 +35,7 @@ export const differsBy = (payment: string, gapText: string) => `${notPayment(pay
 export const equalsPayment = (day: string, method: string) => `equals Payment ${day}, ${method}`;
 
 export const READING = "Reading the bill…";
+export const READING_SPOKEN = "reading the bill"; // mid-sentence, in a name or the live line: no capital, no ellipsis
 export const FAILED = "Couldn’t read this bill. Type the total; the page is on the left.";
 export const FAILED_PHONE = "Couldn’t read this bill. Type the total."; // Q7
 export const UNSEEN = "You can’t confirm a bill you can’t see.";
@@ -158,7 +159,7 @@ export const confirmedToast = (ref: string) => `Confirmed ${ref}`;
 export const UNDO = "Undo";
 
 // Spoken only
-export const arrival = (ref: string, n: number, confirmed: boolean, reading = false) => `Bill ${ref}, ${reading ? READING : n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}`;
+export const arrival = (ref: string, n: number, confirmed: boolean, reading = false) => `Bill ${ref}, ${reading ? READING_SPOKEN : n ? `${n} to check` : confirmed ? "confirmed" : "ready to confirm"}`;
 
 // End of the batch
 export const END = {

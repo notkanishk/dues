@@ -114,8 +114,9 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     // focus already on a control inside the field (Shift+Tab onto a candidate) stays there
     if (t && t !== ae && !(ae && t.contains(ae))) {
       t.focus({ preventScroll: true });
-      // a new bill on the phone starts at its top, so a page drawn above the fields is seen (round 3)
-      if (!(phoneRef.current && s.reason === "bill")) t.scrollIntoView({ block: "nearest" });
+      // a new bill on the phone starts at its top, so a page drawn above the fields is seen (round 3); with no page
+      // drawn there, its focused field is scrolled fully above the pinned footer, as everywhere else (R3-4)
+      if (!(phoneRef.current && s.reason === "bill" && root.current?.querySelector(".B-page:not([hidden])"))) t.scrollIntoView({ block: "nearest" });
     }
   });
 

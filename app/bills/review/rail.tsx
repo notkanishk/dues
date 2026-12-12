@@ -236,7 +236,7 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
 }
 
 function groupLabel(v: FieldView, k: FieldKey) {
-  if (reading(v, k)) return [W.NAMES[k], W.READING].join(", "); // the skeleton says nothing yet; neither does its name
+  if (reading(v, k)) return [W.NAMES[k], W.READING_SPOKEN].join(", "); // the skeleton says nothing yet; neither does its name
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
   const r = k === "total" && conflict(v.b, k, v.ctx.bills) ? payRel(v.b, v.ctx.bills) : null;

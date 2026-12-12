@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import type { ReviewBill } from "@/src/review/bill-review";
 import { fixtureAddress, fixtureReview } from "@/src/review/fixture";
-import { benchModel, layBench, poolFor, Tube, tickAt } from "./bench";
+import { benchModel, flipFrom, layBench, poolFor, Tube, tickAt } from "./bench";
 
 // Spec test 4 (Settle): the tube's layout vectors (hand-computed from the comp, 1489-1490), its class ladder, the tick
 // and the wash. A segment's state is confirmed, current (the one glow), ready or stops. Lit is every confirmed Bill and the Bill on the bench; only the Bill on the bench glows, while unconfirmed.
@@ -119,5 +119,12 @@ describe("the bench", () => {
   it("the working wash is one formula, written once", () => {
     const src = readFileSync(join(__dirname, "bench.tsx"), "utf8");
     expect(src.match(/380 \+ 1\.05 \* L/g)).toHaveLength(1);
+  });
+  it("a segment plays from its old place by translate, and by scale only within 0.67 to 1.5, so its pill ends stay true", () => {
+    expect(flipFrom(40, 120, 100)).toBe("translateX(40px) scaleX(1.2)");
+    expect(flipFrom(40, 70, 100)).toBe("translateX(40px) scaleX(0.7)");
+    // a total corrected from 450 to 45,000, and its undo: the width snaps, only the place moves
+    expect(flipFrom(40, 6, 300)).toBe("translateX(40px)");
+    expect(flipFrom(40, 300, 6)).toBe("translateX(40px)");
   });
 });
