@@ -258,10 +258,12 @@ echo "credential: ${kind}"
 echo "CLI:        $(dc exec -T worker claude --version)"
 
 # The worker's own environment, its credential included; a throwaway config dir where the reader keeps
-# its own (the worker's /tmp is noexec); no tools.
+# its own (the worker's /tmp is noexec); no tools. Under the reader's own lock on /run/dues-reader (see
+# src/reading/claude-cli.ts), so it never runs beside a bill's read; bounded, so it can't hold the lock.
 d=/run/dues-reader/status
 out="$(dc exec -T -e HOME=$d -e TMPDIR=$d -e CLAUDE_CONFIG_DIR=$d \
   -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e DISABLE_TELEMETRY=1 -e DISABLE_ERROR_REPORTING=1 worker \
+  flock -w 600 /run/dues-reader/. timeout -k 5 120 \
   sh -c 'mkdir -p "$HOME"; claude "$@"; s=$?; rm -rf "$HOME"; exit $s' sh \
   -p "Reply with OK" --output-format json --model claude-opus-5-5 --tools "" --max-turns 1 "${bare[@]}" 2>/dev/null)" || true
 if jq -e '.is_error == false and (.result | test("OK"))' >/dev/null 2>&1 <<<"$out"; then

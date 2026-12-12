@@ -5,13 +5,15 @@
 // record.json there, then replays the scenario:
 //   {stdout?, stderr?, exit?, signal?}  print, then exit with that code or kill itself with that signal
 //   hang         never answer
+//   escape       start a process outside its process group that holds its stdout open (a kill can't reach it)
 //   linger       answer, then stay running (as a CLI waiting on background work)
 //   orphan       answer and exit, leaving a grandchild running
 //   ignoreTerm   ignore SIGTERM, so only SIGKILL stops it
 //   flood        write to stdout without end (64 KiB a millisecond, so an uncapped reader can't eat all RAM)
+// Each run also appends to runs.jsonl what else was in the run base beside its own two dirs.
 // stdout gets a trailing newline, as the real CLI prints it. hang, linger, orphan and flood start a grandchild (`sleep 60`) in the same process group.
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const here = import.meta.dir;
@@ -25,13 +27,20 @@ const record = {
   contents: Object.fromEntries(files.filter((f) => statSync(f).isFile()).map((f) => [f, readFileSync(f).toString("base64")])),
   pid: process.pid,
   childPid: undefined,
+  escapedPid: undefined,
 };
 
 if (scenario.ignoreTerm) process.on("SIGTERM", () => {});
 if (scenario.hang || scenario.linger || scenario.orphan || scenario.flood) {
   record.childPid = spawn("sleep", ["60"], { stdio: "ignore" }).pid;
 }
+if (scenario.escape) {
+  record.escapedPid = spawn("sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }).pid;
+}
 writeFileSync(join(here, "record.json"), JSON.stringify(record));
+const mine = [process.cwd(), process.env.CLAUDE_CONFIG_DIR].map((dir) => dir?.split("/").pop());
+const others = readdirSync("..").filter((dir) => !mine.includes(dir));
+appendFileSync(join(here, "runs.jsonl"), `${JSON.stringify({ others })}\n`);
 
 const stay = () => setInterval(() => {}, 1000);
 if (scenario.hang) {

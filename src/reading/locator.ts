@@ -184,7 +184,7 @@ function sameLine(a: Word, b: Word) {
 }
 
 /** Words in lines, top to bottom, each line left to right (content-stream order is not reading order). */
-function linesOf(words: readonly Word[]): Word[][] {
+export function linesOf(words: readonly Word[]): Word[][] {
   const lines: Word[][] = [];
   for (const w of [...words].sort((a, b) => bounds(a.quad).y0 - bounds(b.quad).y0)) {
     const line = lines.find((l) => sameLine(l[0], w));
