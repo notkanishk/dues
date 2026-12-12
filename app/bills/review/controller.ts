@@ -180,22 +180,29 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     }
     // the Bill limit is judged on the Bills the answer changed, not the one on screen now (the user may have moved on)
     const before = get().bills;
-    const limitCrossedBy = r.bills.find((b) => {
-      const was = before.find((x) => x.ref === b.ref);
-      return was && overLimit(was) !== overLimit(b);
-    });
+    const crossed = before.filter((was) => {
+      const b = r.bills.find((x) => x.ref === was.ref);
+      return b && overLimit(was) !== overLimit(b);
+    }); // batch order
+    const nowOver = new Set(crossed.filter((b) => !overLimit(b)).map((b) => b.ref));
     const arriveBefore = get().arrive;
     emit({ busy: false, bills: merge(r.bills) }, "none");
     if (r.ok) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
       then(r);
     } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" ? { focus: stops(cur(), ctx())[0], zoom: "field" as const } : {}) });
-    if (limitCrossedBy) {
-      const nowOver = overLimit(limitCrossedBy);
+    let said = "";
+    if (crossed.length > 1) {
+      const refs = crossed.map((b) => b.ref);
+      said = W.LIMIT_WORDS.crossedN([refs.filter((x) => nowOver.has(x)), refs.filter((x) => !nowOver.has(x))], BILL_LIMIT_TEXT);
+    } else if (crossed.length) {
+      const ref = crossed[0].ref;
+      const over = nowOver.has(ref);
+      const onScreen = cur().ref === ref;
       // arriving at that Bill already ends "…, over ₹10,000.00": not said twice
-      const saidInArrival = nowOver && get().arrive !== arriveBefore && cur().ref === limitCrossedBy.ref;
-      if (!saidInArrival) emit({ limitCrossed: W.LIMIT_WORDS.crossed(nowOver, BILL_LIMIT_TEXT), limitCrossedN: get().limitCrossedN + 1 }, "none");
+      if (!(over && onScreen && get().arrive !== arriveBefore)) said = W.LIMIT_WORDS.crossed(over, BILL_LIMIT_TEXT, onScreen ? undefined : ref);
     }
+    if (said) emit({ limitCrossed: said, limitCrossedN: get().limitCrossedN + 1 }, "none");
   }
   const on = (b: ReviewBill) => ({ ref: b.ref, version: b.version, visit: get().visit });
   /** After a change: the next stop, else the primary; a confirmed Bill that changed is back to review (ADR 0009 rule 1). */

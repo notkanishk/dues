@@ -163,7 +163,17 @@ export const LIMIT_WORDS = {
   tag: (limit: string) => `Over ${limit}`,
   why: "Finance usually turns down a single bill this large. You can still claim it.",
   spoken: (limit: string) => `over ${limit}`, // the last part of a name or the arrival
-  crossed: (over: boolean, limit: string) => `Total is ${over ? "now" : "no longer"} over ${limit}`,
+  // the Bill on screen says "Total …"; another Bill is named
+  crossed: (over: boolean, limit: string, ref?: string) => `${ref ? `${ref}'s total` : "Total"} is ${over ? "now" : "no longer"} over ${limit}`,
+  // several Bills at once (undo-last): [now over, no longer over], each in batch order
+  crossedN: ([up, down]: [string[], string[]], limit: string) =>
+    [
+      [up, "now"],
+      [down, "no longer"],
+    ]
+      .filter(([refs]) => refs.length)
+      .map(([refs, w]) => `${refs.length} ${refs.length === 1 ? "bill is" : "bills are"} ${w} over ${limit}: ${(refs as string[]).join(", ")}`)
+      .join(". "),
 };
 
 // Spoken only

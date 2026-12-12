@@ -376,7 +376,48 @@ describe("the Bill limit, crossed by an answer (12 Dec)", () => {
     const seen = heard({}, t.get()).seen;
     t.release();
     await t.settle();
-    expect(heard(seen, t.get()).text).toBe("Total is no longer over ₹10,000.00");
+    expect(heard(seen, t.get()).text).toBe("B-431's total is no longer over ₹10,000.00");
+  });
+  it("names a Bill that crossed when it is not the one on screen, both ways", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen({ hold: "set" });
+    t.c.go(1); // B-432, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "12,000.00");
+    t.c.go(1);
+    let seen = heard({}, t.get()).seen;
+    t.release();
+    await t.settle();
+    let h = heard(seen, t.get());
+    expect(h.text).toBe("B-432's total is now over ₹10,000.00");
+    seen = h.seen;
+    expect(heard(seen, t.get()).text).toBe(""); // said once
+  });
+  it("several Bills crossing at once are said in one line, batch order, by direction", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.go(1); // B-432, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "12,000.00");
+    await t.settle();
+    t.c.go(1); // B-433, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "13,000.00");
+    await t.settle();
+    t.c.go(1);
+    const seen = heard({}, t.get()).seen;
+    t.c.historyOpen();
+    t.c.historyChoose(2);
+    t.c.historyApply();
+    await t.settle();
+    expect(heard(seen, t.get()).text).toMatch(/2 bills are no longer over ₹10,000\.00: B-432, B-433$/);
+  });
+  it("the several-Bills line counts each direction, singular or plural", async () => {
+    const W = await import("./words");
+    expect(W.LIMIT_WORDS.crossedN([["B-431", "B-433"], ["B-434"]], "₹10,000.00")).toBe(
+      "2 bills are now over ₹10,000.00: B-431, B-433. 1 bill is no longer over ₹10,000.00: B-434",
+    );
+    expect(W.LIMIT_WORDS.crossedN([[], ["B-432", "B-433"]], "₹10,000.00")).toBe("2 bills are no longer over ₹10,000.00: B-432, B-433");
   });
   it("arriving at the Bill that crossed over says it once, in the arrival", async () => {
     const { heard } = await import("./controller");
