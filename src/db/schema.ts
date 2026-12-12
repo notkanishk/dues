@@ -209,28 +209,6 @@ export const writeOffs = pgTable(
   ],
 );
 
-export const owedToUniversityReferenceSeq = pgSequence("owed_to_university_reference_seq");
-
-// Unused since owner S1 (12 Dec 2026): Owed to university left Dues. Kept, empty, so a rolled-back older build still
-// runs (expand/contract); the follow-up PR after this deploys drops it with a fail-closed guard.
-export const owedToUniversity = pgTable(
-  "owed_to_university",
-  {
-    id: key(),
-    reference: reference(),
-    claimantId: uuid("claimant_id").notNull(),
-    billId: uuid("bill_id").notNull().references(() => bills.id),
-    claimId: uuid("claim_id")
-      .notNull()
-      .references((): AnyPgColumn => claims.id),
-    amountPaise: amountPaise().notNull(),
-    currency: currency(),
-    repaidOn: date("repaid_on"),
-    createdAt: createdAt(),
-  },
-  () => [check("owed_to_university_reference_format", referenceFormat("O"))],
-);
-
 // Append-only (design D2): one row per event Books decides, written before the state rows in the
 // same transaction. who = actor, whose = owner, what = command and event, when = at, plus from-state and to-state.
 // Triggers in the migration refuse UPDATE and DELETE (platform-foundations: never edited or deleted).
