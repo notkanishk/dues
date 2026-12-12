@@ -1,7 +1,7 @@
 // Reminders' rules (design §8, reminders spec): pure, a snapshot of one Claimant's books and the clock in, attention
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money } from "@/src/money/money";
-import type { DuplicateWarning } from "./duplicates";
+import type { DuplicateWarning, SharedBill } from "./duplicates";
 import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
@@ -19,8 +19,8 @@ export type AttentionSnapshot = {
   readonly owed: readonly OwedState[];
   /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
   readonly duplicates?: readonly DuplicateWarning[];
-  /** Their Bills another Claimant holds too, with no Payback link (duplicates.ts sharedBills); absent: none read. */
-  readonly shared?: readonly DuplicateWarning[];
+  /** Their Bills another Claimant holds too, with no confirmed Payback link (duplicates.ts sharedBills); absent: none read. */
+  readonly shared?: readonly SharedBill[];
   /** What the duplicate guard blocks each ready Bill on, as filing its File would read it (Slice.duplicates); absent: none. */
   readonly blockers?: Readonly<Record<string, readonly Duplicate[]>>;
 };
@@ -35,7 +35,13 @@ export type AttentionItem =
   | { readonly rule: "owed_to_university"; readonly title: "Owed to university"; readonly owedId: string; readonly billId: string; readonly claimId: string; readonly amount: Money }
   | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
   | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
-  | ({ readonly rule: "link_as_payback"; readonly title: "Link as payback?" } & Omit<DuplicateWarning, "claimantId">);
+  /**
+   * Who acts next (owner PB1, PB6): offer, this side is the Payback; waiting, the other side is, or this side offered;
+   * mark_payback, neither side is a Payback, so either may say "this was a Payback".
+   */
+  | { readonly rule: "link_as_payback"; readonly title: "Link as payback?"; readonly billId: string; readonly otherClaimantId: string; readonly next: "offer" | "waiting" | "mark_payback" }
+  /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
+  | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
 
 /** A live Bill still owed its document: not cancelled, not a No bill, none attached. */
 const lacksDocument = (b: ExpenseState["bills"][number]) => !b.cancelled && b.kind !== "no_bill" && b.paperlessId === null;
@@ -92,8 +98,14 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   }
   // "Same thing or different?", asked once per warning until it is resolved (duplicate-guard "Resolving a warning").
   for (const { billId, otherId, otherClaimantId } of snapshot.duplicates ?? []) items.push({ rule: "possible_duplicate", title: "Possible duplicate", billId, otherId, otherClaimantId });
-  // Both Claimants are asked, never first-claimer-wins (paybacks "Unlinked shared Bill blocks both Claimants").
-  for (const { billId, otherId, otherClaimantId } of snapshot.shared ?? []) items.push({ rule: "link_as_payback", title: "Link as payback?", billId, otherId, otherClaimantId });
+  // Both Claimants are asked, never first-claimer-wins (paybacks "Unlinked shared Bill blocks both Claimants"); an offer
+  // turns the colleague's item into its yes / no (owner PB1).
+  for (const s of snapshot.shared ?? [])
+    items.push(
+      s.otherOffered && s.otherPayback
+        ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
+        : { rule: "link_as_payback", title: "Link as payback?", billId: s.billId, otherClaimantId: s.otherClaimantId, next: s.offered ? "waiting" : s.payback ? "offer" : s.otherPayback ? "waiting" : "mark_payback" },
+    );
   return items;
 }
 

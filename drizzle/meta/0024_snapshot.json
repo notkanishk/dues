@@ -1,5 +1,5 @@
 {
-  "id": "d50574a7-c303-4449-832f-2598faba060b",
+  "id": "ce9f033b-ecbc-4122-a547-f431f8463a19",
   "prevId": "b7c959ef-e55b-4ddc-8a43-881300c77b44",
   "version": "7",
   "dialect": "postgresql",
@@ -241,11 +241,18 @@
           "primaryKey": false,
           "notNull": false
         },
-        "paid_back_from": {
-          "name": "paid_back_from",
+        "paid_back_into": {
+          "name": "paid_back_into",
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "payback_offered": {
+          "name": "payback_offered",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -347,12 +354,12 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "bills_paid_back_from_expenses_id_fk": {
-          "name": "bills_paid_back_from_expenses_id_fk",
+        "bills_paid_back_into_bills_id_fk": {
+          "name": "bills_paid_back_into_bills_id_fk",
           "tableFrom": "bills",
-          "tableTo": "expenses",
+          "tableTo": "bills",
           "columnsFrom": [
-            "paid_back_from"
+            "paid_back_into"
           ],
           "columnsTo": [
             "id"

@@ -8,6 +8,7 @@ import { billNoForms, compareBills, normaliseBillNo } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
 import { isUuid } from "./funds";
+import { type Money, money } from "@/src/money/money";
 
 /** The warn rules' thresholds, named in one place (design §1 Config). */
 export const DUPLICATES = {
@@ -59,6 +60,14 @@ export function similarVendor(a: string | null, b: string | null) {
   if (!x) return false;
   return x === y || (x.length >= 4 && y.includes(x));
 }
+
+/**
+ * Who sold it, as the warn rules and the Paid you back? item read it: the vendor, else the payee, but a Payback's payee is
+ * the colleague paid back, never the seller (paybacks "Payback Expense"), so its seller is unknown until a Bill names it.
+ * Read as the colleague's seller, it made every Payback a known other seller of the shared Bill, so the pair warned as a
+ * Possible duplicate and showed the payer the colleague's Bill id (owner PB4).
+ */
+const sellerOf = sql<string | null>`coalesce(${expenses.vendor}, case when ${expenses.payback} then null else ${expenses.payee} end)`;
 
 const numbered = (s: Seen) => normaliseBillNo(s.billNo ?? "") !== "";
 const withinWindow = (a: string | null, b: string | null) => !!a && !!b && Math.abs(Date.parse(a) - Date.parse(b)) <= DUPLICATES.windowDays * DAY;
@@ -160,7 +169,7 @@ export async function openWarnings(q: Q) {
       billNo: bills.billNo,
       paise: bills.amountPaise,
       date: sql<string | null>`coalesce(${bills.billDate}, ${expenses.paidOn})::text`,
-      vendor: sql<string | null>`coalesce(${expenses.vendor}, ${expenses.payee})`,
+      vendor: sellerOf,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -170,6 +179,7 @@ export async function openWarnings(q: Q) {
         isNull(bills.cancelledAt),
         isNotNull(bills.amountPaise),
         eq(expenses.draft, false),
+        isNull(expenses.paidBackBy), // a colleague's copy merged into a Payback is that Payback's Bill now (owner PB2)
         // A Bill a close left on its submitted Claim is still claimed, so still checked; but not one closed as a duplicate:
         // that close is "same thing", which ends the warning (duplicate-guard "Resolving a warning").
         or(isNull(expenses.closedReason), and(isNotNull(bills.leftOnClaim), ne(bills.leftOnClaim, "duplicate"))),
@@ -188,7 +198,7 @@ export async function openWarnings(q: Q) {
       billNo: ledgerLines.billNo,
       paise: ledgerLines.amountPaise,
       date: sql<string | null>`coalesce(${ledgerLines.billDate}, ${expenses.paidOn})::text`,
-      vendor: sql<string | null>`coalesce(${expenses.vendor}, ${expenses.payee})`,
+      vendor: sellerOf,
     })
     .from(ledgerLines)
     .leftJoin(bills, eq(ledgerLines.billId, bills.id))
@@ -205,25 +215,59 @@ export async function openWarnings(q: Q) {
 }
 
 /**
- * Every Bill another Claimant holds too, with no Payback link (paybacks "Unlinked shared Bill blocks both Claimants"): two
- * Claimants' live Bills the number rules block on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf:
- * not cancelled, numbered, the same amount, sellers unknown). One entry for each side, so both are asked "Link as
- * payback?". Unscoped on purpose (design D6): only the pair and whose it is leave here. A linked pair is one Claimant's,
- * so it is never here (paybacks "Payback is not a duplicate").
+ * One side of a Bill another Claimant holds too, with no confirmed Payback link (paybacks "Unlinked shared Bill blocks both
+ * Claimants"): whether each side is a Payback and offered to link (owner PB1, PB6), the other side's Payment (what an offer
+ * says was paid back) and this side's vendor. The other side's ids stay here: Books passes on only who (owner PB4).
+ */
+export type SharedBill = DuplicateWarning & {
+  readonly payback: boolean;
+  readonly offered: boolean;
+  readonly vendor: string | null;
+  readonly otherPayback: boolean;
+  readonly otherOffered: boolean;
+  readonly otherPayment: Money | null;
+};
+
+/**
+ * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
+ * on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf: not cancelled, numbered, the same amount,
+ * sellers unknown). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
+ * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate").
  */
 // ponytail: reads every live numbered Bill on each call, as openWarnings does; index by amount and number form if it slows.
-export async function sharedBills(q: Q): Promise<DuplicateWarning[]> {
+export async function sharedBills(q: Q): Promise<SharedBill[]> {
   const rows = await q
-    .select({ id: bills.id, claimantId: expenses.claimantId, billNo: bills.billNo, paise: bills.amountPaise })
+    .select({
+      id: bills.id,
+      claimantId: expenses.claimantId,
+      billNo: bills.billNo,
+      paise: bills.amountPaise,
+      payback: expenses.payback,
+      offered: bills.paybackOffered,
+      vendor: sellerOf,
+      payment: expenses.amountPaise,
+      currency: expenses.currency,
+    })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise)));
-  const out: DuplicateWarning[] = [];
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy)));
+  const out: SharedBill[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)
       for (const b of same)
         if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: null }, { billNo: b.billNo!, paise: b.paise!, seller: null }) === "block")
-          out.push({ billId: a.id, claimantId: a.claimantId, otherId: b.id, otherClaimantId: b.claimantId });
+          out.push({
+            billId: a.id,
+            claimantId: a.claimantId,
+            otherId: b.id,
+            otherClaimantId: b.claimantId,
+            payback: a.payback,
+            offered: a.offered,
+            vendor: a.vendor,
+            otherPayback: b.payback,
+            otherOffered: b.offered,
+            otherPayment: money(b.payment, b.currency),
+          });
   return out.sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
 }
 

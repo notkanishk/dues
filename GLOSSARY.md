@@ -39,7 +39,7 @@ One of a Claimant's own ways of paying, defined by them (e.g. a savings account,
 _Avoid_: Funding account, card, bank
 
 **Payback**:
-A Claimant's Payment to a colleague who already paid a vendor for the lab. The Payback is the Expense; if the colleague had logged the original payment as their own Expense, that Expense closes and its Bills move to the Payback.
+A Claimant's Payment to a colleague who already paid a vendor for the lab. The Payback is the Expense; if the colleague had logged the original payment as their own Expense, the colleague confirms the link, their Expense closes as "paid back by" the Claimant, and their copy of the Bill merges into the Payback's.
 _Avoid_: Reimbursing someone, refund to colleague
 
 **Refund**:

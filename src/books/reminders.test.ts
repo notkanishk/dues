@@ -211,12 +211,23 @@ describe("Owed to university, Check match and Claim unpaid", () => {
 
   it("Link as payback: the same Bill held by two Claimants with no link raises Link as payback? for both", () => {
     const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+    const side = { payback: false, offered: false, vendor: "Sample Tools", otherPayback: false, otherOffered: false, otherPayment: null };
     const shared = [
-      { billId: "b-a", claimantId: a, otherId: "b-b", otherClaimantId: b },
-      { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a },
+      { ...side, billId: "b-a", claimantId: a, otherId: "b-b", otherClaimantId: b, payback: true },
+      { ...side, billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, otherPayback: true },
     ];
-    expect(itemsFor({ shared: shared.filter((s) => s.claimantId === a) })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-a", otherId: "b-b", otherClaimantId: b }]);
-    expect(itemsFor({ shared: shared.filter((s) => s.claimantId === b) })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherId: "b-a", otherClaimantId: a }]);
+    // The Payback's side offers, the other waits (owner PB1); neither a Payback: both may say "this was a Payback" (PB6).
+    expect(itemsFor({ shared: [shared[0]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-a", otherClaimantId: b, next: "offer" }]);
+    expect(itemsFor({ shared: [shared[1]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherClaimantId: a, next: "waiting" }]);
+    expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
+  });
+
+  it("Paid you back?: once the Payback's Claimant offers, the colleague is asked yes or no with the Payment and their own vendor", () => {
+    const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
+    const payment = { paise: 90_000, currency: "INR" as const };
+    const offered = { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, payback: false, offered: false, vendor: "Sample Tools", otherPayback: true, otherOffered: true, otherPayment: payment };
+    expect(itemsFor({ shared: [offered] })).toEqual([{ rule: "paid_you_back", title: "Paid you back?", billId: "b-b", otherClaimantId: a, amount: payment, vendor: "Sample Tools" }]);
   });
 });
 
