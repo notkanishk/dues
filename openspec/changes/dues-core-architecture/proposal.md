@@ -17,7 +17,7 @@ Makerspace members pay for lab supplies out of pocket and claim the money back f
 ### New Capabilities
 - `platform-foundations`: money as integer paise, time rules, append-only audit log, upload validation, backups, deployment shape.
 - `identity-access`: Zitadel sign-in, role gate, Claimant profile, user-defined Payment methods, time zone.
-- `expense-tracking`: Expense and Bill lifecycles, Orders (partial delivery, cancellation, return), Refunds, Open amount, corrections, closing, Owed to university.
+- `expense-tracking`: Expense and Bill lifecycles, Orders (partial delivery, cancellation, return), Refunds, Open amount, corrections, closing.
 - `document-intake`: paperless webhook, classification, field extraction from payment confirmations and Bills, Readings (provider and the Claimant's own Claude Code over read-only MCP, consent, Disconnect), zero-friction logging, unreadable documents, write-back to paperless.
 - `bill-matching`: matching documents to Expenses (one, several, none), Check matches, one Payment for several invoices.
 - `paybacks`: Payback Expenses, linking a colleague's Expense, undo, unlinked shared Bills.

@@ -104,7 +104,11 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 - **THEN** the Bill is detached and the expected Bill is ₹4,870.00 again
 
 ### Requirement: Anything else raises a Check
-The system SHALL attach any bill that is not auto-attached to the best candidate, SHALL raise a visible "Check: could also be <Expense ID>" in attention with a one-tap move, SHALL let the Claimant confirm or move it, and MUST keep the Bill off every Claim until then. The best candidate SHALL be ranked by order number, then exact amount within the window, then vendor, then nearest date, then lowest ID. See claims for the claim block.
+The system SHALL attach any bill that is not auto-attached to the best candidate, SHALL raise a visible "Check: could also be <Expense ID>" in attention with a one-tap move, SHALL let the Claimant confirm or move it, and MUST keep the Bill off every Claim until then. The best candidate SHALL be ranked by order number, then exact amount within the window, then vendor, then nearest date, then lowest ID. See claims for the claim block. Only intake SHALL raise a Check, as it attaches the bill; the system MUST refuse a Check raised by anyone else (a Claimant, an admin, a Claude Code token) as forbidden (owner C2, 12 Dec 2026).
+
+#### Scenario: Only intake raises a Check
+- **WHEN** a signed-in Claimant, an admin or a Claude Code token asks to raise a Check on a Bill
+- **THEN** the system refuses it as forbidden and nothing changes
 
 #### Scenario: Check raised
 - **WHEN** a bill fits two Expenses with no vendor or order match

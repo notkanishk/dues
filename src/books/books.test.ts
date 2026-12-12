@@ -583,8 +583,6 @@ describe("Order flow", () => {
       expect(await auditRowsOf(mickey)).toEqual(afterOrder);
       expect(afterOrder.slice(0, before.length)).toEqual(before);
     });
-
-    // With Claims, a partial Refund on a submitted Claim records Owed to university: claims.test.ts (2.15c-owed).
   });
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
@@ -882,15 +880,15 @@ describe("Closing an Expense", () => {
   };
   const retag = (expenseId: string, addTags: string[]) => retagJob({ expenseId }, addTags);
 
-  it("Close as personal: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
+  it("Close as written off: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
     const mickey = claimant();
     const { expenseId, refundId } = await withRefund(mickey);
     jobs.length = 0;
 
-    ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "personal", refunds: { [refundId]: "written_off" } }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "written_off", refunds: { [refundId]: "written_off" } }));
 
     const expense = await read(mickey, expenseId);
-    expect(expense).toMatchObject({ status: "closed", closedReason: "personal", reason: null });
+    expect(expense).toMatchObject({ status: "closed", closedReason: "written_off", reason: null });
     expect(expense.bills.map((b) => [b.amount?.paise, b.status, b.cancelReason])).toEqual([
       [130000, "cancelled", "cancelled"],
       [120000, "cancelled", "cancelled"],
@@ -898,7 +896,7 @@ describe("Closing an Expense", () => {
     expect(expense.refunds).toMatchObject([{ amount: rupees(50000), status: "written_off", refundedOn: null }]);
     // ₹3,000.00 − no live Bills − no Refunds left in Σ Refunds − ₹500.00 written off.
     expect(expense.openAmount).toEqual(rupees(250000));
-    expect(jobs).toEqual([retag(expenseId, ["personal"])]);
+    expect(jobs).toEqual([retag(expenseId, [])]);
     expect((await auditRowsOf(mickey)).slice(-4).map((r) => [r.event, r.entity, r.fromState, r.toState])).toEqual([
       ["BillCancelled", "bill", "expected", "cancelled"],
       ["BillCancelled", "bill", "expected", "cancelled"],
@@ -936,7 +934,7 @@ describe("Closing an Expense", () => {
     const { expenseId } = await withRefund(mickey);
     const before = await auditRowsOf(mickey);
     jobs.length = 0;
-    expect(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "personal", refunds: {} })).toEqual({
+    expect(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "written_off", refunds: {} })).toEqual({
       ok: false,
       reason: "validation",
       field: "refunds",
@@ -1209,13 +1207,11 @@ describe("Authorization at the Actor Seam", () => {
       ok(await books.execute(actor, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
       return { billId, claimId };
     };
-    // A submitted Claim to recall or reimburse, and an Owed to university record from a return on another, to repay.
+    // A submitted Claim to recall or reimburse.
     const sentClaimId = (await sent("2026/November1")).claimId;
-    const owed = ok(await books.execute(actor, { type: "ReturnBill", billId: (await sent("2026/November2")).billId })).events.find((e) => e.type === "OwedToUniversityRecorded");
-    if (owed?.type !== "OwedToUniversityRecorded") throw new Error("expected OwedToUniversityRecorded");
     const [claimedBillId, readyBillId] = [await entry(), await entry()];
     const claimId = await draft([claimedBillId], "2026/November3");
-    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId, owedId: owed.owedId };
+    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId };
   };
   type Target = Awaited<ReturnType<typeof books3000>>;
 
@@ -1234,7 +1230,7 @@ describe("Authorization at the Actor Seam", () => {
     CorrectExpense: { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000), purposeId: t.purposeId, whatFor: "PLA filament" },
     CorrectBill: { type: "CorrectBill", billId: t.fulfilledBillId, remarks: "Edited" },
     ConfirmDiffers: { type: "ConfirmDiffers", billId: t.fulfilledBillId },
-    CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "personal", refunds: { [t.refundId]: "expected" } },
+    CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "written_off", refunds: { [t.refundId]: "expected" } },
     CloseOrder: { type: "CloseOrder", billId: t.expectedBillId, choice: "not_claiming" },
     UndoCloseOrder: { type: "UndoCloseOrder", billId: t.expectedBillId },
     MoveBill: { type: "MoveBill", billId: t.fulfilledBillId, toExpenseId: otherExpenseId },
@@ -1248,7 +1244,6 @@ describe("Authorization at the Actor Seam", () => {
     SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
-    MarkRepaid: { type: "MarkRepaid", owedId: t.owedId, repaidOn: "2026-12-01" },
     MarkAsPayback: { type: "MarkAsPayback", expenseId: t.expenseId },
     OfferPaybackLink: { type: "OfferPaybackLink", billId: t.fulfilledBillId },
     WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
@@ -1288,7 +1283,8 @@ describe("Authorization at the Actor Seam", () => {
     const before = await snapshot(mickey, t);
     const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, ...touching } = everyCommand(t);
     for (const command of Object.values(touching)) {
-      expect(await books.execute(dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
+      // Only Intake raises a Check (owner C2), checked first: as Intake, Dexter still finds nothing of Mickey's.
+      expect(await books.execute(command.type === "RaiseCheck" ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
     }
     // Dexter's own Bill into Mickey's Expense, and Mickey's Order read as Dexter.
     expect(await books.execute(dexter, everyCommand(own, t.expenseId).MoveBill)).toEqual({ ok: false, reason: "not_found" });
@@ -1305,7 +1301,9 @@ describe("Authorization at the Actor Seam", () => {
       const minnie: Actor = { ...admin(), via };
       const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, ...touching } = everyCommand(t);
       for (const command of Object.values(touching)) {
-        expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: "not_found" });
+        // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's.
+        const refused = command.type === "RaiseCheck" && via === "mcp" ? "forbidden" : "not_found";
+        expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: refused });
       }
       expect(await books.expense(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
       expect(await books.order(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
@@ -1585,7 +1583,7 @@ describe("Authorization at the Actor Seam", () => {
   // and a role-less Actor, trying the same command and reads on Mickey's books before each step, get not_found or
   // forbidden and change nothing: no entry is written with Mickey as owner, and the two worlds never drift apart.
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
-    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x", owedId: "x" })) as Command["type"][];
+    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
     const same = (x: unknown) => JSON.stringify(x).replace(ids, "#");
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
@@ -1605,11 +1603,13 @@ describe("Authorization at the Actor Seam", () => {
           Promise.all([books.expense(reader, w.t.expenseId), books.order(reader, w.t.expenseId), books.expense(reader, w.other)]);
         for (let k = 0; k < names.length; k++) {
           const name = names[(start + k) % names.length]!;
+          // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
+          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" ? { ...owner, via: "intake" } : actor);
           // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
           const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
           const rows = await ownerRows(mickey);
           const [tried, read, page] = await Promise.all([
-            books.execute(who, everyCommand(own.t, own.other)[name]),
+            books.execute(as(who), everyCommand(own.t, own.other)[name]),
             books.expense(who, own.t.expenseId),
             books.order(who, own.other),
           ]);
@@ -1618,7 +1618,7 @@ describe("Authorization at the Actor Seam", () => {
           expect(await ownerRows(mickey)).toBe(rows);
           expect(await readsBy(who)).toBe(0);
 
-          const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(w.actor, everyCommand(w.t, w.other)[name])));
+          const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(as(w.actor, w.owner), everyCommand(w.t, w.other)[name])));
           expect(same(byAdmin), `${name}, step ${k} from ${names[start]}`).toBe(same(byOwner));
           outcomes.add(`${name}:${byOwner!.ok ? "ok" : byOwner!.reason}`);
           const [ownReads, adminReads] = [await readsBy(mickey), await readsBy(minnie)];
@@ -1648,7 +1648,7 @@ describe("Authorization at the Actor Seam", () => {
     for (const id of ["constructor", "__proto__", "toString"]) {
       const all = everyCommand(t, id);
       const commands = [
-        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id, sentClaimId: id, owedId: id })),
+        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id, sentClaimId: id })),
         all.MoveBill,
         { ...all.CloseExpense, refunds: { [id]: "expected" as const } },
         logExpense("shop", 100, { fundId: id }),
@@ -1674,7 +1674,7 @@ describe("Authorization at the Actor Seam", () => {
       for (const command of commands) {
         // LogExpense and LogNoBillEntry with every id real are the commands here that may go through.
         if ((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !("fundId" in command) && !("purposeId" in command) && !("paymentMethodId" in command)) continue;
-        const result = await books.execute(mickey, command);
+        const result = await books.execute(command.type === "RaiseCheck" ? { ...mickey, via: "intake" } : mickey, command); // only Intake raises a Check (C2)
         expect(result.ok ? "ok" : result.reason, `${command.type} ${JSON.stringify(command)}`).toMatch(/^(not_found|validation)$/);
       }
     }

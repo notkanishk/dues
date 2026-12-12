@@ -229,6 +229,8 @@ export type SharedBill = DuplicateWarning & {
   readonly vendor: string | null;
   readonly otherPayback: boolean;
   readonly otherOffered: boolean;
+  /** The other side's Expense is neither a draft nor closed. Only this boolean of it passes, never its ids or details (PB4). */
+  readonly otherOpen: boolean;
   readonly otherPayment: Money | null;
   /** How many Claimants hold the other side's Bill besides its own: more than one, and no link may be made (three holders). */
   readonly otherHolders: number;
@@ -253,6 +255,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
       vendor: sellerOf,
       payment: expenses.amountPaise,
       currency: expenses.currency,
+      open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -272,6 +275,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
             vendor: a.vendor,
             otherPayback: b.payback,
             otherOffered: b.offered,
+            otherOpen: b.open,
             otherPayment: money(b.payment, b.currency),
           });
   const holders = new Map(Map.groupBy(pairs, (p) => p.billId).entries().map(([id, ps]) => [id, new Set(ps.map((p) => p.otherClaimantId)).size]));

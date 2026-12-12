@@ -442,13 +442,22 @@ The system SHALL let a Claimant recall a submitted Claim to draft for editing an
 
 #### Scenario: A Bill left on it is cancelled
 - **WHEN** a submitted Claim holding B-432, left on it when its Expense closed (Leave on Claim), is recalled
-- **THEN** B-432 comes off the Claim and is cancelled, and its document loses `reimb:claimed` as the close that left it would have retagged it (gaining `personal` when that close was personal)
+- **THEN** B-432 comes off the Claim and is cancelled, and its document loses `reimb:claimed` as the close that left it would have retagged it
 - **AND** if that close kept another Bill, so the Expense is still open, what B-432 covered is written off with that close's reason, never more than the Open amount then shows: a gap a correction made since stays a mismatch (expense-tracking "Keep it, then a gap reopens")
 - **AND** the confirm step lists all of that before anything changes (platform-foundations "Automatic changes are shown")
 
 #### Scenario: Returned Bill stays cancelled
 - **WHEN** a Bill returned before submission was cancelled and the Claim is recalled
 - **THEN** that Bill cannot return to the Claim (see expense-tracking)
+
+#### Scenario: A Bill returned after submission comes off
+- **WHEN** a submitted Claim of ₹400.00 and ₹600.00 lines is recalled after the ₹600.00 Bill was returned
+- **THEN** the returned Bill comes off the Claim, as its expected Refund covers it, and the Claim resubmitted totals ₹400.00
+
+#### Scenario: A partial Refund recorded while sent refiles net
+- **WHEN** a submitted Claim holding a No bill of ₹1,000.00 with a partial Refund of ₹200.00 recorded while it was sent is recalled
+- **THEN** the Refund is claimed net from then on and expected until received, and the line reads ₹800.00 with remark "No bill (cash); ₹200.00 refunded" (two remarks on one line are joined with "; ", owner K5)
+- **AND** a partial Refund the Claimant chose to claim in full before submitting stays claimed in full
 
 ### Requirement: Reimbursement completes a Claim
 The system SHALL, when the Claimant marks a submitted Claim reimbursed with the amount actually received (default: the Claim total), move its Bills to reimbursed, append its Claim lines to the Ledger, re-tag the documents `reimb:reimbursed` and record the reimbursed-on date, and a Reimbursement SHALL pay the Claim in full as one credit.

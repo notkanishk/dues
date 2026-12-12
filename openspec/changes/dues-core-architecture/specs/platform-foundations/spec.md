@@ -17,7 +17,7 @@ The system SHALL store every money amount as an integer number of paise together
 - **THEN** the sum is exactly 60 paise
 
 ### Requirement: Paise kept as printed; only the Claim total is rounded
-The system SHALL keep every amount (Payment, Bill, Refund, Claim line, Ledger line, Owed to university) at the exact paise printed on its document or entered by the Claimant, everywhere it is stored, shown or written to the form. The only rounded figure in the system MUST be a Claim's total, which `claims` rounds up to whole rupees.
+The system SHALL keep every amount (Payment, Bill, Refund, Claim line, Ledger line) at the exact paise printed on its document or entered by the Claimant, everywhere it is stored, shown or written to the form. The only rounded figure in the system MUST be a Claim's total, which `claims` rounds up to whole rupees.
 
 #### Scenario: Invoice paise preserved
 - **WHEN** an Invoice for ₹1,180.25 is attached as a Bill
@@ -30,7 +30,7 @@ The system SHALL keep every amount (Payment, Bill, Refund, Claim line, Ledger li
 - **AND** only the total shows ₹1,280.00
 
 ### Requirement: Keys and References
-The system SHALL key every record with a UUIDv7 that is never shown to people, and SHALL give every Expense, Bill, Refund and Owed to university record a Reference made of a type letter and one global sequence per type with no zero padding (E-213, B-431, R-12, O-1). A Reference MUST be unique across all Claimants and MUST NOT change once issued. The vendor's Bill number MUST be stored separately and MUST NOT be replaced by a Reference.
+The system SHALL key every record with a UUIDv7 that is never shown to people, and SHALL give every Expense, Bill and Refund a Reference made of a type letter and one global sequence per type with no zero padding (E-213, B-431, R-12). A Reference MUST be unique across all Claimants and MUST NOT change once issued. The vendor's Bill number MUST be stored separately and MUST NOT be replaced by a Reference.
 
 #### Scenario: Global across Claimants
 - **WHEN** two Claimants each log their first Expense of the day
@@ -76,7 +76,7 @@ The system SHALL display moments, decide "today" and age reminders in the viewin
 - **THEN** the extracted date is 5 March, not the previous UTC day
 
 ### Requirement: Append-only audit log
-The system SHALL write an audit entry (who, what, when, from-state, to-state) before every state change and every edit of an Expense, Bill, Refund, Claim or Owed to university record. The system SHALL also write a read entry (actor the admin, owner the Claimant) each time an admin opens another Claimant's Expense, Order or Claim (see identity-access), listed beside the changes; a Claimant's own reads are not logged. Audit entries MUST NOT be edited or deleted.
+The system SHALL write an audit entry (who, what, when, from-state, to-state) before every state change and every edit of an Expense, Bill, Refund or Claim. The system SHALL also write a read entry (actor the admin, owner the Claimant) each time an admin opens another Claimant's Expense, Order or Claim (see identity-access), listed beside the changes; a Claimant's own reads are not logged. Audit entries MUST NOT be edited or deleted.
 
 #### Scenario: Entry written before change
 - **WHEN** a Claimant corrects an Expense amount
@@ -103,7 +103,7 @@ When one action of a Claimant changes other things too (a Bill leaves a draft Cl
 - **THEN** the confirm step lists that the draft has no Bills left and is removed, before anything changes
 
 #### Scenario: Listed before confirming a close
-- **WHEN** a Claimant is about to close E-214 as personal while its No bill of ₹250.00, which needs no choice, is on the Makerspace draft
+- **WHEN** a Claimant is about to close E-214 as written off while its No bill of ₹250.00, which needs no choice, is on the Makerspace draft
 - **THEN** the confirm step lists taking the No bill off the draft, cancelling it, and retagging E-214's documents in paperless-ngx before anything changes
 
 #### Scenario: Listed before confirming a recall

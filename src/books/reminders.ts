@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -15,8 +15,6 @@ export type AttentionSnapshot = {
   readonly expenses: readonly AttentionExpense[];
   /** Their Claims, each with the day it was (last) submitted. */
   readonly claims: readonly (ClaimState & { readonly submittedOn: string | null })[];
-  /** Their Owed to university records. */
-  readonly owed: readonly OwedState[];
   /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
   readonly duplicates?: readonly DuplicateWarning[];
   /** Their Bills another Claimant holds too, with no confirmed Payback link (duplicates.ts sharedBills); absent: none read. */
@@ -32,15 +30,14 @@ export type AttentionItem =
   | { readonly rule: "mismatch"; readonly title: "Mismatch"; readonly expenseId: string; readonly amount: Money }
   | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string }
   | { readonly rule: "needs_description"; readonly title: string; readonly expenseIds: readonly string[] }
-  | { readonly rule: "owed_to_university"; readonly title: "Owed to university"; readonly owedId: string; readonly billId: string; readonly claimId: string; readonly amount: Money }
   | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
   | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
   /**
-   * Who acts next (owner PB1, PB6): offer, this side is the Payback and an offer would be made; waiting, the other side is,
-   * or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
+   * Who acts next (owner PB1, PB6): offer, this side is the Payback and an offer would be made; waiting, the other side is
+   * (its Expense open and this one askable, or its Expense a draft or closed, so it acts first), or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
    * can be made (orchestrator, 13 Dec 2026): three_holders, "can't link: held by 3"; both_paybacks, "other side already a
    * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first";
-   * payback_not_open, this side is the Payback but its Expense is a draft or closed, so the offer would be refused, "can't
+   * payback_not_open, this side is the Payback but its Expense is a draft or closed (offered or not; it wins over waiting), so the offer or its yes would be refused, "can't
    * link: your Expense is a draft or closed".
    */
   | {
@@ -99,9 +96,6 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     const title = undescribed.length === 1 ? "1 payment needs a description" : `${undescribed.length} payments need a description`;
     items.push({ rule: "needs_description", title, expenseIds: undescribed });
   }
-  for (const o of snapshot.owed) {
-    if (o.repaidOn === null) items.push({ rule: "owed_to_university", title: "Owed to university", owedId: o.id, billId: o.billId, claimId: o.claimId, amount: o.amount });
-  }
   for (const c of snapshot.claims) {
     const days = c.submittedOn ? daysFrom(c.submittedOn, today) : 0;
     if (c.status === "submitted" && days > 45) items.push({ rule: "claim_unpaid", title: "Claim unpaid", claimId: c.id, days });
@@ -116,7 +110,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
   for (const s of snapshot.shared ?? [])
     items.push(
-      s.otherOffered && s.otherPayback && s.otherHolders === 1 && askable(s.billId)
+      s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId)
         ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
         : {
             rule: "link_as_payback",
@@ -128,17 +122,17 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                 ? "three_holders"
                 : s.payback && s.otherPayback
                   ? "both_paybacks"
-                  : s.offered
-                    ? "waiting"
-                    : s.payback
-                      ? notOpen(s.billId)
-                        ? "payback_not_open"
-                        : "offer"
-                      : !s.otherPayback
-                        ? "mark_payback"
-                        : askable(s.billId)
-                          ? "waiting"
-                          : "fix_expense",
+                  : s.payback && notOpen(s.billId) // the payer's own Expense a draft or closed, offered or not: "can't link" wins
+                    ? "payback_not_open"
+                    : s.offered
+                      ? "waiting"
+                      : s.payback
+                        ? "offer"
+                        : !s.otherPayback
+                          ? "mark_payback"
+                          : askable(s.billId) || !s.otherOpen // the payer's Expense a draft or closed: theirs to act on first
+                            ? "waiting"
+                            : "fix_expense",
           },
     );
   return items;

@@ -142,12 +142,12 @@ The system SHALL keep an Expense's amount, payee, date and Payment method editab
 - **THEN** the Expense's fields are editable again
 
 ### Requirement: Closing an Expense
-The system SHALL let a Claimant close an Expense as personal, duplicate or written off, MUST ask for each expected Refund whether it stays expected or is written off (never for a partial Refund claimed in full, which is not asked about and never written off), and SHALL cancel the Expense's Bills that have no document and are on no submitted or reimbursed Claim (expected, ready or on a draft), and every Bill still expected (not yet Fulfilled) with or without a document, taking any of them off a draft Claim first.
+The system SHALL let a Claimant close an Expense as duplicate or written off (a personal purchase is never logged, so there is no personal close: owner S5, 12 Dec 2026), MUST ask for each expected Refund whether it stays expected or is written off (never for a partial Refund claimed in full, which is not asked about and never written off), and SHALL cancel the Expense's Bills that have no document and are on no submitted or reimbursed Claim (expected, ready or on a draft), and every Bill still expected (not yet Fulfilled) with or without a document, taking any of them off a draft Claim first.
 
 For each Fulfilled Bill with a document, and each Bill without one (a No bill) on a submitted or reimbursed Claim, except a Bill an earlier close left on its Claim (Leave on Claim), which stays left on its Claim and is never asked about again (undoing it is a recall of that Claim), the system SHALL ask what to do with it, with nothing preselected, and MUST keep "Close" off until each such Bill has a choice:
 - **Keep it**: the Bill stays exactly where it is (ready, on a draft, on a submitted Claim or reimbursed); only the part of the Payment no kept Bill or counted Refund covers closes, written off with the close reason, and the Expense stays open with the Bill in it. Keep it is not offered, and is refused, when closing as duplicate: a duplicate's invoice belongs to another payment, so it is moved or not claimed. It is not offered, and is refused, while the Payment or the Bill's amount is blank, as what is left is unknown. A close whose kept Bills' claimable amounts total more than the Payment less its Refunds, what is already written off and Bills left on their Claim (as the Open amount counts them, "Open amount invariant"; a Refund this close writes off still counts) is refused on its Bills, to correct the amounts first, so the Open amount never ends below ₹0.00; the close sheet names that limit. When the Refunds and what is written off already reach the Payment, nothing is left to keep: Keep it is not offered, and is refused, the close sheet says to correct the amounts first, and the limit reads ₹0.00, never below.
 - **Move it to another payment**: the Bill moves to another of the Claimant's Expenses with its Claim state, then the Expense closes. Not offered for a Bill on a submitted or reimbursed Claim, which never moves (bill-matching).
-- **Don't claim it**: for a ready Bill or one on a draft Claim, the Bill comes off the draft and is cancelled; for a Bill on a submitted Claim not yet reimbursed, the system offers to recall that Claim first, after which the Bill is handled as on a draft, or the Claimant leaves it on the Claim and its amount becomes Owed to university once the Claim is reimbursed; for a Bill on a reimbursed Claim, an Owed to university record for its amount is made.
+- **Don't claim it**: for a ready Bill or one on a draft Claim, the Bill comes off the draft and is cancelled; for a Bill on a submitted Claim not yet reimbursed, the system offers to recall that Claim first, after which the Bill is handled as on a draft, or the Claimant leaves it on the Claim as sent; for a Bill on a reimbursed Claim, the Bill stays reimbursed and only that decision is recorded, so no later close asks about it again. Any money owed back to the university is sorted outside Dues (owner S1, 12 Dec 2026).
 
 The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Expense open: with the rest written off its Open amount is ₹0.00, so its reason follows "Why an Expense is open" (ready to file while a kept Bill is ready, in claim while one is claimed), and it settles once every kept Bill is reimbursed or cancelled. It is never closed on its own: a later change that reopens a gap (a corrected Payment or Bill) shows as a mismatch, as for any Expense. As it is not closed, kept and moved Bills keep their tags, and the document of each Bill the close cancels is retagged on its own, as on a close. A close that does not name a choice for each such Bill is refused as `needs_choice`, naming those Bills, and changes nothing.
 
@@ -160,8 +160,8 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** it is refused as `needs_choice` naming B-431, and nothing changes
 
 #### Scenario: Keep it, ready
-- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as personal and keeps B-431 of ₹730.00, which is ready
-- **THEN** B-431 stays ready, the ₹2,040.00 without a document is written off as personal, and E-213 stays open with an Open amount of ₹0.00 and the reason ready to file
+- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as written off and keeps B-431 of ₹730.00, which is ready
+- **THEN** B-431 stays ready, the ₹2,040.00 without a document is written off, and E-213 stays open with an Open amount of ₹0.00 and the reason ready to file
 - **AND** were B-431 on a draft Claim, it stays there and the reason is in claim
 
 #### Scenario: Keep it, then a gap reopens
@@ -174,11 +174,11 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** only Move it and Don't claim it are offered for B-431, and a close that keeps it is refused
 
 #### Scenario: Kept Bills over the Payment
-- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as personal and keeps B-431 whose amount reads ₹2,770.01
+- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as written off and keeps B-431 whose amount reads ₹2,770.01
 - **THEN** the close is refused on its Bills, to correct the amounts first, and nothing changes
 
 #### Scenario: Kept Bills over what the Refunds leave
-- **WHEN** B-430's ₹2,040.00 of E-213 (paid ₹2,770.00) was cancelled, an expected Refund, and a Claimant closes E-213 as personal keeping B-431 whose amount reads ₹1,000.00
+- **WHEN** B-430's ₹2,040.00 of E-213 (paid ₹2,770.00) was cancelled, an expected Refund, and a Claimant closes E-213 as written off keeping B-431 whose amount reads ₹1,000.00
 - **THEN** the close is refused on its Bills, as at most ₹730.00 may be kept, and nothing changes
 
 #### Scenario: Nothing left to keep
@@ -190,8 +190,8 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** the expected Bill is cancelled without a choice, and no kept Bill changes
 
 #### Scenario: Keep it
-- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as personal and keeps B-431 of ₹730.00, which is on a submitted Claim
-- **THEN** B-431 stays on that Claim untouched, the ₹2,040.00 without a document is written off as personal, and E-213 stays open until B-431 is reimbursed
+- **WHEN** a Claimant closes E-213 (paid ₹2,770.00) as written off and keeps B-431 of ₹730.00, which is on a submitted Claim
+- **THEN** B-431 stays on that Claim untouched, the ₹2,040.00 without a document is written off, and E-213 stays open until B-431 is reimbursed
 
 #### Scenario: Move it to another payment
 - **WHEN** a Claimant closes E-213 as duplicate and moves B-431 to E-209
@@ -204,19 +204,19 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 #### Scenario: Don't claim it, on a submitted Claim
 - **WHEN** a Claimant chooses Don't claim it for B-431 on submitted Claim 2026/December1, not yet reimbursed
 - **THEN** the system offers to recall 2026/December1 first, after which B-431 comes off it and is cancelled
-- **AND** if the Claimant leaves it on the Claim instead, ₹730.00 becomes Owed to university once the Claim is reimbursed
+- **AND** if the Claimant leaves it on the Claim instead, B-431 stays on it as sent, and its reimbursement records nothing more
 
 #### Scenario: A Bill left on its Claim is not asked again
 - **WHEN** a Claimant who kept B-431 and left B-432 on 2026/December1 in closing E-213 closes E-213 again
-- **THEN** only B-431 is asked about; B-432 stays on 2026/December1 as left, its amount Owed to university once that Claim is reimbursed
+- **THEN** only B-431 is asked about; B-432 stays on 2026/December1 as left
 - **AND** a close naming a choice for B-432 is refused on its Bills, and nothing changes
 
 #### Scenario: Don't claim it, reimbursed
 - **WHEN** a Claimant chooses Don't claim it for B-431 on a reimbursed Claim
-- **THEN** an Owed to university record of ₹730.00 with status open exists
+- **THEN** B-431 stays reimbursed, only that decision is recorded for it (no later close asks again), and the Expense closes
 
-#### Scenario: Close as personal
-- **WHEN** a Claimant closes an open Expense as personal whose Bills have no document and are on no submitted Claim
+#### Scenario: Close as written off
+- **WHEN** a Claimant closes an open Expense as written off whose Bills have no document and are on no submitted Claim
 - **THEN** those Bills become cancelled, any on a draft Claim taken off it first, with no choice asked
 - **AND** each expected Refund is kept expected or written off as the Claimant chooses
 
@@ -233,8 +233,8 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 #### Scenario: Paperless tags on close
 - **WHEN** an Expense is closed
 - **THEN** its documents lose their `reimb:*` tag
-- **AND** only closing as personal adds the tag `personal`; duplicate and written off add no tag
-- **AND** a close that keeps a Bill retags only the documents of the Bills it cancels, one by one: each loses its `reimb:*` tag and gains `personal` only when closing as personal; kept and moved Bills keep theirs
+- **AND** no close adds a tag (there is no `personal` tag)
+- **AND** a close that keeps a Bill retags only the documents of the Bills it cancels, one by one: each loses its `reimb:*` tag; kept and moved Bills keep theirs
 - **AND** a Bill an earlier close left on its Claim keeps the tags that close gave it
 
 #### Scenario: Closed from open or draft
@@ -476,7 +476,7 @@ The system SHALL reduce the expected remainder by a cancelled amount and create 
 - **THEN** both count against the Open amount
 
 ### Requirement: Partial Refund on a delivered Bill
-The system SHALL let a Claimant record a partial Refund on a delivered Bill, of less than what is left of the Bill after its earlier partial Refunds (all of it back is a Return), and SHALL keep the Bill at its printed amount. Each partial Refund SHALL record how the Bill is claimed: net (the default), when the Bill's claimable amount and its Claim line are its amount less the partial Refunds claimed net, with the remark "₹200.00 refunded", and the Refund is expected until received, blocks settling while expected, and counts at the amount actually received in Advance left; or in full, when the Bill is claimed at its printed amount and the money back is handled outside Dues (owner, 4 Dec 2026), so the Refund is recorded for history only: it is outside the Open amount, never blocks settling, is never marked received, never raises Advance left, is never written off, its difference cannot be claimed, and it shows as handled outside Dues, never as expected. On a Bill on a submitted Claim the refunded amount becomes Owed to university (see "Return after submission creates Owed to university"); until Claims store that record, the system MUST refuse it as locked. The system MUST refuse a partial Refund on an expected or cancelled Bill (invalid transition), on a shortfall's no-bill Bill from "Claim the difference" (invalid transition), on a Bill on a reimbursed Claim (locked), or of what is left of the Bill or more (validation: return the Bill instead).
+The system SHALL let a Claimant record a partial Refund on a delivered Bill, of less than what is left of the Bill after its earlier partial Refunds (all of it back is a Return), and SHALL keep the Bill at its printed amount. Each partial Refund SHALL record how the Bill is claimed: net (the default), when the Bill's claimable amount and its Claim line are its amount less the partial Refunds claimed net, with the remark "₹200.00 refunded", and the Refund is expected until received, blocks settling while expected, and counts at the amount actually received in Advance left; or in full, when the Bill is claimed at its printed amount and the money back is handled outside Dues (owner, 4 Dec 2026), so the Refund is recorded for history only: it is outside the Open amount, never blocks settling, is never marked received, never raises Advance left, is never written off, its difference cannot be claimed, and it shows as handled outside Dues, never as expected. On a Bill on a submitted Claim the Refund is claimed in full while that Claim stands (the Claim was sent at the printed amount; "net" is refused), and any money owed back to the university is sorted outside Dues (owner S1, 12 Dec 2026); once that Claim is recalled, the Refund is claimed net (see claims "Recall"). The system MUST refuse a partial Refund on an expected or cancelled Bill (invalid transition), on a shortfall's no-bill Bill from "Claim the difference" (invalid transition), on a Bill on a reimbursed Claim (locked), or of what is left of the Bill or more (validation: return the Bill instead).
 
 Once a Bill has a partial Refund, the system MUST refuse to return, move or detach it, MUST refuse either undo ("No more invoices" or "Claim the difference") that would take back a no-bill Bill with one, and MUST refuse to correct the Bill's amount, or an entry's Payment, to or below the total of its partial Refunds: some of the Bill is always left.
 
@@ -509,7 +509,7 @@ Once a Bill has a partial Refund, the system MUST refuse to return, move or deta
 
 #### Scenario: Already on a submitted Claim
 - **WHEN** a partial Refund of ₹200.00 is recorded on a Bill of ₹1,000.00 on a submitted Claim
-- **THEN** with Claims, the Bill stays claimed at ₹1,000.00 and an Owed to university record of ₹200.00 with status open exists; until then the system refuses it as locked
+- **THEN** the Refund is claimed in full and the Bill stays claimed at ₹1,000.00 until that Claim is recalled; nothing more is recorded
 
 #### Scenario: Not on an expected, cancelled, shortfall or reimbursed Bill
 - **WHEN** a partial Refund is recorded on an Order's expected Bill, on a cancelled Bill, on a shortfall's no-bill Bill or on a Bill on a reimbursed Claim
@@ -559,21 +559,17 @@ The system SHALL, when a Bill not on a submitted Claim is returned, make it canc
 - **WHEN** a Claim that once held a returned Bill is recalled and edited
 - **THEN** the returned Bill is still cancelled and cannot be added again
 
-### Requirement: Return after submission creates Owed to university
-The system SHALL, when a Bill on a submitted Claim is returned and refunded, or a partial Refund is recorded on it (for the refunded amount), create an Owed to university record (Claimant, Bill, Claim, amount, status open) with an attention item, SHALL let the Claimant mark it repaid with a date, and MUST NOT show it on any form or as a negative line.
+### Requirement: Return after submission
+The system SHALL, when a Bill on a submitted Claim is returned, cancel it and create an expected Refund, and SHALL keep it a line of that Claim as sent. Money a Claimant may owe back to the university is sorted outside Dues (owner S1, 12 Dec 2026): the system MUST NOT record it, MUST NOT show it on any form or as a negative line, and MUST NOT refuse a recall because of it.
 
 #### Scenario: Return after submission
 - **WHEN** a Bill of ₹600.00 on a submitted Claim is returned
-- **THEN** an Owed to university record of ₹600.00 with status open exists
-- **AND** an attention item is raised
+- **THEN** it is cancelled, a Refund of ₹600.00 is expected, and the Claim keeps its ₹600.00 line
+- **AND** nothing else is recorded and no attention item is raised
 
-#### Scenario: Repaid
-- **WHEN** the Claimant marks the record repaid on a date
-- **THEN** its status becomes repaid with that date
-
-#### Scenario: Never on a form
-- **WHEN** a later Claim form is produced
-- **THEN** no line for the Owed to university record appears
+#### Scenario: Recall after a return
+- **WHEN** the Claimant recalls that Claim
+- **THEN** the recall is not refused, and the returned Bill stays cancelled and comes off the Claim, so it is never claimed again beside its Refund
 
 ### Requirement: Replacement without money change
 The system SHALL leave all amounts and statuses unchanged when an item is replaced with no money change, except that the Bill remains expected for longer.

@@ -254,10 +254,9 @@ describe("Advance left out of range", () => {
 
 describe("Closing an Expense with the Advance on", () => {
   // FUNCTIONAL §7: a duplicate is the same payment logged twice, so only one of the two is a Payment. W2.9: "With the
-  // Advance on, the amount stays spent" for what is not claimed, so personal and written off stay counted.
+  // Advance on, the amount stays spent" for what is not claimed, so written off stays counted.
   it.each([
     ["duplicate", "counts the payment once: two ₹2,500.00 Expenses, one closed as duplicate, leave ₹7,500.00", 750_000],
-    ["personal", "stays spent: two ₹2,500.00 Expenses, one closed as personal, leave ₹5,000.00", 500_000],
     ["written_off", "stays spent: two ₹2,500.00 Expenses, one closed as written off, leave ₹5,000.00", 500_000],
   ] as const)("closed as %s %s", async (reason, _, left) => {
     const mickey = claimant();
@@ -302,14 +301,14 @@ describe("An Expense closed as duplicate with the Advance on", () => {
     expect(await leftOf(mickey, MAKERSPACE)).toBe(750_000);
   });
 
-  it("keeps a personal one's received Refund: ₹500.00 back on an Order closed as personal still raises it: ₹5,500.00", async () => {
+  it("keeps a written-off one's received Refund: ₹500.00 back on an Order closed as written off still raises it: ₹5,500.00", async () => {
     const mickey = claimant();
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000, "online");
     const { expenseId, billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
     const refundId = await refundOn(mickey, billId, 50_000);
     ok(await books.execute(mickey, { type: "MarkRefundReceived", refundId, refundedOn: "2026-11-27" }));
-    ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "personal", refunds: {} }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "written_off", refunds: {} }));
     expect(await leftOf(mickey, MAKERSPACE)).toBe(550_000);
   });
 });
@@ -424,7 +423,7 @@ describe("Funds on the upload prompt: the chip", () => {
 // or sums them: total − Σ Payments + Σ Refunds received (+ Σ Reimbursements received, none before Claims), whether a
 // partial Refund's Bill is claimed net or in full and whatever difference is claimed (O4, A3b, no money moves), where an
 // Expense closed as duplicate counts for neither its Payment nor its Refunds (FUNCTIONAL §7, owner decision A4) and one
-// closed as personal or written off still counts for both (W2.9).
+// closed as written off still counts for both (W2.9).
 describe("Advance left, for any command sequence across two Funds", () => {
   // ponytail: a seeded generator instead of a property-testing dependency, as in core.test.ts; same seed, same runs.
   // Steps aim at a rare path until it is met (see aim), so any seed reaches every counter below: SEED_ADVANCE tries another.
@@ -547,7 +546,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
             withReceived.length && aim("duplicate with a Refund received") ? pick(withReceived) : withRefunds.length && next() % 2 ? pick(withRefunds) : expense;
           // One with a Refund received closes as a duplicate half the time, so its Refund leaves Advance left (A4).
           const duplicate = closing.refunds.some((r) => r.received) && (aim("duplicate with a Refund received") || next() % 2);
-          const reason = duplicate ? "duplicate" : (["duplicate", "personal", "written_off"] as const).find((r) => aim(`CloseExpense ${r}:true`)) ?? pick(["duplicate", "personal", "written_off"] as const);
+          const reason = duplicate ? "duplicate" : (["duplicate", "written_off"] as const).find((r) => aim(`CloseExpense ${r}:true`)) ?? pick(["duplicate", "written_off"] as const);
           // Claimed in full is not asked about (owner, 4 Dec).
           const refunds = Object.fromEntries(closing.refunds.filter((r) => !r.received && !r.full).map((r) => [r.id, "expected" as const]));
           result = await books.execute(mickey, { type: "CloseExpense", expenseId: closing.expenseId, reason, refunds });
@@ -579,7 +578,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
       }
     }
     // The sequences reach every money path, accepted: a Refund received, a move, an amount corrected, Not claiming.
-    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "ExpectRefund partial net:true", "ExpectRefund partial full:true", "MarkRefundReceived in full:false", "ClaimRefundShortfall:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense personal:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
+    for (const k of ["SetAdvance:true", "LogNoBillEntry:true", "CorrectExpense entry amount:true", "CorrectExpense fund:true", "CorrectExpense amount:true", "ExpectRefund:true", "ExpectRefund partial net:true", "ExpectRefund partial full:true", "MarkRefundReceived in full:false", "ClaimRefundShortfall:true", "MarkRefundReceived:true", "MarkRefundReceived differs:true", "CloseOrder:true", "CloseExpense duplicate:true", "CloseExpense written_off:true", "duplicate with a Refund received"])
       expect.soft([...kinds], k).toContain(k);
   }, 120_000);
 });

@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
@@ -20,7 +20,6 @@ import {
   type ClaimStatus,
   claimView,
   closeChoices,
-  closeChoiceCount,
   type CloseExpense,
   type Duplicate,
   closeBillChoices,
@@ -43,7 +42,6 @@ import {
   type Links,
   type LogExpense,
   type LogNoBillEntry,
-  type OwedState,
   type CorrectBill,
   type CorrectExpense,
   DEFAULT_TIME_ZONE,
@@ -165,6 +163,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         received: r.refundedOn !== null,
         receivedAmount: money(r.receivedPaise, r.currency), // null until received
         claimAs: r.claimAs as ClaimAs | null, // the refunds_claim_as check keeps it one of these, on a partial Refund only
+        whileSent: r.whileSent,
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
     const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
@@ -204,15 +203,8 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "DiscardClaim":
     case "SubmitClaim":
     case "RecallClaim":
+    case "MarkReimbursed":
       return [0, await expensesOn(tx, [command.claimId]), [command.claimId]];
-    case "MarkReimbursed": {
-      // One new id per Bill on it, the most Owed to university records it can make.
-      const [{ n }] = isUuid(command.claimId) ? await tx.select({ n: sql<number>`count(*)::int` }).from(bills).where(eq(bills.claimId, command.claimId)) : [{ n: 0 }];
-      return [n ?? 0, await expensesOn(tx, [command.claimId]), [command.claimId]];
-    }
-    case "MarkRepaid":
-      if (!isUuid(command.owedId)) return [0, []];
-      return [0, (await tx.select({ id: bills.expenseId }).from(owedToUniversity).innerJoin(bills, eq(bills.id, owedToUniversity.billId)).where(eq(owedToUniversity.id, command.owedId))).map((r) => r.id)];
     case "LogExpense":
     case "LogNoBillEntry":
       return [2, []];
@@ -221,9 +213,8 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       // two Claimants; the core refuses that move, but only after loading both, so both are locked. Into another Fund, a
       // Bill on a Draft Claim may need that Fund's new draft (C3).
       return [1, [...(await expenseOf(tx, bills, command.billId)), command.toExpenseId]];
-    case "ExpectRefund": // a partial Refund on a submitted Claim makes its Owed to university record too
+    case "ExpectRefund":
     case "ReturnBill":
-      return [2, await expenseOf(tx, bills, command.billId)];
     case "DetachBill":
     case "SplitExpectedBill":
     case "CloseOrder":
@@ -251,10 +242,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "UndoPaybackLink": // the other side's Expense joins through paybackSide, never here
       return [0, await expenseOf(tx, bills, command.billId)];
     case "CloseExpense": {
-      // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may need a Fund's new draft (C3);
-      // each Don't claim it may make an Owed to university record (a reimbursed Bill).
+      // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
+      // draft (C3).
       const moves = closeMoves(command);
-      return [closeChoiceCount(command, "move") + closeChoiceCount(command, "drop"), [command.expenseId, ...moves.map(([, to]) => to)]];
+      return [moves.length, [command.expenseId, ...moves.map(([, to]) => to)]];
     }
   }
 }
@@ -394,7 +385,6 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
-  const owed = await owedRecordsOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id)));
   const duplicates = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill"
@@ -413,14 +403,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
     if (owner) links = { ...NO_LINKS, timeZone: await zoneOf(tx, owner) };
   }
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
-}
-
-/** The Owed to university records of these Bills, as the core sees them. */
-async function owedRecordsOf(q: NodePgDatabase | Tx, billIds: readonly string[]): Promise<(OwedState & { reference: string })[]> {
-  if (!billIds.length) return [];
-  const rows = await q.select().from(owedToUniversity).where(inArray(owedToUniversity.billId, [...billIds])).orderBy(owedToUniversity.id);
-  return rows.map((r) => ({ id: r.id, reference: r.reference, claimantId: r.claimantId, billId: r.billId, claimId: r.claimId, amount: money(r.amountPaise, r.currency)!, repaidOn: r.repaidOn }));
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }) };
 }
 
 /**
@@ -538,9 +521,6 @@ async function zoneOf(tx: NodePgDatabase | Tx, claimantId: string): Promise<stri
   return zone?.timeZone ?? DEFAULT_TIME_ZONE;
 }
 
-/** The same ownership filter on Owed to university records. */
-const owedScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(owedToUniversity.claimantId, actor.claimantId));
-
 /**
  * Whose items and lists a viewer reads (owner M4): their own by default; "everyone" widens an admin by session to every
  * Claimant's and changes nothing for anyone else.
@@ -559,12 +539,10 @@ async function attentionSnapshots(q: NodePgDatabase, actor: Actor, view: View) {
   const ids = (await q.select({ id: expenses.id }).from(expenses).where(scope(actor))).map((r) => r.id);
   const loaded = (await loadExpenses(q, actor, ids)).sort((a, b) => (a.state.id < b.state.id ? -1 : 1));
   const claimRows = await q.select().from(claims).where(claimScope(actor)).orderBy(claims.id);
-  const owedRows = await q.select().from(owedToUniversity).where(and(isNull(owedToUniversity.repaidOn), owedScope(actor))).orderBy(owedToUniversity.id);
   const references = new Map<string, string>();
   for (const { row, bills: billRows, refunds: refundRows } of loaded) for (const x of [row, ...billRows, ...refundRows]) references.set(x.id, x.reference);
   for (const r of claimRows) references.set(r.id, claimLabel(r.name));
-  for (const r of owedRows) references.set(r.id, r.reference);
-  const claimantIds = [...new Set([...loaded.map((e) => e.state.claimantId), ...claimRows.map((r) => r.claimantId), ...owedRows.map((r) => r.claimantId)])];
+  const claimantIds = [...new Set([...loaded.map((e) => e.state.claimantId), ...claimRows.map((r) => r.claimantId)])];
   const zones = new Map(
     claimantIds.length ? (await q.select({ id: claimantsTable.id, timeZone: claimantsTable.timeZone }).from(claimantsTable).where(inArray(claimantsTable.id, claimantIds))).map((r) => [r.id, r.timeZone]) : [],
   );
@@ -572,7 +550,6 @@ async function attentionSnapshots(q: NodePgDatabase, actor: Actor, view: View) {
     const snapshot: AttentionSnapshot = {
       expenses: loaded.filter((e) => e.state.claimantId === claimantId).map((e): AttentionExpense => ({ ...e.state, refunds: e.refunds, loggedAt: e.row.createdAt })),
       claims: claimRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...claimStateOf(r), submittedOn: r.submittedOn })),
-      owed: owedRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...r, amount: money(r.amountPaise, r.currency)! })),
     };
     return { claimantId, zone: zones.get(claimantId) ?? DEFAULT_TIME_ZONE, snapshot };
   });
@@ -587,7 +564,6 @@ const SUBJECT = {
   invoice_waiting: "expenseId",
   mismatch: "expenseId",
   check_match: "billId",
-  owed_to_university: "owedId",
   claim_unpaid: "claimId",
   possible_duplicate: "billId",
   link_as_payback: "billId",
@@ -612,19 +588,16 @@ async function expenseOf(tx: Tx, table: typeof bills | typeof refunds, id: strin
 class OwnersMoved extends Error {}
 
 /**
- * The audit entry's owner: the Claimant an event names (a Claim's, an Owed to university record's), else of the Expense it
+ * The audit entry's owner: the Claimant an event names (a Claim's), else of the Expense it
  * changes (a moved Bill belongs where it lands).
  */
 const ownerOfEvent = (slice: Slice, event: Event) =>
   "claimantId" in event ? event.claimantId : slice.expenses["expenseId" in event ? event.expenseId : event.toExpenseId]!.claimantId;
 
-type Entity = "expense" | "bill" | "refund" | "claim" | "owed";
+type Entity = "expense" | "bill" | "refund" | "claim";
 function entityOf(event: Event): [Entity, string] {
   if (isClaimEvent(event)) return ["claim", event.claimId];
   switch (event.type) {
-    case "OwedToUniversityRecorded":
-    case "OwedToUniversityRepaid":
-      return ["owed", event.owedId];
     case "BillReimbursed":
       return ["bill", event.billId];
     case "ExpenseLogged":
@@ -664,16 +637,13 @@ function entityOf(event: Event): [Entity, string] {
     case "RefundReceived":
     case "RefundWrittenOff":
     case "RefundWithdrawn":
+    case "RefundClaimedNet":
       return ["refund", event.refundId];
   }
 }
 
-function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | BillStatus | RefundStatus | ClaimStatus | OwedStatus | null {
+function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | BillStatus | RefundStatus | ClaimStatus | null {
   if (entity === "claim") return slice.claims?.[id]?.status ?? null;
-  if (entity === "owed") {
-    const owed = slice.owed?.[id];
-    return owed ? owedStatus(owed) : null;
-  }
   if (entity === "expense") {
     const expense = slice.expenses[id];
     return expense ? deriveExpense(expense).status : null;
@@ -688,9 +658,6 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
   }
   return null;
 }
-
-type OwedStatus = "open" | "repaid";
-const owedStatus = (owed: { repaidOn: string | null }): OwedStatus => (owed.repaidOn ? "repaid" : "open");
 
 async function write(tx: Tx, event: Event, at: Date) {
   switch (event.type) {
@@ -712,21 +679,6 @@ async function write(tx: Tx, event: Event, at: Date) {
         select c.claimant_id, c.name, b.bill_no, b.bill_date, coalesce(b.description, e.what_for), ${event.amount.paise}, ${event.amount.currency}, b.id, 'claim', ${at}
         from bills b join claims c on c.id = b.claim_id join expenses e on e.id = b.expense_id
         where b.id = ${event.billId}`);
-      return;
-    case "OwedToUniversityRecorded":
-      // No reference: the database issues it (ADR 0005).
-      await tx.insert(owedToUniversity).values({
-        id: event.owedId,
-        claimantId: event.claimantId,
-        billId: event.billId,
-        claimId: event.claimId,
-        amountPaise: event.amount.paise,
-        currency: event.amount.currency,
-        createdAt: at,
-      });
-      return;
-    case "OwedToUniversityRepaid":
-      await tx.update(owedToUniversity).set({ repaidOn: event.repaidOn }).where(eq(owedToUniversity.id, event.owedId));
       return;
     case "ExpenseLogged":
       // No reference: the database issues it (ADR 0005).
@@ -802,6 +754,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         currency: event.amount.currency,
         reason: event.reason,
         claimAs: event.claimAs ?? null,
+        whileSent: event.whileSent ?? false,
         createdAt: at,
       });
       return;
@@ -871,6 +824,9 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     case "RefundWithdrawn":
       await tx.delete(refunds).where(eq(refunds.id, event.refundId));
+      return;
+    case "RefundClaimedNet":
+      await tx.update(refunds).set({ claimAs: "net", whileSent: false }).where(eq(refunds.id, event.refundId));
       return;
     case "BillWithdrawn":
       await tx.delete(bills).where(eq(bills.id, event.billId));
@@ -1221,30 +1177,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
           // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
           total: money(row.totalPaise, row.currency) ?? view.total,
         },
-      };
-    },
-
-    /**
-     * The Actor's open Owed to university records (an admin's by session: every Claimant's, D6), oldest first: each an
-     * attention item (reminders "Owed to university") until repaid; none is ever a line on a form.
-     */
-    async owedToUniversity(actor: Actor) {
-      if (!mayEnter(actor)) return forbidden;
-      const rows = await db
-        .select()
-        .from(owedToUniversity)
-        .where(and(isNull(owedToUniversity.repaidOn), owedScope(actor)))
-        .orderBy(owedToUniversity.id);
-      return {
-        ok: true as const,
-        owed: rows.map((r) => ({
-          id: r.id,
-          reference: r.reference,
-          claimantId: r.claimantId,
-          billId: r.billId,
-          claimId: r.claimId,
-          amount: money(r.amountPaise, r.currency)!,
-        })),
       };
     },
 
