@@ -177,8 +177,9 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     const confirmed = await linked(world);
     expect(confirmed.events).toContainEqual({ type: "DocumentKept", billId: payback.billId, expenseId: payback.expenseId, fromBillId: theirs.billId, paperlessId: 7 });
     expect((await expenseRead(mickey, payback.expenseId)).bills).toEqual([expect.objectContaining({ id: payback.billId, status: "ready" })]);
-    const undone = ok(await books.execute(dexter, undo(theirs.billId)));
-    expect(undone.events).toContainEqual({ type: "DocumentReturned", billId: payback.billId, expenseId: payback.expenseId, fromBillId: theirs.billId, paperlessId: 7 });
+    const preview = await books.preview(mickey, undo(payback.billId)); // Mickey's to see, not Dexter's (PB4)
+    expect(preview.ok && preview.events).toContainEqual({ type: "DocumentReturned", billId: payback.billId, expenseId: payback.expenseId, fromBillId: theirs.billId, paperlessId: 7 });
+    ok(await books.execute(dexter, undo(theirs.billId)));
     expect((await expenseRead(mickey, payback.expenseId)).bills).toEqual([expect.objectContaining({ id: payback.billId, status: "expected" })]);
   });
 
@@ -233,6 +234,14 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "offer" })]);
     expect(await books.execute(dexter, answer(theirs.billId, true))).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(dexter, withdraw(theirs.billId))).toEqual({ ok: false, reason: "invalid_transition" }); // only the payer's
+  });
+
+  it("only Mickey withdraws: an admin, who reaches his books, is refused", async () => {
+    const { mickey, payback } = await sharedBill();
+    ok(await books.execute(mickey, offer(payback.billId)));
+    const before = await auditCount();
+    expect(await books.execute(await named("Minnie", ["claimant", "admin"]), withdraw(payback.billId))).toEqual({ ok: false, reason: "forbidden" });
+    expect(await auditCount()).toBe(before);
   });
 
   it("the yes preview lists the offer cleared and the retag of Dexter's documents, and writes nothing", async () => {
@@ -296,6 +305,8 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       const { mickey, payback, theirs } = await sharedBill();
       await db.update(expenses).set({ payback: true }).where(eq(expenses.id, theirs.expenseId));
       expect(await books.execute(mickey, offer(payback.billId))).toEqual({ ok: false, reason: "invalid_transition" });
+      // Not "offer" when it would be refused: both are told why (other side already a Payback).
+      expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "both_paybacks" })]);
     });
 
     it("three Claimants: an offer once Courage holds a copy too, even after Dexter's copy was merged", async () => {
@@ -307,11 +318,14 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     });
 
     it("three Claimants: a yes once a third copy arrived after the offer", async () => {
-      const { mickey, payback, paise, billNo } = await sharedBill();
+      const { mickey, dexter, payback, paise, billNo } = await sharedBill();
       ok(await books.execute(mickey, offer(payback.billId)));
       const courage = await named("Courage");
       const third = await holding(courage, paise, billNo, false);
       expect(await itemsOf(courage, "paid_you_back")).toEqual([]);
+      // "Can't link: held by 3", for every holder, the payer's offer standing or not.
+      for (const holder of [mickey, dexter, courage]) for (const item of await itemsOf(holder, "link_as_payback")) expect(item).toMatchObject({ next: "three_holders" });
+      expect(await itemsOf(dexter, "paid_you_back")).toEqual([]);
       expect(await books.execute(courage, answer(third.billId, true))).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
@@ -319,12 +333,14 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       const { mickey, dexter, payback, theirs } = await sharedBill();
       // A second purchase on the same payment (the shared Bill's amount is the Payment's, so this one makes a Mismatch).
       await db.insert(bills).values({ expenseId: theirs.expenseId, kind: "invoice", amountPaise: 100, billNo: `ST-${randomInt(10 ** 9)}`, fulfilledOn: "2026-11-19", paperlessId: 9 });
+      expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ next: "fix_expense" })]); // not "waiting"
       ok(await books.execute(mickey, offer(payback.billId)));
       const before = await auditCount();
       expect(await books.execute(dexter, answer(theirs.billId, true))).toEqual({ ok: false, reason: "invalid_transition" });
       expect(await auditCount()).toBe(before);
       expect(await expenseRead(dexter, theirs.expenseId)).toMatchObject({ status: "open", paidBackBy: null });
       expect(await itemsOf(dexter, "paid_you_back")).toEqual([]); // not asked a yes that would be refused
+      expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ next: "fix_expense" })]);
     });
 
     it("a yes while the colleague's Bill is on one of their Claims", async () => {
@@ -373,8 +389,15 @@ describe("Undo of the link", () => {
     const world = await sharedBill();
     await linked(world);
     ok(await books.execute(world.mickey, { type: "ReturnBill", billId: world.payback.billId }));
-    ok(await books.execute(world.dexter, undo(world.theirs.billId)));
+    // Mickey's copy is cancelled, so Dexter's shares it with no one: his to claim again, said before and after (no Check).
+    const back = { type: "BillMergeUndone", billId: world.theirs.billId, expenseId: world.theirs.expenseId, intoBillId: world.payback.billId, claimable: true };
+    for (const [actor, billId] of [[world.dexter, world.theirs.billId], [world.mickey, world.payback.billId]] as const) {
+      const preview = await books.preview(actor, undo(billId));
+      expect(preview.ok && preview.events).toContainEqual(back);
+    }
+    expect(ok(await books.execute(world.dexter, undo(world.theirs.billId))).events).toContainEqual(back);
     expect(await expenseRead(world.dexter, world.theirs.expenseId)).toMatchObject({ status: "open", paidBackBy: null });
+    ok(await books.execute(world.dexter, { type: "CreateClaim", billIds: [world.theirs.billId] }));
   });
 
   it("the colleague can always undo: Mickey closing his Payback afterwards does not trap Dexter's Expense", async () => {
@@ -392,6 +415,14 @@ describe("Undo of the link", () => {
     expect(preview.ok && preview.events).toContainEqual({ type: "PaybackLinkUndone", expenseId: world.theirs.expenseId, paybackExpenseId: world.payback.expenseId, claimantId: world.dexter.claimantId });
   });
 
+  it("the undo puts reimb:ready back on Dexter's documents, as the yes took the reimb:* tags off them", async () => {
+    const world = await sharedBill();
+    await linked(world);
+    const retag = [{ name: "paperless.setTags", data: { expenseId: world.theirs.expenseId, addTags: ["reimb:ready"], removeTags: ["reimb:claimed", "reimb:reimbursed"] } }];
+    expect(await books.preview(world.dexter, undo(world.theirs.billId))).toMatchObject({ ok: true, jobs: retag });
+    expect(await books.preview(world.mickey, undo(world.payback.billId))).toMatchObject({ ok: true, jobs: retag });
+  });
+
   it("the paying Claimant may undo too, naming his own Bill", async () => {
     const world = await sharedBill();
     await linked(world);
@@ -407,10 +438,12 @@ describe("Undo of the link", () => {
   });
 
   it("Unlocked by recall: once that Claim is recalled to draft, the undo is allowed again and the Bill comes off the draft", async () => {
-    const { mickey, dexter, theirs, claimId } = await submittedAfterLink();
+    const world = await submittedAfterLink();
+    const { mickey, dexter, theirs, claimId } = world;
     ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
-    const undone = ok(await books.execute(dexter, undo(theirs.billId)));
-    expect(undone.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMergeUndone", "PaybackLinkUndone", "DraftClaimRemoved"]);
+    const preview = await books.preview(mickey, undo(world.payback.billId));
+    expect(preview.ok && preview.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMergeUndone", "PaybackLinkUndone", "DraftClaimRemoved"]);
+    ok(await books.execute(dexter, undo(theirs.billId)));
     expect(await expenseRead(dexter, theirs.expenseId)).toMatchObject({ status: "open", bills: [expect.objectContaining({ id: theirs.billId, status: "ready" })] });
   });
 
@@ -420,9 +453,43 @@ describe("Undo of the link", () => {
     await linked(world);
     const other = await holding(mickey, randomInt(10 ** 9, 2 ** 47), `ST-${randomInt(10 ** 9)}`, false);
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId, other.billId] }));
-    const undone = ok(await books.execute(dexter, undo(theirs.billId)));
-    expect(undone.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMergeUndone", "PaybackLinkUndone"]);
+    const preview = await books.preview(mickey, undo(payback.billId));
+    expect(preview.ok && preview.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMergeUndone", "PaybackLinkUndone"]);
+    ok(await books.execute(dexter, undo(theirs.billId)));
     expect((await expenseRead(mickey, other.expenseId)).bills).toEqual([expect.objectContaining({ id: other.billId, status: "claimed" })]);
+  });
+
+  it("only the two Claimants undo: an admin, who reaches both, is refused", async () => {
+    const world = await sharedBill();
+    await linked(world);
+    const admin = await named("Minnie", ["claimant", "admin"]);
+    const before = await auditCount();
+    expect(await books.execute(admin, undo(world.theirs.billId))).toEqual({ ok: false, reason: "forbidden" });
+    expect(await books.execute(admin, undo(world.payback.billId))).toEqual({ ok: false, reason: "forbidden" });
+    expect(await auditCount()).toBe(before);
+  });
+
+  it("PB4: the colleague's undo result carries nothing of Mickey's books now; Mickey's audit still records each change", async () => {
+    const world = await sharedBill({ mickeyDocument: null });
+    const { mickey, dexter, payback, theirs } = world;
+    await linked(world);
+    const other = await holding(mickey, randomInt(10 ** 9, 2 ** 47), `ST-${randomInt(10 ** 9)}`, false);
+    const moved = ok(await books.execute(mickey, { type: "MoveBill", billId: payback.billId, toExpenseId: other.expenseId }));
+    expect(moved.events.length).toBeGreaterThan(0);
+    const created = ok(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId] })).events[0];
+    if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
+    const preview = await books.preview(dexter, undo(theirs.billId));
+    const undone = ok(await books.execute(dexter, undo(theirs.billId)));
+    for (const shown of [preview, undone]) {
+      expect(shown.ok && shown.events.map((e) => e.type)).toEqual(["BillMergeUndone", "PaybackLinkUndone"]);
+      expect(JSON.stringify(shown)).not.toMatch(new RegExp(`${other.expenseId}|${created.claimId}`));
+    }
+    const rows = await db.select().from(auditLog).where(inArray(auditLog.entityId, [payback.billId, created.claimId])).orderBy(auditLog.id);
+    expect(rows.filter((r) => r.command === "UndoPaybackLink").map(({ actorId, ownerId, event }) => ({ actorId, ownerId, event }))).toEqual([
+      { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "BillRemovedFromClaim" },
+      { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "DocumentReturned" },
+      { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "DraftClaimRemoved" },
+    ]);
   });
 
   it("a third Claimant is not_found, and a Bill no link joined is invalid_transition", async () => {

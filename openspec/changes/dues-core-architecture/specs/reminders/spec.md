@@ -51,6 +51,10 @@ The system SHALL raise an attention item for each of these conditions: Draft wai
 - **WHEN** two Claimants hold the same Bill with no link
 - **THEN** "Link as payback?" is raised for both
 
+#### Scenario: Link as payback says why no link can be made
+- **WHEN** an offer or a yes would be refused
+- **THEN** "Link as payback?" says why instead of offering or waiting: "can't link: held by 3", "other side already a Payback", or, for the colleague whose Expense would refuse the yes, "fix your Expense first"
+
 #### Scenario: Paid you back
 - **WHEN** the paying Claimant offers the link
 - **THEN** the colleague's "Link as payback?" becomes "Paid you back?" with yes and no

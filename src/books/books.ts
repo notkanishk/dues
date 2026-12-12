@@ -960,10 +960,14 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
   });
   // And nothing is written to one: what a command creates is the Actor's or a locked owner's (checked, not assumed).
   if (entries.some((e) => !owners.includes(e.ownerId))) throw new OwnersMoved();
+  // The colleague of a Payback link is shown only what changed in their own books (owner PB4): a "no", which changes only
+  // the payer's, and their undo, whose changes to the payer's Bill, draft and document stay in the payer's audit.
+  const colleague =
+    (command.type === "AnswerPaybackLink" && command.answer === "no") ||
+    (command.type === "UndoPaybackLink" && decision.events.some((e) => e.type === "PaybackLinkUndone" && e.claimantId === actor.claimantId));
   return {
     ok: true,
-    // A "no" changes only the payer's books: the colleague who declined is shown none of its ids (owner PB4); audited as the payer's.
-    events: command.type === "AnswerPaybackLink" && command.answer === "no" ? [] : decision.events,
+    events: colleague ? decision.events.filter((_, i) => entries[i]!.ownerId === actor.claimantId) : decision.events,
     entries,
     jobs: decision.jobs,
     commit: async () => {

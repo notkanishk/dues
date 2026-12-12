@@ -218,7 +218,12 @@ describe("Owed to university, Check match and Claim unpaid", () => {
     ];
     // The Payback's side offers, the other waits (owner PB1); neither a Payback: both may say "this was a Payback" (PB6).
     expect(itemsFor({ shared: [shared[0]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-a", otherClaimantId: b, next: "offer" }]);
-    expect(itemsFor({ shared: [shared[1]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherClaimantId: a, next: "waiting" }]);
+    const theirs = expense({ id: "e-b", claimantId: b, bills: [bill({ id: "b-b" })] });
+    expect(itemsFor({ expenses: [theirs], shared: [shared[1]!] })).toEqual([{ rule: "link_as_payback", title: "Link as payback?", billId: "b-b", otherClaimantId: a, next: "waiting" }]);
+    // Why no link can be made, instead of offer or waiting (orchestrator, 13 Dec 2026).
+    expect(itemsFor({ shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "fix_expense" })]); // their yes would be refused (PB3)
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherPayback: true }] })).toEqual([expect.objectContaining({ next: "both_paybacks" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "three_holders" })]);
     expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
     expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
   });

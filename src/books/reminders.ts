@@ -36,10 +36,18 @@ export type AttentionItem =
   | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
   | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
   /**
-   * Who acts next (owner PB1, PB6): offer, this side is the Payback; waiting, the other side is, or this side offered;
-   * mark_payback, neither side is a Payback, so either may say "this was a Payback".
+   * Who acts next (owner PB1, PB6): offer, this side is the Payback and an offer would be made; waiting, the other side is,
+   * or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
+   * can be made (orchestrator, 13 Dec 2026): three_holders, "can't link: held by 3"; both_paybacks, "other side already a
+   * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first".
    */
-  | { readonly rule: "link_as_payback"; readonly title: "Link as payback?"; readonly billId: string; readonly otherClaimantId: string; readonly next: "offer" | "waiting" | "mark_payback" }
+  | {
+      readonly rule: "link_as_payback";
+      readonly title: "Link as payback?";
+      readonly billId: string;
+      readonly otherClaimantId: string;
+      readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense";
+    }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
 
@@ -106,7 +114,26 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     items.push(
       s.otherOffered && s.otherPayback && s.otherHolders === 1 && askable(s.billId)
         ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
-        : { rule: "link_as_payback", title: "Link as payback?", billId: s.billId, otherClaimantId: s.otherClaimantId, next: s.offered ? "waiting" : s.payback ? "offer" : s.otherPayback ? "waiting" : "mark_payback" },
+        : {
+            rule: "link_as_payback",
+            title: "Link as payback?",
+            billId: s.billId,
+            otherClaimantId: s.otherClaimantId,
+            next:
+              s.otherHolders > 1
+                ? "three_holders"
+                : s.payback && s.otherPayback
+                  ? "both_paybacks"
+                  : s.offered
+                    ? "waiting"
+                    : s.payback
+                      ? "offer"
+                      : !s.otherPayback
+                        ? "mark_payback"
+                        : askable(s.billId)
+                          ? "waiting"
+                          : "fix_expense",
+          },
     );
   return items;
 }
