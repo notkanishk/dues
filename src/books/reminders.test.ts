@@ -147,6 +147,14 @@ describe("Invoice waiting reminder", () => {
     expect(itemsFor({ expenses: [done] })).toEqual([]);
   });
 
+  it("Split order: one Bill Fulfilled without a document and one still expected raise both Goods late and Invoice waiting (owner M2, per Bill)", () => {
+    const split = delivered("2026-11-25", [bill({ fulfilledOn: "2026-11-25", amount: rupees(20000) }), bill({ id: "b-2", amount: rupees(30000) })]);
+    expect(itemsFor({ expenses: [split] })).toEqual([
+      { rule: "goods_late", title: "Goods late", expenseId: "e-1", billId: "b-2", days: 15 },
+      { rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 },
+    ]);
+  });
+
   it("Goods still expected at day 15 raise only Goods late; Invoice waiting comes once they are delivered (owner M2)", () => {
     expect(itemsFor({ expenses: [expense({ paidOn: "2026-11-25" })] })).toEqual([{ rule: "goods_late", title: "Goods late", expenseId: "e-1", billId: "b-1", days: 15 }]);
     expect(itemsFor({ expenses: [delivered("2026-11-25", [bill({ fulfilledOn: "2026-12-09" })])] })).toEqual([{ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-1", days: 15 }]);

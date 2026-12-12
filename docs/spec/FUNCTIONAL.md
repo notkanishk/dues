@@ -353,7 +353,7 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 | Goods late | Bill `expected` > 7 days after paid_on |
 | Refund owed | Refund `expected` > 10 days |
 | Mismatch | Nothing expected (no expected Bill or Refund) but Bills + Refunds ≠ Payment; fires at once. Fix: add a Bill, record a Refund, or correct the amount |
-| Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on with a delivered Bill lacking a document (goods still expected: Goods late only): the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
+| Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on with a Fulfilled Bill lacking a document (a Bill still expected is Goods late's, per Bill): the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
 | Needs description | Expense without "what for" (one grouped item; daily nudge) |
 | Couldn't read | Payment proof whose amount couldn't be extracted |
 | Owed to university | Owed to university record `open` |

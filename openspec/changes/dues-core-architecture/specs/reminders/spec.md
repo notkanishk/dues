@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Needs-attention rules
-The system SHALL raise an attention item for each of these conditions: Draft waiting (an Expense draft for more than 24 hours since it was logged); Goods late (a Bill expected more than 7 days after the paid-on date); Refund owed (a Refund expected for more than 10 days); Mismatch (nothing expected but Bills plus Refunds plus the amount written off differ from the Payment, raised at once); Invoice waiting (an Expense in Waiting for invoice for more than 14 days after the paid-on date with a delivered Bill that lacks a document, raised once; the only invoice reminder); Needs description (an Expense without "what for"); Couldn't read (a Payment proof whose amount could not be extracted); Owed to university (a record with status open); Check match (a Bill attached with another candidate Expense, not confirmed); Link as payback? (the same Bill held by two Claimants with no link); Claim unpaid (a Claim submitted more than 45 days); Possible duplicate (a duplicate-guard warning).
+The system SHALL raise an attention item for each of these conditions: Draft waiting (an Expense draft for more than 24 hours since it was logged); Goods late (a Bill expected more than 7 days after the paid-on date); Refund owed (a Refund expected for more than 10 days); Mismatch (nothing expected but Bills plus Refunds plus the amount written off differ from the Payment, raised at once); Invoice waiting (an Expense in Waiting for invoice for more than 14 days after the paid-on date with a Fulfilled Bill that lacks a document, raised once; the only invoice reminder); Needs description (an Expense without "what for"); Couldn't read (a Payment proof whose amount could not be extracted); Owed to university (a record with status open); Check match (a Bill attached with another candidate Expense, not confirmed); Link as payback? (the same Bill held by two Claimants with no link); Claim unpaid (a Claim submitted more than 45 days); Possible duplicate (a duplicate-guard warning).
 
 #### Scenario: Draft waiting
 - **WHEN** a draft Expense is 25 hours old
@@ -104,14 +104,14 @@ The system SHALL deliver the nudge of document-intake and a daily nudge at the C
 - **THEN** no push is sent and items still appear in the app
 
 ### Requirement: Invoice waiting reminder
-The system SHALL raise one invoice reminder, and only one, when an Expense has waited for its Bill for more than 14 days after the paid-on date and any of its live Bills has been delivered without a document; while goods are still expected only Goods late SHALL be raised for them, reading "Ask <name> for the <vendor> invoice" when the Orderer is someone else.
+The system SHALL raise one invoice reminder, and only one, when an Expense has waited for its Bill for more than 14 days after the paid-on date and any of its live Bills is Fulfilled without a document, while goods still expected on another Bill are raised only as Goods late, and the item SHALL read "Ask <name> for the <vendor> invoice" when the Orderer is someone else.
 
 #### Scenario: Own order
-- **WHEN** an Expense with the Claimant as Orderer has waited 15 days for its Bill
+- **WHEN** an Expense with the Claimant as Orderer, its goods arrived (Fulfilled), has waited 15 days for its Bill
 - **THEN** one "Invoice waiting" item is raised
 
 #### Scenario: Colleague ordered
-- **WHEN** an Expense ordered by Daisy from Sample Tools has waited 15 days
+- **WHEN** an Expense ordered by Daisy from Sample Tools, its goods arrived (Fulfilled), has waited 15 days
 - **THEN** the item reads "Ask Daisy for the Sample Tools invoice"
 
 #### Scenario: Only once
@@ -131,12 +131,16 @@ The system SHALL raise one invoice reminder, and only one, when an Expense has w
 - **THEN** the same "Invoice waiting" item is raised and no other invoice reminder exists
 
 #### Scenario: Split order still waiting
-- **WHEN** an online order has two Bills, one with its invoice and one delivered with none, 15 days after paid-on
+- **WHEN** an online order has two Bills, one with its invoice and one Fulfilled with none, 15 days after paid-on
 - **THEN** one "Invoice waiting" item is raised and the Expense stays in Waiting for invoice
 
-#### Scenario: Goods not delivered
+#### Scenario: Goods not yet Fulfilled
 - **WHEN** an online order's goods are still expected 15 days after paid-on
-- **THEN** only "Goods late" is raised, and "Invoice waiting" follows once the goods are delivered without a document
+- **THEN** only "Goods late" is raised, and "Invoice waiting" follows once the goods are Fulfilled without a document
+
+#### Scenario: Split order, one Bill late and one Fulfilled without a document
+- **WHEN** an online order has one Bill Fulfilled with no document and one Bill still expected, 15 days after paid-on
+- **THEN** both "Goods late" (for the expected Bill) and "Invoice waiting" (for the Expense) are raised
 
 ### Requirement: The viewer's own items
 The system SHALL show the attention items, the daily nudge and Home's lists for the viewer's own books by default, and SHALL show an admin other Claimants' only on an "Everyone" view the admin chooses.
