@@ -591,6 +591,7 @@ describe("property: decoys on the page", () => {
         if (d.status === "clean" && d.value !== null) {
           seen.date++;
           expect([...counts]).toEqual([1]); // one invoice in the document
+          expect(p.kind).not.toBe("payment_confirmation"); // its Payment date is its own reading, no second witness
           // the page always has two date labels, so only a label naming the invoice or bill is clean
           expect(mine.some((r) => r.bill_date != null && /\b(invoice|inv|bill) dated?\b|\bdate of (invoice|bill)\b/.test(words(r.bill_date_label)))).toBe(true);
           expect(yOf(d.located)).toBe(80);
@@ -676,9 +677,10 @@ describe("the Payment decides a clean total (redesign, owner Q42, 12 Dec 2026)",
     expect(open(read({}, bill, { amount: rupees(1000000), date: "2026-11-12" }).fields.grand_total).reasons).toEqual(["conflict"]);
   });
 
-  it("a Payment proof's total stops even equal to the Payment: its Payment comes from its own reading, no second witness", () => {
+  it("a Payment proof's total and date stop even equal to the Payment: its Payment comes from its own reading, no second witness", () => {
     const p = read({ kind: "payment_confirmation" }, bill);
     expect(open(p.fields.grand_total)).toMatchObject({ status: "stop", value: rupees(472000), reasons: ["no_payment"] });
+    expect(open(p.fields.bill_date)).toMatchObject({ status: "stop", reasons: ["no_payment"] });
   });
 
   it.each<[string, string | null]>([

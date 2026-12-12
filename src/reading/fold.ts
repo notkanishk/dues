@@ -257,7 +257,7 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
         }
       }
       if (f === "bill_date") {
-        if (!payment) reasons.push("no_payment");
+        if (!payment || kind === "payment_confirmation") reasons.push("no_payment"); // a proof's Payment date is its own reading
         // a Payment date that is not an ISO day never compares: no month-first parse, and NaN never passes
         else if (single && !(validDate(payment.date) && days(single.candidate.value as string, payment.date) <= PAYMENT_DAYS)) reasons.push("conflict");
       }
