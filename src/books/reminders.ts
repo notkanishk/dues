@@ -39,14 +39,16 @@ export type AttentionItem =
    * Who acts next (owner PB1, PB6): offer, this side is the Payback and an offer would be made; waiting, the other side is,
    * or this side offered; mark_payback, neither side is a Payback, so either may say "this was a Payback". Or why no link
    * can be made (orchestrator, 13 Dec 2026): three_holders, "can't link: held by 3"; both_paybacks, "other side already a
-   * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first".
+   * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first";
+   * payback_not_open, this side is the Payback but its Expense is a draft or closed, so the offer would be refused, "can't
+   * link: your Expense is a draft or closed".
    */
   | {
       readonly rule: "link_as_payback";
       readonly title: "Link as payback?";
       readonly billId: string;
       readonly otherClaimantId: string;
-      readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense";
+      readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense" | "payback_not_open";
     }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
@@ -110,6 +112,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   // turns the colleague's item into its yes / no (owner PB1).
   // Never a yes the link would refuse (PB3, or a third Claimant holding a copy): the colleague sees Link as payback? instead.
   const askable = (billId: string) => snapshot.expenses.some((e) => e.bills.some((b) => b.id === billId && linkable(e, b)));
+  // The offer's own gate (core OfferPaybackLink): the Payback's Expense a draft or closed refuses it.
+  const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
   for (const s of snapshot.shared ?? [])
     items.push(
       s.otherOffered && s.otherPayback && s.otherHolders === 1 && askable(s.billId)
@@ -127,7 +131,9 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                   : s.offered
                     ? "waiting"
                     : s.payback
-                      ? "offer"
+                      ? notOpen(s.billId)
+                        ? "payback_not_open"
+                        : "offer"
                       : !s.otherPayback
                         ? "mark_payback"
                         : askable(s.billId)

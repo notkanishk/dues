@@ -53,7 +53,7 @@ The system SHALL raise an attention item for each of these conditions: Draft wai
 
 #### Scenario: Link as payback says why no link can be made
 - **WHEN** an offer or a yes would be refused
-- **THEN** "Link as payback?" says why instead of offering or waiting: "can't link: held by 3", "other side already a Payback", or, for the colleague whose Expense would refuse the yes, "fix your Expense first"
+- **THEN** "Link as payback?" says why instead of offering or waiting: "can't link: held by 3", "other side already a Payback", or, for the colleague whose Expense would refuse the yes, "fix your Expense first", or, for the Payback's Claimant whose Expense is a draft or closed, "can't link: your Expense is a draft or closed"
 
 #### Scenario: Paid you back
 - **WHEN** the paying Claimant offers the link
