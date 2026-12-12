@@ -96,4 +96,13 @@ describe("a box's name (round 3)", () => {
     for (const x of cd) expect(x.aria).toContain(x.tag);
     expect(cd.map((x) => x.tag)).toContain("1/2");
   });
+
+  it("P3-1: two readings in one place are not read 'one slash two'", async () => {
+    const actor: Actor = { claimantId: "box-name2", roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    const bs = (await fixtureReview.load(actor)).bills;
+    const two = boxesFor(bs[1], bs).find((x) => x.kind === "cd" && x.tag === "1/2")!;
+    expect(two.aria).toContain("1/2, candidates 1 and 2");
+    expect(two.aria).not.toMatch(/candidate 1\/2/);
+  });
 });
