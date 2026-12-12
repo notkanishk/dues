@@ -86,7 +86,7 @@ export function Crop({ bill, bills, k, o, right, act }: { bill: ReviewBill; bill
   const f = bill.fields[k];
   const name =
     (o.cand !== undefined && f.candidates
-      ? W.ARIA.candidateCrop(k, f.candidates.map((c, i) => (c.box.page === place.box.page && c.box.rect.join() === place.box.rect.join() ? i + 1 : 0)).filter(Boolean).join(" or "))
+      ? W.ARIA.candidateCrop(k, f.candidates.map((c, i) => (c.box.page === place.box.page && c.box.rect.join() === place.box.rect.join() ? i + 1 : 0)).filter(Boolean))
       : W.ARIA.asPrinted(k)) + (multi ? W.ARIA.onPage(page.number) : "");
   const spec = JSON.stringify([place, lab?.rect ?? null, boxesFor(bill, bills).filter((x) => x.key === k)]);
   useLayoutEffect(() => {
