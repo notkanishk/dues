@@ -138,13 +138,17 @@ The system SHALL let the Claimant resolve a warning as "same thing" (merge or cl
 - **THEN** a new warning is raised for the new pair
 
 ### Requirement: Cross-Claimant disclosure
-The system SHALL show a Claimant who hits another Claimant's Bill only that the Bill is already claimed (in the Ledger or on a Claim) or, when it is on no Claim yet, held, and by whom, and MUST NOT show the other Claimant's details.
+The system SHALL show a Claimant who hits another Claimant's Bill only that the Bill is already claimed (in the Ledger or on a submitted Claim) or, when it is on no submitted Claim yet (a Draft Claim's too), held, and by whom, and MUST NOT show the other Claimant's details.
 
 #### Scenario: Cross-Claimant hit
 - **WHEN** a Claimant's Bill matches another Claimant's Ledger line
 - **THEN** the message states that it is already claimed and by whom
 - **AND** no amount, description or Expense of the other Claimant is shown beyond what is needed to identify the match
 
-#### Scenario: Cross-Claimant Bill on no Claim yet
-- **WHEN** a Claimant's Bill matches another Claimant's Bill that is on no Claim
+#### Scenario: Cross-Claimant Bill on no submitted Claim yet
+- **WHEN** a Claimant's Bill matches another Claimant's Bill that is on no Claim, or only on a Draft Claim
 - **THEN** the message states that it is held, not claimed, and by whom
+
+#### Scenario: Cross-Claimant Bill on a submitted Claim
+- **WHEN** a Claimant's Bill matches another Claimant's Bill on a submitted Claim
+- **THEN** the message states that it is already claimed and by whom

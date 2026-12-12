@@ -1135,7 +1135,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
      * description: each Expense's). The Actor's own; an admin's by session: every Claimant's (D6). Nothing is stored.
      * A Possible duplicate names what its Bill meets: by its Reference (a Ledger line: its Claim's name) when it is the
-     * same Claimant's, else only by whom it is already claimed (a Ledger line, or a Bill on a Claim) or else held
+     * same Claimant's, else only by whom it is already claimed (a Ledger line, or a Bill on a submitted Claim) or else held (a Draft Claim's too)
      * (duplicate-guard "Cross-Claimant disclosure"; owner, 12 Dec 2026: W2).
      */
     async items(actor: Actor, now: Date) {
@@ -1161,9 +1161,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
                     otherId: item.otherId,
                     claimantId,
                     reference: referenceOf(item.billId),
-                    ...(claimNames.has(item.otherId) || onClaim.has(item.otherId)
-                      ? { claimedBy: names.get(item.otherClaimantId) ?? null }
-                      : { heldBy: names.get(item.otherClaimantId) ?? null }),
+                    [claimNames.has(item.otherId) || onClaim.has(item.otherId) ? "claimedBy" : "heldBy"]: names.get(item.otherClaimantId) ?? null,
                   }
               : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
