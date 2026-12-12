@@ -62,7 +62,8 @@ describe("the bar (question A, 11 Dec)", () => {
     fixtureReview.address?.(actor, { reset: true });
     const html = renderToStaticMarkup(<Review batch={await fixtureReview.load(actor)} start={null} />);
     const bar = html.slice(html.indexOf('<header class="bar"'), html.indexOf("</header>"));
-    expect(bar).toContain('<span class="cnt">Bills 1 of 5</span>');
+    // the wordmark and the count share one baseline (12 Dec): one span holds both
+    expect(bar).toMatch(/<span class="who"><a class="brand"[^]*?<\/a><span class="cnt">Bills 1 of 5<\/span><\/span>/);
     expect(bar).not.toMatch(/class="[^"]*\bbk\b|>Home</);
     expect(bar.match(/<a\b[^>]*>/g)).toEqual(['<a class="brand" aria-label="Dues, Home" href="/">']);
     expect(bar.indexOf("<a ")).toBeLessThan(bar.search(/<button\b/)); // the first Tab stop in the bar

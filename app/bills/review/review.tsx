@@ -362,8 +362,10 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
   return (
     <>
       <h1 className="sr">{W.BAR.review(b.ref)}</h1>
-      {!phone && <Brand />}
-      <span className="cnt">{W.BAR.count(s.idx + 1, s.bills.length)}</span>
+      <span className="who">
+        {!phone && <Brand />}
+        <span className="cnt">{W.BAR.count(s.idx + 1, s.bills.length)}</span>
+      </span>
       <span className="marks" role="group" aria-label={W.BAR.marks} ref={marks}>
         {s.bills.map((x) => {
           // the Bill's worst state (comp 983-986): a ring only when everything unconfirmed is on the page

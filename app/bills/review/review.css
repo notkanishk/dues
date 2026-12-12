@@ -18,7 +18,7 @@
   --plate: #191C1A; --plate-2: #1F2320; --pocket: #0A0B0A; --line: rgba(255, 255, 255, .07);
   --seg-half: rgba(124, 130, 123, .45); --accent-text: #A48BFF;
   --accent-soft: rgba(142, 114, 247, .16); --accent-line: rgba(142, 114, 247, .34);
-  --low-soft: rgba(245, 165, 36, .12);
+  --low-soft: rgba(245, 165, 36, .12); --low-fill: #F5A524; --on-low: #111312;
   --over: #FF5C4D; --over-text: #FF8D82; --over-soft: rgba(255, 92, 77, .10);
   --tint: rgba(241, 243, 238, .07); --scrim: rgba(0, 0, 0, .58);
   --figw: 500;
@@ -67,7 +67,7 @@
     --plate: #F4F3F8; --plate-2: #F9F8FC; --pocket: #D5D3DE; --line: rgba(23, 20, 31, .09);
     --seg-half: rgba(107, 103, 119, .45); --accent-text: #4F35C8;
     --accent-soft: rgba(106, 75, 234, .12); --accent-line: rgba(106, 75, 234, .36);
-    --low-soft: rgba(168, 106, 0, .10);
+    --low-soft: rgba(168, 106, 0, .10); --low-fill: #6B4200; --on-low: #FFFFFF;
     --over: #D5382A; --over-text: #AE2A1F; --over-soft: rgba(213, 56, 42, .08);
     --tint: rgba(23, 20, 31, .06); --scrim: rgba(40, 30, 80, .36);
     --figw: 600;
@@ -176,6 +176,8 @@
 .review .bar { height: var(--bar-h); flex: none; display: flex; align-items: center; gap: 16px; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--bg); font: 400 13px/1.45 var(--f-t); color: var(--ink-2); overflow: hidden; white-space: nowrap; }
 /* the end's bar: the wordmark alone, where the bench's bar had it, over the room */
 .review .bar.endbar { position: absolute; inset: 0 0 auto 0; z-index: 1; background: none; border-bottom-color: transparent; } /* the hairline kept, unseen: the wordmark sits to the half pixel where it sat */
+/* the wordmark and the count share one baseline; the pair sits centred, as the marks do */
+.review .bar .who { display: inline-flex; align-items: baseline; flex: none; }
 .review .brand { display: inline-flex; align-items: baseline; flex: none; font: 500 22px/1 var(--f-n); letter-spacing: -.03em; color: var(--ink); margin-right: 8px; text-decoration: none; border-radius: 6px; }
 .review .brand svg { display: block; margin-right: .5px; }
 .review .bar .cnt { color: var(--ink); font-weight: 600; font-variant-numeric: lining-nums tabular-nums; }
@@ -325,9 +327,9 @@
 .review .A-hero .B-read { margin-top: 0; }
 .review :is(.B-read.L, .A-hero:has(.strip .crop.slot) .B-read) { text-align: left; }
 .review :is(.B-read.L ~ .B-ev, .A-hero:has(.strip .crop.slot) .B-ev) { justify-content: flex-start; }
-/* the Bill limit: ink only. Amber is the Check's; --over is the Payment's red */
+/* the Bill limit: a solid amber chip, louder than the Check's soft amber band; --over stays the Payment's red */
 .review .lim { display: grid; justify-items: end; gap: 6px; margin-top: 12px; padding-right: 12px; text-align: right; }
-.review .lim-t { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 8px 0 6px; border-radius: 4px; background: var(--ink); color: var(--bg); font: 600 12.5px/1.28 var(--f-t); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.review .lim-t { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 8px 0 6px; border-radius: 4px; background: var(--low-fill); color: var(--on-low); font: 600 12.5px/1.28 var(--f-t); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
 .review .lim-t svg { width: 14px; height: 14px; flex: none; }
 .review .lim-x { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); text-wrap: balance; }
 /* a left-aligned hero (no text layer, or an empty slot) takes the mark on its left */
@@ -429,8 +431,9 @@
 .review #end .endd .g { margin-top: 2px; }
 .review #end .endd .st { font: 500 14px/1.429 var(--f-t); font-variant-numeric: lining-nums tabular-nums; }
 .review #end .endd .nw { white-space: nowrap; } /* "B-433 ₹30.00 less" never breaks */
-/* the end's Bill limit line: the differs line's form, in ink */
-.review :is(.g, .st).s-limit { color: var(--ink); }
+/* the end's Bill limit line: the differs line's form, in amber */
+.review .g.s-limit { color: var(--low); }
+.review .st.s-limit { color: var(--low-text); }
 .review #end .endq { color: var(--ink-2); }
 .review #end .endu { margin-top: 8px; position: relative; }
 /* the batch would not load (error.tsx): the end's ground and heading, one message and Try again */
