@@ -66,8 +66,8 @@ export const billWord = (b: ReviewBill, bills: readonly ReviewBill[]) =>
 export const blockedText = (why: "unseen" | "reading") => (why === "unseen" ? W.UNSEEN : W.READING);
 
 /** The Bill limit as the screen writes it, and its spoken last part when this Bill is over it. */
-export const LIMIT = formatRupees(BILL_LIMIT);
-export const overWords = (b: ReviewBill) => (overLimit(b) ? W.LIMIT.spoken(LIMIT) : undefined);
+export const BILL_LIMIT_TEXT = formatRupees(BILL_LIMIT);
+export const overWords = (b: ReviewBill) => (overLimit(b) ? W.LIMIT_WORDS.spoken(BILL_LIMIT_TEXT) : undefined);
 
 export const arrival = (b: ReviewBill, ctx: Ctx) => W.arrival(b.ref, stops(b, ctx).length, b.confirmed, b.reading === "reading" && !b.confirmed, overWords(b));
 /** The bar's mark for a Bill, by name. */

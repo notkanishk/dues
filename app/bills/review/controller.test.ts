@@ -8,7 +8,7 @@ import { historyKey } from "./undo-history";
 // Spec test 10, at the controller's seam: the undo dialog opens on what this visit did, changes nothing until
 // `undo-last` answers ok, and an open "Page and reader disagree" choice is its newest step.
 let n = 0;
-async function screen(opts: { hold?: boolean } = {}) {
+async function screen(opts: { hold?: boolean | ReviewCommand["type"] } = {}) {
   const actor: Actor = { claimantId: `ctl-${n++}`, roles: ["claimant"], via: "session" };
   fixtureReview.address?.(actor, { reset: true });
   const batch = await fixtureReview.load(actor);
@@ -17,7 +17,7 @@ async function screen(opts: { hold?: boolean } = {}) {
   let release: (() => void) | null = null;
   const act = vi.fn(async (cmd: ReviewCommand): Promise<ActResult> => {
     sent.push(cmd);
-    if (opts.hold && cmd.type === "undo-last") await new Promise<void>((r) => (release = r));
+    if (cmd.type === (opts.hold === true ? "undo-last" : opts.hold)) await new Promise<void>((r) => (release = r));
     return fixtureReview.act(actor, cmd);
   });
   const c = controller(
@@ -350,5 +350,47 @@ describe("the Bill limit, crossed by an answer (12 Dec)", () => {
     h = heard(seen, t.get());
     expect(h.text).toMatch(/Total is now over ₹10,000\.00$/);
     expect(heard(h.seen, t.get()).text).toBe(""); // said once
+  });
+
+  it("judges the Bill the answer changed: undo-last back on another Bill says it is no longer over", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.go(1); // B-432, under
+    t.c.startEdit("total");
+    t.c.commitEdit("total", "12,000.00");
+    await t.settle();
+    t.c.go(1); // B-433
+    const seen = heard({}, t.get()).seen;
+    t.c.historyOpen();
+    t.c.historyApply();
+    await t.settle();
+    expect(t.get().bills[t.get().idx].ref).toBe("B-432");
+    expect(heard(seen, t.get()).text).toMatch(/^Undone: [^]*Bill B-432, [^]*Total is no longer over ₹10,000\.00$/);
+  });
+  it("judges the Bill the answer changed, even after moving on while it was sent", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen({ hold: "set" });
+    t.c.startEdit("total"); // B-431, over
+    t.c.commitEdit("total", "9,000.00");
+    t.c.go(1);
+    const seen = heard({}, t.get()).seen;
+    t.release();
+    await t.settle();
+    expect(heard(seen, t.get()).text).toBe("Total is no longer over ₹10,000.00");
+  });
+  it("arriving at the Bill that crossed over says it once, in the arrival", async () => {
+    const { heard } = await import("./controller");
+    const t = await screen();
+    t.c.startEdit("total"); // B-431, over
+    t.c.commitEdit("total", "9,000.00");
+    await t.settle();
+    t.c.go(1);
+    const seen = heard({}, t.get()).seen;
+    t.c.historyOpen();
+    t.c.historyApply(); // undo-last: back to B-431, over again
+    await t.settle();
+    const text = heard(seen, t.get()).text;
+    expect(text).toMatch(/Bill B-431, [^]*, over ₹10,000\.00$/);
+    expect(text).not.toMatch(/Total is now over/);
   });
 });

@@ -114,7 +114,9 @@ describe("the end lists the Bills over the Bill limit (12 Dec)", () => {
     const { End } = await import("./review");
     const st = over(await done(), "B-434", 1_240_000);
     const html = renderToStaticMarkup(<End s={st} say={() => {}} />);
-    expect(html).toMatch(/s-conflict">\d differ[^<]*<\/span><\/div><div class="endd"><svg class="g s-limit"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="st s-limit">2 are over ₹10,000\.00: B-431 ₹18,643\.42, B-434 ₹12,400\.00<\/span><\/div>/);
+    expect(html).toMatch(/s-conflict">\d differ[^]*?<\/span><\/span><\/div><div class="endd"><svg class="g s-limit"[^>]*aria-hidden="true"[^>]*>.*?<\/svg><span class="st s-limit">2 are over ₹10,000\.00: <span class="nw">B-431 ₹18,643\.42<\/span>, <span class="nw">B-434 ₹12,400\.00<\/span><\/span><\/div>/);
+    // each Reference stays with its figure: never broken inside "B-433" or between it and its Total, in either line
+    expect(html).toMatch(/s-conflict">\d differ[^<:]*: <span class="nw">B-43\d ₹[\d,.]+ (less|more)<\/span>/);
     const { endWords } = await import("./review");
     expect(endWords(st.bills).said).toMatch(/^All bills reviewed\. \d differ[^:]*: [^]*? 2 are over ₹10,000\.00: B-431 ₹18,643\.42, B-434 ₹12,400\.00 Build a Claim /);
   });

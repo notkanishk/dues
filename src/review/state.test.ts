@@ -78,5 +78,10 @@ describe("the Bill limit (12 Dec)", () => {
     expect(overLimit(over)).toBe(true);
     expect(stops(over, { bills: [over] })).toEqual(stops(under, { bills: [under] }));
     expect(worst(over, [over])).toBe(worst(under, [under]));
+    const { primaryInfo } = await import("@/app/bills/review/text");
+    const ui = { focus: "confirm" as const, locating: null, done: false };
+    // the primary is the same plain Confirm, neither disabled nor hinted; only its figure differs
+    expect(primaryInfo(over, { bills: [over] }, ui)).toEqual({ label: "Confirm bill · ₹18,643.42" });
+    expect(primaryInfo(under, { bills: [under] }, ui)).toEqual({ label: "Confirm bill · ₹9,999.99" });
   });
 });

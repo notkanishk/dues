@@ -159,7 +159,7 @@ export const confirmedToast = (ref: string) => `Confirmed ${ref}`;
 export const UNDO = "Undo";
 
 // The Bill limit (12 Dec; owner's words). Every form takes the limit formatted: no figure is typed here.
-export const LIMIT = {
+export const LIMIT_WORDS = {
   tag: (limit: string) => `Over ${limit}`,
   why: "Finance usually turns down a single bill this large. You can still claim it.",
   spoken: (limit: string) => `over ${limit}`, // the last part of a name or the arrival
@@ -241,11 +241,11 @@ export const ARIA = {
 
 /** R3-8: what the one status line says now. A new status, else a new toast, then the arrival if it is new;
  *  an arrival already said is never tacked onto a later message. */
-export type Heard = { s?: number; t?: number; a?: string; x?: number };
-export function spoken(seen: Heard, now: Heard & { status: string; toast?: string; cross?: string }): string {
+export type Heard = { s?: number; t?: number; a?: string; limitCrossedN?: number };
+export function spoken(seen: Heard, now: Heard & { status: string; toast?: string; limitCrossed?: string }): string {
   const st = !!now.status && now.s !== seen.s, toast = !!now.toast && now.t !== seen.t, arrived = !!now.a && now.a !== seen.a;
-  const crossed = !!now.cross && now.x !== seen.x; // the Bill limit crossed by an answer: said last, spoken only
-  return [st && now.status, !st && toast && now.toast, arrived && now.a, crossed && now.cross]
+  const crossed = !!now.limitCrossed && now.limitCrossedN !== seen.limitCrossedN; // the Bill limit crossed by an answer: said last, spoken only
+  return [st && now.status, !st && toast && now.toast, arrived && now.a, crossed && now.limitCrossed]
     .filter((x): x is string => !!x)
     .map((x) => x.replace(/\.$/, ""))
     .join(". ");

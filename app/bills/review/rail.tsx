@@ -8,7 +8,7 @@ import { formatRupees, type Money, sum } from "@/src/money/money";
 import { type Ctx, conflict, disp, type Focus, figures, isStop, parseAmount, payRel, pendingOf, sameExpense, stripCurrency } from "@/src/review/state";
 import { Glyph, LimitGlyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
-import { evText, fmtD, LIMIT, overWords, payText, primaryInfo, stateText, valueText } from "./text";
+import { evText, fmtD, BILL_LIMIT_TEXT, overWords, payText, primaryInfo, stateText, valueText } from "./text";
 import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
@@ -327,9 +327,9 @@ const Limit = ({ v }: { v: FieldView }) =>
     <div className="lim">
       <span className="lim-t">
         <LimitGlyph />
-        {W.LIMIT.tag(LIMIT)}
+        {W.LIMIT_WORDS.tag(BILL_LIMIT_TEXT)}
       </span>
-      <p className="lim-x">{W.LIMIT.why}</p>
+      <p className="lim-x">{W.LIMIT_WORDS.why}</p>
     </div>
   ) : null;
 

@@ -246,4 +246,7 @@ describe("review.css", () => {
     const fc = noComments(css).slice(noComments(css).indexOf("@media (forced-colors: active)"));
     expect(fc).toMatch(/\.review \.lim-t \{[^}]*outline:\s*1px solid CanvasText/);
   });
+  it("the end lines keep each item unbroken", () => {
+    expect(noComments(css)).toMatch(/\.review #end \.endd \.nw \{[^}]*white-space:\s*nowrap/);
+  });
 });

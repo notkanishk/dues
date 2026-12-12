@@ -2,7 +2,7 @@
 
 // Bill review's shell: the store (one reducer; its controller is controller.ts), global keys, the bar, the laptop and
 // phone layouts, the end of the batch, the toast, the Keys dialog, the undo history and the one live region.
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useSyncExternalStore } from "react";
 import { formatRupees, type Money } from "@/src/money/money";
 import type { FieldKey, ReviewBatch, ReviewBill } from "@/src/review/bill-review";
 import { blockedReason, clamp, type Ctx, type Focus, hasText, overLimit, payRel, stops, worst } from "@/src/review/state";
@@ -15,7 +15,7 @@ import { drawLeader, useLeader, useViewer } from "./page-view";
 import { type ViewHooks, type Viewer, type ViewState } from "./viewer";
 import { Column, Foot, Rail, type UI } from "./rail";
 import { UndoHistory } from "./undo-history";
-import { LIMIT, markName } from "./text";
+import { BILL_LIMIT_TEXT, markName } from "./text";
 import * as W from "./words";
 
 const phoneQ = "(max-width: 719px)";
@@ -85,7 +85,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     const h = heard(seen.current, ref.current);
     seen.current = h.seen;
     if (h.text) say(h.text);
-  }, [s.statusN, s.toast, s.arrive, s.status, s.done, s.crossN, say]);
+  }, [s.statusN, s.toast, s.arrive, s.status, s.done, s.limitCrossedN, say]);
 
   useEffect(() => {
     document.title = s.done ? W.TITLE_END : W.TITLE(s.bills[s.idx].ref);
@@ -512,7 +512,8 @@ function Phone({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
 
 // ---------- the end of the batch (B2; Docket) ----------
 
-/** The end's lines, and all it says on arrival: the differs line, then the Bills over the Bill limit, batch order. */
+/** The end's lines, and all it says on arrival: the differs line, then the Bills over the Bill limit, batch order.
+ *  Each line is its words and its items ("B-433 ₹30.00 less"), so the screen can keep every item on one line. */
 export function endWords(bills: readonly ReviewBill[]) {
   const done = bills.filter((b) => b.confirmed);
   const gapOf = (b: ReviewBill) => {
@@ -521,9 +522,27 @@ export function endWords(bills: readonly ReviewBill[]) {
   };
   const d = done.filter((b) => payRel(b, bills).k === "diff");
   const o = done.filter(overLimit);
-  const differs = d.length ? W.END.differs(d.length, d.map((b) => `${b.ref} ${gapOf(b)}`).join(", ")) : "";
-  const over = o.length ? W.END.over(o.length, LIMIT, o.map((b) => `${b.ref} ${formatRupees(b.fields.total.value as Money)}`).join(", ")) : "";
-  return { n: done.length, differs, over, said: [W.END.heading, differs, over, W.END.claim, W.END.ready(done.length), W.END.nothing].filter(Boolean).join(" ") };
+  const differs = { words: (list: string) => W.END.differs(d.length, list), items: d.map((b) => `${b.ref} ${gapOf(b)}`) };
+  const over = { words: (list: string) => W.END.over(o.length, BILL_LIMIT_TEXT, list), items: o.map((b) => `${b.ref} ${formatRupees(b.fields.total.value as Money)}`) };
+  const text = (l: EndLine) => (l.items.length ? l.words(l.items.join(", ")) : "");
+  return { n: done.length, differs, over, said: [W.END.heading, text(differs), text(over), W.END.claim, W.END.ready(done.length), W.END.nothing].filter(Boolean).join(" ") };
+}
+type EndLine = { words: (list: string) => string; items: string[] };
+/** An end line as drawn: its words, with each item unbroken at any width. */
+function EndItems({ line }: { line: EndLine }) {
+  const [before, after] = line.words("\0").split("\0");
+  return (
+    <>
+      {before}
+      {line.items.map((x, i) => (
+        <Fragment key={x}>
+          {i > 0 && ", "}
+          <span className="nw">{x}</span>
+        </Fragment>
+      ))}
+      {after}
+    </>
+  );
 }
 
 export function End({ s, say }: { s: Store; say(t: string): void }) {
@@ -538,16 +557,20 @@ export function End({ s, say }: { s: Store; say(t: string): void }) {
   return (
     <main id="end" ref={end}>
       <h1 tabIndex={-1}>{W.END.heading}</h1>
-      {differs && (
+      {differs.items.length > 0 && (
         <div className="endd">
           <Glyph ds="conflict" />
-          <span className="st s-conflict">{differs}</span>
+          <span className="st s-conflict">
+            <EndItems line={differs} />
+          </span>
         </div>
       )}
-      {over && (
+      {over.items.length > 0 && (
         <div className="endd">
           <LimitGlyph className="g s-limit" />
-          <span className="st s-limit">{over}</span>
+          <span className="st s-limit">
+            <EndItems line={over} />
+          </span>
         </div>
       )}
       <Docket ready={n} />

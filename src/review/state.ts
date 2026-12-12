@@ -116,7 +116,10 @@ export const sameValue = (a: Money | string | null, b: Money | string) =>
   a !== null && (isMoney(a) || isMoney(b) ? paise(a) === paise(b) : String(a).toLowerCase() === String(b).toLowerCase());
 
 /** The Bill limit (GLOSSARY): Finance usually turns down a single Bill over it. A warning, never a stop.
- *  ponytail: one limit for the one Fund; per-Fund when a second Fund differs, and only `overLimit` changes. */
+ *  ponytail: one limit for the one Fund. A per-Fund limit (a possible later change, not decided) would touch:
+ *  `BILL_LIMIT` and `overLimit` here (the Bill's Fund picks the limit); `BILL_LIMIT_TEXT` and `overWords` in
+ *  app/bills/review/text.ts (one figure today, then the Bill's own); the rail's "Over …" tag (rail.tsx), the crossing
+ *  line in controller.ts `send`, and the end's one "are over …" line in review.tsx `endWords` (one limit named for all). */
 export const BILL_LIMIT: Money = { paise: 1_000_000, currency: "INR" };
 /** The Total the hero shows is over the limit: strictly greater, and only once there is a figure to judge. */
 export const overLimit = (b: ReviewBill) => !(b.reading === "reading" && !b.fields.total.confirmed) && (paise(b.fields.total.value) ?? 0) > BILL_LIMIT.paise;

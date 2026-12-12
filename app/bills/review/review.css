@@ -428,6 +428,7 @@
 .review #end .endd { display: flex; gap: 8px; justify-content: center; align-items: flex-start; }
 .review #end .endd .g { margin-top: 2px; }
 .review #end .endd .st { font: 500 14px/1.429 var(--f-t); font-variant-numeric: lining-nums tabular-nums; }
+.review #end .endd .nw { white-space: nowrap; } /* "B-433 ₹30.00 less" never breaks */
 /* the end's Bill limit line: the differs line's form, in ink */
 .review :is(.g, .st).s-limit { color: var(--ink); }
 .review #end .endq { color: var(--ink-2); }
