@@ -1251,6 +1251,7 @@ describe("Authorization at the Actor Seam", () => {
     MarkRepaid: { type: "MarkRepaid", owedId: t.owedId, repaidOn: "2026-12-01" },
     MarkAsPayback: { type: "MarkAsPayback", expenseId: t.expenseId },
     OfferPaybackLink: { type: "OfferPaybackLink", billId: t.fulfilledBillId },
+    WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
     AnswerPaybackLink: { type: "AnswerPaybackLink", billId: t.fulfilledBillId, answer: "yes" },
     UndoPaybackLink: { type: "UndoPaybackLink", billId: t.fulfilledBillId },
   });
@@ -1635,7 +1636,7 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "AnswerPaybackLink", "UndoPaybackLink"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 180_000); // every command, four Actors each, against a remote test database

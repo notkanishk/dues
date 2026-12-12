@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type OwedState, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -100,9 +100,11 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   for (const { billId, otherId, otherClaimantId } of snapshot.duplicates ?? []) items.push({ rule: "possible_duplicate", title: "Possible duplicate", billId, otherId, otherClaimantId });
   // Both Claimants are asked, never first-claimer-wins (paybacks "Unlinked shared Bill blocks both Claimants"); an offer
   // turns the colleague's item into its yes / no (owner PB1).
+  // Never a yes the link would refuse (PB3, or a third Claimant holding a copy): the colleague sees Link as payback? instead.
+  const askable = (billId: string) => snapshot.expenses.some((e) => e.bills.some((b) => b.id === billId && linkable(e, b)));
   for (const s of snapshot.shared ?? [])
     items.push(
-      s.otherOffered && s.otherPayback
+      s.otherOffered && s.otherPayback && s.otherHolders === 1 && askable(s.billId)
         ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
         : { rule: "link_as_payback", title: "Link as payback?", billId: s.billId, otherClaimantId: s.otherClaimantId, next: s.offered ? "waiting" : s.payback ? "offer" : s.otherPayback ? "waiting" : "mark_payback" },
     );

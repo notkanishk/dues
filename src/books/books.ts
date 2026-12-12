@@ -246,6 +246,7 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "MarkAsPayback":
       return [0, [command.expenseId]];
     case "OfferPaybackLink":
+    case "WithdrawPaybackOffer":
     case "AnswerPaybackLink":
     case "UndoPaybackLink": // the other side's Expense joins through paybackSide, never here
       return [0, await expenseOf(tx, bills, command.billId)];
@@ -285,10 +286,27 @@ async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ bi
             .from(bills)
             .innerJoin(expenses, eq(bills.expenseId, expenses.id))
             .where(and(eq(bills.paidBackInto, command.billId), isNotNull(expenses.paidBackBy)))
-        )[0]?.id);
+        )[0]?.id); // at most one: an offer is refused once a copy is merged, or while a third Claimant holds one
+
   if (!other) return null;
   const [row] = await tx.select({ billId: bills.id, expenseId: expenses.id, claimantId: expenses.claimantId }).from(bills).innerJoin(expenses, eq(bills.expenseId, expenses.id)).where(eq(bills.id, other));
   return row ?? null;
+}
+
+/**
+ * Slice.peers for these Bills: the other Claimants holding each (sharedBills), whether theirs is a Payback, and a
+ * colleague's copy already merged into it. Nothing else of theirs (owner PB4).
+ */
+async function peersOf(tx: Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
+  if (!billIds.length) return {};
+  const shared = (await sharedBills(tx)).filter((r) => billIds.includes(r.billId)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback }));
+  const merged = await tx
+    .select({ billId: bills.paidBackInto, claimantId: expenses.claimantId })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .where(and(inArray(bills.paidBackInto, [...billIds]), isNotNull(expenses.paidBackBy)));
+  const all = [...shared, ...merged.map((m) => ({ billId: m.billId!, claimantId: m.claimantId, payback: false, merged: true as const }))];
+  return Object.fromEntries(Map.groupBy(all, (r) => r.billId).entries().map(([id, rs]) => [id, rs.map(({ billId: _, ...p }) => p)]));
 }
 
 /**
@@ -309,7 +327,13 @@ async function ownersOf(tx: Tx, actor: Actor, command: Command): Promise<string[
   // Gathered in the command's order, so the sort alone fixes the lock order, never the database's row order.
   const owner = new Map(rows.map((r) => [r.id, r.owner]));
   const side = await paybackSide(tx, actor, command); // both Claimants of a Payback link, in ID order
-  const owners = [...new Set([...wanted.flatMap((id) => owner.get(id) ?? []), ...(side ? [side.claimantId] : [])])];
+  // MarkAsPayback and OfferPaybackLink decide on who else holds the Actor's Bills, so they hold those Claimants' locks too.
+  // ponytail: a Claimant who adds a copy after this read is not locked; the guard blocks their Claim on it either way.
+  const peerLocks =
+    (command.type === "MarkAsPayback" || command.type === "OfferPaybackLink") && owner.size
+      ? Object.values(await peersOf(tx, (await tx.select({ id: bills.id }).from(bills).where(inArray(bills.expenseId, [...owner.keys()]))).map((r) => r.id))).flatMap((ps) => ps.map((p) => p.claimantId))
+      : [];
+  const owners = [...new Set([...wanted.flatMap((id) => owner.get(id) ?? []), ...(side ? [side.claimantId] : []), ...peerLocks])];
   return owners.length ? owners.sort() : [actor.claimantId];
 }
 
@@ -344,16 +368,13 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   const side = await paybackSide(tx, actor, command);
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], true)) expenses[e.state.id] = e.state;
-  // Who else holds each of the Actor's Bills, and whether theirs is a Payback; nothing else of theirs (owner PB4).
+  // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
     command.type === "MarkAsPayback" || command.type === "OfferPaybackLink"
-      ? (() => {
-          const mine = new Set(loaded.flatMap((e) => e.state.bills.map((b) => b.id)));
-          return sharedBills(tx).then((rows) =>
-            Object.fromEntries(Map.groupBy(rows.filter((r) => mine.has(r.billId)), (r) => r.billId).entries().map(([id, rs]) => [id, rs.map((r) => ({ claimantId: r.otherClaimantId, payback: r.otherPayback }))])),
-          );
-        })()
-      : undefined;
+      ? await peersOf(tx, loaded.flatMap((e) => e.state.bills.map((b) => b.id)))
+      : command.type === "AnswerPaybackLink" && side
+        ? await peersOf(tx, [side.billId])
+        : undefined;
   // The Claims it names, those holding its Bills, and where it may put Bills on a draft (billsOntoDraft), every draft of
   // their Claimant: at most one per Fund (C3)...
   // The other side of a Payback link brings its own Claims and their drafts' Bills, all its owner's and so locked (D5).
@@ -392,7 +413,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
     if (owner) links = { ...NO_LINKS, timeZone: await zoneOf(tx, owner) };
   }
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(peers && { peers: await peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
 }
 
 /** The Owed to university records of these Bills, as the core sees them. */
@@ -615,7 +636,7 @@ function entityOf(event: Event): [Entity, string] {
     case "MarkedAsPayback":
       return ["expense", event.expenseId];
     case "PaybackOffered":
-    case "PaybackOfferDeclined":
+    case "PaybackOfferCleared":
     case "BillMerged":
     case "BillMergeUndone":
     case "DocumentKept":
@@ -861,13 +882,12 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.update(expenses).set({ payback: true }).where(eq(expenses.id, event.expenseId));
       return;
     case "PaybackOffered":
-    case "PaybackOfferDeclined":
+    case "PaybackOfferCleared":
       await tx.update(bills).set({ paybackOffered: event.type === "PaybackOffered" }).where(eq(bills.id, event.billId));
       return;
     case "BillMerged":
     case "BillMergeUndone":
       await tx.update(bills).set({ paidBackInto: event.type === "BillMerged" ? event.intoBillId : null }).where(eq(bills.id, event.billId));
-      await tx.update(bills).set({ paybackOffered: false }).where(eq(bills.id, event.intoBillId)); // the offer is answered
       return;
     case "DocumentKept":
     case "DocumentReturned":
@@ -942,7 +962,8 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
   if (entries.some((e) => !owners.includes(e.ownerId))) throw new OwnersMoved();
   return {
     ok: true,
-    events: decision.events,
+    // A "no" changes only the payer's books: the colleague who declined is shown none of its ids (owner PB4); audited as the payer's.
+    events: command.type === "AnswerPaybackLink" && command.answer === "no" ? [] : decision.events,
     entries,
     jobs: decision.jobs,
     commit: async () => {

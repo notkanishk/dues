@@ -230,6 +230,8 @@ export type SharedBill = DuplicateWarning & {
   readonly otherPayback: boolean;
   readonly otherOffered: boolean;
   readonly otherPayment: Money | null;
+  /** How many Claimants hold the other side's Bill besides its own: more than one, and no link may be made (three holders). */
+  readonly otherHolders: number;
 };
 
 /**
@@ -255,12 +257,12 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
     .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy)));
-  const out: SharedBill[] = [];
+  const pairs: Omit<SharedBill, "otherHolders">[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)
       for (const b of same)
         if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: null }, { billNo: b.billNo!, paise: b.paise!, seller: null }) === "block")
-          out.push({
+          pairs.push({
             billId: a.id,
             claimantId: a.claimantId,
             otherId: b.id,
@@ -272,6 +274,8 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
             otherOffered: b.offered,
             otherPayment: money(b.payment, b.currency),
           });
+  const holders = new Map(Map.groupBy(pairs, (p) => p.billId).entries().map(([id, ps]) => [id, new Set(ps.map((p) => p.otherClaimantId)).size]));
+  const out: SharedBill[] = pairs.map((p) => ({ ...p, otherHolders: holders.get(p.otherId) ?? 0 }));
   return out.sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
 }
 

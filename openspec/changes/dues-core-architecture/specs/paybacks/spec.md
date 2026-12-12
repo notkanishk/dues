@@ -26,7 +26,7 @@ The system SHALL file a Bill in a colleague's name as it is, with no note needed
 - **THEN** it is claimed as it is with no note
 
 ### Requirement: Offer to link the colleague's Expense
-The system SHALL, when the colleague is a Claimant who logged that vendor payment as their own Expense, let the paying Claimant offer to link it, and SHALL ask the colleague to confirm ("Mickey says he paid you back ₹900.00 for Sample Tools: yes / no"). On the colleague's yes it SHALL close the colleague's Expense as "paid back by" the paying Claimant and merge the colleague's copy of the shared Bill into the Payback Expense's Bill, keeping a document only the colleague's copy had. Only the paid-back purchase joins the Payback: the colleague's yes MUST be refused while their Expense holds any other Bill or a Refund. Nothing of the colleague's moves or shows until they say yes; their no clears the offer. Every change a link makes is listed before it is confirmed and in its result.
+The system SHALL, when the colleague is a Claimant who logged that vendor payment as their own Expense, let the paying Claimant offer to link it, and SHALL ask the colleague to confirm ("Mickey says he paid you back ₹900.00 for Sample Tools: yes / no"). On the colleague's yes it SHALL close the colleague's Expense as "paid back by" the paying Claimant and merge the colleague's copy of the shared Bill into the Payback Expense's Bill, keeping a document only the colleague's copy had. Only the paid-back purchase joins the Payback: the colleague's yes MUST be refused while their Expense holds any other Bill or a Refund. Nothing of the colleague's moves or shows until they say yes; their no clears the offer, and its result shows the colleague nothing of the paying Claimant's. Only the colleague answers; an admin MUST NOT answer for them. The paying Claimant MAY withdraw an unanswered offer and MAY offer again after a no. An offer MUST be refused when the colleague's side is a Payback too, once a copy is merged, or while a third Claimant holds a copy. The colleague MUST NOT be asked a yes that would be refused. Every change a link makes is listed before it is confirmed and in its result: the offer cleared and the retag of the colleague's documents on a yes; that the colleague's Expense counts in their Advance again on an undo.
 
 #### Scenario: Link offered
 - **WHEN** the paying Claimant offers the link
@@ -41,6 +41,19 @@ The system SHALL, when the colleague is a Claimant who logged that vendor paymen
 #### Scenario: Link declined
 - **WHEN** the colleague says no
 - **THEN** nothing of theirs changes and the offer is cleared
+- **AND** the paying Claimant may offer again
+
+#### Scenario: Offer withdrawn
+- **WHEN** the paying Claimant withdraws an offer the colleague has not answered
+- **THEN** the offer is cleared and the colleague is no longer asked
+
+#### Scenario: Admin cannot answer
+- **WHEN** an admin answers an offer made to another Claimant
+- **THEN** the answer is refused
+
+#### Scenario: Three Claimants hold the Bill
+- **WHEN** a third Claimant holds a copy of the shared Bill, before or after a link
+- **THEN** an offer, and a yes to an earlier offer, are refused
 
 #### Scenario: Other purchases on the colleague's Expense
 - **WHEN** the colleague's Expense holds another Bill as well as the shared one
@@ -73,7 +86,7 @@ The system SHALL keep Payback, payee, Orderer and Payment method in the app only
 - **THEN** the form shows date, Bill number, description and amount and none of payee, Orderer or Payment method
 
 ### Requirement: Undo of the link
-The system SHALL let either Claimant undo the link, reopening the colleague's Expense with their copy of the Bill and giving back a document the merge kept, until the Payback's Bill is on a submitted Claim, and MUST lock the link from then on.
+The system SHALL let either Claimant undo the link, reopening the colleague's Expense with their copy of the Bill and giving back a document the merge kept, until the Payback's Bill is on a submitted Claim, and MUST lock the link from then on until that Claim is recalled. Nothing else the paying Claimant does to their Bill after the link (move, close, cancel, refund, Check) MAY stop the colleague's undo.
 
 #### Scenario: Undo before submission
 - **WHEN** a link is undone while the Payback's Bill is on no submitted Claim
@@ -82,6 +95,10 @@ The system SHALL let either Claimant undo the link, reopening the colleague's Ex
 #### Scenario: Undo blocked
 - **WHEN** the Payback's Bill is on a submitted Claim
 - **THEN** the undo is refused
+
+#### Scenario: The payer's later changes do not trap the colleague
+- **WHEN** the paying Claimant returns their Bill or closes the Payback after the link
+- **THEN** the colleague's undo still reopens their Expense
 
 #### Scenario: Unlocked by recall
 - **WHEN** that Claim is recalled to draft
