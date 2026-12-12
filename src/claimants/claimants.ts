@@ -33,8 +33,8 @@ export type LoginState = {
 };
 
 /**
- * A Claimant's profile (identity-access "Claimant profile", "Claimant time zone"): name and email from Zitadel; full name,
- * employee code and designation as the Claimant entered them ("" until then), the three the Claim form prints; complete
+ * A Claimant's profile (identity-access "Claimant profile", "Claimant time zone"): name and email from Zitadel; full name
+ * (started from the sign-in name), employee code and designation as the Claimant left them ("" when blank), the three the Claim form prints; complete
  * once none of those is blank. Fits `build`'s ClaimantProfile as it is.
  */
 export type Profile = {
@@ -109,11 +109,16 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
     `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${config.secure ? "; Secure" : ""}`;
   const sameOrigin = (request: Request) => request.headers.get("origin") === config.appOrigin;
 
-  /** Creates or refreshes the Claimant for a subject and opens a session; returns its Set-Cookie. Only for a `claimant`. */
+  /**
+   * Creates or refreshes the Claimant for a subject and opens a session; returns its Set-Cookie. Only for a `claimant`.
+   * A new Claimant's full name starts as the sign-in name, held to the profile's own rules (owner, 12 Dec 2026: PR1);
+   * a later sign-in never touches it.
+   */
   async function openSession(person: { sub: string; name: string; email: string }, roles: Role[], zitadelExpiresAt: Date | null) {
+    const fullName = plainLine(person.name);
     const [claimant] = await db
       .insert(claimants)
-      .values(person)
+      .values({ ...person, fullName: fullName && [...fullName].length <= TEXT_MAX ? fullName : null })
       .onConflictDoUpdate({ target: claimants.sub, set: { name: person.name, email: person.email } })
       .returning({ id: claimants.id });
     const token = randomBytes(32).toString("base64url");

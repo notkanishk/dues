@@ -121,8 +121,10 @@ The system SHALL keep for each Claimant the full name, employee code and designa
 
 #### Scenario: Profile gaps filled once
 - **WHEN** a Claimant first signs in
-- **THEN** employee code and designation are empty
+- **THEN** the full name starts as the sign-in name, which the Claimant can change
+- **AND** employee code and designation are empty
 - **AND** the Claimant can enter them once and they are reused on every Claim
+- **AND** a later sign-in never changes the full name
 
 #### Scenario: Claim blocked by an incomplete profile
 - **WHEN** a Claimant without an employee code builds a Claim form
