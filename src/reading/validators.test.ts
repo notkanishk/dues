@@ -19,7 +19,7 @@ const proposal = (fields: Partial<Invoice> = {}, total: Money | null = rupees(43
   total, date,
 });
 const boxed = (exact: boolean): Located =>
-  ({ status: "located", exact, boxes: [{ page: 0, quad: [[0, 0], [1, 0], [1, 1], [0, 1]] }], source: { name: "canned", model: "cartoon", version: "1" } });
+  ({ status: "located", exact, labelled: true, boxes: [{ page: 0, quad: [[0, 0], [1, 0], [1, 1], [0, 1]] }], source: { name: "canned", model: "cartoon", version: "1" } });
 const box = boxed(true), fuzzy = boxed(false);
 const no: Located = { status: "not_located" };
 const located = (found: Partial<Record<Field, Located>> = {}): Record<Field, Located> =>
