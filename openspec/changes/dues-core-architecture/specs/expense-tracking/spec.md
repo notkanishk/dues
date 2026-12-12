@@ -729,11 +729,19 @@ The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's
 - **THEN** the Makerspace Advance left falls by its Payment, and it rises again if the Expense moves back
 
 ### Requirement: Home lists and the Advance block
-The system SHALL present Home as three lists, Waiting for invoice (open Expenses with any live Bill that has no document yet, a no-bill Bill never counting), Ready to file (ready Bills, with one "File" for each Claim that would be built) and Filed awaiting money (submitted Claims not yet reimbursed), each list holding the viewer's own entries (an admin sees others' only on the "Everyone" view, see reminders); an Expense whose Orderer is someone else MUST read "Invoice with <name>" in Waiting for invoice; and for each Fund whose Advance is on, Home SHALL show that Fund's Advance left as a primary block, red below zero, amber when 15% or less of the total is left and green above that, carrying "₹x of your own money in" below zero, and MUST hide the block when that Fund's Advance is off. Placement and visuals are not specified.
+The system SHALL present Home as three lists, Waiting for invoice (open Expenses with any live Bill that has no document yet, a no-bill Bill never counting), Ready to file (ready Bills, with one "File" for each Claim that would be built; a Fund's draft Claim shows in that Fund's File with its own total, apart from the ready Bills, and a Fund with only a draft Claim still has a File that cannot be filed yet) and Filed awaiting money (submitted Claims not yet reimbursed), each list holding the viewer's own entries (an admin sees others' only on the "Everyone" view, see reminders); an Expense whose Orderer is someone else MUST read "Invoice with <name>" in Waiting for invoice; and for each Fund whose Advance is on, Home SHALL show that Fund's Advance left as a primary block, red below zero, amber when 15% or less of the total is left and green above that, carrying "₹x of your own money in" below zero, and MUST hide the block when that Fund's Advance is off. Placement and visuals are not specified.
 
 #### Scenario: Three lists
 - **WHEN** a Claimant opens Home
 - **THEN** they see Waiting for invoice, Ready to file and Filed awaiting money
+
+#### Scenario: Draft Claim in its Fund's File
+- **WHEN** a Claimant has a draft Claim of the Makerspace Fund holding two Bills and one more ready Bill of that Fund
+- **THEN** Ready to file shows one Makerspace File holding the ready Bill with its total and the draft Claim with its own total
+
+#### Scenario: Fund with only a draft Claim
+- **WHEN** a Claimant has a draft Claim of the Travel Fund and no ready Bill of that Fund
+- **THEN** Ready to file shows a Travel File that says it cannot be filed now, with the draft Claim's Bills and name beside it to open
 
 #### Scenario: Add without a bill
 - **WHEN** a Claimant opens Home
