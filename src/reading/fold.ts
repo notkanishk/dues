@@ -10,7 +10,8 @@ import { validate, type ReadingView, type Validator, type ValidatorName } from "
 // order-independent. Invariants: a confirmed field is returned as confirmed, whatever the Readings say; conversion never
 // guesses (an ambiguous date has no value, only candidates); a field is clean only when nothing doubts it; handwritten
 // bills, null totals and Readings that differ always stop; agreement adds a signal, never removes a stop; a value is
-// clean only under its own label on the page.
+// clean only under its own label on the page; a total is clean only on a one-invoice document and when it agrees with the
+// matched Payment, a date only within 10 days of it (owner Q42, 12 Dec 2026: page labels alone cannot guarantee a total).
 
 type Invoice = RawExtraction["invoices"][number];
 type Kind = Invoice["kind"];
@@ -29,6 +30,7 @@ export type Confirmed = { [F in keyof Values]?: Values[F] | null };
 export type Reason =
   | "missing" | "unconverted" | "not_located" | "not_exact" | "readings_differ" | "ambiguous_date" | "month_first"
   | "label_risk" | "several_totals" | "handwritten" | "invoice_count_differs" | "implausible_date" | "implausible_total" | "duplicate_reading"
+  | "several_invoices" | "no_payment" | "conflict"
   | ValidatorName;
 /** One value the Readings give, with the printed form that best locates it and the Readings (by id) that gave it. */
 export type Candidate<T> = { value: T; printed: string; located: Located; readings: string[] };
@@ -57,12 +59,22 @@ export type FoldInput = {
   confirmed?: readonly Confirmed[];
   /** Today's date (ISO yyyy-mm-dd), for the bill date's plausibility. */
   today: string;
+  /**
+   * The Payment matched to the document's Expense (Bill review UX §2.2); none yet (invoice-first): every unconfirmed
+   * total and date stops (`no_payment`). The total must equal `amount`; on an Order, `otherBills` (the sum of its other
+   * Bills' totals, present only on an Order) plus the total must be at most `amount`. The date must be within
+   * `PAYMENT_DAYS` of `date` (ISO). Otherwise `conflict`.
+   */
+  payment?: { amount: Money; date: string; otherBills?: Money } | null;
 };
 
 /** A bill date older than this many months before today stops. ponytail: the owner may move it. */
 export const OLDEST_BILL_MONTHS = 18;
 /** A total above ₹10,00,00,000.00 stops, as one of ₹0.00 or less does. */
 export const MAX_TOTAL_PAISE = 10_00_00_000_00;
+/** A bill date more than this many days from the Payment's stops (Bill review UX §2.2). */
+export const PAYMENT_DAYS = 10;
+const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
 const oldest = (today: string) => {
   const [y, m, d] = today.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1 - OLDEST_BILL_MONTHS, d)).toISOString().slice(0, 10);
@@ -116,9 +128,9 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 /**
  * The proposal, one per invoice (Readings align by invoice position). `[]` means nothing read: no Readings, or Readings
  * with no invoices; the caller tells that apart from a document it has not read. Reading ids are unique; duplicates
- * stop every field (`duplicate_reading`). The Payment comparison (`conflict`) is the caller's, layered on top (3.2b).
+ * stop every field (`duplicate_reading`). Several invoices in the document stop every total (`several_invoices`).
  */
-export function fold({ readings, pages, validators, confirmed = [], today }: FoldInput): InvoiceProposal[] {
+export function fold({ readings, pages, validators, confirmed = [], today, payment = null }: FoldInput): InvoiceProposal[] {
   const counts = readings.map((r) => r.extraction.invoices.length);
   const countsDiffer = new Set(counts).size > 1;
   const duplicate = new Set(readings.map((r) => r.id)).size < readings.length;
@@ -231,6 +243,19 @@ export function fold({ readings, pages, validators, confirmed = [], today }: Fol
       if (single && f === "bill_date") {
         const date = single.candidate.value as string;
         if (date > today || date < oldest(today)) reasons.push("implausible_date");
+      }
+      // the Payment is the second witness (owner Q42): page labels alone let wrong totals through
+      if (f === "grand_total") {
+        if (counts.some((n) => n > 1)) reasons.push("several_invoices");
+        if (!payment) reasons.push("no_payment");
+        else if (single) {
+          const paise = (single.candidate.value as Money).paise;
+          if (payment.otherBills ? payment.otherBills.paise + paise > payment.amount.paise : paise !== payment.amount.paise) reasons.push("conflict");
+        }
+      }
+      if (f === "bill_date") {
+        if (!payment) reasons.push("no_payment");
+        else if (single && days(single.candidate.value as string, payment.date) > PAYMENT_DAYS) reasons.push("conflict");
       }
       for (const [name, s] of Object.entries(mine)) if (s === "fail") reasons.push(name as ValidatorName);
       return {
