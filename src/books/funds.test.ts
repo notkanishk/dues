@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
@@ -8,6 +8,8 @@ import { auditLog, funds } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
 import { type CreateFund, MAKERSPACE } from "./funds";
+import { build } from "@/src/claims/claims";
+import { fillForm } from "@/src/claims/form";
 
 // Fund scenarios through Books' Interface against a real Postgres (DATABASE_URL): claims "Funds define how a Claim is
 // made", identity-access "Fund sharing and edit rights", expense-tracking "Funds on the upload prompt".
@@ -25,7 +27,7 @@ const docx = (text: string) => {
   return zip.generate({ type: "uint8array" });
 };
 const stored = async (text: string) => {
-  const read = await books.storeFormTemplate(claimant(), docx(text));
+  const read = await books.storeFormTemplate(admin(), docx(text));
   if (!read.ok) throw new Error(`expected a stored template, got ${JSON.stringify(read)}`);
   return read.id;
 };
@@ -656,9 +658,27 @@ describe("Form template file (F1)", () => {
 
   it("stores a .docx once: the same bytes again give the same file", async () => {
     const file = docx("Duckburg grant form");
-    const first = await books.storeFormTemplate(claimant(), file);
+    const first = await books.storeFormTemplate(admin(), file);
     expect(first).toMatchObject({ ok: true, id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    expect(await books.storeFormTemplate(claimant(), file)).toEqual(first);
+    expect(await books.storeFormTemplate(admin(), file)).toEqual(first);
+  });
+
+  it("only an admin stores one, through execute, audited with its size and checksum, never its bytes", async () => {
+    const file = docx(`Gravity Falls form ${randomUUID()}`);
+    const sha256 = createHash("sha256").update(file).digest("hex");
+    const [stan, dipper] = [admin(), claimant()];
+    expect(await books.execute(dipper, { type: "StoreFormTemplate", file })).toEqual({ ok: false, reason: "forbidden" });
+    expect(await books.storeFormTemplate(dipper, file)).toEqual({ ok: false, reason: "forbidden" });
+    const result = ok(await books.execute(stan, { type: "StoreFormTemplate", file }));
+    expect(result.events).toEqual([{ type: "FormTemplateStored", formTemplateId: expect.any(String), bytes: file.byteLength, sha256 }]);
+    const { formTemplateId } = result.events[0] as { formTemplateId: string };
+    const entries = await db.select().from(auditLog).where(eq(auditLog.actorId, stan.claimantId));
+    expect(entries).toEqual([
+      expect.objectContaining({ ownerId: stan.claimantId, command: "StoreFormTemplate", event: "FormTemplateStored", entity: "form_template", entityId: formTemplateId, payload: result.events[0] }),
+    ]);
+    // The same bytes again are the same file: nothing new is stored or audited.
+    expect(await books.storeFormTemplate(stan, file)).toEqual({ ok: true, id: formTemplateId });
+    expect(await db.select().from(auditLog).where(eq(auditLog.actorId, stan.claimantId))).toHaveLength(1);
   });
 
   it("the form builder reads the Fund's file, byte for byte; a personal version's file only for its Claimant; none set, none read", async () => {
@@ -666,7 +686,7 @@ describe("Form template file (F1)", () => {
     const fundId = await created(mickey, { formTemplate: null });
     expect(await fileOf(mickey, fundId)).toBeNull();
     const team = docx("Toontown team form");
-    const teamId = (await books.storeFormTemplate(mickey, team)) as { id: string };
+    const teamId = (await books.storeFormTemplate(admin(), team)) as { id: string };
     ok(await books.execute(mickey, { type: "EditFund", fundId, formTemplate: teamId.id }));
     expect(await fileOf(mickey, fundId)).toEqual(team);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
@@ -676,15 +696,27 @@ describe("Form template file (F1)", () => {
     expect(await books.formTemplateFile(claimant(), randomUUID())).toEqual({ ok: false, reason: "not_found" });
   });
 
+  it("the form builder gets the stored bytes: the Claimant's form filled from the Fund's file is the form filled from the file itself", async () => {
+    const template = new Uint8Array(readFileSync("src/claims/claim-form.docx"));
+    const mickey = claimant();
+    const fundId = await created(mickey, { formTemplate: ((await books.storeFormTemplate(admin(), template)) as { id: string }).id });
+    const line = { billId: "b1", kind: "invoice", what: "Solder", amount: { paise: 18_000, currency: "INR" }, remark: null, billNo: "GPB-1042", billDate: "2026-11-12", paidOn: "2026-11-10", purpose: null, vendor: null, person: null, fileName: null } as const;
+    const pkg = build({ claimName: "2026/November1", lines: [line] }, { mail: null, fileNamePattern: null }, { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" });
+    if (!pkg.ok) throw new Error(`expected a package, got ${JSON.stringify(pkg)}`);
+    const filled = fillForm(pkg, (await fileOf(mickey, fundId))!);
+    expect(filled).toEqual(fillForm(pkg, template));
+    expect(filled.ok).toBe(true);
+  });
+
   it("refuses a file that is not a Word .docx, and one over 5 MiB", async () => {
     const refused = { ok: false, reason: "validation", field: "formTemplate" };
-    expect(await books.storeFormTemplate(claimant(), new TextEncoder().encode("%PDF-1.7 not a form"))).toEqual(refused);
+    expect(await books.storeFormTemplate(admin(), new TextEncoder().encode("%PDF-1.7 not a form"))).toEqual(refused);
     const zip = new PizZip();
     zip.file("notes.txt", "no word/document.xml here");
-    expect(await books.storeFormTemplate(claimant(), zip.generate({ type: "uint8array" }))).toEqual(refused);
+    expect(await books.storeFormTemplate(admin(), zip.generate({ type: "uint8array" }))).toEqual(refused);
     const big = new PizZip(docx("Big form"));
     big.file("word/media/image1.png", new Uint8Array(5 * 1024 * 1024)); // stored, not deflated: the file is over 5 MiB
-    expect(await books.storeFormTemplate(claimant(), big.generate({ type: "uint8array", compression: "STORE" }))).toEqual(refused);
+    expect(await books.storeFormTemplate(admin(), big.generate({ type: "uint8array", compression: "STORE" }))).toEqual(refused);
   });
 
   it("a Fund names only a stored file: any other value is refused, by every path", async () => {

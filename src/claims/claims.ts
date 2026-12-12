@@ -9,10 +9,20 @@ export type Unknown = { readonly ok: false; readonly unknown: readonly string[] 
 /** A variable in any template: {name}, letters, digits, _ and -. Text in braces that is not one is left alone. */
 const VARIABLE = /\{([\w-]+)\}/g;
 
-/** Fills every {name} from `values`; a {name} with no value refuses the whole fill, naming each once in order. */
+/** A variable with the spaces either side of it, so an empty value can take one with it. */
+const SPACED_VARIABLE = /( ?)\{([\w-]+)\}( ?)/g;
+
+/**
+ * Fills every {name} from `values`; a {name} with no value refuses the whole fill, naming each once in order. A value that
+ * is "" takes one space with it ("Claim {date_range} for" reads "Claim for", never with a double space).
+ */
 export function fillTemplate(template: string, values: Readonly<Record<string, string>>): Filled<{ text: string }> | Unknown {
   const unknown = new Set<string>();
-  const text = template.replace(VARIABLE, (raw, name: string) => (Object.hasOwn(values, name) ? values[name] : (unknown.add(name), raw)));
+  const text = template.replace(SPACED_VARIABLE, (raw, before: string, name: string, after: string) => {
+    if (!Object.hasOwn(values, name)) return unknown.add(name), raw;
+    const value = values[name]!;
+    return value === "" ? (before && after ? " " : "") : before + value + after;
+  });
   return unknown.size ? { ok: false, unknown: [...unknown] } : { ok: true, text };
 }
 
@@ -20,7 +30,7 @@ export function fillTemplate(template: string, values: Readonly<Record<string, s
 export type MailClaim = {
   readonly claimant: string;
   readonly claimName: string;
-  readonly lines: readonly Pick<ClaimLine, "amount" | "what" | "kind" | "purpose" | "billDate">[];
+  readonly lines: readonly Pick<ClaimLine, "amount" | "what" | "kind" | "purpose" | "billDate" | "paidOn">[];
 };
 
 /** Lines of no Purpose together and first; then each Purpose in the order first met (the form's and the breakdown's order). */
@@ -31,6 +41,7 @@ const DATE_PART = { day: "numeric", month: "short", year: "numeric", timeZone: "
 /**
  * {date_range} (owner K2): the earliest to the latest Bill date, "3–28 Nov 2026", "28 Oct – 3 Nov 2026",
  * "28 Dec 2026 – 3 Jan 2027", or one date alone; lines with no date are left out, none at all is "".
+ * When no line has a Bill date (every line a No bill), the lines' Payment dates instead.
  */
 function dateRange(dates: readonly string[]): string {
   if (!dates.length) return "";
@@ -67,7 +78,7 @@ export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> |
     total: formatRupees(total),
     total_in_words: amountInWords(total),
     bill_count: String(claim.lines.length),
-    date_range: dateRange(claim.lines.flatMap((l) => (l.billDate ? [l.billDate] : []))),
+    date_range: dateRange(claim.lines.some((l) => l.billDate) ? claim.lines.flatMap((l) => l.billDate ?? []) : claim.lines.flatMap((l) => l.paidOn ?? [])),
     purpose: byPurpose(claim.lines).flatMap(([p]) => (p === null ? [] : [p])).join(", "),
     breakdown: breakdown(claim.lines),
   };
@@ -137,6 +148,8 @@ export type ClaimLine = {
   readonly remark: string | null;
   readonly billNo: string | null;
   readonly billDate: string | null;
+  /** The Expense's Payment date: {date_range} uses it only when no line has a Bill date. */
+  readonly paidOn: string | null;
   /** The Purpose's name; null: no Purpose. */
   readonly purpose: string | null;
   /** For file names only, never the form (invoice data only). */

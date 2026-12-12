@@ -1,9 +1,10 @@
 // Claimants (design §7, identity-access): who is asking. One deep Module behind `authenticate(request)`; it hides
 // Zitadel, the session table, token hashing (HMAC under SESSION_KEY) and first-sign-in Claimant creation. Session model: ADR 0010.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
+import { isUuid } from "@/src/books/funds";
 import { PROFILE_FIELDS, plainLine, profileComplete } from "@/src/claims/claims";
 import { auditLog, claimants, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
@@ -76,6 +77,29 @@ const SEEN_EVERY_MS = 60 * 60 * 1000;
 /** How long discovery and the JWKS are kept, and how long a call to Zitadel may take. */
 const CACHE_MS = 5 * 60 * 1000;
 const ZITADEL_TIMEOUT_MS = 5000;
+
+/** A session still in use at `at` (ADR 0010): inside its idle and absolute limits and its Zitadel token's lifetime. */
+const live = (at: Date) =>
+  and(
+    gt(sessions.lastSeenAt, new Date(at.getTime() - IDLE_MS)),
+    gt(sessions.createdAt, new Date(at.getTime() - ABSOLUTE_MS)),
+    or(isNull(sessions.zitadelExpiresAt), gt(sessions.zitadelExpiresAt, at)),
+  );
+
+/**
+ * The Actor a Claimant's newest live Zitadel session makes, with the roles that sign-in read, as `authenticate` gives it;
+ * null when there is none. For a maintainer's script acting as a named admin (scripts/set-form-template.ts).
+ */
+export async function sessionActor(db: NodePgDatabase, claimantId: string, at: Date): Promise<Actor | null> {
+  if (!isUuid(claimantId)) return null;
+  const [session] = await db
+    .select({ roles: sessions.roles })
+    .from(sessions)
+    .where(and(eq(sessions.claimantId, claimantId), eq(sessions.source, "zitadel"), live(at)))
+    .orderBy(desc(sessions.createdAt))
+    .limit(1);
+  return session?.roles.includes("claimant") ? { claimantId, roles: session.roles, via: "session" } : null;
+}
 
 /** The dev demo login's people: fictional, one per access outcome. */
 const DEMO_PEOPLE: readonly { id: string; name: string; roles: Role[] }[] = [
@@ -188,9 +212,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
         .where(
           and(
             eq(sessions.tokenHash, hash(token)),
-            gt(sessions.lastSeenAt, new Date(at.getTime() - IDLE_MS)),
-            gt(sessions.createdAt, new Date(at.getTime() - ABSOLUTE_MS)),
-            or(isNull(sessions.zitadelExpiresAt), gt(sessions.zitadelExpiresAt, at)),
+            live(at),
             demoMode ? undefined : eq(sessions.source, "zitadel"),
           ),
         );

@@ -23,7 +23,7 @@ describe("Claim totals", () => {
 describe("Fund templates", () => {
   const mail = (subject: string, body: string): Mail => ({ to: ["accounts@example.test"], cc: ["mickey@example.test"], subject, body });
   type MailLine = Parameters<typeof fillMail>[1]["lines"][number];
-  const ml = (amount: string, over: Partial<MailLine> = {}): MailLine => ({ amount: rs(amount), what: "Solder", kind: "invoice", purpose: null, billDate: "2026-11-12", ...over });
+  const ml = (amount: string, over: Partial<MailLine> = {}): MailLine => ({ amount: rs(amount), what: "Solder", kind: "invoice", purpose: null, billDate: "2026-11-12", paidOn: "2026-11-10", ...over });
   const claim = { claimant: "Dexter", claimName: "2026/November1", lines: [ml("1,180.25"), ml("1,000.00"), ml("180.00")] };
   const body = (template: string, lines: MailLine[]) => {
     const filled = fillMail(mail("", template), { ...claim, lines });
@@ -66,7 +66,7 @@ describe("Fund templates", () => {
 
   // Owner K2, 12 Dec 2026 ("as recommended"): {date_range} from the Bill dates.
   describe("{date_range}: the Claim's Bill dates, earliest to latest", () => {
-    const range = (...dates: (string | null)[]) => body("{date_range}", dates.map((billDate) => ml("10.00", { billDate })));
+    const range = (...dates: (string | null)[]) => body("{date_range}", dates.map((billDate) => ml("10.00", { billDate, paidOn: null })));
     it.each([
       [["2026-11-28", "2026-11-03", "2026-11-12"], "3–28 Nov 2026"],
       [["2026-10-28", "2026-11-03"], "28 Oct – 3 Nov 2026"],
@@ -76,12 +76,26 @@ describe("Fund templates", () => {
       [["2026-09-01", null, "2026-09-30"], "1–30 Sep 2026"], // a line with no date is left out
       [[null], ""],
     ])("%j reads %j", (dates, expected) => expect(range(...dates)).toBe(expected));
+
+    it("every line a No bill: the range of their Payment dates", () => {
+      const noBill = (paidOn: string | null) => ml("60.00", { kind: "no_bill", billDate: null, paidOn });
+      expect(body("{date_range}", [noBill("2026-11-20"), noBill("2026-11-04"), noBill(null)])).toBe("4–20 Nov 2026");
+      // A Bill date on any line: only Bill dates count, as before.
+      expect(body("{date_range}", [noBill("2026-11-20"), ml("10.00", { billDate: "2026-11-12" })])).toBe("12 Nov 2026");
+    });
+
+    it("no date at all: the empty variable takes one space with it, so no double space is left", () => {
+      const undated = [ml("60.00", { kind: "no_bill", billDate: null, paidOn: null })];
+      expect(body("Claim {date_range} for {claimant}", undated)).toBe("Claim for Dexter");
+      expect(body("{date_range} claim", undated)).toBe("claim");
+      expect(body("Claim {date_range}", undated)).toBe("Claim");
+    });
   });
 
   it("{purpose}: the Claim's Purposes in the order first met, joined with \", \"; lines of no Purpose add nothing", () => {
     const lines = [ml("1.00"), ml("1.00", { purpose: "Robotics club" }), ml("1.00", { purpose: "O-week" }), ml("1.00", { purpose: "Robotics club" })];
     expect(body("For {purpose}", lines)).toBe("For Robotics club, O-week");
-    expect(body("For {purpose}", [ml("1.00")])).toBe("For ");
+    expect(body("For {purpose}", [ml("1.00")])).toBe("For");
   });
 
   it("Breakdown: one line per Claim line, \"- what: amount\", grouped by Purpose as the form is (no Purpose first, no heading; then each Purpose under its name)", () => {
@@ -211,6 +225,7 @@ describe("Claim package build", () => {
     remark: null,
     billNo: "GPB-1042",
     billDate: "2026-11-12",
+    paidOn: "2026-11-10",
     purpose: null,
     vendor: "Gizmo Parts Bazaar",
     person: "Dexter",

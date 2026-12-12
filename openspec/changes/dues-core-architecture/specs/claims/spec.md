@@ -208,6 +208,10 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 - **WHEN** the body contains {date_range} and the Claim's Bills are dated 3 and 28 November 2026
 - **THEN** it reads "3–28 Nov 2026"; across months "28 Oct – 3 Nov 2026", across years "28 Dec 2026 – 3 Jan 2027", and one date alone when all are the same day
 
+#### Scenario: Date range of No bills
+- **WHEN** the body contains {date_range} and no line of the Claim has a Bill date (every line a No bill)
+- **THEN** it is the range of those lines' Payment dates; with none of those either it is empty, and an empty variable takes one space with it ("Claim {date_range} for" reads "Claim for")
+
 #### Scenario: Several Purposes
 - **WHEN** the subject contains {purpose} and the Claim has lines of "Robotics club" and then "O-week"
 - **THEN** it reads "Robotics club, O-week"

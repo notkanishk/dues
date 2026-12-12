@@ -7,7 +7,7 @@ import { parseRupees } from "@/src/money/money";
 
 const amount = parseRupees("180.00")!;
 const pkg = build(
-  { claimName: "2026/November1", lines: [{ billId: "b1", kind: "invoice", what: "Solder", amount, remark: null, billNo: "GPB-1042", billDate: "2026-11-12", purpose: null, vendor: null, person: null, fileName: null }] },
+  { claimName: "2026/November1", lines: [{ billId: "b1", kind: "invoice", what: "Solder", amount, remark: null, billNo: "GPB-1042", billDate: "2026-11-12", paidOn: null, purpose: null, vendor: null, person: null, fileName: null }] },
   { mail: null, fileNamePattern: null },
   { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" },
 );

@@ -437,6 +437,30 @@ describe("Migration 0029: form template files", () => {
     }
   });
 
+  it("runs on an old database whose form_template is text and NULL throughout", async () => {
+    // The public tables put back as before 0029, inside a transaction that is rolled back after.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("alter table funds drop constraint funds_form_template_form_templates_id_fk");
+      await client.query("alter table fund_versions drop constraint fund_versions_form_template_form_templates_id_fk");
+      await client.query("drop table form_templates");
+      await client.query("update funds set form_template = null");
+      await client.query("update fund_versions set form_template = null");
+      await client.query("alter table funds alter column form_template type text");
+      await client.query("alter table fund_versions alter column form_template type text");
+      await client.query(migration());
+      const { rows } = await client.query("select table_name, data_type from information_schema.columns where column_name = 'form_template' and table_schema = 'public' order by table_name");
+      expect(rows).toEqual([
+        { table_name: "fund_versions", data_type: "uuid" },
+        { table_name: "funds", data_type: "uuid" },
+      ]);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
   it("keeps one row per file: the same bytes twice are refused, the checksum is Postgres's own", async () => {
     const bytes = Buffer.from(`PK fictional form ${randomUUID()}`);
     const { rows } = await pool.query("insert into form_templates (content) values ($1) returning sha256", [bytes]);
