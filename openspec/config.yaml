@@ -4,7 +4,7 @@ context: |
   Product: Dues ("Dues ex Machina") - tracks money makerspace members spend for the lab,
   from payment to university reimbursement, for every Claimant. Public repo, MIT.
   Domain language: GLOSSARY.md (Expense, Order, Payment, Bill, Claim, Claim line, Refund,
-  Open amount, Payback, Ledger, Owed to university, Back-fill). Use these terms exactly.
+  Open amount, Payback, Ledger, Back-fill). Use these terms exactly.
   Functional source of truth before specs existed: docs/spec/FUNCTIONAL.md. Decisions: docs/adr/.
   Integrations: paperless-ngx 3.x (documents, OCR, webhook, REST API), Zitadel OIDC
   (roles claim, Syndra grants roles), Gotenberg (docx -> PDF).

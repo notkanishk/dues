@@ -117,7 +117,7 @@ export const bills = pgTable(
     // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
     claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
     // Don't claim it, left on its submitted Claim by a close: that close's reason (a recall that cancels it writes off what
-    // it covered with it); Owed to university once that Claim is reimbursed. Null: not left.
+    // it covered with it). Null: not left.
     leftOnClaim: text("left_on_claim"),
     // An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's
     // order. Null: none open. Kept off every Claim until confirmed or moved to one of them.
@@ -204,28 +204,6 @@ export const writeOffs = pgTable(
     foreignKey({ name: "write_offs_bill_expense_fk", columns: [t.billId, t.expenseId], foreignColumns: [bills.id, bills.expenseId] }),
     index("write_offs_expense_id_idx").on(t.expenseId),
   ],
-);
-
-export const owedToUniversityReferenceSeq = pgSequence("owed_to_university_reference_seq");
-
-// open until repaid_on is set, then repaid (expense-tracking "Return after submission creates Owed to university").
-export const owedToUniversity = pgTable(
-  "owed_to_university",
-  {
-    id: key(),
-    reference: reference(),
-    claimantId: uuid("claimant_id").notNull(),
-    billId: uuid("bill_id").notNull().references(() => bills.id),
-    // The submitted or reimbursed Claim the Bill was sent on.
-    claimId: uuid("claim_id")
-      .notNull()
-      .references((): AnyPgColumn => claims.id),
-    amountPaise: amountPaise().notNull(),
-    currency: currency(),
-    repaidOn: date("repaid_on"),
-    createdAt: createdAt(),
-  },
-  () => [check("owed_to_university_reference_format", referenceFormat("O"))],
 );
 
 // Append-only (design D2): one row per event Books decides, written before the state rows in the

@@ -51,7 +51,7 @@ The part of an Expense's Payment not yet covered by a Bill at its Claimable amou
 _Avoid_: Balance, pending, outstanding
 
 **Claimed in full**:
-How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left. A partial Refund on a Bill already on a submitted Claim is always claimed in full, as the Claim was sent at the printed amount; there the money back is tracked as Owed to university.
+How a Claimant may file a Bill that has a partial Refund: at its printed amount, the money back handled outside Dues. Such a partial Refund is recorded for history only: Dues never waits for it, never writes it off, and it does not count in the Open amount or Advance left. A partial Refund on a Bill already on a submitted Claim is always claimed in full, as the Claim was sent at the printed amount; any money owed back to the university is sorted outside Dues.
 _Avoid_: Gross, ignore the refund
 
 **Claim the difference**:
@@ -76,7 +76,7 @@ _Avoid_: Float, wallet, imprest
 ## Proof
 
 **Reference**:
-The short label Dues gives each Expense, Bill, Refund and Owed to university record, such as E-213 or B-431, unique across all Claimants and never changed. Distinct from the Bill number the vendor prints.
+The short label Dues gives each Expense, Bill and Refund, such as E-213 or B-431, unique across all Claimants and never changed. Distinct from the Bill number the vendor prints.
 _Avoid_: ID, tracker ID, invoice number
 
 **Bill**:
@@ -126,7 +126,7 @@ Taking a submitted Claim back to draft to change and send it again, before it is
 _Avoid_: Withdraw, unsubmit, reopen
 
 **Leave on Claim**:
-A choice when closing an Expense whose Bill is on a submitted Claim: not claiming the Bill, but leaving it on that Claim as sent instead of recalling it. Once the Claim is reimbursed, the Bill's amount is Owed to university.
+A choice when closing an Expense whose Bill is on a submitted Claim: not claiming the Bill, but leaving it on that Claim as sent instead of recalling it. Any money owed back once the Claim is reimbursed is sorted outside Dues.
 _Avoid_: Keep, abandon
 
 **Draft Claim**:
@@ -149,8 +149,8 @@ _Avoid_: Net amount, adjusted amount
 The single bank credit from the university that pays a Claim in full.
 _Avoid_: Payout, settlement
 
-**Owed to university**:
-Money a Claimant must give back because a Bill on a submitted Claim was later returned, or partly refunded, to them; or because a Bill they chose not to claim was paid anyway: one left on its submitted Claim (Leave on Claim), once that Claim is reimbursed, or one on a reimbursed Claim (Don't claim it). A Bill's line is owed back once in all. Settled by repaying it.
+**Owed to university** (retired):
+Not kept by Dues (owner, 12 Dec 2026). Money a Claimant may owe back for a Bill the university paid, but which was returned, partly refunded or not claimed, is sorted outside Dues.
 _Avoid_: Clawback, negative claim
 
 **Ledger**:

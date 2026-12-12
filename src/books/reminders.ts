@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type OwedState, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -15,8 +15,6 @@ export type AttentionSnapshot = {
   readonly expenses: readonly AttentionExpense[];
   /** Their Claims, each with the day it was (last) submitted. */
   readonly claims: readonly (ClaimState & { readonly submittedOn: string | null })[];
-  /** Their Owed to university records. */
-  readonly owed: readonly OwedState[];
   /** The duplicate guard's open warnings about their Bills (duplicates.ts, read across Claimants); absent: none read. */
   readonly duplicates?: readonly DuplicateWarning[];
   /** Their Bills another Claimant holds too, with no confirmed Payback link (duplicates.ts sharedBills); absent: none read. */
@@ -32,7 +30,6 @@ export type AttentionItem =
   | { readonly rule: "mismatch"; readonly title: "Mismatch"; readonly expenseId: string; readonly amount: Money }
   | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string }
   | { readonly rule: "needs_description"; readonly title: string; readonly expenseIds: readonly string[] }
-  | { readonly rule: "owed_to_university"; readonly title: "Owed to university"; readonly owedId: string; readonly billId: string; readonly claimId: string; readonly amount: Money }
   | { readonly rule: "claim_unpaid"; readonly title: "Claim unpaid"; readonly claimId: string; readonly days: number }
   | ({ readonly rule: "possible_duplicate"; readonly title: "Possible duplicate" } & Omit<DuplicateWarning, "claimantId">)
   /**
@@ -98,9 +95,6 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   if (undescribed.length) {
     const title = undescribed.length === 1 ? "1 payment needs a description" : `${undescribed.length} payments need a description`;
     items.push({ rule: "needs_description", title, expenseIds: undescribed });
-  }
-  for (const o of snapshot.owed) {
-    if (o.repaidOn === null) items.push({ rule: "owed_to_university", title: "Owed to university", owedId: o.id, billId: o.billId, claimId: o.claimId, amount: o.amount });
   }
   for (const c of snapshot.claims) {
     const days = c.submittedOn ? daysFrom(c.submittedOn, today) : 0;

@@ -583,8 +583,6 @@ describe("Order flow", () => {
       expect(await auditRowsOf(mickey)).toEqual(afterOrder);
       expect(afterOrder.slice(0, before.length)).toEqual(before);
     });
-
-    // With Claims, a partial Refund on a submitted Claim records Owed to university: claims.test.ts (2.15c-owed).
   });
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
@@ -1209,13 +1207,11 @@ describe("Authorization at the Actor Seam", () => {
       ok(await books.execute(actor, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
       return { billId, claimId };
     };
-    // A submitted Claim to recall or reimburse, and an Owed to university record from a return on another, to repay.
+    // A submitted Claim to recall or reimburse.
     const sentClaimId = (await sent("2026/November1")).claimId;
-    const owed = ok(await books.execute(actor, { type: "ReturnBill", billId: (await sent("2026/November2")).billId })).events.find((e) => e.type === "OwedToUniversityRecorded");
-    if (owed?.type !== "OwedToUniversityRecorded") throw new Error("expected OwedToUniversityRecorded");
     const [claimedBillId, readyBillId] = [await entry(), await entry()];
     const claimId = await draft([claimedBillId], "2026/November3");
-    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId, owedId: owed.owedId };
+    return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId };
   };
   type Target = Awaited<ReturnType<typeof books3000>>;
 
@@ -1248,7 +1244,6 @@ describe("Authorization at the Actor Seam", () => {
     SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
-    MarkRepaid: { type: "MarkRepaid", owedId: t.owedId, repaidOn: "2026-12-01" },
     MarkAsPayback: { type: "MarkAsPayback", expenseId: t.expenseId },
     OfferPaybackLink: { type: "OfferPaybackLink", billId: t.fulfilledBillId },
     WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
@@ -1585,7 +1580,7 @@ describe("Authorization at the Actor Seam", () => {
   // and a role-less Actor, trying the same command and reads on Mickey's books before each step, get not_found or
   // forbidden and change nothing: no entry is written with Mickey as owner, and the two worlds never drift apart.
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
-    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x", owedId: "x" })) as Command["type"][];
+    const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
     const same = (x: unknown) => JSON.stringify(x).replace(ids, "#");
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
@@ -1648,7 +1643,7 @@ describe("Authorization at the Actor Seam", () => {
     for (const id of ["constructor", "__proto__", "toString"]) {
       const all = everyCommand(t, id);
       const commands = [
-        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id, sentClaimId: id, owedId: id })),
+        ...Object.values(everyCommand({ expenseId: id, expectedBillId: id, fulfilledBillId: id, refundId: id, purposeId: id, claimId: id, claimedBillId: id, readyBillId: id, sentClaimId: id })),
         all.MoveBill,
         { ...all.CloseExpense, refunds: { [id]: "expected" as const } },
         logExpense("shop", 100, { fundId: id }),

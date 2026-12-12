@@ -44,7 +44,7 @@ const expense = (e: Partial<AttentionExpense> = {}): AttentionExpense => ({
   loggedAt: new Date(NOW.getTime() - HOUR),
   ...e,
 });
-const snapshot = (s: Partial<AttentionSnapshot>): AttentionSnapshot => ({ expenses: [], claims: [], owed: [], ...s });
+const snapshot = (s: Partial<AttentionSnapshot>): AttentionSnapshot => ({ expenses: [], claims: [], ...s });
 const itemsFor = (s: Partial<AttentionSnapshot>, now = NOW) => attentionItems(snapshot(s), now, ZONE);
 
 describe("Needs-attention rules", () => {
@@ -181,20 +181,15 @@ describe("Needs description grouped", () => {
   });
 });
 
-describe("Owed to university, Check match and Claim unpaid", () => {
-  const owed = { id: "o-1", claimantId: "00000000-0000-7000-8000-00000000000a", billId: "b-9", claimId: "c-1", amount: rupees(12000), repaidOn: null };
-
-  it("Owed to university: an open record raises an item until it is repaid", () => {
-    expect(itemsFor({ owed: [owed] })).toEqual([{ rule: "owed_to_university", title: "Owed to university", owedId: "o-1", billId: "b-9", claimId: "c-1", amount: rupees(12000) }]);
-    expect(itemsFor({ owed: [{ ...owed, repaidOn: "2026-12-09" }] })).toEqual([]);
-  });
+describe("Check match and Claim unpaid", () => {
+  const owner = { claimantId: "00000000-0000-7000-8000-00000000000a" };
 
   it("Check match: a Bill with an unconfirmed Check raises Check match", () => {
     const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, couldAlsoBe: ["e-2"] })] });
     expect(itemsFor({ expenses: [checked] })).toEqual([{ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1" }]);
   });
 
-  const submitted = (submittedOn: string) => ({ id: "c-1", claimantId: owed.claimantId, fundId: MAKERSPACE, status: "submitted" as const, name: "Claim Oct 2026", submittedOn });
+  const submitted = (submittedOn: string) => ({ id: "c-1", claimantId: owner.claimantId, fundId: MAKERSPACE, status: "submitted" as const, name: "Claim Oct 2026", submittedOn });
 
   it("Claim unpaid: a Claim submitted 46 days ago raises Claim unpaid", () => {
     expect(itemsFor({ claims: [submitted("2026-10-25")] })).toEqual([{ rule: "claim_unpaid", title: "Claim unpaid", claimId: "c-1", days: 46 }]);
@@ -205,8 +200,8 @@ describe("Owed to university, Check match and Claim unpaid", () => {
   });
 
   it("Possible duplicate: an open duplicate-guard warning raises Possible duplicate", () => {
-    const warning = { billId: "b-1", claimantId: owed.claimantId, otherId: "b-0", otherClaimantId: owed.claimantId };
-    expect(itemsFor({ duplicates: [warning] })).toEqual([{ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-1", otherId: "b-0", otherClaimantId: owed.claimantId }]);
+    const warning = { billId: "b-1", claimantId: owner.claimantId, otherId: "b-0", otherClaimantId: owner.claimantId };
+    expect(itemsFor({ duplicates: [warning] })).toEqual([{ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-1", otherId: "b-0", otherClaimantId: owner.claimantId }]);
   });
 
   it("Link as payback: the same Bill held by two Claimants with no link raises Link as payback? for both", () => {

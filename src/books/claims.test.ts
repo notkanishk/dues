@@ -788,9 +788,9 @@ describe("Closing per Bill with a document", () => {
   });
 });
 
-// Tasks 4.9-4.12 through execute on Postgres: "Sent it?" yes, recall, Reimbursement into the Ledger, and Owed to
-// university (claims "Submitting a Claim", "Recall", "Reimbursement completes a Claim"; duplicate-guard "Ledger of
-// submitted Claim lines"; expense-tracking "Return after submission creates Owed to university").
+// Tasks 4.9-4.10 through execute on Postgres: "Sent it?" yes, recall, Reimbursement into the Ledger (claims "Submitting
+// a Claim", "Recall", "Reimbursement completes a Claim"; duplicate-guard "Ledger of submitted Claim lines"). Money a
+// Claimant may owe back is sorted outside Dues (owner S1, 12 Dec 2026).
 describe("Submitting, recall and Reimbursement", () => {
   const claimTags = (claimId: string, add: string, rest: object = {}) => ({
     name: "paperless.setTags",
@@ -895,27 +895,15 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await left()).toEqual(rupees(1000000 - 236025 + 236100));
   });
 
-  it("Return after submission: an Owed to university record of ₹600.00, open, with its Reference and Claim, listed as an attention item; repaid with a date", async () => {
+  it("Return after submission: the Bill is cancelled and its Refund expected, nothing more is recorded, and the Claim keeps its ₹600.00 line; recall is never refused for it (owner S1/S2)", async () => {
     const mickey = claimant();
     const b = await invoice(mickey, 60000, `SI-${randomUUID().slice(0, 8)}`);
     const claimId = await sentClaim(mickey, b.billId);
     const events = ok(await books.execute(mickey, { type: "ReturnBill", billId: b.billId })).events;
-    expect(events.map((e) => e.type)).toEqual(["BillCancelled", "RefundExpected", "OwedToUniversityRecorded"]);
-    const owed = await books.owedToUniversity(mickey);
-    expect(owed).toEqual({
-      ok: true,
-      owed: [{ id: expect.any(String), reference: expect.stringMatching(/^O-[1-9]\d*$/), claimantId: mickey.claimantId, billId: b.billId, claimId, amount: rupees(60000) }],
-    });
-    const owedId = owed.ok ? owed.owed[0]!.id : "";
-    expect((await commandRows(mickey, "ReturnBill")).at(-1)).toMatchObject({ event: "OwedToUniversityRecorded", entity: "owed", entityId: owedId, fromState: null, toState: "open" });
-    // Never on a form: the Claim keeps its ₹600.00 line, never a negative one, and a Claim holding one is not recalled.
+    expect(events.map((e) => e.type)).toEqual(["BillCancelled", "RefundExpected"]);
+    // Never on a form: the Claim keeps its ₹600.00 line, never a negative one.
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId, amount: rupees(60000) }], total: rupees(60000) } });
-    await refusedLeavesNoTrace(mickey, { type: "RecallClaim", claimId }, { ok: false, reason: "invalid_transition" });
-    expect(await books.execute(claimant(), { type: "MarkRepaid", owedId, repaidOn: "2026-12-01" })).toEqual({ ok: false, reason: "not_found" });
-    ok(await books.execute(mickey, { type: "MarkRepaid", owedId, repaidOn: "2026-12-01" }));
-    expect(await books.owedToUniversity(mickey)).toEqual({ ok: true, owed: [] }); // repaid: no longer an attention item
-    expect((await commandRows(mickey, "MarkRepaid"))[0]).toMatchObject({ entity: "owed", entityId: owedId, fromState: "open", toState: "repaid" });
-    await refusedLeavesNoTrace(mickey, { type: "MarkRepaid", owedId, repaidOn: "2026-12-02" }, { ok: false, reason: "invalid_transition" });
+    expect((await books.preview(mickey, { type: "RecallClaim", claimId })).ok).toBe(true);
     // Reimbursed, the returned line is in the Ledger too: it was sent and paid.
     ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }));
     expect(await ledgerOf(claimId)).toHaveLength(1);
@@ -923,16 +911,16 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(enqueued.at(-1)).toEqual(claimTags(claimId, "reimb:reimbursed", { exceptBillIds: [b.billId] }));
   });
 
-  it("A partial Refund of ₹200.00 on a submitted ₹1,000.00 Bill: the Bill stays claimed at ₹1,000.00 and ₹200.00 is Owed to university (2.15c-owed)", async () => {
+  it("A partial Refund of ₹200.00 on a submitted ₹1,000.00 Bill: the Bill stays claimed at ₹1,000.00, the Refund is claimed in full, and nothing more is recorded", async () => {
     const mickey = claimant();
     const b = await invoice(mickey, 100000, `SI-${randomUUID().slice(0, 8)}`);
     const claimId = await sentClaim(mickey, b.billId);
-    ok(await books.execute(mickey, { type: "ExpectRefund", billId: b.billId, amount: rupees(20000), reason: "partial" }));
+    expect(ok(await books.execute(mickey, { type: "ExpectRefund", billId: b.billId, amount: rupees(20000), reason: "partial" })).events.map((e) => e.type)).toEqual(["RefundExpected"]);
     expect(await expenseOf(mickey, b.expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ status: "claimed", claimable: rupees(100000), claimRemark: null }], refunds: [{ claimAs: "full" }] });
-    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ billId: b.billId, claimId, amount: rupees(20000) }] });
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { total: rupees(100000) } });
   });
 
-  it("Closing: Don't claim it on a reimbursed Claim records ₹730.00 Owed; left on a submitted one, it is Owed once reimbursed", async () => {
+  it("Closing: Don't claim it on a reimbursed Claim records nothing for the Bill; left on a submitted one, its reimbursement records nothing more (owner S1)", async () => {
     const mickey = claimant();
     const paid = await invoice(mickey, 73000, `SI-${randomUUID().slice(0, 8)}`);
     const left = await invoice(mickey, 73000, `SI-${randomUUID().slice(0, 8)}`);
@@ -942,14 +930,12 @@ describe("Submitting, recall and Reimbursement", () => {
     await db.update(expenses).set({ amountPaise: 80000 }).where(eq(expenses.id, paid.expenseId));
     const drop = { type: "CloseExpense", expenseId: paid.expenseId, reason: "personal", refunds: {}, bills: { [paid.billId]: { choice: "drop" } } } as const;
     expect((await books.preview(mickey, drop)).ok).toBe(true);
-    expect(ok(await books.execute(mickey, drop)).events.map((e) => e.type)).toEqual(["OwedToUniversityRecorded", "ExpenseClosed"]);
-    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ billId: paid.billId, claimId: first, amount: rupees(73000) }] });
+    expect(ok(await books.execute(mickey, drop)).events.map((e) => e.type)).toEqual(["ExpenseClosed"]);
+    expect(await expenseOf(mickey, paid.expenseId)).toMatchObject({ status: "closed", bills: [{ status: "reimbursed" }] });
 
     const second = await sentClaim(mickey, left.billId);
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId: left.expenseId, reason: "personal", refunds: {}, bills: { [left.billId]: { choice: "leave" } } }));
-    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ billId: paid.billId }] });
-    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId: second, reimbursedOn: "2026-12-22" }));
-    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ billId: paid.billId }, { billId: left.billId, claimId: second, amount: rupees(73000) }] });
+    expect(ok(await books.execute(mickey, { type: "MarkReimbursed", claimId: second, reimbursedOn: "2026-12-22" })).events.map((e) => e.type)).toEqual(["BillReimbursed", "ClaimReimbursed"]);
   });
 
   it("Recall while a draft of its Fund was made since: that draft's Bills join the recalled Claim and the draft goes, one draft per Fund (claims_one_draft_per_fund)", async () => {
@@ -984,7 +970,7 @@ describe("Submitting, recall and Reimbursement", () => {
   };
   const leftRetag = (billId: string) => ({ name: "paperless.setTags", data: { billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: ["personal"] } });
 
-  it("Close keeping B-431 and leaving B-432 on the submitted Claim: a recall's confirm lists taking B-432 off, cancelling it, writing off its ₹500.00 and retagging its document; reimbursed instead, only B-432's ₹500.00 is Owed and its document is not retagged reimb:reimbursed", async () => {
+  it("Close keeping B-431 and leaving B-432 on the submitted Claim: a recall's confirm lists taking B-432 off, cancelling it, writing off its ₹500.00 and retagging its document; reimbursed instead, B-432's document is not retagged reimb:reimbursed", async () => {
     const mickey = claimant();
     const { left, claimId } = await keptAndLeft(mickey);
     // Recalling would take B-432 off, cancel it and write off its ₹500.00 as personal: listed before confirming
@@ -1000,7 +986,6 @@ describe("Submitting, recall and Reimbursement", () => {
       jobs: [claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)],
     });
     ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }));
-    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ billId: left, claimId, amount: rupees(50000) }] });
     expect(enqueued.at(-1)).toEqual(claimTags(claimId, "reimb:reimbursed", { exceptBillIds: [left] }));
   });
 
@@ -1011,15 +996,6 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(enqueued.slice(-2)).toEqual([claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)]);
     expect(await expenseOf(mickey, expenseId)).toMatchObject({ status: "open", openAmount: rupees(0) });
     expect((await db.select().from(writeOffs).where(eq(writeOffs.expenseId, expenseId))).map((w) => [w.closeReason, w.amountPaise])).toEqual([["personal", 50000]]);
-  });
-
-  it("A ₹200.00 partial Refund on a sent ₹500.00 Bill, then left on its Claim: once reimbursed ₹300.00 more is Owed, ₹500.00 in all", async () => {
-    const mickey = claimant();
-    const { expenseId, kept, left, claimId } = await twoSent(mickey);
-    ok(await books.execute(mickey, { type: "ExpectRefund", billId: left, amount: rupees(20000), reason: "partial" }));
-    ok(await books.execute(mickey, leaving(expenseId, kept, left)));
-    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }));
-    expect(await books.owedToUniversity(mickey)).toMatchObject({ ok: true, owed: [{ amount: rupees(20000) }, { amount: rupees(30000) }] });
   });
 
   it("One Bill on two Claimants' Claims at once fails closed (design D5, bills_on_claim_number): exactly one holds it, the other is blocked", async () => {

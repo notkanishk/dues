@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
 import { db, pool } from "./index";
-import { auditLog, bills, claims, expenseReferenceSeq, expenses, owedToUniversity, refunds, writeOffs } from "./schema";
+import { auditLog, bills, claims, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
 
 // Needs a real Postgres: DATABASE_URL (CI service container, or a scratch postgres:19.0).
 // Keys and References, platform-foundations spec and ADR 0005.
@@ -17,7 +17,7 @@ const dexter = randomUUID();
 const logExpense = async (claimantId: string) =>
   (await db.insert(expenses).values({ claimantId, amountPaise: 25050 , fundId: MAKERSPACE }).returning())[0]!;
 
-/** A draft Claim to hang an Owed to university record on (its claim_id); a fresh owner each, as one draft per Fund holds. */
+/** A draft Claim to hang a Bill on (its claim_id); a fresh owner each, as one draft per Fund holds. */
 const claimOf = async (_claimantId: string) => (await db.insert(claims).values({ claimantId: randomUUID(), fundId: MAKERSPACE }).returning())[0]!.id;
 
 const auditEntry = (entityId: string, idempotencyKey?: string) => ({
@@ -59,9 +59,8 @@ describe("Keys and References", () => {
     const expense = await logExpense(mickey);
     const [bill] = await db.insert(bills).values({ expenseId: expense.id, kind: "invoice", amountPaise: 600 }).returning();
     const [refund] = await db.insert(refunds).values({ expenseId: expense.id, amountPaise: 600, reason: "returned" }).returning();
-    const [owed] = await db.insert(owedToUniversity).values({ claimantId: mickey, billId: bill!.id, claimId: await claimOf(mickey), amountPaise: 600 }).returning();
     const [entry] = await db.insert(auditLog).values(auditEntry(expense.id)).returning();
-    for (const record of [expense, bill!, refund!, owed!, entry!]) expect(record.id).toMatch(UUID_V7);
+    for (const record of [expense, bill!, refund!, entry!]) expect(record.id).toMatch(UUID_V7);
     const [found] = await db.select().from(expenses).where(eq(expenses.id, expense.id));
     expect(found?.reference).toBe(expense.reference);
   });
@@ -141,23 +140,17 @@ describe("Keys and References", () => {
     expect(found).toMatchObject({ reference: bill!.reference, billNo: "1280" });
   });
 
-  it("gives Refunds and Owed to university their own letters, unchangeable too", async () => {
+  it("gives Refunds their own letter, unchangeable too", async () => {
     const expense = await logExpense(dexter);
     const [bill] = await db.insert(bills).values({ expenseId: expense.id, kind: "invoice", amountPaise: 600 }).returning();
     const [refund] = await db
       .insert(refunds)
       .values({ expenseId: expense.id, amountPaise: 600, reason: "returned" })
       .returning();
-    const [owed] = await db
-      .insert(owedToUniversity)
-      .values({ claimantId: dexter, billId: bill!.id, claimId: await claimOf(dexter), amountPaise: 600 })
-      .returning();
     expect(refund!.reference).toMatch(/^R-[1-9]\d*$/);
-    expect(owed!.reference).toMatch(/^O-[1-9]\d*$/);
 
     await refusedAsImmutable(db.update(bills).set({ reference: "B-999999999" }).where(eq(bills.id, bill!.id)));
     await refusedAsImmutable(db.update(refunds).set({ reference: "R-999999999" }).where(eq(refunds.id, refund!.id)));
-    await refusedAsImmutable(db.update(owedToUniversity).set({ reference: "O-999999999" }).where(eq(owedToUniversity.id, owed!.id)));
   });
 });
 
@@ -172,13 +165,10 @@ describe("Amounts", () => {
     expect(bill!.amountPaise).toBeNull();
   });
 
-  it("refuses a Refund or Owed to university without an amount", async () => {
+  it("refuses a Refund without an amount", async () => {
     const expense = await logExpense(dexter);
-    const [bill] = await db.insert(bills).values({ expenseId: expense.id, kind: "invoice", amountPaise: 600 }).returning();
     // @ts-expect-error amountPaise is required here
     await refusedWith(NOT_NULL_VIOLATION, db.insert(refunds).values({ expenseId: expense.id, reason: "returned" }));
-    // @ts-expect-error amountPaise is required here
-    await refusedWith(NOT_NULL_VIOLATION, db.insert(owedToUniversity).values({ claimantId: dexter, billId: bill!.id, claimId: await claimOf(dexter) }));
   });
 
   it("keeps a received Refund's amount received beside its expected amount: both or neither with the date, never ₹0.00", async () => {
@@ -345,6 +335,45 @@ describe("Audit log", () => {
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql"))) {
       const statements = readFileSync(new URL(file, dir), "utf8").replace(/--.*$/gm, "");
       expect(statements, file).not.toMatch(forbidden);
+    }
+  });
+});
+
+// Owner S1, 12 Dec 2026: Owed to university leaves Dues. Its migration stops rather than drop a record it holds.
+describe("Migration 0026: Owed to university dropped", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0026_drop_owed_to_university.sql", import.meta.url), "utf8").replaceAll("--> statement-breakpoint", "");
+
+  it("is gone: no table and no sequence", async () => {
+    const { rows } = await pool.query("select to_regclass('public.owed_to_university') as t, to_regclass('public.owed_to_university_reference_seq') as s");
+    expect(rows[0]).toEqual({ t: null, s: null });
+  });
+
+  it("raises, and drops nothing, when a database still holds a record", async () => {
+    // A temporary table of that name shadows the (dropped) public one for this session only, as an old database would hold it.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table owed_to_university (id uuid, amount_paise bigint not null)");
+      await client.query("create temp sequence owed_to_university_reference_seq");
+      await client.query("insert into owed_to_university values (gen_random_uuid(), 60000)");
+      await expect(client.query(migration())).rejects.toMatchObject({ message: expect.stringMatching(/owed_to_university holds 1 record/) });
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
+  it("drops an empty one", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table owed_to_university (id uuid, amount_paise bigint not null)");
+      await client.query("create temp sequence owed_to_university_reference_seq");
+      await client.query(migration());
+      expect((await client.query("select to_regclass('owed_to_university') as t")).rows[0]).toEqual({ t: null });
+    } finally {
+      await client.query("rollback");
+      client.release();
     }
   });
 });
