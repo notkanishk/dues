@@ -137,6 +137,8 @@ export type FormGroup = { readonly purpose: string | null; readonly lines: reado
 export type ClaimPackage = {
   readonly ok: true;
   readonly profile: ClaimantProfile;
+  /** The form's file name in the package, without ".pdf" (owner F5). */
+  readonly form: string;
   readonly groups: readonly FormGroup[];
   readonly total: Money;
   readonly totalInWords: string;
@@ -214,8 +216,20 @@ const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lp
 const noExtension = (name: string) => clean(name.replace(/(\.(pdf|jpe?g|png|webp|heic|gif))+$/i, ""));
 /** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, no known extension, not reserved. */
 const safeName = (name: string) => unreserved(noExtension(clean(cut(clean(name)))));
-/** Names the mail package already holds (mail.ts): the form and mail.txt. */
-const RESERVED = new Set(["claim form", "mail"]);
+/** Month names as claimName writes them. */
+const MONTH_NAMES = Array.from({ length: 12 }, (_, m) => new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(Date.UTC(2026, m, 1)));
+const MONTH_CLAIM = new RegExp(`^(.*(?:${MONTH_NAMES.join("|")}))(\\d+)$`);
+/**
+ * The form's file name, without its extension, as the owner's past filings named it (owner F5): a month's Claim
+ * "2026/December1" is "December_Reimbursement_Form-1"; any other, an event's ("2026/RBH26", "2026/Mysore trip"), is
+ * "RBH26_Reimbursement_Form", "Mysore_trip_Reimbursement_Form". The year before the "/" is dropped, spaces become "_",
+ * and the file-name rules apply as to every name in the package.
+ */
+const formName = (claimName: string) => {
+  const own = clean(claimName.slice(claimName.lastIndexOf("/") + 1));
+  const month = MONTH_CLAIM.exec(own);
+  return safeName(`${month ? month[1] : own}_Reimbursement_Form${month ? `-${month[2]}` : ""}`.replace(/ /g, "_"));
+};
 
 /**
  * Every line's file name in the package (claims "File names from the Fund's pattern"): none for a No bill; an edited
@@ -223,10 +237,12 @@ const RESERVED = new Set(["claim form", "mail"]);
  * in a Claim, case and Unicode form ignored (the Claimant's file system may ignore them): edited names are reserved first,
  * two that clash refuse; a generated name meeting another, or an edited one, takes the next free number, in one style:
  * where the pattern puts {n}, else after the name. A known file extension is dropped from every name (mail.ts adds it by file
- * type), and "Claim form" and "mail" are reserved for the package's own files: generated, numbered; edited, refused. Also lists every edited name that came out different.
+ * type), and the form's name and "mail" are reserved for the package's own files: generated, numbered; edited, refused. Also lists every edited name that came out different.
  */
-export function fileNames(lines: readonly ClaimLine[], pattern: string): { readonly ok: true; readonly names: readonly FileName[]; readonly renamed: readonly Renamed[] } | FileNameClash {
+export function fileNames(lines: readonly ClaimLine[], pattern: string, form: string): { readonly ok: true; readonly names: readonly FileName[]; readonly renamed: readonly Renamed[] } | FileNameClash {
   const key = (name: string) => name.normalize("NFC").toLowerCase();
+  /** Names the mail package already holds (mail.ts): the form and mail.txt. */
+  const RESERVED = new Set([key(form), "mail"]);
   const slots = lines.map((line) => {
     const kind = FILE_KIND[line.kind];
     if (kind === null) return null;
@@ -287,7 +303,8 @@ export function build(
   if (unknown.length) return { ok: false, code: "template_invalid", unknown };
   const blank = blankProfileFields(profile);
   if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
-  const files = fileNames(claim.lines, pattern);
+  const form = formName(claim.claimName);
+  const files = fileNames(claim.lines, pattern, form);
   if (!files.ok) return files;
 
   // The lines of no Purpose together and first, with no heading; then each Purpose in the order first met (spec claims "File one Claim per Fund", Claim form).
@@ -299,5 +316,5 @@ export function build(
   const byPurpose = Map.groupBy(formLines, (f) => f.purpose);
   const groups = [...byPurpose].map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) })).sort((a, b) => Number(b.purpose === null) - Number(a.purpose === null)); // stable: Purposes keep first-met order
   const total = claimTotal(claim.lines.map((l) => l.amount));
-  return { ok: true, profile, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
+  return { ok: true, profile, form, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
 }

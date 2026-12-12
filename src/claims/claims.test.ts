@@ -369,10 +369,26 @@ describe("Claim package build", () => {
       expect(built).toMatchObject({ ok: true, renamed: [{ billId: "b-pdf", typed: "Solder Invoice.pdf", used: "Solder Invoice" }] });
     });
 
-    it("\"Claim form\" and \"mail\" are reserved: a generated name is numbered, an edited one refuses naming its line, case and Unicode form ignored", () => {
-      expect(files([line({ what: "Claim form" }), line({ what: "MAIL" })], "{what}")).toEqual(["Claim form 1", "MAIL 1"]);
-      expect(files([line({ what: "Claim Form.pdf" })], "{what}")).toEqual(["Claim Form 1"]);
-      const lines = [line({ billId: "ok" }), line({ billId: "bad-form", fileName: "Claim Form" }), line({ billId: "bad-mail", fileName: "mail.PDF" })];
+    it("The form's name follows the owner's past filings: a month's Claim \"2026/December1\" is December_Reimbursement_Form-1, an event's \"2026/RBH26\" or \"2026/Mysore trip\" is RBH26_Reimbursement_Form or Mysore_trip_Reimbursement_Form (owner F5)", () => {
+      const form = (claimName: string) => {
+        const built = build({ claimName, lines: [] }, { mail: null, fileNamePattern: null }, PROFILE);
+        return built.ok ? built.form : built;
+      };
+      expect(form("2026/December1")).toBe("December_Reimbursement_Form-1");
+      expect(form("2027/January12")).toBe("January_Reimbursement_Form-12");
+      expect(form("2026/Travel November2")).toBe("Travel_November_Reimbursement_Form-2");
+      expect(form("2026/RBH26")).toBe("RBH26_Reimbursement_Form");
+      expect(form("2026/Mysore trip")).toBe("Mysore_trip_Reimbursement_Form");
+      // The file-name rules still apply: no path separator or reserved character survives.
+      expect(form("2026/Lab: \"open\" day")).toBe("Lab_open_day_Reimbursement_Form");
+    });
+
+    it("The form's name and \"mail\" are reserved: a generated name is numbered, an edited one refuses naming its line, case and Unicode form ignored", () => {
+      const FORM = "November_Reimbursement_Form-1"; // the form of "2026/November1", the Claim these lines are on
+      expect(files([line({ what: FORM }), line({ what: "MAIL" })], "{what}")).toEqual([`${FORM} 1`, "MAIL 1"]);
+      expect(files([line({ what: "november_reimbursement_form-1.pdf" })], "{what}")).toEqual(["november_reimbursement_form-1 1"]);
+      expect(files([line({ what: "Claim form" })], "{what}")).toEqual(["Claim form"]);
+      const lines = [line({ billId: "ok" }), line({ billId: "bad-form", fileName: "NOVEMBER_Reimbursement_Form-1" }), line({ billId: "bad-mail", fileName: "mail.PDF" })];
       expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({ ok: false, code: "file_name_clash", lines: ["bad-form", "bad-mail"] });
     });
   });

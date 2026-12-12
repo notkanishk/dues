@@ -42,10 +42,10 @@ describe("mail zip", () => {
   const zip = new PizZip(must(mailZip(pkg, FORM, FILES)).zip);
 
   it("holds the form, each Bill file under its package name with its extension, and mail.txt, and nothing else", () => {
-    expect(Object.keys(zip.files)).toEqual(["Claim form.pdf", "Café Invoice.pdf", "बिजली बिल.jpg", "Wheels Bill.png", "mail.txt"]);
+    expect(Object.keys(zip.files)).toEqual(["November_Reimbursement_Form-1.pdf", "Café Invoice.pdf", "बिजली बिल.jpg", "Wheels Bill.png", "mail.txt"]);
   });
   it("carries every file's bytes unchanged", () => {
-    expect(zip.file("Claim form.pdf")!.asUint8Array()).toEqual(FORM);
+    expect(zip.file("November_Reimbursement_Form-1.pdf")!.asUint8Array()).toEqual(FORM);
     expect(zip.file("Café Invoice.pdf")!.asUint8Array()).toEqual(FILES[0].bytes);
     expect(zip.file("बिजली बिल.jpg")!.asUint8Array()).toEqual(FILES[1].bytes);
     expect(zip.file("Wheels Bill.png")!.asUint8Array()).toEqual(FILES[2].bytes);
@@ -115,22 +115,22 @@ describe("attachment names", () => {
     return { zip, eml };
   };
   const pdf = (billId: string): BillFile => ({ billId, bytes: bytes(9), contentType: "application/pdf" });
-  it("a Bill named \"Claim form\" does not overwrite the form: it is numbered, in the zip and the .eml", () => {
-    const got = names([line("c1", { what: "Claim form" })], [pdf("c1")], "{what}");
-    expect(got.zip).toEqual(["Claim form.pdf", "Claim form 1.pdf", "mail.txt"]);
-    expect(got.eml).toEqual(["Claim form.pdf", "Claim form 1.pdf"]);
+  it("a Bill named as the form does not overwrite it: it is numbered, in the zip and the .eml", () => {
+    const got = names([line("c1", { what: "November_Reimbursement_Form-1" })], [pdf("c1")], "{what}");
+    expect(got.zip).toEqual(["November_Reimbursement_Form-1.pdf", "November_Reimbursement_Form-1 1.pdf", "mail.txt"]);
+    expect(got.eml).toEqual(["November_Reimbursement_Form-1.pdf", "November_Reimbursement_Form-1 1.pdf"]);
   });
   it("an edited \"Solder Invoice.pdf\" and a generated \"Solder Invoice\" are two entries, each once", () => {
     const got = names([line("s1", { fileName: "Solder Invoice.pdf" }), line("s2")], [pdf("s1"), pdf("s2")]);
-    expect(got.zip).toEqual(["Claim form.pdf", "Solder Invoice.pdf", "Solder Invoice 1.pdf", "mail.txt"]);
+    expect(got.zip).toEqual(["November_Reimbursement_Form-1.pdf", "Solder Invoice.pdf", "Solder Invoice 1.pdf", "mail.txt"]);
     expect(got.eml).toEqual(got.zip.filter((n) => n !== "mail.txt"));
   });
-  it("an edited \"Claim Form\" is refused by the build, not packaged over the form", () => {
-    expect(build({ claimName: "x", lines: [line("f1", { fileName: "Claim Form" })] }, { mail: MAIL, fileNamePattern: null }, { fullName: "J", employeeCode: "1", designation: "d" })).toEqual({ ok: false, code: "file_name_clash", lines: ["f1"] });
+  it("an edited name that is the form's is refused by the build, not packaged over the form", () => {
+    expect(build({ claimName: "2026/RBH26", lines: [line("f1", { fileName: "rbh26_reimbursement_form" })] }, { mail: MAIL, fileNamePattern: null }, { fullName: "J", employeeCode: "1", designation: "d" })).toEqual({ ok: false, code: "file_name_clash", lines: ["f1"] });
   });
   it("\"photo.jpeg\" of a JPEG becomes \"photo.jpg\", and an extension of another type is kept as part of the name", () => {
     const got = names([line("p1", { fileName: "photo.jpeg" }), line("p2", { fileName: "scan.pdf" })], [{ billId: "p1", bytes: bytes(1), contentType: "image/jpeg" }, { billId: "p2", bytes: bytes(2), contentType: "image/png" }]);
-    expect(got.zip).toEqual(["Claim form.pdf", "photo.jpg", "scan.png", "mail.txt"]);
+    expect(got.zip).toEqual(["November_Reimbursement_Form-1.pdf", "photo.jpg", "scan.png", "mail.txt"]);
   });
   it("a Bill file whose final name is mail.txt (any case) is refused, never packaged over mail.txt", () => {
     for (const fileName of ["mail.txt", "MAIL.TXT"]) {
@@ -167,7 +167,7 @@ describe("mail .eml", () => {
     for (const p of m.parts) expect(p.headers.get("content-transfer-encoding")).toBe("base64");
   });
   it("names ASCII files plainly and non-ASCII files by RFC 2231", () => {
-    expect(disposition(1)).toBe('attachment; filename="Claim form.pdf"');
+    expect(disposition(1)).toBe('attachment; filename="November_Reimbursement_Form-1.pdf"');
     expect(disposition(2)).toBe("attachment; filename*=UTF-8''Caf%C3%A9%20Invoice.pdf");
     expect(dispositionName(disposition(3))).toBe("बिजली बिल.jpg");
     expect(disposition(4)).toBe('attachment; filename="Wheels Bill.png"');

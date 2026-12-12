@@ -358,7 +358,7 @@ The system MUST NOT send mail by itself, in any scenario, by any path. It SHALL 
 
 #### Scenario: Zip fallback
 - **WHEN** a Gmail draft is not available
-- **THEN** the Claimant downloads a zip holding "Claim form.pdf", each Bill's file under its file name with its extension, and "mail.txt" with To, CC, Subject and the body (left out when the Fund has no mail), and a "copy body" button copies the body
+- **THEN** the Claimant downloads a zip holding the form PDF, named as the owner's past filings are (a month's Claim 2026/December1: "December_Reimbursement_Form-1.pdf"; an event's 2026/RBH26 or 2026/Mysore trip: "RBH26_Reimbursement_Form.pdf", "Mysore_trip_Reimbursement_Form.pdf"; the .eml attaches it under the same name), each Bill's file under its file name with its extension, and "mail.txt" with To, CC, Subject and the body (left out when the Fund has no mail), and a "copy body" button copies the body
 - **AND** a Bill's file that is missing refuses the zip, naming its line
 - **AND** the app sends nothing
 
