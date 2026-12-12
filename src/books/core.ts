@@ -241,6 +241,33 @@ export type RecallClaim = { readonly type: "RecallClaim"; readonly claimId: stri
 export type MarkReimbursed = { readonly type: "MarkReimbursed"; readonly claimId: string; readonly reimbursedOn: string; readonly amount?: Money };
 /** An Owed to university record repaid on a date (expense-tracking "Return after submission creates Owed to university"). */
 export type MarkRepaid = { readonly type: "MarkRepaid"; readonly owedId: string; readonly repaidOn: string };
+/**
+ * "This was a Payback" (owner PB6): two Claimants hold one Bill and neither logged a Payback, so the Actor turns their own
+ * side into one. Only then: the shell reads who else holds its Bills (Slice.peers).
+ */
+export type MarkAsPayback = { readonly type: "MarkAsPayback"; readonly expenseId: string };
+/**
+ * "Link as payback?" offered by the paying Claimant (paybacks "Offer to link the colleague's Expense"; owner PB1): billId,
+ * a Bill on the Actor's Payback Expense that one other Claimant holds too. Only that Bill is marked offered; nothing of
+ * the colleague's moves or shows until they answer (PB1, PB4).
+ */
+// ponytail: the only way to name the colleague is the shared Bill; the offer by payee needs People (identity-access).
+export type OfferPaybackLink = { readonly type: "OfferPaybackLink"; readonly billId: string };
+/** The paying Claimant, never an admin, takes back an offer the colleague has not answered (orchestrator, 12 Dec 2026): billId, as offered. */
+export type WithdrawPaybackOffer = { readonly type: "WithdrawPaybackOffer"; readonly billId: string };
+/**
+ * The colleague's answer to an offer ("Mickey says he paid you back ₹900 for Sample Tools: yes / no"; owner PB1): billId,
+ * their own copy of the shared Bill. Yes merges it into the Payback's Bill (PB2) and closes their Expense as "paid back
+ * by" the Payback, refused while that Expense holds anything else (PB3); no clears the offer. Only the colleague answers,
+ * never an admin for them.
+ */
+export type AnswerPaybackLink = { readonly type: "AnswerPaybackLink"; readonly billId: string; readonly answer: "yes" | "no" };
+/**
+ * Undoes a confirmed link (paybacks "Undo of the link"), by either Claimant, never an admin: billId, their own side of it (the colleague's
+ * merged copy or the Payback's Bill). Refused while the Payback's Bill is on a submitted Claim (recall reopens it); nothing
+ * else the payer did to that Bill since (moved, cancelled, refunded, Checked, its Expense closed) refuses it.
+ */
+export type UndoPaybackLink = { readonly type: "UndoPaybackLink"; readonly billId: string };
 export type Command =
   | LogExpense
   | LogNoBillEntry
@@ -268,7 +295,12 @@ export type Command =
   | SubmitClaim
   | RecallClaim
   | MarkReimbursed
-  | MarkRepaid;
+  | MarkRepaid
+  | MarkAsPayback
+  | OfferPaybackLink
+  | WithdrawPaybackOffer
+  | AnswerPaybackLink
+  | UndoPaybackLink;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
@@ -398,7 +430,26 @@ export type Event =
   | { readonly type: "RefundWithdrawn"; readonly refundId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "BillWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "RemainderWriteOffWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
-  | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string };
+  | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string }
+  // Payback links (owner PB1–PB6). Each changes one Claimant's books, named by expenseId, so its audit entry is theirs (D6).
+  | { readonly type: "MarkedAsPayback"; readonly expenseId: string }
+  | { readonly type: "PaybackOffered"; readonly billId: string; readonly expenseId: string }
+  /** The Payback's Bill billId is no longer offered: the colleague said no, the payer withdrew it, or the link was made. */
+  | { readonly type: "PaybackOfferCleared"; readonly billId: string; readonly expenseId: string; readonly reason: "declined" | "withdrawn" | "linked" }
+  /** The colleague's copy billId merged into the Payback's Bill intoBillId: it stays on their Expense, out of every count. */
+  | { readonly type: "BillMerged"; readonly billId: string; readonly expenseId: string; readonly intoBillId: string }
+  /** The Payback's Bill billId, which had no document, takes the merged copy's (PB2 "document kept"). */
+  | { readonly type: "DocumentKept"; readonly billId: string; readonly expenseId: string; readonly fromBillId: string; readonly paperlessId: number }
+  /** The colleague's (claimantId) Expense closed as "paid back by" paybackExpenseId; it leaves their Advance (PB5). */
+  | { readonly type: "PaybackLinked"; readonly expenseId: string; readonly paybackExpenseId: string; readonly claimantId: string }
+  /**
+   * The colleague's copy billId is unmerged from intoBillId. claimable: the payer had cancelled that Bill (returned it), so
+   * this copy is shared with no one and its Claimant may claim it again ("B-1043 is yours to claim again"); no Check.
+   */
+  | { readonly type: "BillMergeUndone"; readonly billId: string; readonly expenseId: string; readonly intoBillId: string; readonly claimable?: true }
+  | { readonly type: "DocumentReturned"; readonly billId: string; readonly expenseId: string; readonly fromBillId: string; readonly paperlessId: number }
+  /** The colleague's (claimantId) Expense reopens: it counts in their Advance again. */
+  | { readonly type: "PaybackLinkUndone"; readonly expenseId: string; readonly paybackExpenseId: string; readonly claimantId: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
 export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags };
@@ -476,6 +527,10 @@ export type BillState = {
    * what it covered with it. Owed to university once reimbursed. Absent or null: not left.
    */
   leftOnClaim?: CloseReason | null;
+  /** The colleague's copy, merged by a confirmed link into this Payback Bill (owner PB2); absent or null: not merged. */
+  paidBackInto?: string | null;
+  /** A Payback Bill its Claimant offered to link (owner PB1), until the colleague answers; absent: not offered. */
+  paybackOffered?: boolean;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -507,7 +562,12 @@ export type ExpenseState = {
   /** The Claimant whose books it is in: who logged it, whoever acts on it later (an admin included). */
   claimantId: string;
   draft: boolean;
-  closedReason: CloseReason | null;
+  /** paid_back: closed by a Payback link (paidBackBy), never by CloseExpense. */
+  closedReason: CloseReason | "paid_back" | null;
+  /** A Payback (paybacks "Payback Expense"); absent: not one. */
+  payback?: boolean;
+  /** The Payback Expense it was closed as "paid back by"; absent or null: none. */
+  paidBackBy?: string | null;
   kind: LogExpense["kind"] | null;
   amount: Money | null;
   payee: string | null;
@@ -535,6 +595,14 @@ export type Slice = {
   readonly duplicates?: Readonly<Record<string, readonly Duplicate[]>>;
   /** The Owed to university records of the Bills it loads. */
   readonly owed?: Readonly<Record<string, OwedState>>;
+  /**
+   * For MarkAsPayback and OfferPaybackLink, per Bill of the Actor's, and for AnswerPaybackLink, the offered Bill: the
+   * other Claimants holding it too (the duplicate guard's shared block, and a colleague's copy already merged into it),
+   * whether theirs is a Payback, and nothing else of theirs (owner PB4; the shell's read, D6).
+   */
+  readonly peers?: Readonly<Record<string, readonly { readonly claimantId: string; readonly payback: boolean; /** their copy is merged into this Bill */ readonly merged?: true }[]>>;
+  /** For AnswerPaybackLink and UndoPaybackLink: the other side's Bill the shell matched, its Expense loaded across Claimants. */
+  readonly partner?: string;
 };
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
@@ -1214,6 +1282,88 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!isDate(command.repaidOn)) return rejectField("repaidOn");
       return ok([{ type: "OwedToUniversityRepaid", owedId: owed.id, claimantId: owed.claimantId, repaidOn: command.repaidOn }]);
     }
+    case "MarkAsPayback": {
+      const expense = own(slice.expenses, command.expenseId);
+      if (!expense) return reject("not_found");
+      // Only for a Bill another Claimant holds too, when neither side is a Payback (PB6).
+      const peers = expense.bills.flatMap((b) => slice.peers?.[b.id] ?? []);
+      if (expense.payback || expense.draft || expense.closedReason || !peers.length || peers.some((p) => p.payback)) return reject("invalid_transition");
+      return ok([{ type: "MarkedAsPayback", expenseId: expense.id }]);
+    }
+    case "OfferPaybackLink": {
+      const payback = holderOf(slice, command.billId);
+      const bill = payback?.bills.find((b) => b.id === command.billId);
+      const peers = bill ? (slice.peers?.[bill.id] ?? []) : [];
+      if (!payback || !bill || bill.cancelled || !peers.length) return reject("not_found");
+      // Never to a colleague who is the Payback too, nor again once linked, nor where a third Claimant holds a copy.
+      if (!payback.payback || payback.draft || payback.closedReason || bill.paybackOffered || !oneColleague(peers) || peers.some((p) => p.payback || p.merged)) return reject("invalid_transition");
+      return ok([{ type: "PaybackOffered", billId: bill.id, expenseId: payback.id }]);
+    }
+    case "WithdrawPaybackOffer": {
+      const payback = holderOf(slice, command.billId);
+      const bill = payback?.bills.find((b) => b.id === command.billId);
+      if (!payback || !bill) return reject("not_found");
+      if (!bill.paybackOffered) return reject("invalid_transition");
+      if (actor.claimantId !== payback.claimantId) return reject("forbidden"); // only the payer, never an admin for them
+      return ok([{ type: "PaybackOfferCleared", billId: bill.id, expenseId: payback.id, reason: "withdrawn" }]);
+    }
+    case "AnswerPaybackLink": {
+      const mine = holderOf(slice, command.billId);
+      const bill = mine?.bills.find((b) => b.id === command.billId);
+      const payback = slice.partner ? holderOf(slice, slice.partner) : undefined;
+      const into = payback?.bills.find((b) => b.id === slice.partner);
+      // The offered Bill reaches the slice only while it is offered to this Bill's Claimant (the shell's gate).
+      if (!mine || !bill || !payback || !into || payback.claimantId === mine.claimantId || !into.paybackOffered) return reject("not_found");
+      if (actor.claimantId !== mine.claimantId) return reject("forbidden"); // the colleague answers for their own books (PB1)
+      if (command.answer === "no") return ok([{ type: "PaybackOfferCleared", billId: into.id, expenseId: payback.id, reason: "declined" }]);
+      if (command.answer !== "yes") return rejectField("answer");
+      // Only the paid-back purchase joins the Payback (PB3); the Payback must still be open, and no third Claimant hold a copy.
+      if (!payback.payback || payback.draft || payback.closedReason || into.cancelled || !oneColleague(slice.peers?.[into.id] ?? [])) return reject("invalid_transition");
+      if (!linkable(mine, bill)) return reject("invalid_transition");
+      const kept = into.paperlessId === null && bill.paperlessId !== null;
+      return ok(
+        [
+          { type: "PaybackOfferCleared", billId: into.id, expenseId: payback.id, reason: "linked" },
+          // A stale offer on the colleague's own copy, cleared so an undo cannot bring it back.
+          ...(bill.paybackOffered ? [{ type: "PaybackOfferCleared" as const, billId: bill.id, expenseId: mine.id, reason: "linked" as const }] : []),
+          { type: "BillMerged", billId: bill.id, expenseId: mine.id, intoBillId: into.id },
+          ...(kept ? [{ type: "DocumentKept" as const, billId: into.id, expenseId: payback.id, fromBillId: bill.id, paperlessId: bill.paperlessId! }] : []),
+          { type: "PaybackLinked", expenseId: mine.id, paybackExpenseId: payback.id, claimantId: mine.claimantId },
+        ],
+        // Their Expense closes, so its documents lose their reimb:* tags as any close's do. ponytail: a kept document is
+        // the Payback's Bill's now and is retagged with it too; its tags as the Payback's are open (tasks 5.6).
+        [{ name: "paperless.setTags", data: { expenseId: mine.id, ...closeTags("paid_back") } }],
+      );
+    }
+    case "UndoPaybackLink": {
+      const named = holderOf(slice, command.billId)?.bills.find((b) => b.id === command.billId);
+      if (!named) return reject("not_found");
+      const other = slice.partner ? holderOf(slice, slice.partner)?.bills.find((b) => b.id === slice.partner) : undefined;
+      // The colleague's merged copy, whichever side the Actor named.
+      const merged = named.paidBackInto ? named : other?.paidBackInto === named.id ? other : undefined;
+      const colleague = merged && holderOf(slice, merged.id);
+      // Wherever the Payback's Bill is now: the payer may have moved it since.
+      const holder = merged?.paidBackInto ? holderOf(slice, merged.paidBackInto) : undefined;
+      const into = holder?.bills.find((b) => b.id === merged?.paidBackInto);
+      if (!merged || !colleague?.paidBackBy || !holder || !into) return reject("invalid_transition");
+      // Only the two Claimants of the link, never an admin for them (as an answer).
+      if (actor.claimantId !== colleague.claimantId && actor.claimantId !== holder.claimantId) return reject("forbidden");
+      if (locked(into)) return reject("locked"); // on a submitted Claim: recall it first (Unlocked by recall)
+      // Nothing else the payer did to their side since refuses it: the colleague can always get their Expense back (PB1).
+      // ponytail: a document the Payback's Bill shares with the merged copy came from it (DocumentKept); store which if
+      // two uploads ever share one Paperless document.
+      const returned = into.paperlessId !== null && into.paperlessId === merged.paperlessId;
+      return ok(
+        [
+          ...offDraft(holder.id, onDraftClaim([into])), // shared again, so it may not stay on a Claim
+          ...(returned ? [{ type: "DocumentReturned" as const, billId: into.id, expenseId: holder.id, fromBillId: merged.id, paperlessId: into.paperlessId! }] : []),
+          { type: "BillMergeUndone", billId: merged.id, expenseId: colleague.id, intoBillId: into.id, ...(into.cancelled && { claimable: true as const }) },
+          { type: "PaybackLinkUndone", expenseId: colleague.id, paybackExpenseId: colleague.paidBackBy, claimantId: colleague.claimantId },
+        ],
+        // The yes's retag mirrored: their Expense is open again and off every Claim (PB3), so its documents are reimb:ready.
+        [{ name: "paperless.setTags", data: { expenseId: colleague.id, addTags: ["reimb:ready"], removeTags: ["reimb:claimed", "reimb:reimbursed"] } }],
+      );
+    }
     case "ClaimRefundShortfall":
     case "UndoClaimRefundShortfall": {
       const found = findRefund(slice, command.refundId);
@@ -1525,6 +1675,18 @@ function changed<K extends string, T>(field: K, from: T, to: T | undefined): { [
 export const reject = (reason: Rejected["reason"]): Rejected => ({ ok: false, reason });
 
 /**
+ * The one PB3 rule, for AnswerPaybackLink's yes and the Paid you back? item: only the paid-back purchase joins a Payback,
+ * so the colleague's Expense must be open and hold that one Bill and nothing else (no Refund, no write-off), off every
+ * Claim and under no Check.
+ */
+export const linkable = (expense: ExpenseState, bill: BillState) =>
+  !expense.draft && !expense.closedReason && expense.bills.length === 1 && !expense.refunds.length && !expense.writtenOff.paise && !bill.cancelled && !bill.claim && !openCheck(bill);
+/** Exactly one other Claimant holds the Bill (Slice.peers): three Claimants holding one Bill are refused (owner, 12 Dec 2026). */
+const oneColleague = (peers: readonly { readonly claimantId: string }[]) => new Set(peers.map((p) => p.claimantId)).size === 1;
+/** The Expense in the slice holding this Bill, whatever its state. */
+const holderOf = (slice: Slice, billId: string) => Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === billId));
+
+/**
  * The Bill and its open Expense (not draft, not closed), or not_found when it is not in the Actor's slice (the loader
  * scoped it). A Bill on a submitted Claim is locked for every command (design §1) but those that allow "submitted".
  */
@@ -1700,6 +1862,23 @@ export function apply(slice: Slice, event: Event): Slice {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
     }
+    case "MarkedAsPayback":
+      return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, payback: true } } };
+    case "PaybackOffered":
+    case "PaybackOfferCleared":
+      return updateBill(slice, event.expenseId, event.billId, { paybackOffered: event.type === "PaybackOffered" });
+    case "BillMerged":
+    case "BillMergeUndone":
+      return updateBill(slice, event.expenseId, event.billId, { paidBackInto: event.type === "BillMerged" ? event.intoBillId : null });
+    case "DocumentKept":
+    case "DocumentReturned":
+      return updateBill(slice, event.expenseId, event.billId, { paperlessId: event.type === "DocumentKept" ? event.paperlessId : null });
+    case "PaybackLinked":
+    case "PaybackLinkUndone": {
+      const linked = event.type === "PaybackLinked";
+      const colleague = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [colleague.id]: { ...colleague, closedReason: linked ? "paid_back" : null, paidBackBy: linked ? event.paybackExpenseId : null } } };
+    }
     case "BillMoved": {
       const from = slice.expenses[event.fromExpenseId]!;
       const to = slice.expenses[event.toExpenseId]!;
@@ -1873,7 +2052,7 @@ function closable(slice: Slice, expenseId: string) {
   return { ok: true as const, expense };
 }
 /** A closed document loses its reimb:* tag; only personal adds one (FUNCTIONAL §3.1). */
-const closeTags = (reason: CloseReason) => ({ removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: reason === "personal" ? ["personal"] : [] });
+const closeTags = (reason: CloseReason | "paid_back") => ({ removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: reason === "personal" ? ["personal"] : [] });
 /**
  * keepAtMost: the most a close's kept Bills' claimable amounts may total, so its Open amount ends at ₹0.00, never below:
  * the Payment less the Refunds the Open amount counts, what is already written off and the Bills an earlier close left on

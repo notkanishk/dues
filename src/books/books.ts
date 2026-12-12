@@ -5,7 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, claims, expenses, funds as fundsTable, idempotencyKeys, ledgerLines, owedToUniversity, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, type ResolveDuplicate, writeDuplicate } from "./duplicates";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
 import { type Money, money, sum } from "@/src/money/money";
 import {
@@ -106,13 +106,13 @@ const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
  * The one place Books loads rows. Scoped to the Actor's Claimant: another Claimant's Expense is
  * simply absent, so callers answer not_found and existence does not leak (design D6). An admin's scope is everyone's.
  */
-async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[]) {
+async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], everyones = false) {
   const wanted = ids.filter(isUuid);
   if (wanted.length === 0) return [];
   const rows = await q
     .select()
     .from(expenses)
-    .where(and(inArray(expenses.id, wanted), scope(actor)));
+    .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor))); // everyones: paybackSide's gated read and its Claims only
   if (rows.length === 0) return [];
   const found = rows.map((r) => r.id);
   // Each Bill with the status of the Claim it is on, if any: a Bill is claimed from the moment it is added, draft included.
@@ -149,6 +149,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         claimId: b.claimId,
         couldAlsoBe: b.couldAlsoBe,
         leftOnClaim: b.leftOnClaim as CloseReason | null, // the bills_left_on_claim check keeps it one of these
+        paidBackInto: b.paidBackInto,
+        paybackOffered: b.paybackOffered,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -170,7 +172,10 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       id: row.id,
       claimantId: row.claimantId,
       draft: row.draft,
-      closedReason: row.closedReason as CloseReason | null, // the expenses_closed_reason check keeps it one of these
+      // The expenses_closed_reason check keeps it one of these; a Payback link closes it with no reason stored (paidBackBy).
+      closedReason: row.paidBackBy ? "paid_back" : (row.closedReason as CloseReason | null),
+      payback: row.payback,
+      paidBackBy: row.paidBackBy,
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
@@ -238,6 +243,13 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [0, await expenseOf(tx, refunds, command.refundId)];
     case "CorrectExpense": // into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3)
       return [1, [command.expenseId]];
+    case "MarkAsPayback":
+      return [0, [command.expenseId]];
+    case "OfferPaybackLink":
+    case "WithdrawPaybackOffer":
+    case "AnswerPaybackLink":
+    case "UndoPaybackLink": // the other side's Expense joins through paybackSide, never here
+      return [0, await expenseOf(tx, bills, command.billId)];
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may need a Fund's new draft (C3);
       // each Don't claim it may make an Owed to university record (a reimbursed Bill).
@@ -252,6 +264,50 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
  * check; anything malformed is the core's to refuse.
  */
 const closeMoves = (command: CloseExpense) => closeBillChoices(command).flatMap(([billId, c]) => (c.choice === "move" ? [[billId, c.toExpenseId] as const] : []));
+
+/**
+ * The other side of a Payback link the Actor answers or undoes, reached across Claimants (design D6: with the duplicate
+ * guard's reads, the only cross-Claimant load), or null. AnswerPaybackLink: the Payback Bill offered to the Actor's own
+ * billId, only while the two are a shared match. UndoPaybackLink: the other side of the confirmed link the Actor's own
+ * billId is in. Read before the lock for its owner, and again under it for the slice. The offer itself reaches nothing of
+ * the colleague's (owner PB4): its gate is Slice.peers.
+ */
+async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ billId: string; expenseId: string; claimantId: string } | null> {
+  if ((command.type !== "AnswerPaybackLink" && command.type !== "UndoPaybackLink") || !isUuid(command.billId)) return null;
+  const [mine] = await tx.select({ into: bills.paidBackInto }).from(bills).innerJoin(expenses, eq(bills.expenseId, expenses.id)).where(and(eq(bills.id, command.billId), scope(actor)));
+  if (!mine) return null;
+  const other =
+    command.type === "AnswerPaybackLink"
+      ? (await sharedBills(tx)).find((w) => w.billId === command.billId && w.otherOffered && w.otherPayback)?.otherId
+      : (mine.into ??
+        (
+          await tx
+            .select({ id: bills.id })
+            .from(bills)
+            .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+            .where(and(eq(bills.paidBackInto, command.billId), isNotNull(expenses.paidBackBy)))
+        )[0]?.id); // at most one: an offer is refused once a copy is merged, or while a third Claimant holds one
+
+  if (!other) return null;
+  const [row] = await tx.select({ billId: bills.id, expenseId: expenses.id, claimantId: expenses.claimantId }).from(bills).innerJoin(expenses, eq(bills.expenseId, expenses.id)).where(eq(bills.id, other));
+  return row ?? null;
+}
+
+/**
+ * Slice.peers for these Bills: the other Claimants holding each (sharedBills), whether theirs is a Payback, and a
+ * colleague's copy already merged into it. Nothing else of theirs (owner PB4).
+ */
+async function peersOf(tx: Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
+  if (!billIds.length) return {};
+  const shared = (await sharedBills(tx)).filter((r) => billIds.includes(r.billId)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback }));
+  const merged = await tx
+    .select({ billId: bills.paidBackInto, claimantId: expenses.claimantId })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .where(and(inArray(bills.paidBackInto, [...billIds]), isNotNull(expenses.paidBackBy)));
+  const all = [...shared, ...merged.map((m) => ({ billId: m.billId!, claimantId: m.claimantId, payback: false, merged: true as const }))];
+  return Object.fromEntries(Map.groupBy(all, (r) => r.billId).entries().map(([id, rs]) => [id, rs.map(({ billId: _, ...p }) => p)]));
+}
 
 /**
  * Whose lock a command takes (design D5): the owners of the Expenses it touches, in ID order, so two Claimants are
@@ -270,7 +326,14 @@ async function ownersOf(tx: Tx, actor: Actor, command: Command): Promise<string[
   ];
   // Gathered in the command's order, so the sort alone fixes the lock order, never the database's row order.
   const owner = new Map(rows.map((r) => [r.id, r.owner]));
-  const owners = [...new Set(wanted.flatMap((id) => owner.get(id) ?? []))];
+  const side = await paybackSide(tx, actor, command); // both Claimants of a Payback link, in ID order
+  // MarkAsPayback and OfferPaybackLink decide on who else holds the Actor's Bills, so they hold those Claimants' locks too.
+  // ponytail: a Claimant who adds a copy after this read is not locked; the guard blocks their Claim on it either way.
+  const peerLocks =
+    (command.type === "MarkAsPayback" || command.type === "OfferPaybackLink") && owner.size
+      ? Object.values(await peersOf(tx, (await tx.select({ id: bills.id }).from(bills).where(inArray(bills.expenseId, [...owner.keys()]))).map((r) => r.id))).flatMap((ps) => ps.map((p) => p.claimantId))
+      : [];
+  const owners = [...new Set([...wanted.flatMap((id) => owner.get(id) ?? []), ...(side ? [side.claimantId] : []), ...peerLocks])];
   return owners.length ? owners.sort() : [actor.claimantId];
 }
 
@@ -303,21 +366,31 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds);
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
+  const side = await paybackSide(tx, actor, command);
+  if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], true)) expenses[e.state.id] = e.state;
+  // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
+  const peers =
+    command.type === "MarkAsPayback" || command.type === "OfferPaybackLink"
+      ? await peersOf(tx, loaded.flatMap((e) => e.state.bills.map((b) => b.id)))
+      : command.type === "AnswerPaybackLink" && side
+        ? await peersOf(tx, [side.billId])
+        : undefined;
   // The Claims it names, those holding its Bills, and where it may put Bills on a draft (billsOntoDraft), every draft of
   // their Claimant: at most one per Fund (C3)...
-  const wanted = [...new Set([...claimIds.filter(isUuid), ...loaded.flatMap((e) => e.state.bills.flatMap((b) => b.claimId ?? []))])];
+  // The other side of a Payback link brings its own Claims and their drafts' Bills, all its owner's and so locked (D5).
+  const wanted = [...new Set([...claimIds.filter(isUuid), ...Object.values(expenses).flatMap((e) => e.bills.flatMap((b) => b.claimId ?? []))])];
   const adding = billsOntoDraft(command, expenses);
   const fundDraft =
     adding && loaded.length
       ? and(eq(claims.status, "draft"), inArray(claims.claimantId, loaded.map((e) => e.state.claimantId)))
       : undefined;
   const claimRows =
-    wanted.length || fundDraft ? await tx.select().from(claims).where(and(or(wanted.length ? inArray(claims.id, wanted) : undefined, fundDraft), claimScope(actor))) : [];
+    wanted.length || fundDraft ? await tx.select().from(claims).where(and(or(wanted.length ? inArray(claims.id, wanted) : undefined, fundDraft), side ? undefined : claimScope(actor))) : [];
   // ...and every Bill on each of those drafts, so the core sees when one is left with none (D3), and on each Claim it
   // names (its lines). All are its owner's, so locked.
   const drafts = claimRows.filter((c) => c.status === "draft" || claimIds.includes(c.id)).map((c) => c.id);
   const rest = (await expensesOn(tx, drafts)).filter((id) => !own(expenses, id));
-  if (rest.length) for (const e of await loadExpenses(tx, actor, rest)) expenses[e.state.id] = e.state;
+  if (rest.length) for (const e of await loadExpenses(tx, actor, rest, !!side)) expenses[e.state.id] = e.state;
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
@@ -340,7 +413,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
     if (owner) links = { ...NO_LINKS, timeZone: await zoneOf(tx, owner) };
   }
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }), ...(owed.length && { owed: Object.fromEntries(owed.map((o) => [o.id, o])) }) };
 }
 
 /** The Owed to university records of these Bills, as the core sees them. */
@@ -390,7 +463,8 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
  */
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
-// unknown; the other block rules (Amazon shipment, file checksum) and Payback links arrive with tasks 5.2 and 5.6.
+// unknown; the other block rules (Amazon shipment, file checksum) arrive with task 5.2. A colleague's copy merged into a
+// Payback (paid-back Expense) is that Payback's Bill now, so it blocks nothing (owner PB2).
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   for (const expense of loaded) {
@@ -407,7 +481,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
           .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
           .from(bills)
           .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), ne(bills.id, bill.id)))
+          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), ne(bills.id, bill.id)))
       ).filter((o) => blocks(o.billNo));
       const found: Duplicate[] = [
         ...(ledger.some((l) => blocks(l.billNo)) ? (["ledger"] as const) : []),
@@ -516,6 +590,8 @@ const SUBJECT = {
   owed_to_university: "owedId",
   claim_unpaid: "claimId",
   possible_duplicate: "billId",
+  link_as_payback: "billId",
+  paid_you_back: "billId",
 } as const satisfies { [R in Exclude<AttentionItem["rule"], "needs_description">]: keyof Extract<AttentionItem, { rule: R }> };
 const subjectOf = (item: Exclude<AttentionItem, { rule: "needs_description" }>) => (item as Record<string, unknown>)[SUBJECT[item.rule]] as string;
 
@@ -555,7 +631,17 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseCorrected":
     case "ExpenseClosed":
     case "ExpenseRemainderWrittenOff":
+    case "PaybackLinked":
+    case "PaybackLinkUndone":
+    case "MarkedAsPayback":
       return ["expense", event.expenseId];
+    case "PaybackOffered":
+    case "PaybackOfferCleared":
+    case "BillMerged":
+    case "BillMergeUndone":
+    case "DocumentKept":
+    case "DocumentReturned":
+      return ["bill", event.billId];
     case "BillAdded":
     case "BillMoved":
     case "ExpectedBillReduced":
@@ -792,6 +878,25 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "ExpenseClosed":
       await tx.update(expenses).set({ closedReason: event.reason }).where(eq(expenses.id, event.expenseId));
       return;
+    case "MarkedAsPayback":
+      await tx.update(expenses).set({ payback: true }).where(eq(expenses.id, event.expenseId));
+      return;
+    case "PaybackOffered":
+    case "PaybackOfferCleared":
+      await tx.update(bills).set({ paybackOffered: event.type === "PaybackOffered" }).where(eq(bills.id, event.billId));
+      return;
+    case "BillMerged":
+    case "BillMergeUndone":
+      await tx.update(bills).set({ paidBackInto: event.type === "BillMerged" ? event.intoBillId : null }).where(eq(bills.id, event.billId));
+      return;
+    case "DocumentKept":
+    case "DocumentReturned":
+      await tx.update(bills).set({ paperlessId: event.type === "DocumentKept" ? event.paperlessId : null }).where(eq(bills.id, event.billId));
+      return;
+    case "PaybackLinked":
+    case "PaybackLinkUndone":
+      await tx.update(expenses).set({ paidBackBy: event.type === "PaybackLinked" ? event.paybackExpenseId : null }).where(eq(expenses.id, event.expenseId));
+      return;
     case "ExpenseCorrected": {
       const { amount, payee, paidOn, fundId, purposeId, paymentMethodId, whatFor } = event.changes;
       await tx
@@ -855,9 +960,14 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
   });
   // And nothing is written to one: what a command creates is the Actor's or a locked owner's (checked, not assumed).
   if (entries.some((e) => !owners.includes(e.ownerId))) throw new OwnersMoved();
+  // The colleague of a Payback link is shown only what changed in their own books (owner PB4): a "no", which changes only
+  // the payer's, and their undo, whose changes to the payer's Bill, draft and document stay in the payer's audit.
+  const colleague =
+    (command.type === "AnswerPaybackLink" && command.answer === "no") ||
+    (command.type === "UndoPaybackLink" && decision.events.some((e) => e.type === "PaybackLinkUndone" && e.claimantId === actor.claimantId));
   return {
     ok: true,
-    events: decision.events,
+    events: colleague ? decision.events.filter((_, i) => entries[i]!.ownerId === actor.claimantId) : decision.events,
     entries,
     jobs: decision.jobs,
     commit: async () => {
@@ -1152,11 +1262,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
       // ponytail: reads every Claimant's open Bills and every Ledger line on each call; index by amount and number form if it slows.
       const { warnings, claimNames, onClaim } = await openWarnings(db);
+      const shared = await sharedBills(db);
       const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
-      const others = [...new Set(warnings.map((w) => w.otherClaimantId))];
+      const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
+      const others = [...new Set([...warnings, ...shared].map((w) => w.otherClaimantId))];
       const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
       const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
-        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [] }, now, zone).map((item) =>
+        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [] }, now, zone).map((item) =>
           item.rule === "needs_description"
             ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
             : item.rule === "possible_duplicate"
@@ -1172,7 +1284,15 @@ export function createBooks({ db, now, enqueue }: Deps) {
                     reference: referenceOf(item.billId),
                     [claimNames.has(item.otherId) || onClaim.has(item.otherId) ? "claimedBy" : "heldBy"]: names.get(item.otherClaimantId) ?? null,
                   }
-              : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
+              : item.rule === "link_as_payback"
+                ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
+                  // id or state of theirs. The commands name the Actor's own Bill or Expense.
+                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next }
+                : item.rule === "paid_you_back"
+                  ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
+                    // because they offered; the vendor is this Claimant's own.
+                    { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
+                  : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
       return { ok: true as const, items };
@@ -1213,13 +1333,18 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);
       await auditRead(actor, "expense", row);
+      // Closed as "paid back by" the paying Claimant: named, nothing else of their Payback (paybacks "Link confirmed").
+      const [paidBackBy] = row.paidBackBy
+        ? await db.select({ name: claimantsTable.name }).from(expenses).innerJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId)).where(eq(expenses.id, row.paidBackBy))
+        : [];
       return {
         ok: true as const,
         expense: {
           id: row.id,
           reference: row.reference,
           status: derived.status,
-          closedReason: row.closedReason,
+          closedReason: state.closedReason,
+          paidBackBy: paidBackBy?.name ?? null,
           openAmount: derived.openAmount,
           reason: derived.reason,
           amount: state.amount,
