@@ -132,6 +132,8 @@ export function homeLists(snapshot: AttentionSnapshot) {
         bills: lines.map(({ billId, block }) => ({ billId, block })),
         billIds: fileable.map((l) => l.billId),
         total: claimTotal(amounts(fileable)),
+        // Whether filing would take anything: a Fund with only a draft Claim has no ready Bills, and its File is refused (the draft is what to open).
+        canFile: fileable.length > 0,
         draft: draft && { claimId: draft.claimId, billIds: draft.lines.map((l) => l.billId), total: claimTotal(amounts(draft.lines)) },
       };
     }),

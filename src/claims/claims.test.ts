@@ -369,7 +369,7 @@ describe("Claim package build", () => {
       expect(built).toMatchObject({ ok: true, renamed: [{ billId: "b-pdf", typed: "Solder Invoice.pdf", used: "Solder Invoice" }] });
     });
 
-    it("The form's name follows the owner's past filings: a month's Claim \"2026/December1\" is December_Reimbursement_Form-1, an event's \"2026/RBH26\" or \"2026/Mysore trip\" is RBH26_Reimbursement_Form or Mysore_trip_Reimbursement_Form (owner F5)", () => {
+    it("The form's name follows the owner's past filings: a month's Claim \"2026/December1\" is December_Reimbursement_Form-1, an event's \"2026/Monstropolis Expo26\" or \"2026/Duckburg trip\" is Monstropolis_Expo26_Reimbursement_Form or Duckburg_trip_Reimbursement_Form (owner F5)", () => {
       const form = (claimName: string) => {
         const built = build({ claimName, lines: [] }, { mail: null, fileNamePattern: null }, PROFILE);
         return built.ok ? built.form : built;
@@ -377,8 +377,15 @@ describe("Claim package build", () => {
       expect(form("2026/December1")).toBe("December_Reimbursement_Form-1");
       expect(form("2027/January12")).toBe("January_Reimbursement_Form-12");
       expect(form("2026/Travel November2")).toBe("Travel_November_Reimbursement_Form-2");
-      expect(form("2026/RBH26")).toBe("RBH26_Reimbursement_Form");
-      expect(form("2026/Mysore trip")).toBe("Mysore_trip_Reimbursement_Form");
+      expect(form("2026/Monstropolis Expo26")).toBe("Monstropolis_Expo26_Reimbursement_Form");
+      expect(form("2026/Duckburg trip")).toBe("Duckburg_trip_Reimbursement_Form");
+      // A month with a space or a hyphen before its number is a month's Claim too.
+      expect(form("2026/December 1")).toBe("December_Reimbursement_Form-1");
+      expect(form("2026/December-1")).toBe("December_Reimbursement_Form-1");
+      // Cut to 120 characters, the name still ends in what makes it the form's.
+      const long = String(form(`2026/${"Long event ".repeat(20)}`));
+      expect(long).toMatch(/^Long_event_.*_Reimbursement_Form$/);
+      expect(Array.from(long).length).toBeLessThanOrEqual(120);
       // The file-name rules still apply: no path separator or reserved character survives.
       expect(form("2026/Lab: \"open\" day")).toBe("Lab_open_day_Reimbursement_Form");
     });

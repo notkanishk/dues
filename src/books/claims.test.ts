@@ -272,6 +272,7 @@ describe("Filing by Fund", () => {
       ],
       billIds: [clean],
       total: rupees(25000),
+      canFile: true,
       draft: null,
     });
     expect(ok(await books.execute(mickey, create(...file!.billIds))).events[0]).toMatchObject({ type: "ClaimCreated" });

@@ -739,6 +739,10 @@ The system SHALL present Home as three lists, Waiting for invoice (open Expenses
 - **WHEN** a Claimant has a draft Claim of the Makerspace Fund holding two Bills and one more ready Bill of that Fund
 - **THEN** Ready to file shows one Makerspace File holding the ready Bill with its total and the draft Claim with its own total
 
+#### Scenario: Fund with only a draft Claim
+- **WHEN** a Claimant has a draft Claim of the Travel Fund and no ready Bill of that Fund
+- **THEN** Ready to file shows a Travel File that says it cannot be filed now, with the draft Claim's Bills and name beside it to open
+
 #### Scenario: Add without a bill
 - **WHEN** a Claimant opens Home
 - **THEN** "+ Add without a bill" is offered

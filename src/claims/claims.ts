@@ -197,9 +197,9 @@ const MAX_BYTES = 200; // under the 255-byte name limit of ext4 and APFS, with r
 /** Within both caps: 120 characters and 200 UTF-8 bytes (a Devanagari letter is 3 bytes). */
 const fits = (name: string) => Array.from(name).length <= MAX_CHARS && Buffer.byteLength(name) <= MAX_BYTES;
 /** The longest start of the name that fits, cut between characters (never inside one). */
-const cut = (name: string) => {
+const cut = (name: string, tail = "") => {
   const chars = Array.from(name);
-  while (!fits(chars.join(""))) chars.pop();
+  while (!fits(chars.join("") + tail)) chars.pop();
   return chars.join("");
 };
 /** NFC; path separators, Windows/macOS-illegal and C0 control characters become spaces; C1 and bidi controls go; single spaces; no leading dots, no trailing dots or spaces. */
@@ -218,17 +218,19 @@ const noExtension = (name: string) => clean(name.replace(/(\.(pdf|jpe?g|png|webp
 const safeName = (name: string) => unreserved(noExtension(clean(cut(clean(name)))));
 /** Month names as claimName writes them. */
 const MONTH_NAMES = Array.from({ length: 12 }, (_, m) => new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(Date.UTC(2026, m, 1)));
-const MONTH_CLAIM = new RegExp(`^(.*(?:${MONTH_NAMES.join("|")}))(\\d+)$`);
+const MONTH_CLAIM = new RegExp(`^(.*(?:${MONTH_NAMES.join("|")}))[ -]?(\\d+)$`);
 /**
  * The form's file name, without its extension, as the owner's past filings named it (owner F5): a month's Claim
- * "2026/December1" is "December_Reimbursement_Form-1"; any other, an event's ("2026/RBH26", "2026/Mysore trip"), is
- * "RBH26_Reimbursement_Form", "Mysore_trip_Reimbursement_Form". The year before the "/" is dropped, spaces become "_",
+ * "2026/December1" is "December_Reimbursement_Form-1"; any other, an event's ("2026/Monstropolis Expo26", "2026/Duckburg trip"), is
+ * "Monstropolis_Expo26_Reimbursement_Form", "Duckburg_trip_Reimbursement_Form". The year before the "/" is dropped, spaces become "_",
  * and the file-name rules apply as to every name in the package.
  */
 const formName = (claimName: string) => {
   const own = clean(claimName.slice(claimName.lastIndexOf("/") + 1));
   const month = MONTH_CLAIM.exec(own);
-  return safeName(`${month ? month[1] : own}_Reimbursement_Form${month ? `-${month[2]}` : ""}`.replace(/ /g, "_"));
+  const tail = `_Reimbursement_Form${month ? `-${month[2]}` : ""}`;
+  // The base is cut so the tail that makes it the form's name always stays.
+  return safeName(clean(cut((month ? month[1]! : own).replace(/ /g, "_"), tail)) + tail);
 };
 
 /**

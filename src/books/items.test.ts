@@ -141,8 +141,23 @@ describe("home(actor)", () => {
     expect(read).toEqual({
       ok: true,
       waitingForInvoice: [{ expenseId: waiting.expenseId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^E-\d+$/) }],
-      readyToFile: [{ fundId: MAKERSPACE, bills: [{ billId: ready.billId, block: null, reference: expect.stringMatching(/^B-\d+$/) }], billIds: [ready.billId], total: rupees(25000), draft: null, claimantId: mickey.claimantId }],
+      readyToFile: [{ fundId: MAKERSPACE, bills: [{ billId: ready.billId, block: null, reference: expect.stringMatching(/^B-\d+$/) }], billIds: [ready.billId], total: rupees(25000), canFile: true, draft: null, claimantId: mickey.claimantId }],
       filedAwaitingMoney: [],
+    });
+  });
+
+  it("names a draft Claim's lines and the Claim as it names ready Bills, so Home can show them (owner FL4)", async () => {
+    const mickey = claimant();
+    const ready = await shop(mickey);
+    await db.update(bills).set({ kind: "invoice", paperlessId: 8 }).where(eq(bills.id, ready.billId));
+    const created = await books.execute(mickey, { type: "CreateClaim", billIds: [ready.billId] });
+    if (!created.ok) throw new Error("expected a draft Claim");
+    const read = await books.home(mickey);
+    if (!read.ok) throw new Error("expected Home");
+    expect(read.readyToFile[0]).toMatchObject({
+      billIds: [],
+      canFile: false,
+      draft: { billIds: [ready.billId], bills: [{ billId: ready.billId, reference: expect.stringMatching(/^B-\d+$/) }], label: expect.any(String) },
     });
   });
 

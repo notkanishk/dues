@@ -126,7 +126,7 @@ describe("attachment names", () => {
     expect(got.eml).toEqual(got.zip.filter((n) => n !== "mail.txt"));
   });
   it("an edited name that is the form's is refused by the build, not packaged over the form", () => {
-    expect(build({ claimName: "2026/RBH26", lines: [line("f1", { fileName: "rbh26_reimbursement_form" })] }, { mail: MAIL, fileNamePattern: null }, { fullName: "J", employeeCode: "1", designation: "d" })).toEqual({ ok: false, code: "file_name_clash", lines: ["f1"] });
+    expect(build({ claimName: "2026/Monstropolis Expo26", lines: [line("f1", { fileName: "monstropolis_expo26_reimbursement_form" })] }, { mail: MAIL, fileNamePattern: null }, { fullName: "J", employeeCode: "1", designation: "d" })).toEqual({ ok: false, code: "file_name_clash", lines: ["f1"] });
   });
   it("\"photo.jpeg\" of a JPEG becomes \"photo.jpg\", and an extension of another type is kept as part of the name", () => {
     const got = names([line("p1", { fileName: "photo.jpeg" }), line("p2", { fileName: "scan.pdf" })], [{ billId: "p1", bytes: bytes(1), contentType: "image/jpeg" }, { billId: "p2", bytes: bytes(2), contentType: "image/png" }]);
