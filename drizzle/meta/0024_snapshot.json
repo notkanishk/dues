@@ -1,5 +1,5 @@
 {
-  "id": "ce9f033b-ecbc-4122-a547-f431f8463a19",
+  "id": "ad2c76b8-4aab-4cec-b556-ff5cbca0ca2b",
   "prevId": "b7c959ef-e55b-4ddc-8a43-881300c77b44",
   "version": "7",
   "dialect": "postgresql",
@@ -95,10 +95,10 @@
             }
           ],
           "isUnique": true,
-          "where": "\"audit_log\".\"idempotency_key\" is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"audit_log\".\"idempotency_key\" is not null",
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -241,19 +241,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "paid_back_into": {
-          "name": "paid_back_into",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "payback_offered": {
-          "name": "payback_offered",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -274,17 +261,17 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "bills_on_claim_number": {
           "name": "bills_on_claim_number",
           "columns": [
             {
               "expression": "lower(regexp_replace(\"bill_no\", '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff/._#\\u2010-\\u2015-]', '', 'g'))",
-              "asc": true,
               "isExpression": true,
+              "asc": true,
               "nulls": "last"
             },
             {
@@ -295,102 +282,89 @@
             }
           ],
           "isUnique": true,
-          "where": "\"bills\".\"claim_id\" is not null and \"bills\".\"cancelled_at\" is null and length(regexp_replace(\"bills\".\"bill_no\", '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff/._#\\u2010-\\u2015-]', '', 'g')) >= 4",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"bills\".\"claim_id\" is not null and \"bills\".\"cancelled_at\" is null and length(regexp_replace(\"bills\".\"bill_no\", '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff/._#\\u2010-\\u2015-]', '', 'g')) >= 4",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "bills_expense_id_expenses_id_fk": {
           "name": "bills_expense_id_expenses_id_fk",
           "tableFrom": "bills",
-          "tableTo": "expenses",
           "columnsFrom": [
             "expense_id"
           ],
+          "tableTo": "expenses",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "bills_from_bill_id_bills_id_fk": {
           "name": "bills_from_bill_id_bills_id_fk",
           "tableFrom": "bills",
-          "tableTo": "bills",
           "columnsFrom": [
             "from_bill_id"
           ],
+          "tableTo": "bills",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "bills_from_refund_id_refunds_id_fk": {
           "name": "bills_from_refund_id_refunds_id_fk",
           "tableFrom": "bills",
-          "tableTo": "refunds",
           "columnsFrom": [
             "from_refund_id"
           ],
+          "tableTo": "refunds",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "bills_claim_id_claims_id_fk": {
           "name": "bills_claim_id_claims_id_fk",
           "tableFrom": "bills",
-          "tableTo": "claims",
           "columnsFrom": [
             "claim_id"
           ],
+          "tableTo": "claims",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "bills_paid_back_into_bills_id_fk": {
-          "name": "bills_paid_back_into_bills_id_fk",
-          "tableFrom": "bills",
-          "tableTo": "bills",
-          "columnsFrom": [
-            "paid_back_into"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "bills_reference_unique": {
           "name": "bills_reference_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "reference"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "bills_id_expense_id_unique": {
           "name": "bills_id_expense_id_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "expense_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "bills_from_refund_id_unique": {
           "name": "bills_from_refund_id_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "from_refund_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -490,10 +464,10 @@
       "uniqueConstraints": {
         "claimants_sub_unique": {
           "name": "claimants_sub_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "sub"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -593,9 +567,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "claims_one_draft_per_fund": {
           "name": "claims_one_draft_per_fund",
@@ -614,25 +588,25 @@
             }
           ],
           "isUnique": true,
-          "where": "\"claims\".\"status\" = 'draft'",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"claims\".\"status\" = 'draft'",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "claims_fund_id_funds_id_fk": {
           "name": "claims_fund_id_funds_id_fk",
           "tableFrom": "claims",
-          "tableTo": "funds",
           "columnsFrom": [
             "fund_id"
           ],
+          "tableTo": "funds",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -831,12 +805,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "paid_back_by": {
-          "name": "paid_back_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -850,70 +818,57 @@
         "expenses_fund_id_funds_id_fk": {
           "name": "expenses_fund_id_funds_id_fk",
           "tableFrom": "expenses",
-          "tableTo": "funds",
           "columnsFrom": [
             "fund_id"
           ],
+          "tableTo": "funds",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "expenses_paid_back_by_expenses_id_fk": {
-          "name": "expenses_paid_back_by_expenses_id_fk",
-          "tableFrom": "expenses",
-          "tableTo": "expenses",
-          "columnsFrom": [
-            "paid_back_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "expenses_purpose_fk": {
           "name": "expenses_purpose_fk",
           "tableFrom": "expenses",
-          "tableTo": "purposes",
           "columnsFrom": [
             "purpose_id",
             "fund_id",
             "claimant_id"
           ],
+          "tableTo": "purposes",
           "columnsTo": [
             "id",
             "fund_id",
             "claimant_id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "expenses_payment_method_fk": {
           "name": "expenses_payment_method_fk",
           "tableFrom": "expenses",
-          "tableTo": "payment_methods",
           "columnsFrom": [
             "payment_method_id",
             "claimant_id"
           ],
+          "tableTo": "payment_methods",
           "columnsTo": [
             "id",
             "claimant_id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "expenses_reference_unique": {
           "name": "expenses_reference_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "reference"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -978,15 +933,15 @@
         "fund_settings_fund_id_funds_id_fk": {
           "name": "fund_settings_fund_id_funds_id_fk",
           "tableFrom": "fund_settings",
-          "tableTo": "funds",
           "columnsFrom": [
             "fund_id"
           ],
+          "tableTo": "funds",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -1060,15 +1015,15 @@
         "fund_versions_fund_id_funds_id_fk": {
           "name": "fund_versions_fund_id_funds_id_fk",
           "tableFrom": "fund_versions",
-          "tableTo": "funds",
           "columnsFrom": [
             "fund_id"
           ],
+          "tableTo": "funds",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -1321,9 +1276,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         },
         "ledger_lines_bill_id_unique": {
           "name": "ledger_lines_bill_id_unique",
@@ -1336,25 +1291,25 @@
             }
           ],
           "isUnique": true,
-          "where": "\"ledger_lines\".\"bill_id\" is not null",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "\"ledger_lines\".\"bill_id\" is not null",
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "ledger_lines_bill_id_bills_id_fk": {
           "name": "ledger_lines_bill_id_bills_id_fk",
           "tableFrom": "ledger_lines",
-          "tableTo": "bills",
           "columnsFrom": [
             "bill_id"
           ],
+          "tableTo": "bills",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1435,38 +1390,38 @@
         "owed_to_university_bill_id_bills_id_fk": {
           "name": "owed_to_university_bill_id_bills_id_fk",
           "tableFrom": "owed_to_university",
-          "tableTo": "bills",
           "columnsFrom": [
             "bill_id"
           ],
+          "tableTo": "bills",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "owed_to_university_claim_id_claims_id_fk": {
           "name": "owed_to_university_claim_id_claims_id_fk",
           "tableFrom": "owed_to_university",
-          "tableTo": "claims",
           "columnsFrom": [
             "claim_id"
           ],
+          "tableTo": "claims",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "owed_to_university_reference_unique": {
           "name": "owed_to_university_reference_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "reference"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1546,9 +1501,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -1556,11 +1511,11 @@
       "uniqueConstraints": {
         "payment_methods_link_target": {
           "name": "payment_methods_link_target",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "claimant_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1628,36 +1583,36 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "purposes_fund_id_funds_id_fk": {
           "name": "purposes_fund_id_funds_id_fk",
           "tableFrom": "purposes",
-          "tableTo": "funds",
           "columnsFrom": [
             "fund_id"
           ],
+          "tableTo": "funds",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "purposes_link_target": {
           "name": "purposes_link_target",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "fund_id",
             "claimant_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1743,46 +1698,46 @@
         "refunds_expense_id_expenses_id_fk": {
           "name": "refunds_expense_id_expenses_id_fk",
           "tableFrom": "refunds",
-          "tableTo": "expenses",
           "columnsFrom": [
             "expense_id"
           ],
+          "tableTo": "expenses",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "refunds_bill_id_bills_id_fk": {
           "name": "refunds_bill_id_bills_id_fk",
           "tableFrom": "refunds",
-          "tableTo": "bills",
           "columnsFrom": [
             "bill_id"
           ],
+          "tableTo": "bills",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "refunds_reference_unique": {
           "name": "refunds_reference_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "reference"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "refunds_id_expense_id_unique": {
           "name": "refunds_id_expense_id_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "id",
             "expense_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -1865,24 +1820,24 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "sessions_claimant_id_claimants_id_fk": {
           "name": "sessions_claimant_id_claimants_id_fk",
           "tableFrom": "sessions",
-          "tableTo": "claimants",
           "columnsFrom": [
             "claimant_id"
           ],
+          "tableTo": "claimants",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "cascade"
         }
       },
       "compositePrimaryKeys": {},
@@ -1964,71 +1919,71 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {
         "write_offs_expense_id_expenses_id_fk": {
           "name": "write_offs_expense_id_expenses_id_fk",
           "tableFrom": "write_offs",
-          "tableTo": "expenses",
           "columnsFrom": [
             "expense_id"
           ],
+          "tableTo": "expenses",
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "write_offs_refund_expense_fk": {
           "name": "write_offs_refund_expense_fk",
           "tableFrom": "write_offs",
-          "tableTo": "refunds",
           "columnsFrom": [
             "refund_id",
             "expense_id"
           ],
+          "tableTo": "refunds",
           "columnsTo": [
             "id",
             "expense_id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         },
         "write_offs_bill_expense_fk": {
           "name": "write_offs_bill_expense_fk",
           "tableFrom": "write_offs",
-          "tableTo": "bills",
           "columnsFrom": [
             "bill_id",
             "expense_id"
           ],
+          "tableTo": "bills",
           "columnsTo": [
             "id",
             "expense_id"
           ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
+          "onUpdate": "no action",
+          "onDelete": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "write_offs_refund_id_unique": {
           "name": "write_offs_refund_id_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "refund_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         },
         "write_offs_bill_id_unique": {
           "name": "write_offs_bill_id_unique",
-          "nullsNotDistinct": false,
           "columns": [
             "bill_id"
-          ]
+          ],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -2051,51 +2006,51 @@
   },
   "enums": {},
   "schemas": {},
+  "views": {},
   "sequences": {
     "public.bill_reference_seq": {
       "name": "bill_reference_seq",
-      "schema": "public",
       "increment": "1",
-      "startWith": "1",
       "minValue": "1",
       "maxValue": "9223372036854775807",
+      "startWith": "1",
       "cache": "1",
-      "cycle": false
+      "cycle": false,
+      "schema": "public"
     },
     "public.expense_reference_seq": {
       "name": "expense_reference_seq",
-      "schema": "public",
       "increment": "1",
-      "startWith": "1",
       "minValue": "1",
       "maxValue": "9223372036854775807",
+      "startWith": "1",
       "cache": "1",
-      "cycle": false
+      "cycle": false,
+      "schema": "public"
     },
     "public.owed_to_university_reference_seq": {
       "name": "owed_to_university_reference_seq",
-      "schema": "public",
       "increment": "1",
-      "startWith": "1",
       "minValue": "1",
       "maxValue": "9223372036854775807",
+      "startWith": "1",
       "cache": "1",
-      "cycle": false
+      "cycle": false,
+      "schema": "public"
     },
     "public.refund_reference_seq": {
       "name": "refund_reference_seq",
-      "schema": "public",
       "increment": "1",
-      "startWith": "1",
       "minValue": "1",
       "maxValue": "9223372036854775807",
+      "startWith": "1",
       "cache": "1",
-      "cycle": false
+      "cycle": false,
+      "schema": "public"
     }
   },
   "roles": {},
   "policies": {},
-  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

@@ -356,8 +356,8 @@ export const paymentMethods = pgTable(
 
 // Claimants (identity-access "Sign-in through Zitadel"): one row per person who signed in with the `claimant` role, keyed
 // on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
-// Full name, employee code and designation are the Claimant's own (identity-access "Claimant profile"); null until entered,
-// never written by sign-in.
+// Full name, employee code and designation are the Claimant's own (identity-access "Claimant profile"); null when blank.
+// Only the first sign-in writes one: the full name, from the sign-in name (PR1).
 // ponytail: Books' claimant_id columns, those above and claims.claimant_id and ledger_lines.claimant_id below, stay
 // without a foreign key: every Books test makes Actors with random Claimant IDs and no row behind them. Add the FKs
 // once those tests create their Claimants here.

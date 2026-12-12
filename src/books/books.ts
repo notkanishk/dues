@@ -1229,13 +1229,14 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * description: each Expense's). The viewer's own; an admin by session sees every Claimant's (D6) only on the Everyone view
      * (owner M4). Nothing is stored.
      * A Possible duplicate names what its Bill meets: by its Reference (a Ledger line: its Claim's name) when it is the
-     * same Claimant's, else only by whom it is already claimed (duplicate-guard "Cross-Claimant disclosure").
+     * same Claimant's, else only by whom it is already claimed (a Ledger line, or a Bill on a submitted Claim) or else held (a Draft Claim's too)
+     * (duplicate-guard "Cross-Claimant disclosure"; owner, 12 Dec 2026: W2).
      */
     async items(actor: Actor, now: Date, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
       // ponytail: reads every Claimant's open Bills and every Ledger line on each call; index by amount and number form if it slows.
-      const { warnings, claimNames } = await openWarnings(db);
+      const { warnings, claimNames, onClaim } = await openWarnings(db);
       const shared = await sharedBills(db);
       const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
       const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
@@ -1249,7 +1250,15 @@ export function createBooks({ db, now, enqueue }: Deps) {
               ? item.otherClaimantId === claimantId
                 ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
                 : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
-                  { rule: item.rule, title: item.title, billId: item.billId, otherId: item.otherId, claimantId, reference: referenceOf(item.billId), claimedBy: names.get(item.otherClaimantId) ?? null }
+                  {
+                    rule: item.rule,
+                    title: item.title,
+                    billId: item.billId,
+                    otherId: item.otherId,
+                    claimantId,
+                    reference: referenceOf(item.billId),
+                    [claimNames.has(item.otherId) || onClaim.has(item.otherId) ? "claimedBy" : "heldBy"]: names.get(item.otherClaimantId) ?? null,
+                  }
               : item.rule === "link_as_payback"
                 ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                   // id or state of theirs. The commands name the Actor's own Bill or Expense.

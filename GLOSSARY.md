@@ -129,6 +129,10 @@ _Avoid_: Keep, abandon
 A Claim still being put together, before it is submitted. A Claimant has at most one per Fund, and it exists only while it holds a Bill: the first Bill added makes it, and it goes when the last one leaves.
 _Avoid_: Empty draft, basket
 
+**Held**:
+Said of someone else's Bill that matches yours but is not yet on a submitted Claim, including one on their Draft Claim. It becomes claimed once that Claim is submitted. You are told only who holds it.
+_Avoid_: Reserved, taken
+
 **Claim line**:
 One row on a Claim; always exactly one Fulfilled Bill at its Claimable amount.
 _Avoid_: Row, entry
