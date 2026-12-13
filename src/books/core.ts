@@ -178,6 +178,11 @@ export function revision(bill: BillState, command: ReviseExtraction): CorrectBil
     ...(open("date") && { billDate: command.date }),
   };
 }
+/** The seller and GSTIN a Reading sets on its Bill: those it reads that the Claimant has not confirmed (the duplicate guard's). */
+export function revisedSeller(bill: BillState, command: ReviseExtraction): Pick<BillState, "vendor" | "gstin"> {
+  const open = (f: "vendor" | "gstin") => typeof command[f] === "string" && !bill.confirmed?.includes(f);
+  return { ...(open("vendor") && { vendor: command.vendor }), ...(open("gstin") && { gstin: command.gstin }) };
+}
 /**
  * Closes a draft or open Expense as duplicate or written off (owner S5: a personal purchase is never logged) (expense-tracking "Closing an Expense" (D2);
  * the close code below cites it as "(D2)"). The Claimant answers for each expected Refund: it stays expected, or it is
@@ -1535,6 +1540,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const corrected = decideOne(slice, revised, actor, now);
       if (!corrected.ok) return corrected;
       const read = { ...(open("vendor") && changed("vendor", bill.vendor ?? null, command.vendor)), ...(open("gstin") && changed("gstin", bill.gstin ?? null, command.gstin)) };
+      // A new seller on a Bill on a Claim must pass the guard too: it may make two Claim lines' sellers one (revisedSeller).
+      const duplicate = bill.claim && Object.keys(read).length ? duplicateOf(slice, bill.id) : undefined;
+      if (duplicate) return duplicate;
       const events = corrected.events.filter((e) => e.type !== "FieldsConfirmed");
       // What it moved onto or off an expected Bill is kept with an automatic attach, so its Undo moves exactly that back.
       const attach = bill.autoAttach;

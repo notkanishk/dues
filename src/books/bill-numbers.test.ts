@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BILL_NO_IGNORED, type BillSeen, compareBills, normaliseBillNo, sameShipment } from "./bill-numbers";
+import { BILL_NO_IGNORED, type BillSeen, billSeller, compareBills, normaliseBillNo, sameShipment } from "./bill-numbers";
 
 // duplicate-guard "Block rules", "Warn rules", "No match": every example in the spec, invented shops and numbers.
 const bill = (billNo: string | null, paise: number, seller: string | null = null): BillSeen => ({ billNo, paise, seller });
@@ -18,11 +18,12 @@ describe("normaliseBillNo", () => {
     ["SI\u00a00042\u202f\ufeff\t", "si0042"], // no-break space, narrow no-break space, BOM, tab
   ])("%s → %s: case, spaces, - / . _ # and the dashes U+2010 to U+2015 are ignored", (raw, normal) => expect(normaliseBillNo(raw)).toBe(normal));
 
-  // The bills_on_claim_number index must ignore exactly what normaliseBillNo does (schema.ts builds it from the constant).
-  it("migration 0020's index ignores the same characters as normaliseBillNo, and every space \\s matches", () => {
-    const sql = readFileSync(new URL("../../drizzle/0020_claims_submit.sql", import.meta.url), "utf8");
-    const classes = [...sql.matchAll(/regexp_replace\("(?:bills"\.")?bill_no", '\[(.*?)\]'/g)].map((m) => m[1]);
-    expect(classes).toEqual([BILL_NO_IGNORED, BILL_NO_IGNORED]);
+  // The bills_on_claim_number constraint must ignore exactly what normaliseBillNo does, in the number and the seller.
+  it("migration 0038's constraint ignores the same characters as normaliseBillNo, and every space \\s matches", () => {
+    const sql = readFileSync(new URL("../../drizzle/0038_seller_tiers.sql", import.meta.url), "utf8");
+    const create = sql.slice(sql.indexOf("ADD CONSTRAINT"));
+    const classes = [...create.matchAll(/regexp_replace\("(?:bills"\.")?(\w+)", '\[(.*?)\]'/g)].map((m) => [m[1], m[2]]);
+    expect(classes).toEqual(["bill_no", "gstin", "vendor", "gstin", "vendor", "bill_no"].map((column) => [column, BILL_NO_IGNORED]));
     const spaces = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).filter((c) => /\s/.test(c));
     expect(spaces.filter((c) => normaliseBillNo(`A${c}B`) !== "ab")).toEqual([]);
   });
@@ -85,4 +86,15 @@ describe("sameShipment: an Amazon order and shipment already tracked", () => {
     expect(sameShipment(a, b)).toBe(block);
     expect(sameShipment(b, a)).toBe(block);
   });
+});
+
+// task 2.13b-seller: the seller the block tier reads, as the bills_on_claim_number constraint reads it (migration 0038).
+describe("billSeller", () => {
+  it.each([
+    [{ gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, "29aaacd1234f1z5"], // the GSTIN first
+    [{ gstin: " - ", vendor: "Duckburg Components" }, "duckburgcomponents"], // a GSTIN of separators only is none
+    [{ gstin: null, vendor: " Duckburg  COMPONENTS\u00a0" }, "duckburgcomponents"], // read as a Bill number is
+    [{ vendor: "  " }, null], // unknown
+    [{}, null],
+  ])("%o → %s", (bill, seller) => expect(billSeller(bill)).toBe(seller));
 });

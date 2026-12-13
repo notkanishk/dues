@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { retagJob } from "@/test/retag";
@@ -1039,14 +1039,28 @@ describe("Submitting, recall and Reimbursement", () => {
     expect((await db.select().from(writeOffs).where(eq(writeOffs.expenseId, expenseId))).map((w) => [w.closeReason, w.amountPaise])).toEqual([["written_off", 50000]]);
   });
 
-  it("One Bill on two Claimants' Claims at once fails closed (design D5, bills_on_claim_number): exactly one holds it, the other is blocked", async () => {
+  // The seller is the GSTIN, else the vendor (billSeller); null: unknown, which may be anyone (duplicate-guard "Block rules").
+  type Sellers = [string | null, string | null];
+  /** Mickey's and Dexter's Bills of one amount, each on its own draft under its own number, with these sellers. */
+  const twoDrafts = async ([sa, sb]: Sellers) => {
     const [mickey, dexter] = [claimant(), claimant()];
     const tail = randomUUID().slice(0, 8);
-    // Each on its own draft under its own number, then both corrected to one number at once: each guard reads the other's
-    // old number and passes, so only the index stands between them.
     const [a, b] = [await invoice(mickey, 118000, `SI-A${tail}`), await invoice(dexter, 118000, `SI-B${tail}`)];
+    await db.update(bills).set({ vendor: sa }).where(eq(bills.id, a.billId));
+    await db.update(bills).set({ vendor: sb }).where(eq(bills.id, b.billId));
     ok(await books.execute(mickey, create(a.billId)));
     ok(await books.execute(dexter, create(b.billId)));
+    return { mickey, dexter, tail, a, b };
+  };
+
+  it.each<[string, Sellers]>([
+    ["sellers unknown", [null, null]],
+    ["one seller unknown", ["Duckburg Components", null]],
+    ["the same seller", ["Duckburg Components", "DUCKBURG COMPONENTS"]],
+  ])("One Bill on two Claimants' Claims at once fails closed (design D5, bills_on_claim_number), %s: exactly one holds it, the other is blocked", async (_, sellers) => {
+    // Both corrected to one number at once: each guard reads the other's old number and passes, so only the index stands
+    // between them.
+    const { mickey, dexter, tail, a, b } = await twoDrafts(sellers);
     const results = await Promise.all([
       books.execute(mickey, { type: "CorrectBill", billId: a.billId, billNo: `SI-${tail}` }),
       books.execute(dexter, { type: "CorrectBill", billId: b.billId, billNo: `si ${tail}` }),
@@ -1056,6 +1070,27 @@ describe("Submitting, recall and Reimbursement", () => {
     // The index alone refuses the same number and amount on two live Claims, whatever the reads saw.
     const loser = results[0]!.ok ? b.billId : a.billId;
     await expect(db.update(bills).set({ billNo: `SI-${tail}` }).where(eq(bills.id, loser))).rejects.toMatchObject({ cause: { constraint: "bills_on_claim_number" } });
+  });
+
+  it("Two known different sellers' Bills of one number and amount go on two Claimants' Claims at once: both hold (warned, not blocked)", async () => {
+    const { mickey, dexter, tail, a, b } = await twoDrafts(["Duckburg Components", "Gizmo Parts Bazaar"]);
+    const results = await Promise.all([
+      books.execute(mickey, { type: "CorrectBill", billId: a.billId, billNo: `SI-${tail}` }),
+      books.execute(dexter, { type: "CorrectBill", billId: b.billId, billNo: `si ${tail}` }),
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(2);
+    // The guard agrees: a third Claimant's Bill of that number and amount, from a seller known by GSTIN only, goes on too.
+    const goofy = claimant();
+    const c = await invoice(goofy, 118000, `SI-${tail}`);
+    await db.update(bills).set({ gstin: "29AAACG0001Q1Z9" }).where(eq(bills.id, c.billId));
+    ok(await books.execute(goofy, create(c.billId)));
+  });
+
+  it("A Reading that makes two Claim lines' known sellers one is refused by the guard, as the constraint would refuse it", async () => {
+    const { dexter, tail, a, b } = await twoDrafts(["Duckburg Components", "Gizmo Parts Bazaar"]);
+    await db.update(bills).set({ billNo: `SI-${tail}` }).where(inArray(bills.id, [a.billId, b.billId]));
+    const revise = { type: "ReviseExtraction", billId: b.billId, vendor: "Duckburg Components" } as const;
+    expect(await books.execute(intake(dexter), revise)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
   });
 });
 

@@ -4,7 +4,7 @@
 import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { bills, claims, duplicatePairs, expenses, ledgerLines } from "@/src/db/schema";
-import { billNoForms, compareBills, normaliseBillNo } from "./bill-numbers";
+import { billNoForms, billSeller, compareBills, normaliseBillNo } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
 import { isUuid } from "./funds";
@@ -32,6 +32,8 @@ export type Seen = {
   readonly date: string | null;
   /** Who was paid, as written (a Ledger line: its Bill's Expense's); null: unknown (as on imported Ledger lines). */
   readonly vendor: string | null;
+  /** A Bill's seller as the block tier reads it (billSeller); absent or null: unknown (a Ledger line stores none). */
+  readonly seller?: string | null;
 };
 /** One Bill's Possible duplicate: the Bill it is about (always the Claimant's own) and the Bill or Ledger line it meets. */
 export type DuplicateWarning = { readonly billId: string; readonly claimantId: string; readonly otherId: string; readonly otherClaimantId: string };
@@ -74,12 +76,13 @@ const withinWindow = (a: string | null, b: string | null) => !!a && !!b && Math.
 /**
  * Whether two items warn: by the number rules when both have a number ("warn" only: a block refuses where the check
  * runs, never as an item), else by the ±7-day rule (an empty or separator-only number is no number).
- * ponytail: no seller is stored yet (Phase 2), so the vendor stands in for it: two known vendors are the same seller when
- * similar, else two different sellers ("No match" needs both known and different); an unknown vendor is an unknown
- * seller, which may be the same one, as in the block rules.
+ * Two Bills whose sellers are both stored (billSeller) are compared by them, as the guard's block is. Otherwise the vendor
+ * stands in for the seller: two known vendors are the same seller when similar, else two different sellers ("No match"
+ * needs both known and different); an unknown vendor is an unknown seller, which may be the same one, as in the block rules.
  */
 function warns(a: Seen, b: Seen) {
   if (numbered(a) && numbered(b)) {
+    if (a.seller && b.seller) return compareBills({ ...a, seller: a.seller }, { ...b, seller: b.seller }) === "warn";
     const known = !!vendorKey(a.vendor ?? "") && !!vendorKey(b.vendor ?? "");
     const same = similarVendor(a.vendor, b.vendor);
     const sellerProxy = (s: Seen) => (!known ? null : same ? "same" : s.id);
@@ -172,6 +175,7 @@ export async function openWarnings(q: Q) {
       paise: bills.amountPaise,
       date: sql<string | null>`coalesce(${bills.billDate}, ${expenses.paidOn})::text`,
       vendor: sellerOf,
+      stored: { vendor: bills.vendor, gstin: bills.gstin },
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -207,7 +211,7 @@ export async function openWarnings(q: Q) {
     .leftJoin(expenses, eq(bills.expenseId, expenses.id));
   const pairs = await q.select({ a: duplicatePairs.a, b: duplicatePairs.b }).from(duplicatePairs);
   const seen: Seen[] = [
-    ...billRows.map(({ claimId: _, claimStatus: __, ...r }): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise! })),
+    ...billRows.map(({ claimId: _, claimStatus: __, stored, ...r }): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise!, seller: billSeller(stored) })),
     ...lines.map(({ claimName: _, ...l }): Seen => ({ ...l, kind: "ledger" })),
   ];
   return {
@@ -239,7 +243,7 @@ export type SharedBill = DuplicateWarning & {
 /**
  * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
  * on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf: not cancelled, numbered, the same amount,
- * sellers unknown). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
+ * sellers as billSeller reads them). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
  * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's
  * merged copy, or a Bill left on the Expense it closed as a duplicate.
  */
@@ -254,6 +258,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
       payback: expenses.payback,
       offered: bills.paybackOffered,
       vendor: sellerOf,
+      seller: { vendor: bills.vendor, gstin: bills.gstin },
       payment: expenses.amountPaise,
       currency: expenses.currency,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
@@ -265,7 +270,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)
       for (const b of same)
-        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: null }, { billNo: b.billNo!, paise: b.paise!, seller: null }) === "block")
+        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: billSeller(a.seller) }, { billNo: b.billNo!, paise: b.paise!, seller: billSeller(b.seller) }) === "block")
           pairs.push({
             billId: a.id,
             claimantId: a.claimantId,

@@ -7,7 +7,7 @@ export type BillNoMatch = "block" | "warn" | "none";
 /**
  * The characters a Bill number ignores, as the inside of a regex bracket expression that JavaScript and Postgres read
  * alike: every space JavaScript's \s matches (NBSP, U+202F and U+FEFF among them), the separators / . _ # and -, and the
- * dashes U+2010 to U+2015. One list for normaliseBillNo and the bills_on_claim_number index (schema.ts, migration 0020).
+ * dashes U+2010 to U+2015. One list for normaliseBillNo, billSeller and the bills_on_claim_number constraint (migration 0038).
  */
 export const BILL_NO_IGNORED = String.raw`\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-`;
 const IGNORED = new RegExp(`[${BILL_NO_IGNORED}]`, "g");
@@ -52,7 +52,15 @@ const meet = (na: string, nb: string) => {
   return [...forms(na)].some((f) => fb.has(f));
 };
 
-const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
+/**
+ * Who sold a Bill, as the block tier and the bills_on_claim_number constraint (migration 0038) read it: its GSTIN, else its
+ * vendor, each read as a Bill number is (case, spaces and separators ignored); null when neither is known, and an unknown
+ * seller may be anyone. ponytail: a GSTIN on one side and only a name on the other are two known sellers, so such a pair
+ * of one seller warns rather than blocks; a GSTIN-and-name match needs a check the constraint cannot express.
+ */
+export const billSeller = ({ gstin, vendor }: { readonly gstin?: string | null; readonly vendor?: string | null }) =>
+  normaliseBillNo(gstin ?? "") || normaliseBillNo(vendor ?? "") || null;
+const sellerOf = (s: string | null) => normaliseBillNo(s ?? "") || null;
 
 /**
  * Whether two Bills are the same Bill by number: "block" only when near certain, "warn" when it may be, else "none".

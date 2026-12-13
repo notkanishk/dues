@@ -32,6 +32,7 @@ const auditEntry = (entityId: string, idempotencyKey?: string) => ({
 });
 
 // Drizzle wraps the Postgres error; its SQLSTATE is on the cause.
+const EXCLUSION_VIOLATION = "23P01";
 const refusedWith = (code: string, query: Promise<unknown>) => expect(query).rejects.toMatchObject({ cause: { code } });
 const CHECK_VIOLATION = "23514";
 const GENERATED_ALWAYS = "428C9";
@@ -211,8 +212,32 @@ describe("One Bill number on live Claims", () => {
     expect(normaliseBillNo(first)).toBe(normaliseBillNo(second));
     const line = async (billNo: string) => db.insert(bills).values({ expenseId: expense.id, kind: "invoice", billNo, amountPaise: 118000, claimId: await claimOf(mickey) });
     await line(first);
-    await expect(line(second)).rejects.toMatchObject({ cause: { code: "23505", constraint: "bills_on_claim_number" } });
+    await expect(line(second)).rejects.toMatchObject({ cause: { code: EXCLUSION_VIOLATION, constraint: "bills_on_claim_number" } });
   });
+
+  // duplicate-guard D4 tiers, task 2.13b-seller: the seller is the GSTIN, else the vendor, read as billSeller reads it.
+  type Seller = { vendor?: string | null; gstin?: string | null };
+  const both = async (a: Seller, b: Seller) => {
+    const expense = await logExpense(mickey);
+    const billNo = `SI-${randomUUID().slice(0, 8)}`;
+    const line = async (seller: Seller) => db.insert(bills).values({ expenseId: expense.id, kind: "invoice", billNo, amountPaise: 118000, claimId: await claimOf(mickey), ...seller });
+    await line(a);
+    return line(b);
+  };
+  const refused = (query: Promise<unknown>) => expect(query).rejects.toMatchObject({ cause: { code: EXCLUSION_VIOLATION, constraint: "bills_on_claim_number" } });
+
+  it("lets two known different sellers' Bills of one number and amount both be on Claims (warned, not blocked)", async () => {
+    await both({ vendor: "Duckburg Components" }, { vendor: "Gizmo Parts Bazaar" });
+    await both({ gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, { gstin: "27AAACG5678K1Z2", vendor: "Duckburg Components" });
+  });
+
+  it.each<[string, Seller, Seller]>([
+    ["the same vendor in another case and spacing", { vendor: "Duckburg Components" }, { vendor: " duckburg  COMPONENTS " }],
+    ["the same GSTIN under two names", { gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, { gstin: "29aaacd1234f1z5", vendor: "Duckburg Traders" }],
+    ["an unknown seller after a known one", { vendor: "Duckburg Components" }, {}],
+    ["a known seller after an unknown one", {}, { gstin: "29AAACD1234F1Z5" }],
+    ["two unknown sellers", { vendor: "  " }, {}],
+  ])("still refuses one number and amount on two live Claims for %s", async (_, a, b) => refused(both(a, b)));
 });
 
 describe("Write-offs", () => {
