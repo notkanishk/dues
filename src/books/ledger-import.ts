@@ -1,10 +1,10 @@
 // Import of existing claim history into the Ledger (design "Import of existing claim history into the Ledger", D9;
 // duplicate-guard "Ledger import"): the history file's rows, read purely, and ImportLedgerLines, an admin's command.
 import { createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { claimants, ledgerLines } from "@/src/db/schema";
-import { type Money, sum } from "@/src/money/money";
-import { parseAmount, parseDateText } from "@/src/review/state";
+import { parseDateText } from "@/src/dates/dates";
+import { type Money, parseAmount, sum } from "@/src/money/money";
 import { normaliseBillNo } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
@@ -19,11 +19,18 @@ export type LedgerRow = {
   readonly amountPaise: number;
   readonly claimName: string;
 };
-/** A row that cannot be taken, by its line and the first column at fault ("header": the file has not all five columns). */
-export type Unparseable = { readonly line: number; readonly reason: "header" | "columns" | "date" | "bill_no" | "amount" | "claim" };
+/** A row that cannot be taken, by its line and the first column at fault ("header": the file has not all five columns;
+ *  "ambiguous_locale": a slash date in a file where some slash date reads only month first, so none of them is trusted). */
+export type Unparseable = { readonly line: number; readonly reason: "header" | "columns" | "date" | "ambiguous_locale" | "bill_no" | "amount" | "claim" };
 
 const COLUMNS = ["date", "bill_no", "description", "amount", "claim"] as const;
 const tidy = (s: string | null) => s?.trim().replace(/\s+/g, " ") || null;
+const SLASH_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/;
+/** A slash date that is no date day first but is one month first ("04/13/2025"): the file was written month first. */
+const monthFirstOnly = (day: string | null) => {
+  const m = day && SLASH_DATE.exec(day);
+  return !!m && parseDateText(day) === null && parseDateText(`${m[2]}/${m[1]}/${m[3]}`) !== null;
+};
 
 /** RFC 4180 records: commas and newlines inside quotes, "" for a quote; each with the line it starts on. */
 function records(text: string) {
@@ -61,8 +68,9 @@ export function invalidRow(row: LedgerRow): Unparseable["reason"] | null {
 
 /**
  * The history file (FUNCTIONAL "Ledger line (history)": date, bill_no, description, amount, claim, found by the header) as
- * rows: dates as review reads a printed one (ISO, 05/04/2025, 5-Apr-2025), amounts as typed ones (₹, Rs and grouping
- * allowed), exact paise. A row it cannot read is named, never guessed at or dropped silently.
+ * rows: dates as review reads a printed one (ISO, 05/04/2025 day first, 5-Apr-2025), amounts as typed ones (₹, Rs and
+ * grouping allowed), exact paise. If any slash date reads only month first, every slash date in the file is refused
+ * (ambiguous_locale): 05/04 could then be either. A row it cannot read is named, never guessed at or dropped silently.
  */
 export function parseLedgerCsv(text: string): { rows: LedgerRow[]; unparseable: Unparseable[] } {
   const [header, ...body] = records(text.replace(/^﻿/, ""));
@@ -71,12 +79,18 @@ export function parseLedgerCsv(text: string): { rows: LedgerRow[]; unparseable: 
   const [date, billNo, description, amount, claim] = at as [number, number, number, number, number];
   const rows: LedgerRow[] = [];
   const unparseable: Unparseable[] = [];
+  const whole = body.filter((r) => r.fields.length === header!.fields.length);
+  const monthFirst = whole.some((r) => monthFirstOnly(tidy(r.fields[date]!)));
   for (const { line, fields } of body) {
     if (fields.length !== header!.fields.length) {
       unparseable.push({ line, reason: "columns" });
       continue;
     }
     const day = tidy(fields[date]!);
+    if (monthFirst && day && SLASH_DATE.test(day)) {
+      unparseable.push({ line, reason: "ambiguous_locale" });
+      continue;
+    }
     const row = {
       line,
       date: day && (parseDateText(day) ?? day), // kept as written when it is no date, so the validator names it
@@ -118,13 +132,15 @@ function collisions(rows: readonly LedgerRow[]) {
   return [...groups.values()].filter((g) => g.length > 1).map((g) => g.map((r) => r.line));
 }
 
-export type ImportLedgerLines = { readonly type: "ImportLedgerLines"; readonly claimantId: string; readonly rows: readonly LedgerRow[]; readonly dryRun: boolean };
+/** allowPartial: take a batch that adds some but not all of its rows to a Claimant with imported lines (see Overlap). */
+export type ImportLedgerLines = { readonly type: "ImportLedgerLines"; readonly claimantId: string; readonly rows: readonly LedgerRow[]; readonly dryRun: boolean; readonly allowPartial?: boolean };
 export const isLedgerImportCommand = (command: { type: string }): command is ImportLedgerLines => command.type === "ImportLedgerLines";
 
 /**
  * The batch's report, a dry run's and a real run's alike: rows it takes, how many are new (imported, or would be), each
  * Claim's row count and exact total in order first met, rows that collide with each other (flagged, not rejected: history
- * is recorded as it happened), and rows it cannot take (a dry run only: a real run with any is refused).
+ * is recorded as it happened), rows it cannot take (a dry run only: a real run with any is refused), how many rows have no
+ * date (taken, but counted so no one misses them), and how the batch stands to the Claimant's imported lines.
  */
 export type LedgerImported = {
   readonly type: "LedgerImported";
@@ -135,9 +151,19 @@ export type LedgerImported = {
   readonly perClaim: readonly { readonly claimName: string; readonly rows: number; readonly total: Money }[];
   readonly collisions: readonly (readonly number[])[];
   readonly unparseable: readonly Unparseable[];
+  readonly undated: number;
+  readonly overlap: Overlap;
 };
 
-export type LedgerImportSlice = { readonly exists: boolean; readonly rows: readonly LedgerRow[]; readonly keys: readonly string[]; readonly stored: ReadonlySet<string> };
+/**
+ * How a batch stands to the Claimant's imported lines (the Ledger is append-only, so a wrong import stays): "first", they
+ * have none; "rerun", every row is stored already (adds nothing); "partial", some rows are stored and some not (an edited,
+ * reordered or inserted row shifts keys), refused for a real run unless allowPartial; "none_stored", they have imported
+ * lines but none is one of these rows (adds all).
+ */
+export type Overlap = "first" | "rerun" | "partial" | "none_stored";
+
+export type LedgerImportSlice = { readonly exists: boolean; readonly rows: readonly LedgerRow[]; readonly keys: readonly string[]; readonly stored: ReadonlySet<string>; readonly hasImports: boolean };
 
 /** The Claimant whose Ledger it is: their lock (D5), so two imports of one history never race. */
 export const ledgerImportOwners = (command: ImportLedgerLines) => (isUuid(command.claimantId) ? [command.claimantId] : []);
@@ -148,10 +174,11 @@ export async function loadLedgerImportSlice(tx: Tx, command: ImportLedgerLines):
   const rows = Array.isArray(command.rows) ? command.rows.filter((r) => !invalidRow(r)) : [];
   const keys = importKeys(rows);
   const stored = exists && keys.length ? await tx.select({ key: ledgerLines.importKey }).from(ledgerLines).where(and(eq(ledgerLines.claimantId, command.claimantId), inArray(ledgerLines.importKey, keys))) : [];
-  return { exists, rows, keys, stored: new Set(stored.map((s) => s.key!)) };
+  const hasImports = exists && (await tx.select({ id: ledgerLines.id }).from(ledgerLines).where(and(eq(ledgerLines.claimantId, command.claimantId), isNotNull(ledgerLines.importKey))).limit(1)).length > 0;
+  return { exists, rows, keys, stored: new Set(stored.map((s) => s.key!)), hasImports };
 }
 
-/** Only an admin by session imports (design: admin Actor), for a Claimant who exists. */
+/** Only an admin by session imports (design: admin Actor), for a Claimant who exists; a partial batch only with allowPartial. */
 export function decideLedgerImport(slice: LedgerImportSlice, command: ImportLedgerLines, actor: Actor): { ok: true; event: LedgerImported } | Rejected {
   if (!isAdmin(actor)) return reject("forbidden");
   if (!slice.exists) return reject("not_found");
@@ -161,6 +188,9 @@ export function decideLedgerImport(slice: LedgerImportSlice, command: ImportLedg
     return reason ? [{ line: r.line, reason }] : [];
   });
   if (unparseable.length && command.dryRun !== true) return rejectField("rows");
+  const imported = slice.keys.filter((k) => !slice.stored.has(k)).length;
+  const overlap: Overlap = !slice.hasImports ? "first" : imported === 0 ? "rerun" : imported < slice.rows.length ? "partial" : "none_stored";
+  if (overlap === "partial" && command.dryRun !== true && command.allowPartial !== true) return { ...reject("invalid_transition"), detail: "partial_import" };
   const perClaim = [...Map.groupBy(slice.rows, (r) => tidy(r.claimName)!)].map(([claimName, rows]) => ({ claimName, rows: rows.length, total: sum(rows.map((r) => ({ paise: r.amountPaise, currency: "INR" as const }))) }));
   return {
     ok: true,
@@ -169,10 +199,12 @@ export function decideLedgerImport(slice: LedgerImportSlice, command: ImportLedg
       claimantId: command.claimantId,
       dryRun: command.dryRun === true,
       rows: slice.rows.length,
-      imported: slice.keys.filter((k) => !slice.stored.has(k)).length,
+      imported,
       perClaim,
       collisions: collisions(slice.rows),
       unparseable,
+      undated: slice.rows.filter((r) => r.date === null).length,
+      overlap,
     },
   };
 }

@@ -1,40 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatRupees } from "@/src/money/money";
 import type { ReviewBill } from "./bill-review";
-import { asGstin, overLimit, parseAmount, parseDateText, stops, worst } from "./state";
+import { asGstin, overLimit, stops, worst } from "./state";
 
-// Spec test 1: the screen prints the comp's figures; printed amounts, dates and GSTINs parse as the comp's did.
+// Spec test 1: the screen prints the comp's figures (src/money/money.test.ts, src/dates/dates.test.ts); GSTINs parse as the comp's did.
 // Spec test 2 (the words for the five bills at rest) is app/bills/review/text.test.ts.
 
-describe("money", () => {
-  it("formatRupees prints the comp's figure", () => {
-    expect(formatRupees({ paise: 1864342, currency: "INR" })).toBe("₹18,643.42");
-  });
-  // The comp's parseMoney took "Rs.", "₹", commas and a closing "/-"; every string the screen sends the parser parses alike.
-  it.each([
-    ["₹18,643.42", 1864342],
-    ["2,360.00", 236000],
-    ["1,180", 118000],
-    ["1180", 118000],
-    ["1180/-", 118000],
-    ["Rs. 1,180.00", 118000],
-    ["1,249.50", 124950],
-  ])("parseAmount(%s)", (text, paise) => expect(parseAmount(text)?.paise).toBe(paise));
-  it.each(["abc", "Grand Total", "1,50", ""])("parseAmount refuses %s", (text) => expect(parseAmount(text)).toBeNull());
-});
-
-describe("printed dates and GSTINs", () => {
-  it.each([
-    ["14-Nov-2026", "2026-11-14"],
-    ["06/11/2026", "2026-11-06"],
-    ["21.11.2026", "2026-11-21"],
-    ["13/11/26", "2026-11-13"],
-    ["2026-11-14", "2026-11-14"],
-  ])("parseDateText(%s)", (t, iso) => expect(parseDateText(t)).toBe(iso));
-  it("refuses what is not a date", () => {
-    expect(parseDateText("Invoice Date")).toBeNull();
-    expect(parseDateText("31/02/2026")).toBeNull();
-  });
+describe("GSTINs", () => {
   it("takes a GSTIN, refuses a word", () => {
     expect(asGstin("00AAKCD4821M1ZR")).toBe("00AAKCD4821M1ZR");
     expect(asGstin("GSTIN:")).toBeNull();

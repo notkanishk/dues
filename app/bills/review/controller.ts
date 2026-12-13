@@ -1,6 +1,7 @@
 // Bill review's controller: the comp's store functions (bench.html 681-845) that turn the Claimant's input into seam
 // commands. Nothing changes a Bill until `act` answers. Its outside world comes in as Deps, so a test drives it whole.
-import type { Money } from "@/src/money/money";
+import { parseDateText, validIso } from "@/src/dates/dates";
+import { type Money, parseAmount } from "@/src/money/money";
 import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
 import {
   asGstin,
@@ -12,12 +13,9 @@ import {
   type Focus,
   isStop,
   overLimit,
-  parseAmount,
-  parseDateText,
   type Pending,
   sameValue,
   stops,
-  validIso,
 } from "@/src/review/state";
 import { arrival, BILL_LIMIT_TEXT, blockedText, shown, valueText } from "./text";
 import * as W from "./words";

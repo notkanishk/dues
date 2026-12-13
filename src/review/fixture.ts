@@ -5,7 +5,8 @@
 // It never answers in production: /bills/review is gated on demo sign-in (Q14).
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@/src/books/core";
-import { formatRupees, type Money } from "@/src/money/money";
+import { parseDateText, validIso } from "@/src/dates/dates";
+import { formatRupees, type Money, parseAmount } from "@/src/money/money";
 import type {
   ActResult,
   BillReview,
@@ -24,7 +25,7 @@ import type {
   Word,
 } from "./bill-review";
 import { FIELD_KEYS, malformed, parseCommand } from "./bill-review";
-import { asGstin, blockedReason, dateForms, figures, isMoney, paise, parseAmount, parseDateText, sameValue, stops, validIso } from "./state";
+import { asGstin, blockedReason, dateForms, figures, isMoney, paise, sameValue, stops } from "./state";
 
 // ---------- pages as images: every text drawn at its own size, never stretched or squeezed (the comp sets no width) ----------
 

@@ -1,7 +1,8 @@
 // Pure derivations over the seam's Bills, shared by the screen, the fixture and later the store adapter.
 // Ported rule for rule from the comp (bench.html 692-723, 757-758, 787-800); only `S.sim` became data on the Bill.
 // Codes only: the screen puts them in words (app/bills/review/text.ts).
-import { formatRupees, type Money, parseRupees, sum } from "@/src/money/money";
+import { MONTHS_LONG, p2 } from "@/src/dates/dates";
+import { formatRupees, type Money, sum } from "@/src/money/money";
 import { gstinValid } from "@/src/reading/validators";
 import { FIELD_KEYS, type FieldKey, type Place, type ReviewBill, type ReviewField } from "./bill-review";
 
@@ -11,15 +12,9 @@ export type Ctx = { readonly bills: readonly ReviewBill[]; readonly pending?: Pe
 export type Disp = ReviewField["state"] | "conflict" | "confirmed";
 
 export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 export const ymd = (iso: string) => iso.split("-").map(Number);
 export const dayDiff = (a: string, b: string) => Math.abs((Date.parse(a) - Date.parse(b)) / 864e5);
-const p2 = (n: number | string) => String(n).padStart(2, "0");
 
-/** The marks an amount may carry around its figures: "Rs.", "INR", "₹", a closing "/-" (comp 471). */
-export const stripCurrency = (t: string) => t.replace(/rs\.?|inr|₹|\/-\s*$/gi, "");
-/** A typed or printed amount: its marks stripped, then the app's one parser. */
-export const parseAmount = (t: string) => parseRupees(stripCurrency(t).trim());
 /** "18,643.42": an amount's figures without the mark, as the editor and the printed pages write them.
  *  A declaration, so the fixture can draw its pages with it while this module is still loading (they import each other). */
 export function figures(m: Money) {
@@ -33,23 +28,6 @@ export function dateForms(iso: string): string[] {
   const [y, m, d] = ymd(iso);
   return [`${p2(d)}-${MONTHS[m - 1]}-${y}`, `${p2(d)}/${p2(m)}/${y}`, `${d} ${MONTHS_LONG[m - 1]} ${y}`, `${d} ${MONTHS[m - 1]} ${y}`, `${p2(d)}/${p2(m)}/${String(y).slice(2)}`].map((s) => s.toLowerCase());
 }
-/** A printed date ("14-Nov-2026", "06/11/2026", "21.11.2026") as ISO; null if it is not a date (comp 479-482). */
-export function parseDateText(raw: string): string | null {
-  const t = raw.trim();
-  let m = /^(\d{1,2})[-/ ]([A-Za-z]{3,9})[-/ ,]*(\d{4})$/.exec(t);
-  if (m) {
-    const i = MONTHS_LONG.findIndex((x) => x.toLowerCase().startsWith(m![2].slice(0, 3).toLowerCase()));
-    if (i >= 0) return validIso(`${m[3]}-${p2(i + 1)}-${p2(m[1])}`);
-  }
-  m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/.exec(t);
-  if (m) return validIso(`${m[3].length === 2 ? `20${m[3]}` : m[3]}-${p2(m[2])}-${p2(m[1])}`);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return validIso(t);
-  return null;
-}
-export const validIso = (iso: string) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : null;
-};
 /** A GSTIN as the page prints it, normalised, if it is one (the reader's own check, src/reading/validators.ts). */
 export function asGstin(text: string): string | null {
   const t = text.replace(/\s/g, "").toUpperCase();

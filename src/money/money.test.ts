@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amountInWords, claimTotal, formAmount, formatRupees, minus, money, monetary, parseRupees, sum, zero } from "./money";
+import { amountInWords, claimTotal, formAmount, formatRupees, minus, money, monetary, parseAmount, parseRupees, stripCurrency, sum, zero } from "./money";
 
 // platform-foundations: "Money stored as integer paise". Expected values are the spec's own literals.
 describe("Money stored as integer paise", () => {
@@ -183,5 +183,32 @@ describe("formatting refuses paise that are not a safe integer", () => {
     const m = { paise, currency: "INR" as const };
     expect(() => formatRupees(m)).toThrow(RangeError);
     expect(() => formAmount(m)).toThrow(RangeError);
+  });
+});
+
+// An amount as typed or printed, marks and all: the review screen's and the Ledger import's one reader.
+describe("parseAmount: an amount with its marks", () => {
+  it("formatRupees prints the comp's figure", () => {
+    expect(formatRupees({ paise: 1864342, currency: "INR" })).toBe("₹18,643.42");
+  });
+  // The comp's parseMoney took "Rs.", "₹", commas and a closing "/-"; every string the screen sends the parser parses alike.
+  it.each([
+    ["₹18,643.42", 1864342],
+    ["2,360.00", 236000],
+    ["1,180", 118000],
+    ["1180", 118000],
+    ["1180/-", 118000],
+    ["Rs. 1,180.00", 118000],
+    ["1,249.50", 124950],
+    ["rs 250", 25000],
+    ["INR2500.00", 250000],
+    ["1,180.00 Rs.", 118000],
+    ["₹ 1,180.00/-", 118000],
+  ])("parseAmount(%s)", (text, paise) => expect(parseAmount(text)?.paise).toBe(paise));
+  it.each(["abc", "Grand Total", "1,50", ""])("parseAmount refuses %s", (text) => expect(parseAmount(text)).toBeNull());
+  it.each(["1rs80", "1,1₹80", "12inr50", "1/-80"])("a mark inside the figures is no mark: parseAmount refuses %s", (text) => expect(parseAmount(text)).toBeNull());
+  it("stripCurrency drops a mark only before or after the figures", () => {
+    expect(stripCurrency("Rs. 1,180/-")).toBe("1,180");
+    expect(stripCurrency("1rs80")).toBe("1rs80");
   });
 });

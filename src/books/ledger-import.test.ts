@@ -38,6 +38,20 @@ describe("parseLedgerCsv: the history file's rows", () => {
     expect(parseLedgerCsv(text)).toEqual({ rows: [{ line: 2, date: null, billNo: "GPB-1", description: "Hex keys", amountPaise: 9950, claimName: "2025/June1" }], unparseable: [] });
   });
 
+  it("reads a slash date day first; a file with a slash date that reads only month first has every slash date refused as ambiguous-locale", () => {
+    const head = "date,bill_no,description,amount,claim\n";
+    expect(parseLedgerCsv(`${head}05/04/2025,X-1,,10,2025/April1\n`).rows[0]?.date).toBe("2025-04-05");
+    const text = `${head}05/04/2025,X-1,,10,2025/April1\n04/13/2025,X-2,,10,2025/April1\n2025-04-20,X-3,,10,2025/April1\n31/02/2025,X-4,,10,2025/April1\n`;
+    expect(parseLedgerCsv(text)).toEqual({
+      rows: [{ line: 4, date: "2025-04-20", billNo: "X-3", description: null, amountPaise: 1000, claimName: "2025/April1" }],
+      unparseable: [
+        { line: 2, reason: "ambiguous_locale" },
+        { line: 3, reason: "ambiguous_locale" },
+        { line: 5, reason: "ambiguous_locale" },
+      ],
+    });
+  });
+
   it("refuses a file whose header lacks a column, reading no row", () => {
     expect(parseLedgerCsv("date,bill_no,amount,claim\n2025-04-03,X-1,10,2025/April1\n")).toEqual({ rows: [], unparseable: [{ line: 1, reason: "header" }] });
   });
@@ -86,7 +100,7 @@ describe("ImportLedgerLines through Books", () => {
   });
   afterAll(() => pool.end());
 
-  it("Imported rows: each row becomes one Ledger line owned by the importing Claimant, source import, exact paise; one audit entry; no Expense, Bill or Claim", async () => {
+  it("Imported rows: each row becomes one Ledger line owned by the Claimant whose history it is, source import, exact paise; one audit entry; no Expense, Bill or Claim", async () => {
     const admin = await named("Scrooge", ["claimant", "admin"]);
     const dexter = await named("Dexter");
     const [event] = ok(await books.execute(admin, importing(dexter.claimantId))).events;
@@ -102,6 +116,8 @@ describe("ImportLedgerLines through Books", () => {
       ],
       collisions: [[4, 5]],
       unparseable: [],
+      undated: 0,
+      overlap: "first",
     });
     const lines = await linesOf(dexter.claimantId);
     expect(lines.map(({ claimName, billNo, billDate, description, amountPaise, source, billId }) => ({ claimName, billNo, billDate, description, amountPaise, source, billId }))).toEqual(
@@ -118,11 +134,11 @@ describe("ImportLedgerLines through Books", () => {
     const admin = await named("Scrooge", ["claimant", "admin"]);
     const dexter = await named("Dexter");
     ok(await books.execute(admin, importing(dexter.claimantId)));
-    expect(ok(await books.execute(admin, importing(dexter.claimantId))).events[0]).toMatchObject({ rows: 5, imported: 0 });
+    expect(ok(await books.execute(admin, importing(dexter.claimantId))).events[0]).toMatchObject({ rows: 5, imported: 0, overlap: "rerun" });
     expect(await linesOf(dexter.claimantId)).toHaveLength(5);
     expect(await auditOf(dexter.claimantId)).toHaveLength(1);
     const later = { line: 7, date: "2025-05-20", billNo: "ACME-7790", description: "Laser lens", amountPaise: 120000, claimName: "2025/May1" };
-    expect(ok(await books.execute(admin, importing(dexter.claimantId, [...rows, later]))).events[0]).toMatchObject({ rows: 6, imported: 1 });
+    expect(ok(await books.execute(admin, { ...importing(dexter.claimantId, [...rows, later]), allowPartial: true })).events[0]).toMatchObject({ rows: 6, imported: 1, overlap: "partial" });
     expect(await linesOf(dexter.claimantId)).toHaveLength(6);
   });
 
@@ -153,10 +169,36 @@ describe("ImportLedgerLines through Books", () => {
           { line: 22, reason: "bill_no" },
           { line: 23, reason: "claim" },
         ],
+        undated: 0,
+        overlap: "first",
       },
     ]);
     expect(await linesOf(dexter.claimantId)).toEqual([]);
     expect(await auditOf(dexter.claimantId)).toEqual([]);
+  });
+
+  it("Partial overlap: once the Claimant has imported lines, a run that would add some but not all of its rows is refused unless allowPartial; a dry run names the case", async () => {
+    const admin = await named("Scrooge", ["claimant", "admin"]);
+    const dexter = await named("Dexter");
+    expect(ok(await books.execute(admin, importing(dexter.claimantId, rows, true))).events[0]).toMatchObject({ imported: 5, overlap: "first" });
+    ok(await books.execute(admin, importing(dexter.claimantId)));
+    const edited = rows.map((r, i) => (i === 1 ? { ...r, amountPaise: r.amountPaise + 100 } : r));
+    expect(ok(await books.execute(admin, importing(dexter.claimantId, edited, true))).events[0]).toMatchObject({ rows: 5, imported: 1, overlap: "partial" });
+    expect(await books.execute(admin, importing(dexter.claimantId, edited))).toEqual({ ok: false, reason: "invalid_transition", detail: "partial_import" });
+    expect(await linesOf(dexter.claimantId)).toHaveLength(5);
+    expect(await auditOf(dexter.claimantId)).toHaveLength(1);
+    // A file none of whose rows is stored yet adds them all: not partial, but named, since the Claimant has imported lines.
+    const other = [{ line: 2, date: "2024-03-01", billNo: "GPB-2001", description: "Gears", amountPaise: 5000, claimName: "2024/March1" }];
+    expect(ok(await books.execute(admin, importing(dexter.claimantId, other, true))).events[0]).toMatchObject({ imported: 1, overlap: "none_stored" });
+    expect(ok(await books.execute(admin, { ...importing(dexter.claimantId, edited), allowPartial: true })).events[0]).toMatchObject({ imported: 1, overlap: "partial" });
+    expect(await linesOf(dexter.claimantId)).toHaveLength(6);
+  });
+
+  it("Dry run: counts the rows with no date, which are still imported", async () => {
+    const admin = await named("Scrooge", ["claimant", "admin"]);
+    const dexter = await named("Dexter");
+    const undated = { ...rows[1]!, date: null };
+    expect(ok(await books.execute(admin, importing(dexter.claimantId, [rows[0]!, undated], true))).events[0]).toMatchObject({ rows: 2, imported: 2, undated: 1 });
   });
 
   it("a real run with a row it cannot take is refused and writes nothing", async () => {

@@ -4,8 +4,8 @@
 // (comp 992-1039, 1069-1077, 1103-1122). Pure views of the store; every action is a data-act the shell delegates.
 import { useLayoutEffect, useRef } from "react";
 import { type FieldKey, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
-import { formatRupees, type Money, sum } from "@/src/money/money";
-import { type Ctx, conflict, disp, type Focus, figures, isStop, parseAmount, payRel, pendingOf, sameExpense, stripCurrency } from "@/src/review/state";
+import { formatRupees, type Money, parseAmount, stripCurrency, sum } from "@/src/money/money";
+import { type Ctx, conflict, disp, type Focus, figures, isStop, payRel, pendingOf, sameExpense } from "@/src/review/state";
 import { Glyph, LimitGlyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
 import { evText, fmtD, BILL_LIMIT_TEXT, overWords, payText, primaryInfo, stateText, valueText } from "./text";

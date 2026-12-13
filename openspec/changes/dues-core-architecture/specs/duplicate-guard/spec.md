@@ -31,6 +31,22 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 - **WHEN** a row's date, Bill number, amount or Claim cannot be read
 - **THEN** a dry run names its line and the column at fault, and a real run is refused until it is fixed
 
+#### Scenario: Month-first dates
+- **WHEN** a slash date in the file reads only month first (04/13/2025)
+- **THEN** every slash date in that file is refused as of ambiguous locale, since 05/04/2025 could then be either day
+
+#### Scenario: Row with no date
+- **WHEN** a row has no date
+- **THEN** it is imported, and the dry run reports how many rows have no date
+
+#### Scenario: Partial overlap
+- **WHEN** the Claimant already has imported lines and the import would add some but not all of its rows (an edited, reordered or inserted row)
+- **THEN** a real run is refused unless the admin allows a partial import, and the dry run says which case it is (first import, re-run, partial, or none of these rows stored)
+
+#### Scenario: Target named
+- **WHEN** the import script runs
+- **THEN** its report opens with the Claimant's name and email and the database host and name (never its user or password), and it refuses to run when no database is configured
+
 ### Requirement: When the check runs
 The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, and when the number or amount of a Bill on a Claim is corrected.
 
