@@ -1,5 +1,5 @@
 {
-  "id": "5dbdba48-5aa0-4ae6-9ceb-1c19d0d80c6e",
+  "id": "f2628f88-10ad-475a-b362-07d5bc2ad7ac",
   "prevId": "5f15e601-83e3-4247-b6d6-b0d45a56b714",
   "version": "7",
   "dialect": "postgresql",
@@ -284,6 +284,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "landed_by_move": {
+          "name": "landed_by_move",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

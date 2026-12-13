@@ -122,27 +122,24 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   if (rows.length === 0) return [];
   const found = rows.map((r) => r.id);
   // Each Bill with the status of the Claim it is on, if any: a Bill is claimed from the moment it is added, draft included.
+  // And its document's auto-attach record (documents.auto_attach), in the same read: decide spends a Notice whenever any
+  // command leaves its Undo refused, so every command needs it. paperless_id is unique: at most one row per Bill.
   const billRows = await q
-    .select({ bill: bills, claimStatus: claims.status })
+    .select({ bill: bills, claimStatus: claims.status, autoAttach: documents.autoAttach })
     .from(bills)
     .leftJoin(claims, eq(bills.claimId, claims.id))
+    .leftJoin(documents, and(eq(documents.paperlessId, bills.paperlessId), eq(documents.billId, bills.id)))
     .where(inArray(bills.expenseId, found))
     .orderBy(bills.id);
   const refundRows = await q.select().from(refunds).where(inArray(refunds.expenseId, found)).orderBy(refunds.id);
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
-  // Their documents: always a Bill's auto-attach record (documents.auto_attach), so any command that leaves its Undo refused
-  // spends its Notice (decide); each Expense's Payment proofs only for what reads them (NEEDS_DOCUMENTS, notices).
-  const billIds = billRows.map((r) => r.bill.id);
-  const documentRows = withDocuments
-    ? await q.select().from(documents).where(or(inArray(documents.expenseId, found), billIds.length ? inArray(documents.billId, billIds) : undefined))
-    : billIds.length
-      ? await q.select().from(documents).where(and(inArray(documents.billId, billIds), isNotNull(documents.autoAttach)))
-      : [];
+  // Each Expense's Payment proofs, only for what reads them (NEEDS_DOCUMENTS).
+  const proofRows = withDocuments ? await q.select().from(documents).where(inArray(documents.expenseId, found)) : [];
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = billRows
       .filter(({ bill: b }) => b.expenseId === row.id)
-      .map(({ bill: b, claimStatus }) => ({
+      .map(({ bill: b, claimStatus, autoAttach }) => ({
         id: b.id,
         reference: b.reference,
         cancelReason: b.cancelReason,
@@ -170,7 +167,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         paybackOffered: b.paybackOffered,
         movedFrom: b.movedFrom,
         mergedInto: b.mergedInto,
-        autoAttach: documentRows.find((d) => d.billId === b.id)?.autoAttach ?? null,
+        autoAttach,
+        landedByMove: b.landedByMove,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -203,7 +201,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       samePaymentAs: row.samePaymentAs,
       vendor: row.vendor,
       orderRef: row.orderRef,
-      proofs: documentRows.filter((d) => d.expenseId === row.id).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
+      proofs: proofRows.filter((d) => d.expenseId === row.id).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
@@ -906,7 +904,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         remarks: event.remarks,
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
-        movedFrom: event.movedFrom ?? null,
+        landedByMove: event.landedByMove ?? false,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -919,7 +917,7 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.movedFrom && { movedFrom: event.movedFrom }) })
+        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.landedByMove && { landedByMove: true }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
       return;
@@ -962,7 +960,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, landedByMove: false }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
@@ -1104,7 +1102,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     case "BillMovedFromDuplicate":
     case "BillMoveFromDuplicateUndone":
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, landedByMove: false }).where(eq(bills.id, event.billId));
       return;
     case "BillMergedAsDuplicate":
     case "BillMergeAsDuplicateUndone":

@@ -3994,7 +3994,7 @@ describe("auto-attach Undo and Move", () => {
   };
   const amountOf = (s: Slice, e: string, b: string) => s.expenses[e]!.bills.find((x) => x.id === b)?.amount?.paise;
   // The ₹2,100.00 invoice split off the Order Solder: ₹2,770.00 still expected.
-  const split = bill({ id: "b-1", kind: "invoice", amount: rupees(210000), billNo: "SI-1", billDate: "2026-11-19", fulfilledOn: "2026-11-19", paperlessId: 41, autoAttach: { expenseId: "e-1", as: "split", expectedBillId: "b-0", unmatched: { kind: "shop", orderRef: null }, notice: true } });
+  const split = bill({ id: "b-1", kind: "invoice", amount: rupees(210000), billNo: "SI-1", billDate: "2026-11-19", fulfilledOn: "2026-11-19", paperlessId: 41, autoAttach: { expenseId: "e-1", as: "split", moved: [{ billId: "b-0", paise: -210000 }], unmatched: { kind: "shop", orderRef: null }, notice: true } });
   const solder = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(277000) }), split] });
 
   it("Move onto a ₹600.00 entry off a Draft: its Bill now shows ₹1,500.00 over, and filing is blocked until put right", () => {
@@ -4032,5 +4032,61 @@ describe("auto-attach Undo and Move", () => {
     expect(notices(Object.values(closed.after.expenses))).toEqual([]);
     const reopened = run({ ...closed.after, newIds: [] }, { type: "UndoCloseOrder", billId: "b-0" });
     expect(notices(Object.values(reopened.after.expenses))).toEqual([]);
+  });
+
+  // Round 3 (verify64b 1c, 1d): a Move marks its Bill by its own rule, never Same thing's movedFrom.
+  const entryOf = (id: string, billId: string, paise: number) => order({ id, kind: "shop", amount: rupees(paise), whatFor: "Solder", bills: [bill({ id: billId, kind: "no_bill", amount: rupees(paise), fulfilledOn: "2026-11-20", remarks: "No bill (cash)" })] });
+  it("a Move with no over onto an entry leaves Same thing free to close that entry as a duplicate", () => {
+    const kept = order({ id: "e-8", kind: "shop", amount: rupees(210000), bills: [bill({ id: "b-8", kind: "invoice", amount: rupees(210000), billNo: "X", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 77 })] });
+    const moved = run({ expenses: { "e-1": solder, "e-9": entryOf("e-9", "b-9", 210000), "e-8": kept }, newIds: ["n-1"] }, { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
+    expect(moved.events.find((e) => e.type === "DocumentUnlinked")).toMatchObject({ over: null });
+    expect(decide({ ...moved.after, newIds: [], warned: true }, { type: "KeepWhich", billId: "b-9", otherId: "b-8", keep: "b-8" }, mickey, now).ok).toBe(true);
+  });
+
+  it("the Move's source later closed by Same thing: its Undo is not refused by the Bill the Move landed", () => {
+    const other = order({ id: "e-8", bills: [bill({ id: "b-8", amount: rupees(487000) })] });
+    const moved = run({ expenses: { "e-1": solder, "e-9": entryOf("e-9", "b-9", 210000), "e-8": other }, newIds: ["n-1"] }, { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
+    const kept = run({ ...moved.after, newIds: [], warned: true }, { type: "KeepWhich", billId: "b-0", otherId: "b-8", keep: "b-8" });
+    expect(kept.after.expenses["e-1"]!.closedReason).toBe("duplicate");
+    expect(decide({ ...kept.after, newIds: [] }, { type: "UndoKeepWhich", expenseId: "e-1" }, mickey, now).ok).toBe(true);
+  });
+
+  // Round 3 (verify64b 3a): never a Move onto an Expense whose Open amount is unknown.
+  it("Move is refused onto an Expense with a Bill whose total couldn't be read", () => {
+    const wire = order({ id: "e-9", kind: "shop", amount: rupees(100000), whatFor: "Wire", bills: [
+      bill({ id: "b-8", kind: "invoice", amount: rupees(100000), billNo: "W-1", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 70 }),
+      bill({ id: "b-9", kind: "invoice", amount: null, billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 71 }),
+    ] });
+    expect(decide({ expenses: { "e-1": solder, "e-9": wire }, newIds: ["n-1"] }, { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" }, mickey, now)).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  // Round 3 (verify64b 2a, 2b, 2f): Undo gives back exactly what was moved for the attach, or is refused.
+  const addedOnParts = () => {
+    const parts = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(87000) }), bill({ id: "w-1", amount: rupees(400000), fulfilledOn: "2026-11-19" })] });
+    const candidates = [{ id: "e-1", kind: "online", paidOn: "2026-11-19", payment: rupees(487000), openAmount: rupees(487000), payee: "Sample Tools", vendor: "Sample Tools", payeeStandsFor: [], orderRef: null, payback: false, invoiceOnly: false, upiRefs: [], proofReceivedAt: null }] as Slice["candidates"];
+    const read = { type: "bill", total: rupees(210000), billDate: "2026-11-19", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
+    const logged = run({ expenses: { "e-1": parts }, newIds: ["n-1", "b-1"], candidates }, { type: "LogDocument", paperlessId: 41, read, billKind: "invoice", billNo: "SI-1" } as Command, intake);
+    return { ...logged.after, newIds: [], candidates: undefined } as Slice;
+  };
+  it("a Reading that moved nothing (the expected Bill closed out then) gives nothing back on Undo", () => {
+    const closed = run(addedOnParts(), { type: "CloseOrder", billId: "b-0", choice: "not_claiming" });
+    const read = run({ ...closed.after, newIds: [] }, { type: "ReviseExtraction", billId: "b-1", total: rupees(215000) } as Command, intake);
+    const reopened = run({ ...read.after, newIds: [] }, { type: "UndoCloseOrder", billId: "b-0" });
+    const undone = run({ ...reopened.after, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "b-1" });
+    expect(amountOf(undone.after, "e-1", "b-0")).toBe(87000);
+  });
+
+  it("Undo is refused, saying so, when the expected Bill can no longer give back what a Reading moved onto it", () => {
+    const read = run(addedOnParts(), { type: "ReviseExtraction", billId: "b-1", total: rupees(200000) } as Command, intake);
+    const corrected = run({ ...read.after, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(397000) } as Command);
+    expect(amountOf(corrected.after, "e-1", "b-0")).toBe(7000);
+    expect(decide({ ...corrected.after, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "b-1" }, mickey, now)).toEqual({ ok: false, reason: "invalid_transition", detail: "expected_changed" });
+  });
+
+  it("an attach record from before the moves were kept: Undo and Move are refused, never thrown", () => {
+    const old = { ...split, autoAttach: { expenseId: "e-1", as: "added", unmatched: { kind: "shop", orderRef: null }, notice: true } as never };
+    const slice = { expenses: { "e-1": order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(277000) }), old] }), "e-9": entryOf("e-9", "b-9", 210000) }, newIds: ["n-2", "n-3"] };
+    expect(decide(slice, { type: "UndoAttach", billId: "b-1" }, mickey, now)).toMatchObject({ ok: false, reason: "invalid_transition" });
+    expect(decide(slice, { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" }, mickey, now)).toMatchObject({ ok: false, reason: "invalid_transition" });
   });
 });
