@@ -16,11 +16,20 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 
 #### Scenario: Imported rows
 - **WHEN** the import runs on 199 rows
-- **THEN** 199 Ledger lines exist, each owned by the importing Claimant and visible to the duplicate check
+- **THEN** 199 Ledger lines exist, each owned by the Claimant whose history it is and visible to the duplicate check
+- **AND** no Expense, Bill or Claim is created, and one audit entry records the batch
 
 #### Scenario: Re-run
 - **WHEN** the import runs a second time on the same rows
-- **THEN** no further Bills are created
+- **THEN** no further Ledger lines are created
+
+#### Scenario: Dry run
+- **WHEN** the import runs as a dry run
+- **THEN** it reports the row count, each Claim's row count and total, the rows that share a Bill number and amount with each other (flagged, still imported), and the rows it cannot read, and writes nothing
+
+#### Scenario: Unreadable row
+- **WHEN** a row's date, Bill number, amount or Claim cannot be read
+- **THEN** a dry run names its line and the column at fault, and a real run is refused until it is fixed
 
 ### Requirement: When the check runs
 The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, and when the number or amount of a Bill on a Claim is corrected.

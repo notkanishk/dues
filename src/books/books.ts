@@ -62,6 +62,7 @@ import {
   type Slice,
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
+import { decideLedgerImport, type ImportLedgerLines, isLedgerImportCommand, type LedgerImported, ledgerImportEntries, ledgerImportOwners, loadLedgerImportSlice, writeLedgerImport } from "./ledger-import";
 import { decidePurpose, isPurposeCommand, listPurposes, preselectedOf, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
 import {
   decidePaymentMethod,
@@ -76,7 +77,7 @@ import {
 } from "./payment-methods";
 
 export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
-export type Result = { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent)[] } | Rejected;
+export type Result = { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[] } | Rejected;
 /** What preview lists (D1): the events and the follow-up jobs (as a paperless-ngx tag change) a command would make. */
 export type Preview = (Extract<Result, { ok: true }> & { readonly jobs: readonly Job[] }) | Rejected;
 export type Deps = {
@@ -455,7 +456,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
-  const duplicates = adding?.length
+  const guard = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill" || command.type === "ReviseExtraction"
       ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command.type === "CorrectBill" ? command : revisionOf(e, command))), [command.billId])
@@ -486,7 +487,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // "Same thing" answers an open Possible duplicate only (duplicate-guard "Resolving a warning"): the pair must warn now.
   const warned =
     command.type === "KeepWhich" ? (await openWarnings(tx)).warnings.some((w) => pairKey(w.billId, w.otherId) === pairKey(command.billId, command.otherId)) : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, claimedBy: guard.claimedBy }) };
 }
 
 /**
@@ -531,25 +532,30 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
  * the number rules block on, another Claimant's live Bill they block on (no Payback link exists yet, so every such Bill
  * is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
  * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" is a
- * Possible duplicate attention item, read on its own (duplicates.ts). Unscoped on purpose (design D6); only which rule matched leaves here.
+ * Possible duplicate attention item, read on its own (duplicates.ts). Unscoped on purpose (design D6); only which rule matched
+ * leaves here, and, for a block on another Claimant's Ledger line only, that Claimant's name (claimedBy; design blocked_duplicate{claimedBy}).
  */
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
-// unknown; the other block rules (Amazon shipment, file checksum) arrive with task 5.2. A colleague's copy merged into a
+// unknown; the other block rules (Amazon shipment, file checksum) are still open (tasks 5.2). A colleague's copy merged into a
 // Payback (paid-back Expense) is that Payback's Bill now, so it blocks nothing (owner PB2).
 // A copy merged by "Same thing" (KeepWhich) is the kept Bill already, and a Bill left on the Expense it closed is that
 // duplicate's, so neither blocks anything.
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
+  const claimedBy: Record<string, string> = {};
   for (const expense of loaded) {
     for (const bill of expense.bills) {
       if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
       const seen = { billNo: bill.billNo, paise: bill.amount.paise, seller: null };
       const blocks = (billNo: string | null) => compareBills(seen, { billNo, paise: seen.paise, seller: null }) === "block";
-      const ledger = await q
-        .select({ billNo: ledgerLines.billNo })
-        .from(ledgerLines)
-        .where(and(eq(ledgerLines.amountPaise, seen.paise), isNotNull(ledgerLines.billNo)));
+      const ledger = (
+        await q
+          .select({ billNo: ledgerLines.billNo, claimantId: ledgerLines.claimantId, name: claimantsTable.name })
+          .from(ledgerLines)
+          .leftJoin(claimantsTable, eq(claimantsTable.id, ledgerLines.claimantId))
+          .where(and(eq(ledgerLines.amountPaise, seen.paise), isNotNull(ledgerLines.billNo)))
+      ).filter((l) => blocks(l.billNo));
       const others = (
         await q
           .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
@@ -558,14 +564,17 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
           .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), ne(bills.id, bill.id)))
       ).filter((o) => blocks(o.billNo));
       const found: Duplicate[] = [
-        ...(ledger.some((l) => blocks(l.billNo)) ? (["ledger"] as const) : []),
+        ...(ledger.length ? (["ledger"] as const) : []),
         ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
         ...(others.some((o) => o.onClaim) ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[bill.id] = found;
+      // Another Claimant's line, imported history or a reimbursed Claim's, is named by whom only; the Claimant's own is theirs.
+      const name = ledger.some((l) => l.claimantId === expense.claimantId) ? null : ledger.find((l) => l.name)?.name;
+      if (name) claimedBy[bill.id] = name;
     }
   }
-  return out;
+  return { duplicates: out, claimedBy };
 }
 
 /**
@@ -578,8 +587,13 @@ async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) 
   const slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.id, e])) };
   const ready = loaded.flatMap((e) => e.bills.filter((b) => fileBlock(slice, b.id) === null).map((b) => ({ fundId: e.fundId, billId: b.id })));
   const blockers: Record<string, Duplicate[]> = {};
-  for (const [, group] of Map.groupBy(ready, (r) => r.fundId)) Object.assign(blockers, await duplicatesOf(q, loaded, group.map((r) => r.billId)));
-  return blockers;
+  const claimedBy: Record<string, string> = {};
+  for (const [, group] of Map.groupBy(ready, (r) => r.fundId)) {
+    const found = await duplicatesOf(q, loaded, group.map((r) => r.billId));
+    Object.assign(blockers, found.duplicates);
+    Object.assign(claimedBy, found.claimedBy);
+  }
+  return { blockers, claimedBy };
 }
 
 /**
@@ -1153,7 +1167,7 @@ const isKeyRace = (e: unknown) => {
 type Staged =
   | {
       readonly ok: true;
-      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent)[];
+      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[];
       readonly entries: readonly Omit<typeof auditLog.$inferInsert, "at" | "actorId" | "command" | "idempotencyKey">[];
       readonly jobs: readonly Job[]; // only an Expense command makes any
       readonly commit: () => Promise<void>;
@@ -1264,9 +1278,24 @@ async function stageDuplicate(tx: Tx, actor: Actor, command: ResolveDuplicate, a
   };
 }
 
-type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate;
-const ownersFor = (tx: Tx, actor: Actor, command: AnyCommand) =>
-  isDuplicateCommand(command)
+async function stageLedgerImport(tx: Tx, actor: Actor, command: ImportLedgerLines, at: Date): Promise<Staged> {
+  const slice = await loadLedgerImportSlice(tx, command);
+  const decision = decideLedgerImport(slice, command, actor);
+  if (!decision.ok) return decision;
+  return {
+    ok: true,
+    events: [decision.event],
+    entries: ledgerImportEntries(decision.event),
+    jobs: [],
+    commit: () => writeLedgerImport(tx, slice, decision.event, at),
+  };
+}
+
+type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines;
+const ownersFor = async (tx: Tx, actor: Actor, command: AnyCommand) =>
+  isLedgerImportCommand(command)
+    ? ledgerImportOwners(command)
+    : isDuplicateCommand(command)
     ? duplicateOwners(tx, actor, command)
     : isFundCommand(command)
       ? fundOwners(tx, actor, command)
@@ -1291,7 +1320,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
   };
 
   const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
-    isDuplicateCommand(command)
+    isLedgerImportCommand(command)
+      ? stageLedgerImport(tx, actor, command, at)
+      : isDuplicateCommand(command)
       ? stageDuplicate(tx, actor, command, at)
       : isFundCommand(command)
         ? stageFund(tx, actor, command, at)
@@ -1567,7 +1598,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const lists = [];
       for (const { claimantId, snapshot } of snapshots) {
         // ponytail: two queries per numbered fileable Bill on each read; one batched query by amount if Home slows.
-        lists.push({ claimantId, ...homeLists({ ...snapshot, blockers: await fileBlockers(db, snapshot.expenses) }) });
+        lists.push({ claimantId, ...homeLists({ ...snapshot, ...(await fileBlockers(db, snapshot.expenses)) }) });
       }
       return {
         ok: true as const,

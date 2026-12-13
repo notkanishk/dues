@@ -541,10 +541,15 @@ export const ledgerLines = pgTable(
     billId: uuid("bill_id").references(() => bills.id),
     checksum: text("checksum"),
     source: text("source").notNull(),
+    // An imported row's key (ledger-import.ts importKeys): its normalised content and its position in its Claim.
+    importKey: text("import_key"),
     createdAt: createdAt(),
   },
   (t) => [
     check("ledger_lines_source", sql`${t.source} in ('claim', 'import')`),
+    check("ledger_lines_import_key", sql`${t.importKey} is null or ${t.source} = 'import'`),
+    // A re-run imports nothing twice (design "Import of existing claim history"): one row per key per Claimant.
+    uniqueIndex("ledger_lines_import_key_unique").on(t.claimantId, t.importKey).where(sql`${t.importKey} is not null`),
     index("ledger_lines_bill_no_idx").on(t.billNo),
     // A Bill is in the Ledger once (design §1 invariant; D5): a Claim's lines are appended only when it is reimbursed.
     uniqueIndex("ledger_lines_bill_id_unique").on(t.billId).where(sql`${t.billId} is not null`),

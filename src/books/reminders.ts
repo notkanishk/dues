@@ -21,6 +21,8 @@ export type AttentionSnapshot = {
   readonly shared?: readonly SharedBill[];
   /** What the duplicate guard blocks each ready Bill on, as filing its File would read it (Slice.duplicates); absent: none. */
   readonly blockers?: Readonly<Record<string, readonly Duplicate[]>>;
+  /** Per blocked Bill, the other Claimant whose Ledger line blocks it (Slice.claimedBy). */
+  readonly claimedBy?: Readonly<Record<string, string>>;
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -183,7 +185,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
  * in (owner FL4); Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
-  const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers };
+  const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers, claimedBy: snapshot.claimedBy };
   const drafts = new Map(snapshot.claims.filter((c) => c.status === "draft").map((c) => [c.id, c]));
   type Line = { billId: string; block: FileBlock | null; amount: Money | null; estimated: boolean };
   const files = new Map<string, { lines: Line[]; draft: { claimId: string; lines: Line[] } | null }>();
