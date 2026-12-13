@@ -12,8 +12,7 @@ import { cannedPageText } from "@/src/reading/page-text";
 import { reader } from "@/src/reading/read";
 import { createReadings } from "@/src/reading/store";
 import { WRITE_BACK } from "@/src/reactions/paperless";
-import { deflateSync } from "node:zlib";
-import { createIntake, imagesOf, orderRefIn, shrinker } from "./intake";
+import { createIntake, imagesOf, orderRefIn } from "./intake";
 
 // Intake (tasks 3.7, 3.8) through its Interface against a real Postgres: a fake paperless, a scripted reader, real Books.
 // Fictional shops and Cartoon Network Claimants only.
@@ -565,29 +564,5 @@ describe("imagesOf (design §3 rendering)", () => {
     expect([...pages[0]!.slice(0, 2)]).toEqual([0xff, 0xd8]);
     expect(await imagesOf(new TextEncoder().encode("not a pdf"), "application/pdf", false)).toEqual([]);
     expect(await imagesOf(new TextEncoder().encode("not a png"), "image/png", false)).toEqual([]);
-  });
-});
-
-describe("shrinker, the image Adapter of attachment sizing (tasks 4.8h)", () => {
-  /** A 3000 × 200 RGB PNG of stripes, built by hand: no image fixture is needed. */
-  const png = () => {
-    const crc = (b: Buffer) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
-    const chunk = (type: string, data: Buffer) => { const td = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(td.length + 8); out.writeUInt32BE(data.length); td.copy(out, 4); out.writeUInt32BE(crc(td), td.length + 4); return out; };
-    const [w, h] = [3000, 200];
-    const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
-    const raw = Buffer.alloc((w * 3 + 1) * h).map((_, i) => (i % (w * 3 + 1) === 0 ? 0 : (i * 7919) % 251)); // filter byte 0 starts each row
-    return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
-  };
-  it("a photo becomes a JPEG at most 2048 px on its longer side; the original is untouched", async () => {
-    const original = png();
-    const before = original.slice();
-    const copy = await shrinker.shrink({ bytes: original, contentType: "image/png" }, "image");
-    expect(copy?.contentType).toBe("image/jpeg");
-    expect(await new Bun.Image(copy!.bytes).metadata()).toMatchObject({ format: "jpeg", width: 2048 });
-    expect(original).toEqual(before);
-  });
-  it("anything it cannot decode, and every scanned PDF, is null: left as it is", async () => {
-    expect(await shrinker.shrink({ bytes: new TextEncoder().encode("not a jpeg"), contentType: "image/jpeg" }, "image")).toBeNull();
-    expect(await shrinker.shrink({ bytes: png(), contentType: "application/pdf" }, "scanned_pdf")).toBeNull();
   });
 });

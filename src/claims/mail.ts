@@ -3,6 +3,7 @@
 import PizZip from "pizzip";
 import { type ClaimPackage, type FileNameClash, plainLine } from "./claims";
 import { ZIP_DATE } from "./form";
+import type { MailFiles } from "./sizing";
 
 /** One Bill's file as stored: what the Claimant uploaded or Paperless holds. */
 export type BillFile = {
@@ -55,9 +56,9 @@ function attachments(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly Bil
 /**
  * The zip for the Claimant to download: the form PDF, every Bill file under its package file name, and mail.txt (To, CC,
  * Subject, body, for copying; left out when the Fund has no mail). Refused, naming each, when a Bill file is missing.
- * Same input, same bytes (entries dated 1980-01-01 local, as the form's .docx).
+ * Same input, same bytes (entries dated 1980-01-01 local, as the form's .docx). Takes only `fitMail`'s output, never raw files.
  */
-export function mailZip(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly zip: Uint8Array } | FileMissing | FileNameClash {
+export function mailZip(pkg: ClaimPackage, { formPdf, files }: MailFiles): { readonly ok: true; readonly zip: Uint8Array } | FileMissing | FileNameClash {
   const made = attachments(pkg, formPdf, files);
   if (!made.ok) return made;
   const zip = new PizZip();
@@ -148,9 +149,10 @@ const header = (name: string, value: string, params: string[]) => `${name}: ${[v
 /**
  * The .eml the Claimant opens in their mail app and sends themselves: an unsent draft (X-Unsent) with To, Cc, Subject,
  * the body as UTF-8 text, then the form PDF and every Bill file as attachments. No Date or Message-ID: the mail app adds
- * them. Refused when the Fund has no mail, or, naming each, when a Bill file is missing. Same input, same bytes.
+ * them. Refused when the Fund has no mail, or, naming each, when a Bill file is missing. Same input, same bytes. Takes only
+ * `fitMail`'s output, never raw files.
  */
-export function mailEml(pkg: ClaimPackage, formPdf: Uint8Array, files: readonly BillFile[]): { readonly ok: true; readonly eml: Uint8Array } | FileMissing | FileNameClash | NoMail {
+export function mailEml(pkg: ClaimPackage, { formPdf, files }: MailFiles): { readonly ok: true; readonly eml: Uint8Array } | FileMissing | FileNameClash | NoMail {
   if (!pkg.mail) return { ok: false, code: "no_mail" };
   const made = attachments(pkg, formPdf, files);
   if (!made.ok) return made;

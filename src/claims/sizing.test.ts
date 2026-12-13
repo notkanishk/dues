@@ -2,20 +2,18 @@
 // of 1,000 bytes, the target passed as 18 of them) so byte comparisons stay fast; RAW_TARGET is checked on its own below.
 import { describe, expect, it } from "vitest";
 import type { BillFile } from "./mail";
-import { fitMail, RAW_TARGET, shrinkOrder, type Shrinker, type Sized } from "./sizing";
+import { fitMail, shrinkOrder, type Shrinker, type Sized } from "./sizing";
 
 const MB = 1_000;
 const TARGET = 18 * MB;
 
 describe("shrinkOrder: largest images first, then scanned PDFs, never text PDFs", () => {
-  const f = (id: string, mb: number, kind: Sized["kind"]): Sized => ({ id, bytes: mb * MB, kind });
-  it.each<[string, Sized[], string[]]>([
-    ["under the target: nothing", [f("photo", 6, "image"), f("scan", 6, "scanned_pdf")], []],
-    ["exactly the target: nothing", [f("photo", 18, "image")], []],
-    ["over: every image by size, then every scanned PDF by size", [f("small", 2, "image"), f("scan", 5, "scanned_pdf"), f("big", 9, "image"), f("scan2", 7, "scanned_pdf"), f("text", 1, "text_pdf")], ["big", "small", "scan2", "scan"]],
-    ["text PDFs alone over the target: nothing to shrink", [f("text", 12, "text_pdf"), f("text2", 9, "text_pdf")], []],
-    ["equal sizes keep package order", [f("a", 10, "image"), f("b", 10, "image")], ["a", "b"]],
-  ])("%s", (_, files, order) => expect(shrinkOrder(files, TARGET)).toEqual(order));
+  const f = (mb: number, kind: Sized["kind"]): Sized => ({ bytes: mb * MB, kind });
+  it.each<[string, Sized[], number[]]>([
+    ["every image by size, then every scanned PDF by size", [f(2, "image"), f(5, "scanned_pdf"), f(9, "image"), f(7, "scanned_pdf"), f(1, "text_pdf")], [2, 0, 3, 1]],
+    ["text PDFs alone: nothing to shrink", [f(12, "text_pdf"), f(9, "text_pdf")], []],
+    ["equal sizes keep package order", [f(10, "image"), f(10, "image")], [0, 1]],
+  ])("%s", (_, files, order) => expect(shrinkOrder(files)).toEqual(order));
 });
 
 /** A file of `mb` MB; a fill byte tells copies apart. */
@@ -39,7 +37,7 @@ describe("fitMail", () => {
     const { calls, shrinker } = recording();
     const fit = await fitMail(FORM, files, shrinker, TARGET);
     expect(calls).toEqual([]);
-    expect(fit).toEqual({ files, shrunk: [], note: null, split: false });
+    expect(fit).toEqual({ formPdf: FORM, files, shrunk: [], note: null, split: false });
     expect(fit.files[0]).toBe(files[0]);
   });
 
@@ -78,6 +76,13 @@ describe("fitMail", () => {
     expect(fit.split).toBe(true);
   });
 
+  it("only an application/pdf marked scanned is a scanned PDF; any other type marked scanned is left alone", async () => {
+    const files = [file("b1", 12, "application/zip", true), file("b2", 10, "Application/PDF; name=x", true)];
+    const { calls, shrinker } = recording();
+    await fitMail(FORM, files, shrinker, TARGET);
+    expect(calls.map((c) => [c.kind, c.size])).toEqual([["scanned_pdf", 10 * MB]]);
+  });
+
   it("still too big after shrinking: Dues offers to split the Claim into two mails", async () => {
     const files = [file("b1", 10, "image/jpeg"), file("b2", 16, "application/pdf")];
     const fit = await fitMail(FORM, files, recording(2).shrinker, TARGET);
@@ -102,10 +107,5 @@ describe("fitMail", () => {
     expect(files).toEqual(before);
     expect(fit.files[0]).not.toBe(files[0]);
     expect(fit.files[0].bytes.length).toBe(5 * MB);
-  });
-
-  it("the target is about 18 MB raw: base64 adds a third, and Gmail's 25 MB applies to the encoded mail", () => {
-    expect(RAW_TARGET).toBe(18_000_000);
-    expect((RAW_TARGET * 4) / 3).toBeLessThan(25_000_000);
   });
 });

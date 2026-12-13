@@ -3,8 +3,8 @@
 // hints; Books decides under the Claimant's lock what the document means (LogDocument, design D5).
 import type { createBooks, Result } from "@/src/books/books";
 import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, todayIn } from "@/src/books/core";
+import { jpegWithin } from "@/src/images/jpeg";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
-import type { Shrinker } from "@/src/claims/sizing";
 import type { Money } from "@/src/money/money";
 import type { RawExtraction } from "@/src/reading/extractor";
 import { fold, type InvoiceProposal } from "@/src/reading/fold";
@@ -210,25 +210,10 @@ export async function imagesOf(bytes: Uint8Array, mime: string, textLayer: boole
     return pages;
   }
   if (!mime.startsWith("image/")) return [];
-  try {
-    return [await new Bun.Image(bytes).resize(MAX_SIDE, MAX_SIDE, { fit: "inside" }).jpeg().bytes()];
-  } catch {
-    return mime === "image/jpeg" ? [bytes] : []; // not an image Bun can decode: the reader gets what it can use
-  }
+  const jpeg = await jpegWithin(bytes, MAX_SIDE, true);
+  if (jpeg) return [jpeg];
+  return mime === "image/jpeg" ? [bytes] : []; // not an image Bun can decode: the reader gets what it can use
 }
-
-/**
- * The image Adapter of the claims Shrinker (design §6 attachment sizing): a photo as the reader sees it, a JPEG at most
- * 2048 px on its longer side; null when Bun cannot decode it. ponytail: scanned PDFs get null (left as they are) until a
- * tool in the worker image can rebuild one smaller (owner question, tasks 4.8h).
- */
-export const shrinker: Shrinker = {
-  async shrink({ bytes, contentType }, kind) {
-    if (kind !== "image") return null;
-    const [jpeg] = await imagesOf(bytes, contentType.split(";")[0]!.trim().toLowerCase(), false);
-    return jpeg && jpeg !== bytes ? { bytes: jpeg, contentType: "image/jpeg" } : null;
-  },
-};
 
 /** A poppler tool's stdout for these bytes on stdin; null when it fails or is not installed. */
 async function poppler(argv: string[], input: Uint8Array): Promise<Uint8Array | null> {
