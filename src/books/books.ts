@@ -5,7 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, claims, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
 import { type Money, money, sum } from "@/src/money/money";
 import {
@@ -244,14 +244,23 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "AnswerPaybackLink":
     case "UndoPaybackLink": // the other side's Expense joins through paybackSide, never here
       return [0, await expenseOf(tx, bills, command.billId)];
-    case "KeepWhich": // both Expenses under their owner's lock; a Ledger line has none
-      return [0, [...(await expenseOf(tx, bills, command.billId)), ...(await expenseOf(tx, bills, command.otherId))]];
+    case "KeepWhich": {
+      // Both Expenses under their owner's lock (a Ledger line has none), and any closed as a duplicate of either, so the
+      // core sees an Expense an earlier Same thing kept.
+      const named = [...(await expenseOf(tx, bills, command.billId)), ...(await expenseOf(tx, bills, command.otherId))];
+      const closed = named.length ? await tx.select({ id: expenses.id }).from(expenses).where(inArray(expenses.duplicateOf, named)) : [];
+      return [0, [...named, ...closed.map((r) => r.id)]];
+    }
     case "UndoKeepWhich": {
-      // The kept Expense, and wherever a Bill it moved is now, so a Bill moved on since is seen (and refuses the undo).
+      // The kept Expense, and wherever a Bill it moved or merged into is now, so one moved on since is seen (and refuses the undo).
       if (!isUuid(command.expenseId)) return [0, []];
-      const [gone] = await tx.select({ keptId: expenses.duplicateOf }).from(expenses).where(eq(expenses.id, command.expenseId));
+      const [kept] = await tx.select({ id: expenses.duplicateOf }).from(expenses).where(eq(expenses.id, command.expenseId));
       const moved = await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.movedFrom, command.expenseId));
-      return [0, [command.expenseId, ...(gone?.keptId ? [gone.keptId] : []), ...moved.map((r) => r.id)]];
+      const into = await tx
+        .selectDistinct({ id: bills.expenseId })
+        .from(bills)
+        .where(inArray(bills.id, tx.select({ id: sql<string>`${bills.mergedInto}` }).from(bills).where(and(eq(bills.expenseId, command.expenseId), isNotNull(bills.mergedInto)))));
+      return [0, [command.expenseId, ...(kept?.id ? [kept.id] : []), ...[...moved, ...into].map((r) => r.id)]];
     }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
@@ -373,7 +382,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], true)) expenses[e.state.id] = e.state;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
-    command.type === "MarkAsPayback" || command.type === "OfferPaybackLink"
+    command.type === "MarkAsPayback" || command.type === "OfferPaybackLink" || command.type === "KeepWhich" || command.type === "UndoKeepWhich"
       ? await peersOf(tx, loaded.flatMap((e) => e.state.bills.map((b) => b.id)))
       : command.type === "AnswerPaybackLink" && side
         ? await peersOf(tx, [side.billId])
@@ -415,7 +424,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
     if (owner) links = { ...NO_LINKS, timeZone: await zoneOf(tx, owner) };
   }
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }) };
+  // "Same thing" answers an open Possible duplicate only (duplicate-guard "Resolving a warning"): the pair must warn now.
+  const warned =
+    command.type === "KeepWhich" ? (await openWarnings(tx)).warnings.some((w) => pairKey(w.billId, w.otherId) === pairKey(command.billId, command.otherId)) : undefined;
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(duplicates && { duplicates }) };
 }
 
 /**
@@ -460,7 +472,8 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
 // unknown; the other block rules (Amazon shipment, file checksum) arrive with task 5.2. A colleague's copy merged into a
 // Payback (paid-back Expense) is that Payback's Bill now, so it blocks nothing (owner PB2).
-// A copy merged by "Same thing" (KeepWhich) is the kept Bill already, so it blocks nothing either.
+// A copy merged by "Same thing" (KeepWhich) is the kept Bill already, and a Bill left on the Expense it closed is that
+// duplicate's, so neither blocks anything.
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   for (const expense of loaded) {
@@ -477,7 +490,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
           .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
           .from(bills)
           .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), isNull(bills.mergedInto), ne(bills.id, bill.id)))
+          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), ne(bills.id, bill.id)))
       ).filter((o) => blocks(o.billNo));
       const found: Duplicate[] = [
         ...(ledger.some((l) => blocks(l.billNo)) ? (["ledger"] as const) : []),

@@ -1637,9 +1637,9 @@ describe("Authorization at the Actor Seam", () => {
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
-    // commands, which need two Claimants holding one Bill (paybacks.test.ts); and UndoKeepWhich, which needs a KeepWhich first
-    // (keep-which.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "UndoKeepWhich"];
+    // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
+    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 180_000); // every command, four Actors each, against a remote test database

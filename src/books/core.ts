@@ -515,9 +515,11 @@ export type Rejected = {
   /**
    * "future": a date after today in the Claimant's zone (S3); absent: malformed or missing. KeepWhich's refusals: "claimed",
    * a Bill of the Expense to close on a submitted or reimbursed Claim; "money_back", it has a Refund or a write-off;
-   * "on_draft", a Bill that would stay on it, or move where its Draft Claim does not take it, is on a Draft Claim (billIds).
+   * "on_draft", a Bill that would stay on it, or move where its Draft Claim does not take it, is on a Draft Claim (billIds);
+   * "payback", it is a Payback or holds a Bill in a Payback link; "kept", an earlier Same thing kept it. Filing's
+   * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment.
    */
-  readonly detail?: "future" | "claimed" | "money_back" | "on_draft";
+  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment";
   readonly blocker?: Duplicate;
   readonly billIds?: readonly string[];
   /** KeepWhich only: keeping the other Expense instead would be taken. */
@@ -633,11 +635,13 @@ export type Slice = {
   /** For a Bill going onto a Claim: what the duplicate guard matched, across all Claimants (design D6: the shell's read). */
   readonly duplicates?: Readonly<Record<string, readonly Duplicate[]>>;
   /**
-   * For MarkAsPayback and OfferPaybackLink, per Bill of the Actor's, and for AnswerPaybackLink, the offered Bill: the
-   * other Claimants holding it too (the duplicate guard's shared block, and a colleague's copy already merged into it),
+   * For MarkAsPayback, OfferPaybackLink, KeepWhich and UndoKeepWhich, per Bill of the Actor's, and for AnswerPaybackLink,
+   * the offered Bill: the other Claimants holding it too (the duplicate guard's shared block, and a colleague's copy already merged into it),
    * whether theirs is a Payback, and nothing else of theirs (owner PB4; the shell's read, D6).
    */
   readonly peers?: Readonly<Record<string, readonly { readonly claimantId: string; readonly payback: boolean; /** their copy is merged into this Bill */ readonly merged?: true }[]>>;
+  /** For KeepWhich: its two Bills are an open Possible duplicate now (not answered "Different", still matching). */
+  readonly warned?: boolean;
   /** For AnswerPaybackLink and UndoPaybackLink: the other side's Bill the shell matched, its Expense loaded across Claimants. */
   readonly partner?: string;
 };
@@ -1401,32 +1405,35 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "KeepWhich": {
       if (command.keep !== command.billId && command.keep !== command.otherId) return rejectField("keep");
       const kept = holderOf(slice, command.keep);
-      const gone = holderOf(slice, command.keep === command.billId ? command.otherId : command.billId);
-      if (!kept || !gone) return reject("not_found"); // a Ledger line, or another Claimant's Bill the Actor does not reach
-      const decided = keepWhich(slice, kept, gone);
+      const closing = holderOf(slice, command.keep === command.billId ? command.otherId : command.billId);
+      if (!kept || !closing) return reject("not_found"); // a Ledger line, or another Claimant's Bill the Actor does not reach
+      if (!slice.warned) return reject("invalid_transition"); // no open Possible duplicate: answered "Different", or none
+      const decided = keepWhich(slice, kept, closing);
       // A refusal says whether keeping the other one would be taken.
-      return decided.ok || !keepWhich(slice, gone, kept).ok ? decided : { ...decided, keepOther: true };
+      return decided.ok || !keepWhich(slice, closing, kept).ok ? decided : { ...decided, keepOther: true };
     }
     case "UndoKeepWhich": {
-      const gone = own(slice.expenses, command.expenseId);
-      if (!gone) return reject("not_found");
-      const kept = gone.duplicateOf ? own(slice.expenses, gone.duplicateOf) : undefined;
-      if (gone.closedReason !== "duplicate" || !kept || kept.draft || kept.closedReason) return reject("invalid_transition");
-      // Refused once anything later depends on what it did: a moved Bill moved on, cancelled or with money back on it, or
-      // a moved Bill, or one merged into, on a submitted or reimbursed Claim (recall it first), as UndoPaybackLink.
-      const moved = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.movedFrom === gone.id).map((b) => ({ e, b })));
-      if (moved.some(({ e, b }) => e.id !== kept.id || b.cancelled || stays(e, b))) return reject("invalid_transition");
-      const merged = gone.bills.filter((b) => b.mergedInto);
-      const into = kept.bills.filter((k) => merged.some((b) => b.mergedInto === k.id));
-      if ([...moved.map(({ b }) => b), ...into].some(locked)) return reject("locked");
+      const closed = own(slice.expenses, command.expenseId);
+      if (!closed) return reject("not_found");
+      const kept = closed.duplicateOf ? own(slice.expenses, closed.duplicateOf) : undefined;
+      if (closed.closedReason !== "duplicate" || !kept || kept.draft || kept.closedReason) return reject("invalid_transition");
+      // Refused once anything later depends on what it did: a Bill it moved, or one it merged into, moved off the kept
+      // Expense, cancelled or returned, with money back on it or in a Payback link since; or on a submitted or reimbursed
+      // Claim (recall it first), as UndoPaybackLink.
+      const moved = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.movedFrom === closed.id).map((b) => ({ e, b })));
+      const merged = closed.bills.filter((b) => b.mergedInto);
+      const into = merged.map((m) => ({ e: holderOf(slice, m.mergedInto!), b: holderOf(slice, m.mergedInto!)?.bills.find((b) => b.id === m.mergedInto) }));
+      const since = ({ e, b }: { e?: ExpenseState; b?: BillState }) => !e || !b || e.id !== kept.id || b.cancelled || stays(e, b) || paybackLinked(slice, b);
+      if ([...moved, ...into].some(since)) return reject("invalid_transition");
+      if ([...moved, ...into].some(({ b }) => locked(b!))) return reject("locked");
       return ok([
         ...moved.flatMap(({ b }): Event[] => [
           // On a Draft Claim the closed Expense does not fit (it went on one since), it comes off first.
-          ...(b.claim === "draft" && draftMisfit(gone, slice.claims?.[b.claimId!]?.fundId ?? gone.fundId) ? offDraft(kept.id, [b]) : []),
-          { type: "BillMoveFromDuplicateUndone", billId: b.id, fromExpenseId: kept.id, toExpenseId: gone.id },
+          ...(b.claim === "draft" && draftMisfit(closed, draftFundOf(slice, b, closed)) ? offDraft(kept.id, [b]) : []),
+          { type: "BillMoveFromDuplicateUndone", billId: b.id, fromExpenseId: kept.id, toExpenseId: closed.id },
         ]),
-        ...merged.map((b): Event => ({ type: "BillMergeAsDuplicateUndone", billId: b.id, expenseId: gone.id, intoBillId: b.mergedInto! })),
-        { type: "DuplicateReopened", expenseId: gone.id, keptExpenseId: kept.id },
+        ...merged.map((b): Event => ({ type: "BillMergeAsDuplicateUndone", billId: b.id, expenseId: closed.id, intoBillId: b.mergedInto! })),
+        { type: "DuplicateReopened", expenseId: closed.id, keptExpenseId: kept.id },
       ]);
     }
     case "ClaimRefundShortfall":
@@ -1471,7 +1478,9 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
   const found = readyBill(slice, billId);
   if (!found.ok) return found;
   const block = blockOf(slice, found.expense, found.bill);
-  if (block) return block.reason === "no_amount" ? rejectField("amount") : { ok: false as const, ...block };
+  if (block?.reason === "no_amount") return rejectField("amount");
+  if (block?.reason === "bills_exceed_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason };
+  if (block) return { ok: false as const, ...block };
   if (draftMisfit(found.expense, fundId ?? found.expense.fundId) === "fund") return reject("invalid_transition"); // a Claim of another Fund
   return found;
 }
@@ -1480,7 +1489,9 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
 export type FileBlock =
   | { readonly reason: "blocked_duplicate"; readonly blocker: Duplicate }
   | { readonly reason: "needs_description"; readonly field: "whatFor" }
-  | { readonly reason: "no_amount" };
+  | { readonly reason: "no_amount" }
+  /** A Same thing's kept Expense whose Bills show more than its Payment, by how much: corrected first (W3). */
+  | { readonly reason: "bills_exceed_payment"; readonly amount: Money };
 
 /**
  * Home's question of claimableBill's rule, for a Bill on Ready to file: why filing would not take it now, null when it
@@ -1503,13 +1514,18 @@ function readyBill(slice: Slice, billId: string) {
 
 /**
  * In the spec's order after an open Check: the duplicate guard's first match (its rule only), a missing "what for" (the
- * UI offers the inline field and tries again), and an amount that could not be read (no line to put on the form).
+ * UI offers the inline field and tries again), an amount that could not be read (no line to put on the form), and a
+ * kept Expense's Bills showing more than its Payment.
  */
 function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBlock | null {
   const duplicate = duplicateOf(slice, bill.id);
   if (duplicate) return { reason: duplicate.reason, blocker: duplicate.blocker };
   if (!described(expense.whatFor)) return { reason: "needs_description", field: "whatFor" };
   if (!claimableOf(expense, bill).amount) return { reason: "no_amount" };
+  // ponytail: only an Expense a Same thing moved a Bill to; any other whose Bills exceed its Payment is a Mismatch item and
+  // still files (no rule blocks it). Its Bills could be claimed twice for one Payment, so it waits for the amounts.
+  const open = expense.bills.some((b) => b.movedFrom) ? openAmount(expense) : null;
+  if (open && open.paise < 0) return { reason: "bills_exceed_payment", amount: minus(zero, open) };
   return null;
 }
 
@@ -1730,32 +1746,41 @@ export const reject = (reason: Rejected["reason"]): Rejected => ({ ok: false, re
 export const linkable = (expense: ExpenseState, bill: BillState) =>
   !expense.draft && !expense.closedReason && expense.bills.length === 1 && !expense.refunds.length && !expense.writtenOff.paise && !bill.cancelled && !bill.claim && !openCheck(bill);
 /**
- * KeepWhich's one rule (owner W3): keep `kept`, close `gone` as its duplicate. Refused, with a plain reason, when `gone`
- * has anything a close would have to answer: a Bill on a submitted or reimbursed Claim, a Refund, a write-off; or a Bill
+ * KeepWhich's one rule (owner W3): keep `kept`, close `closing` as its duplicate. Refused, with a plain reason, when
+ * `closing` has anything a close would have to answer: a Bill on a submitted or reimbursed Claim, a Refund, a write-off;
+ * any part in a Payback (it is a Payback, or holds a Bill offered to link or a colleague's copy is merged into); kept by
+ * an earlier Same thing (its Undo would find its Expense closed); or a Bill
  * on a Draft Claim it could not stay on (only a moved Bill stays on its draft, where the kept Expense fits it). Nothing is
  * retagged: a moved document stays live, a merged one is the kept Bill's, and a Bill that stays has none.
  */
-function keepWhich(slice: Slice, kept: ExpenseState, gone: ExpenseState): Decision {
-  if (kept.id === gone.id || kept.claimantId !== gone.claimantId || kept.draft || kept.closedReason) return reject("invalid_transition");
-  const found = closable(slice, gone.id);
+function keepWhich(slice: Slice, kept: ExpenseState, closing: ExpenseState): Decision {
+  if (kept.id === closing.id || kept.claimantId !== closing.claimantId || kept.draft || kept.closedReason) return reject("invalid_transition");
+  const found = closable(slice, closing.id);
   if (!found.ok) return found;
-  const live = gone.bills.filter((b) => !b.cancelled);
-  const claimed = gone.bills.filter((b) => locked(b) || stillLeftOnClaim(b));
+  const live = closing.bills.filter((b) => !b.cancelled);
+  const claimed = closing.bills.filter((b) => locked(b) || stillLeftOnClaim(b));
   if (claimed.length) return { ok: false, reason: "locked", detail: "claimed", billIds: claimed.map((b) => b.id) };
-  if (gone.refunds.length || gone.writtenOff.paise) return { ok: false, reason: "invalid_transition", detail: "money_back" };
+  if (closing.refunds.length || closing.writtenOff.paise) return { ok: false, reason: "invalid_transition", detail: "money_back" };
+  if (closing.payback || closing.bills.some((b) => paybackLinked(slice, b))) return { ok: false, reason: "invalid_transition", detail: "payback" };
+  // Kept by an earlier Same thing (a Bill moved to it, or an Expense closed as its duplicate): closing it would break that Undo.
+  if (closing.bills.some((b) => b.movedFrom) || Object.values(slice.expenses).some((e) => e.duplicateOf === closing.id)) return { ok: false, reason: "invalid_transition", detail: "kept" };
   const intoOf = (b: BillState) => (b.paperlessId === null ? undefined : kept.bills.find((k) => !k.cancelled && k.paperlessId === b.paperlessId));
   const moves = (b: BillState) => b.paperlessId !== null && !intoOf(b);
-  const stuck = onDraftClaim(live).filter((b) => !moves(b) || draftMisfit(kept, slice.claims?.[b.claimId!]?.fundId ?? kept.fundId));
+  const stuck = onDraftClaim(live).filter((b) => !moves(b) || draftMisfit(kept, draftFundOf(slice, b, kept)));
   if (stuck.length) return { ok: false, reason: "invalid_transition", detail: "on_draft", billIds: stuck.map((b) => b.id) };
   const events: Event[] = live.flatMap((b): Event[] => {
     const into = intoOf(b);
-    if (into) return [{ type: "BillMergedAsDuplicate", billId: b.id, expenseId: gone.id, intoBillId: into.id }];
-    return moves(b) ? [{ type: "BillMovedFromDuplicate", billId: b.id, fromExpenseId: gone.id, toExpenseId: kept.id }] : [];
+    if (into) return [{ type: "BillMergedAsDuplicate", billId: b.id, expenseId: closing.id, intoBillId: into.id }];
+    return moves(b) ? [{ type: "BillMovedFromDuplicate", billId: b.id, fromExpenseId: closing.id, toExpenseId: kept.id }] : [];
   });
   const open = openAmount(events.reduce(apply, slice).expenses[kept.id]!);
   const over = open && open.paise < 0 ? minus(zero, open) : null;
-  return ok([...events, { type: "ExpenseClosedAsDuplicate", expenseId: gone.id, keptExpenseId: kept.id, over }]);
+  return ok([...events, { type: "ExpenseClosedAsDuplicate", expenseId: closing.id, keptExpenseId: kept.id, over }]);
 }
+/** A Bill in a Payback link: offered to link, or a colleague's copy merged into it (Slice.peers). */
+const paybackLinked = (slice: Slice, bill: BillState) => !!bill.paybackOffered || !!slice.peers?.[bill.id]?.some((p) => p.merged);
+/** The Fund of the Draft Claim a Bill is on, as the slice has it; else this Expense's (the Bill's own draft is of its Fund). */
+const draftFundOf = (slice: Slice, bill: BillState, expense: ExpenseState) => slice.claims?.[bill.claimId!]?.fundId ?? expense.fundId;
 /** Exactly one other Claimant holds the Bill (Slice.peers): three Claimants holding one Bill are refused (owner, 12 Dec 2026). */
 const oneColleague = (peers: readonly { readonly claimantId: string }[]) => new Set(peers.map((p) => p.claimantId)).size === 1;
 /** The Expense in the slice holding this Bill, whatever its state. */

@@ -473,3 +473,14 @@ describe("Migration 0029: form template files", () => {
     await expect(pool.query("insert into form_templates (content) values ($1)", [Buffer.alloc(5 * 1024 * 1024 + 1, 1)])).rejects.toMatchObject({ code: CHECK_VIOLATION });
   });
 });
+
+describe("Migration 0030: Same thing (KeepWhich)", () => {
+  it("names a kept Expense only on one closed as a duplicate (expenses_duplicate_of)", async () => {
+    const kept = await logExpense(mickey);
+    const closed = await logExpense(mickey);
+    await refusedWith(CHECK_VIOLATION, db.update(expenses).set({ duplicateOf: kept.id }).where(eq(expenses.id, closed.id)));
+    await refusedWith(CHECK_VIOLATION, db.update(expenses).set({ duplicateOf: kept.id, closedReason: "returned" }).where(eq(expenses.id, closed.id)));
+    await db.update(expenses).set({ duplicateOf: kept.id, closedReason: "duplicate" }).where(eq(expenses.id, closed.id));
+    await refusedWith(CHECK_VIOLATION, db.update(expenses).set({ closedReason: null }).where(eq(expenses.id, closed.id)));
+  });
+});

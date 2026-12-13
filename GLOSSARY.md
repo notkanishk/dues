@@ -174,5 +174,5 @@ Something in a Claimant's books that needs them now, such as goods late, a refun
 _Avoid_: Notification, alert, task, to-do
 
 **Same thing**:
-The answer to a Possible duplicate that says two payments of one Claimant are one. The Claimant is asked "Keep which?"; the other payment closes as a duplicate of the kept one. Its Bills with a document join the kept payment, except one whose document the kept payment already has, which is merged into that Bill so one invoice never shows twice; a Bill still waiting for its document stays behind. Its notes are not moved: the kept payment shows them, marked as the duplicate's. Undo puts everything back as it was. Across two Claimants the same answer is a Payback instead.
-_Avoid_: Merge payments, delete the duplicate
+The answer to a Possible duplicate that says two Expenses of one Claimant are one. The Claimant is asked "Keep which?"; the other Expense closes as a duplicate of the kept one. Its Bills with a document join the kept Expense, except one whose document the kept Expense already has, which is merged into that Bill so one invoice never shows twice; a Bill still waiting for its document stays behind. Its notes are not moved: the kept Expense shows them, marked as the duplicate's. Undo puts everything back as it was. Across two Claimants the same answer is a Payback instead.
+_Avoid_: Merge Expenses, delete the duplicate

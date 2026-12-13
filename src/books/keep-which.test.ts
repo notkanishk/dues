@@ -19,10 +19,10 @@ const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;
 };
-/** A shop payment; returns its Expense and its one Bill, waiting for its document. */
+/** A shop Expense; returns its Expense and its one Bill, waiting for its document. */
 const shop = async (actor: Actor, paise: number, paidOn = "2026-11-19", notes?: string) => {
   const [logged, added] = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn, payee: "Gizmo Parts Bazaar", whatFor: "Solder", ...(notes && { notes }) })).events;
-  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected a payment");
+  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
   return { expenseId: logged.expenseId, billId: added.billId };
 };
 /** An online Order, its Bill expected. */
@@ -44,6 +44,12 @@ const claimed = async (actor: Actor, billIds: string[], submit = true) => {
   if (submit) ok(await books.execute(actor, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
   return created.claimId;
 };
+/** A Payback: what Mickey paid a colleague back for a purchase they paid for (paybacks "Payback Expense"); returns its one Bill. */
+const payback = async (actor: Actor, paise: number) => {
+  const [logged, added] = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee: "Dexter", payback: true, whatFor: "Solder" })).events;
+  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected a Payback");
+  return { expenseId: logged.expenseId, billId: added.billId };
+};
 const keep = (kept: { billId: string }, other: { billId: string }) => ({ type: "KeepWhich" as const, billId: other.billId, otherId: kept.billId, keep: kept.billId });
 const billRow = async (id: string) => (await db.select().from(bills).where(eq(bills.id, id)))[0]!;
 const expenseRow = async (id: string) => (await db.select().from(expenses).where(eq(expenses.id, id)))[0]!;
@@ -54,7 +60,7 @@ beforeAll(() => {
 afterAll(() => pool.end());
 
 describe("KeepWhich", () => {
-  it("keeps one payment: the other closes as its duplicate and its Bill with a document moves to the kept one", async () => {
+  it("keeps one Expense: the other closes as its duplicate and its Bill with a document moves to the kept one", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await shop(mickey, paise);
@@ -70,16 +76,18 @@ describe("KeepWhich", () => {
     expect(await billRow(kept.billId)).toMatchObject({ expenseId: kept.expenseId, cancelledAt: null });
   });
 
-  it("a Bill whose document the kept payment already has is merged into its Bill and stays; one with no document stays, uncancelled", async () => {
+  it("a Bill whose document the kept Expense already has is merged into its Bill and stays; one with no document stays, uncancelled", async () => {
     const mickey = claimant();
     const paise = unique();
+    const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
-    const document = await withDocument(kept.billId);
-    // The same purchase logged again as an Order: one delivery with the kept payment's invoice, and its remainder still expected.
+    const document = await withDocument(kept.billId, undefined, `SI-${n}`);
+    // The same purchase logged again as an Order: one delivery with the kept Expense's invoice, its number read with a
+    // leading zero (a Possible duplicate: the same number would block), and its remainder still expected.
     const placed = await order(mickey, paise + 100);
     const delivered = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: placed.billId, amount: rupees(paise), fulfilledOn: "2026-11-20" })).events.find((e) => e.type === "BillAdded");
     if (delivered?.type !== "BillAdded") throw new Error("expected a Bill");
-    await withDocument(delivered.billId, document);
+    await withDocument(delivered.billId, document, `SI-0${n}`);
     const [other, waiting] = [{ expenseId: placed.expenseId, billId: delivered.billId }, { billId: placed.billId }];
     const result = ok(await books.execute(mickey, { type: "KeepWhich", billId: other.billId, otherId: kept.billId, keep: kept.billId }));
     expect(result.events).toEqual([
@@ -90,7 +98,7 @@ describe("KeepWhich", () => {
     expect(await billRow(waiting.billId)).toMatchObject({ expenseId: other.expenseId, cancelledAt: null, mergedInto: null });
   });
 
-  it("notes are not copied: the kept payment's read shows the closed duplicate's notes, marked as from it", async () => {
+  it("notes are not copied: the kept Expense's read shows the closed duplicate's notes, marked as from it", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await shop(mickey, paise, "2026-11-19", "Paid at the counter");
@@ -103,22 +111,44 @@ describe("KeepWhich", () => {
     expect((await expenseRow(kept.expenseId)).notes).toBe("Paid at the counter");
   });
 
-  it("a merged copy counts nowhere: another Claimant holding the same invoice is told of it once", async () => {
+  it("a merged copy counts nowhere: another Claimant holding the same invoice as it is no longer asked to link it", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const paise = unique();
-    const billNo = `SI-${randomInt(10 ** 6, 10 ** 7)}`;
+    const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
-    const document = await withDocument(kept.billId, undefined, billNo);
-    await withDocument(other.billId, document, billNo);
-    await withDocument((await shop(dexter, paise)).billId, undefined, billNo);
+    const document = await withDocument(kept.billId, undefined, `SI-${n}`);
+    await withDocument(other.billId, document, `SI-0${n}`);
+    await withDocument((await shop(dexter, paise)).billId, undefined, `SI-0${n}`);
+    const asked = async () => {
+      const read = await books.items(dexter, NOW);
+      if (!read.ok) throw new Error("expected items");
+      return read.items.filter((i) => i.rule === "link_as_payback");
+    };
+    expect(await asked()).toHaveLength(1);
     ok(await books.execute(mickey, keep(kept, other)));
-    const read = await books.items(dexter, NOW);
-    if (!read.ok) throw new Error("expected items");
-    expect(read.items.filter((i) => i.rule === "link_as_payback")).toHaveLength(1);
+    expect(await asked()).toEqual([]);
   });
 
-  it("a moved Bill on a Draft Claim the kept payment fits stays on it", async () => {
+  it("a Bill left on the closed duplicate (waiting for its document) no longer blocks another Claimant's copy", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const paise = unique();
+    const billNo = `ST-${randomInt(10 ** 6, 10 ** 7)}`;
+    const kept = await shop(mickey, paise);
+    const other = await shop(mickey, paise, "2026-11-20");
+    await db.update(bills).set({ kind: "invoice", billNo }).where(eq(bills.id, other.billId)); // its number read, no document yet
+    const theirs = await shop(dexter, paise);
+    await withDocument(theirs.billId, undefined, billNo);
+    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    ok(await books.execute(mickey, keep(kept, other)));
+    expect(await billRow(other.billId)).toMatchObject({ expenseId: other.expenseId, cancelledAt: null });
+    const read = await books.items(dexter, NOW);
+    if (!read.ok) throw new Error("expected items");
+    expect(read.items.filter((i) => i.rule === "link_as_payback")).toEqual([]);
+    ok(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] }));
+  });
+
+  it("a moved Bill on a Draft Claim the kept Expense fits stays on it", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await shop(mickey, paise);
@@ -129,7 +159,7 @@ describe("KeepWhich", () => {
     expect(await billRow(other.billId)).toMatchObject({ expenseId: kept.expenseId, claimId });
   });
 
-  it("refused when a Bill of the payment to close is on a submitted Claim, saying keeping the other one would work", async () => {
+  it("refused when a Bill of the Expense to close is on a submitted Claim, saying keeping the other one would work", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await shop(mickey, paise);
@@ -140,7 +170,7 @@ describe("KeepWhich", () => {
     expect(await expenseRow(other.expenseId)).toMatchObject({ closedReason: null, duplicateOf: null });
   });
 
-  it("refused when the payment to close has a Refund, and when keeping the other would be refused too, it does not say it would work", async () => {
+  it("refused when the Expense to close has a Refund, and when keeping the other would be refused too, it does not say it would work", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await order(mickey, paise);
@@ -150,7 +180,7 @@ describe("KeepWhich", () => {
     expect(await books.execute(mickey, keep(kept, other))).toEqual({ ok: false, reason: "invalid_transition", detail: "money_back" });
   });
 
-  it("refused when a Bill that would stay on the closed payment (a No bill) is on a Draft Claim", async () => {
+  it("refused when a Bill that would stay on the closed Expense (a No bill) is on a Draft Claim", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await shop(mickey, paise);
@@ -161,6 +191,84 @@ describe("KeepWhich", () => {
     expect(await books.execute(mickey, keep(kept, other))).toEqual({ ok: false, reason: "invalid_transition", detail: "on_draft", billIds: [other.billId], keepOther: true });
   });
 
+  it("refused when the Expense to close is a Payback, saying keeping it instead would work", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const n = randomInt(10 ** 6, 10 ** 7);
+    const paidBack = await payback(mickey, paise);
+    await withDocument(paidBack.billId, undefined, `ST-00${n}`);
+    const other = await shop(mickey, paise, "2026-11-20");
+    await withDocument(other.billId, undefined, `ST-${n}`);
+    expect(await books.execute(mickey, keep(other, paidBack))).toEqual({ ok: false, reason: "invalid_transition", detail: "payback", keepOther: true });
+    expect(await expenseRow(paidBack.expenseId)).toMatchObject({ closedReason: null, duplicateOf: null });
+  });
+
+  it("refused when the Expense to close holds a Bill a colleague's copy is merged into (a Payback link), moved there since", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const paise = unique();
+    const n = randomInt(10 ** 6, 10 ** 7);
+    const paidBack = await payback(mickey, paise);
+    await withDocument(paidBack.billId, undefined, `ST-${n}`);
+    await withDocument((await shop(dexter, paise)).billId, undefined, `ST-${n}`);
+    const theirs = (await db.select({ id: bills.id }).from(bills).innerJoin(expenses, eq(bills.expenseId, expenses.id)).where(eq(expenses.claimantId, dexter.claimantId)))[0]!.id;
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: paidBack.billId }));
+    ok(await books.execute(dexter, { type: "AnswerPaybackLink", billId: theirs, answer: "yes" }));
+    const holder = await shop(mickey, paise, "2026-11-19");
+    ok(await books.execute(mickey, { type: "MoveBill", billId: paidBack.billId, toExpenseId: holder.expenseId }));
+    const other = await shop(mickey, paise, "2026-11-20");
+    await withDocument(other.billId, undefined, `ST-00${n}`);
+    expect(await books.execute(mickey, keep(other, { billId: paidBack.billId }))).toEqual({ ok: false, reason: "invalid_transition", detail: "payback", keepOther: true });
+  });
+
+  it("only on an open Possible duplicate: refused for a pair answered \"Different\", and for two unrelated Bills", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const kept = await shop(mickey, paise);
+    const other = await shop(mickey, paise, "2026-11-20");
+    ok(await books.execute(mickey, { type: "ResolveDuplicate", billId: other.billId, otherId: kept.billId, as: "different" }));
+    expect(await books.execute(mickey, keep(kept, other))).toEqual({ ok: false, reason: "invalid_transition" });
+    const unrelated = await shop(mickey, unique());
+    expect(await books.execute(mickey, keep(kept, unrelated))).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await expenseRow(unrelated.expenseId)).toMatchObject({ closedReason: null, duplicateOf: null });
+  });
+
+  it("refused when the Expense to close is itself kept by an earlier Same thing: that one's Undo still restores exactly", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const [a, b, c] = [await shop(mickey, paise), await shop(mickey, paise, "2026-11-20"), await shop(mickey, paise, "2026-11-21")];
+    await withDocument(b.billId);
+    const before = { expense: await expenseRow(b.expenseId), bill: await billRow(b.billId) };
+    ok(await books.execute(mickey, keep(a, b)));
+    expect(await books.execute(mickey, keep(c, a))).toEqual({ ok: false, reason: "invalid_transition", detail: "kept", keepOther: true });
+    ok(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: b.expenseId }));
+    expect({ expense: await expenseRow(b.expenseId), bill: await billRow(b.billId) }).toEqual(before);
+  });
+
+  it("refused when the Expense to close kept one whose Bills all stayed behind (no Bill moved)", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const [a, b, c] = [await shop(mickey, paise), await shop(mickey, paise, "2026-11-20"), await shop(mickey, paise, "2026-11-21")];
+    ok(await books.execute(mickey, keep(a, b)));
+    expect(await books.execute(mickey, keep(c, a))).toEqual({ ok: false, reason: "invalid_transition", detail: "kept", keepOther: true });
+  });
+
+  it("a kept Expense whose Bills now show more than its Payment files neither Bill until the amounts are put right", async () => {
+    const mickey = claimant();
+    const paise = unique();
+    const kept = await shop(mickey, paise);
+    await withDocument(kept.billId);
+    const other = await shop(mickey, paise, "2026-11-20");
+    await db.update(bills).set({ kind: "informal", billNo: null, paperlessId: randomInt(10 ** 6, 10 ** 9) }).where(eq(bills.id, other.billId));
+    ok(await books.execute(mickey, keep(kept, other)));
+    const home = await books.home(mickey);
+    if (!home.ok) throw new Error("expected Home");
+    const over = { reason: "bills_exceed_payment", amount: rupees(paise) };
+    expect(home.readyToFile).toEqual([expect.objectContaining({ billIds: [], canFile: false, bills: [expect.objectContaining({ billId: kept.billId, block: over }), expect.objectContaining({ billId: other.billId, block: over })] })]);
+    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [kept.billId] })).toEqual({ ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" });
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: kept.expenseId, amount: rupees(2 * paise) }));
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [kept.billId, other.billId] }));
+  });
+
   it("one Claimant's pair only: an admin naming two Claimants' Bills is refused (across Claimants it is a Payback)", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
@@ -168,6 +276,10 @@ describe("KeepWhich", () => {
     const [kept, other] = [await shop(mickey, paise), await shop(dexter, paise)];
     expect(await books.execute(mickey, keep(kept, other))).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(admin, keep(kept, other))).toEqual({ ok: false, reason: "invalid_transition" });
+    // An admin answers for one Claimant's own pair as the Claimant would (the Authorization property cannot reach it).
+    const second = await shop(mickey, paise, "2026-11-20");
+    ok(await books.execute(admin, keep(kept, second)));
+    expect(await expenseRow(second.expenseId)).toMatchObject({ closedReason: "duplicate", duplicateOf: kept.expenseId });
   });
 
   it("ends the Possible duplicate; preview lists the same changes as the result", async () => {
@@ -192,8 +304,9 @@ describe("UndoKeepWhich", () => {
   it("restores exactly: reopened, Bills moved back and unmerged, columns cleared", async () => {
     const mickey = claimant();
     const paise = unique();
+    const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
-    const document = await withDocument(kept.billId);
+    const document = await withDocument(kept.billId, undefined, `SI-${n}`);
     const placed = await order(mickey, 3 * paise);
     const split = async (amount: number) => {
       const added = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: placed.billId, amount: rupees(amount), fulfilledOn: "2026-11-20" })).events.find((e) => e.type === "BillAdded");
@@ -201,7 +314,7 @@ describe("UndoKeepWhich", () => {
       return added.billId;
     };
     const [merged, moved] = [await split(paise), await split(paise)];
-    await withDocument(merged, document);
+    await withDocument(merged, document, `SI-0${n}`);
     await withDocument(moved);
     const before = { expense: await expenseRow(placed.expenseId), bills: await Promise.all([merged, moved, placed.billId, kept.billId].map(billRow)) };
     ok(await books.execute(mickey, keep(kept, { billId: merged })));
@@ -216,13 +329,56 @@ describe("UndoKeepWhich", () => {
     expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: placed.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
-  it("refused once a moved Bill is on a submitted Claim (recall it first), and once it moved on to another payment", async () => {
+  /** Mickey's Expense kept, and another whose Bill has the kept Bill's document (its number read with a leading zero): merged. */
+  const mergedPair = async (mickey: Actor, kept: { expenseId: string; billId: string }, n = randomInt(10 ** 6, 10 ** 7)) => {
+    const document = await withDocument(kept.billId, undefined, `ST-${n}`);
+    const other = await shop(mickey, (await expenseRow(kept.expenseId)).amountPaise!, "2026-11-20");
+    await withDocument(other.billId, document, `ST-0${n}`);
+    ok(await books.execute(mickey, keep(kept, other)));
+    expect(await billRow(other.billId)).toMatchObject({ mergedInto: kept.billId });
+    return other;
+  };
+
+  it("refused once the Bill merged into was returned since, or moved off the kept Expense", async () => {
+    const mickey = claimant();
+    const returned = await shop(mickey, unique());
+    const other = await mergedPair(mickey, returned);
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: returned.billId }));
+    expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+
+    const moved = await shop(mickey, unique());
+    const second = await mergedPair(mickey, moved);
+    ok(await books.execute(mickey, { type: "MoveBill", billId: moved.billId, toExpenseId: (await shop(mickey, unique())).expenseId }));
+    expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: second.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("refused once the Bill merged into has money back on it, or is in a Payback link", async () => {
+    const mickey = claimant();
+    const refunded = await shop(mickey, unique());
+    const other = await mergedPair(mickey, refunded);
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: refunded.billId, amount: rupees(100), reason: "partial" }));
+    expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+
+    const dexter = claimant();
+    const paise = unique();
+    const n = randomInt(10 ** 6, 10 ** 7);
+    const paidBack = await payback(mickey, paise);
+    const second = await mergedPair(mickey, paidBack, n);
+    await withDocument((await shop(dexter, paise)).billId, undefined, `ST-${n}`);
+    const theirs = (await db.select({ id: bills.id }).from(bills).innerJoin(expenses, eq(bills.expenseId, expenses.id)).where(eq(expenses.claimantId, dexter.claimantId)))[0]!.id;
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: paidBack.billId }));
+    ok(await books.execute(dexter, { type: "AnswerPaybackLink", billId: theirs, answer: "yes" }));
+    expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: second.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("refused once a moved Bill is on a submitted Claim (recall it first), and once it moved on to another Expense", async () => {
     const mickey = claimant();
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
     await withDocument(other.billId);
     ok(await books.execute(mickey, keep(kept, other)));
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: kept.expenseId, amount: rupees(2 * paise) })); // so it files
     const claimId = await claimed(mickey, [other.billId]);
     expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId })).toEqual({ ok: false, reason: "locked" });
     ok(await books.execute(mickey, { type: "RecallClaim", claimId }));

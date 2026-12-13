@@ -72,7 +72,8 @@ export const expenses = pgTable(
     check("expenses_kind", sql`${t.kind} in ('online', 'shop', 'service')`),
     check("expenses_source", sql`${t.source} in ('manual', 'document', 'amazon', 'back-fill')`),
     check("expenses_closed_reason", sql`${t.closedReason} in (${closeReasons})`),
-    check("expenses_duplicate_of", sql`${t.duplicateOf} is null or ${t.closedReason} = 'duplicate'`),
+    // Not "closed_reason = 'duplicate'" alone: with no reason that is NULL, which a check lets through (0031).
+    check("expenses_duplicate_of", sql`${t.duplicateOf} is null or ${t.closedReason} is not distinct from 'duplicate'`),
     foreignKey({
       name: "expenses_purpose_fk",
       columns: [t.purposeId, t.fundId, t.claimantId],

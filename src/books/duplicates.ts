@@ -240,7 +240,8 @@ export type SharedBill = DuplicateWarning & {
  * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
  * on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf: not cancelled, numbered, the same amount,
  * sellers unknown). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
- * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate").
+ * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's
+ * merged copy, or a Bill left on the Expense it closed as a duplicate.
  */
 // ponytail: reads every live numbered Bill on each call, as openWarnings does; index by amount and number form if it slows.
 export async function sharedBills(q: Q): Promise<SharedBill[]> {
@@ -259,7 +260,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(bills.mergedInto)));
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto)));
   const pairs: Omit<SharedBill, "otherHolders">[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)
