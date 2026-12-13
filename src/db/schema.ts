@@ -62,6 +62,13 @@ export const expenses = pgTable(
     // Closed as "paid back by" this Payback Expense once the colleague confirmed the link (owner PB1); null again once the
     // link is undone. Another Claimant's Expense.
     paidBackBy: uuid("paid_back_by").references((): AnyPgColumn => expenses.id),
+    // Closed as a duplicate of this kept Expense by "Same thing" (KeepWhich, owner W3); null again once that is undone. Its
+    // notes are read on the kept Expense, never copied.
+    duplicateOf: uuid("duplicate_of").references((): AnyPgColumn => expenses.id),
+    // What that close found, so Undo can tell what changed since: the kept Expense's Payment (null: it had none) and how many
+    // of this Expense's Bills it moved there.
+    duplicateKeptPaise: bigint("duplicate_kept_paise", { mode: "number" }),
+    duplicateMoved: integer("duplicate_moved"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -69,6 +76,8 @@ export const expenses = pgTable(
     check("expenses_kind", sql`${t.kind} in ('online', 'shop', 'service')`),
     check("expenses_source", sql`${t.source} in ('manual', 'document', 'amazon', 'back-fill')`),
     check("expenses_closed_reason", sql`${t.closedReason} in (${closeReasons})`),
+    // Not "closed_reason = 'duplicate'" alone: with no reason that is NULL, which a check lets through (0031).
+    check("expenses_duplicate_of", sql`${t.duplicateOf} is null or ${t.closedReason} is not distinct from 'duplicate'`),
     foreignKey({
       name: "expenses_purpose_fk",
       columns: [t.purposeId, t.fundId, t.claimantId],
@@ -128,6 +137,12 @@ export const bills = pgTable(
     // The paying Claimant offered to link this Payback Bill to the colleague holding it too (owner PB1); cleared by their
     // answer. Nothing of the colleague's changes until they say yes.
     paybackOffered: boolean("payback_offered").notNull().default(false),
+    // "Same thing" (KeepWhich, owner W3): the Expense closed as a duplicate this Bill moved from, so Undo moves it back.
+    // Null again once it moves on (MoveBill, a close's Move it): Undo then counts one fewer than it moved, and refuses.
+    movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),
+    // "Same thing": this Bill's document is the kept Expense's Bill's, so it is merged into that Bill and stays on its closed
+    // Expense, out of every guard, until Undo. Null: not merged.
+    mergedInto: uuid("merged_into").references((): AnyPgColumn => bills.id),
     createdAt: createdAt(),
   },
   (t) => [

@@ -123,10 +123,10 @@ export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet
 }
 
 /**
- * "Different" (duplicate-guard "Resolving a warning"): the pair never warns again, for either Claimant. "Same thing" has
- * no command of its own: closing one Expense with reason duplicate (CloseExpense) ends the warning, as that Expense's Bills
- * are no longer read, even one it leaves on its submitted Claim. Not CancelBill, which would expect a Refund; no merge of
- * Bills is built. billId: a Bill the Actor reaches; otherId:
+ * "Different" (duplicate-guard "Resolving a warning"): the pair never warns again, for either Claimant. "Same thing" is
+ * core's KeepWhich ("Keep which?", owner W3), which closes one Expense as a duplicate; any close as duplicate (CloseExpense
+ * too) ends the warning, as that Expense's Bills are no longer read, even one it leaves on its submitted Claim. billId: a
+ * Bill the Actor reaches; otherId:
  * the Bill or Ledger line it meets, anyone's.
  */
 export type ResolveDuplicate = { readonly type: "ResolveDuplicate"; readonly billId: string; readonly otherId: string; readonly as: "different" };
@@ -240,7 +240,8 @@ export type SharedBill = DuplicateWarning & {
  * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
  * on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf: not cancelled, numbered, the same amount,
  * sellers unknown). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
- * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate").
+ * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's
+ * merged copy, or a Bill left on the Expense it closed as a duplicate.
  */
 // ponytail: reads every live numbered Bill on each call, as openWarnings does; index by amount and number form if it slows.
 export async function sharedBills(q: Q): Promise<SharedBill[]> {
@@ -259,7 +260,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy)));
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto)));
   const pairs: Omit<SharedBill, "otherHolders">[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)

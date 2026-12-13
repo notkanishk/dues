@@ -123,11 +123,31 @@ The system MUST NOT block or warn on Bill numbers when the two sellers are both 
 - **THEN** neither a block nor a warning is raised, though the same pair from one seller would be warned about
 
 ### Requirement: Resolving a warning
-The system SHALL let the Claimant resolve a warning as "same thing" (merge or close one) or "different", and "different" MUST be remembered permanently for that pair so it never warns again.
+The system SHALL let the Claimant resolve a warning as "same thing" or "different", and "different" MUST be remembered permanently for that pair so it never warns again. "Same thing" on one Claimant's two Bills SHALL ask "Keep which?" and close the other Expense as a duplicate of the kept one: each of its Bills with a document moves to the kept Expense, except one whose document the kept Expense already has, which is merged into that Bill and stays so one invoice never appears twice; a Bill with no document stays, uncancelled. Its notes MUST NOT be copied: the kept Expense shows them, marked as the duplicate's. The preview and the result MUST list every change, and say when the kept Expense's Bills will show more than its Payment, replacing nothing. It answers only a warning open now: a pair answered "different", or two Bills that do not warn, is refused. It MUST be refused, with a plain reason that says whether keeping the other one would work, while the Expense to close has a Bill on a submitted or reimbursed Claim, a Refund or a write-off; is a Payback, or holds a Bill offered to link or that a colleague's copy is merged into; or was itself kept by an earlier "same thing" (an Expense closed as its duplicate, or a Bill moved to it), whose Undo needs it open. While the kept Expense's Bills show more than its Payment, none of its Bills is filed, and a Draft Claim holding one is not sent: Ready to file shows each with that block and the amount over, until the amounts are corrected. Undo MUST restore both Expenses exactly, and MUST be refused once anything done since depends on the result: the kept Expense's Payment corrected; a moved Bill that another duplicate's copy is merged into; a moved Bill, or the Bill a copy was merged into, moved off the kept Expense, cancelled or returned, with money back on it, in a Payback link, or on a submitted or reimbursed Claim.
 
 #### Scenario: Same thing
-- **WHEN** the Claimant resolves a warning as the same thing
-- **THEN** one of the two is merged into the other or closed
+- **WHEN** the Claimant resolves a warning as the same thing and keeps E-12
+- **THEN** the other Expense closes as a duplicate of E-12, its Bills with a document move to E-12 or merge into the Bill holding the same document, and its notes show on E-12
+
+#### Scenario: Bills will exceed the Payment
+- **WHEN** E-12's waiting Bill of ₹450.00 stays and the moved Invoice of ₹450.00 joins it on a ₹450.00 Payment
+- **THEN** the preview and the result say E-12 will show ₹450.00 more than paid, and nothing is cancelled
+
+#### Scenario: Over the Payment, not filed
+- **WHEN** E-12 shows ₹450.00 more in Bills than its Payment after "same thing"
+- **THEN** neither Bill is filed, each showing it is ₹450.00 over the Payment, until an amount is corrected
+
+#### Scenario: Chain refused
+- **WHEN** E-11 was closed as a duplicate of E-12 and the Claimant then answers "same thing" keeping E-13 over E-12
+- **THEN** the command is refused, saying keeping E-12 would work, and undoing E-11 still restores it exactly
+
+#### Scenario: Claimed Bill refuses
+- **WHEN** the Expense to close has a Bill on a submitted Claim
+- **THEN** the command is refused, saying keeping the other one would work if it would
+
+#### Scenario: Undo
+- **WHEN** the Claimant undoes it before anything depends on it
+- **THEN** the closed Expense reopens and its Bills are back where they were, unmerged
 
 #### Scenario: Different remembered
 - **WHEN** the Claimant resolves a pair as different
