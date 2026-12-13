@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amountInWords, claimTotal, formAmount, formatRupees, minus, money, parseRupees, sum, zero } from "./money";
+import { amountInWords, claimTotal, formAmount, formatRupees, minus, money, monetary, parseRupees, sum, zero } from "./money";
 
 // platform-foundations: "Money stored as integer paise". Expected values are the spec's own literals.
 describe("Money stored as integer paise", () => {
@@ -86,6 +86,10 @@ describe("Paise kept as printed; only the Claim total is rounded", () => {
     const bill = parseRupees("₹1,180.25")!;
     expect(bill.paise).toBe(118025);
     expect(formAmount(bill)).toBe("1180.25/-");
+  });
+
+  it("writes paperless's Amount field as currency code and plain rupees, paise exactly as stored", () => {
+    expect([250000, 99, 118025].map((paise) => monetary({ paise, currency: "INR" }))).toEqual(["INR2500.00", "INR0.99", "INR1180.25"]);
   });
 
   it("keeps both lines' paise on the form; only the total shows ₹1,280.00", () => {

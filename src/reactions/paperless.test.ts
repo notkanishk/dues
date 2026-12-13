@@ -1,14 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
-import type { Actor } from "@/src/books/core";
+import type { Actor, Job } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claims, expenses } from "@/src/db/schema";
+import { bills, claimants, claims, expenses } from "@/src/db/schema";
 import { paperlessHttp } from "@/src/paperless/http";
 import { fixture, fixtureServer, library, list, type Route, servers } from "@/test/paperless-fake";
-import { enqueueTo, startWriteBack, WRITE_BACK, writeBack } from "./paperless";
+import { createWriteBackQueue, enqueueTo, startWriteBack, WRITE_BACK, writeBack, writeBackHealth } from "./paperless";
 
 // Paperless write-back (tasks 3.11, 3.12; document-intake "Write-back to paperless-ngx"): after Books commits, the
 // Reaction writes each document's tags, document type, correspondent and custom fields from Postgres, through the HTTP
@@ -111,6 +111,42 @@ describe("a Claim's documents", () => {
   });
 });
 
+describe("a Payback's merged copy (paybacks, PB3)", () => {
+  it("never writes the colleague's Expense onto the document their merged copy shares with the payer's Bill", async () => {
+    // Dexter paid Sample Tools and holds the invoice (document 101); Mickey paid Dexter back, with no document of his own.
+    const named = async (name: string): Promise<Actor> => {
+      const actor = claimant();
+      await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
+      return actor;
+    };
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const jobs: Job[] = [];
+    const queued = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
+    const paise = randomInt(10 ** 9, 2 ** 47);
+    const billNo = `ST-${randomInt(10 ** 9)}`;
+    const holding = async (actor: Actor, payback: boolean, paperlessId: number | null) => {
+      const added = ok(await queued.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-11-19", payee: payback ? "Dexter" : "Sample Tools", payback, whatFor: "Stepper motors" })).events[1];
+      if (added?.type !== "BillAdded") throw new Error("expected a Bill");
+      await db.update(bills).set({ kind: "payment_proof", billNo, paperlessId }).where(eq(bills.id, added.billId));
+      await db.update(expenses).set({ vendor: "Sample Electronics" }).where(eq(expenses.id, added.expenseId));
+      return added;
+    };
+    const payback = await holding(mickey, true, null);
+    const theirs = await holding(dexter, false, 101);
+    ok(await queued.execute(mickey, { type: "OfferPaybackLink", billId: payback.billId }));
+    jobs.length = 0;
+    ok(await queued.execute(dexter, { type: "AnswerPaybackLink", billId: theirs.billId, answer: "yes" }));
+    expect(jobs.map((j) => "expenseId" in j.data && j.data.expenseId)).toEqual([theirs.expenseId]);
+    const { url, seen } = fixtureServer(routes());
+    await reaction(url)(jobs[0]!.data);
+    expect(patches(seen)).toEqual([]);
+    // The document is the Payback's Bill's now (DocumentKept): its own job writes Mickey's References.
+    await reaction(url)({ expenseId: payback.expenseId, addTags: ["reimb:ready"], removeTags: [] });
+    const [mine] = await db.select({ ref: expenses.reference }).from(expenses).where(eq(expenses.id, payback.expenseId));
+    expect(patches(seen)).toHaveLength(1);
+    expect(patches(seen)[0]?.json).toMatchObject({ custom_fields: expect.arrayContaining([{ field: 2, value: mine!.ref }]) });
+  });
+});
 
 describe("when paperless fails", () => {
   const job = (billId: string) => ({ billId, paperlessId: 101, addTags: ["reimb:ready"], removeTags: ["inbox"] });
@@ -135,12 +171,15 @@ describe("when paperless fails", () => {
     expect(seen.filter((s) => s.method !== "GET")).toEqual([]);
   });
 
-  it("skips a document paperless no longer has and writes the others", async () => {
+  it("skips a document paperless no longer has, or hides from Dues (task 3.13), writes the others, and counts it for the heartbeat", async () => {
+    const health = () => writeBackHealth({ getQueue: async () => null, getBlockedKeys: async () => [] });
+    const before = (await health()).writeBack.notFound;
     const bill = await shopBill(claimant(), 101);
     await db.insert(bills).values({ expenseId: bill.expenseId, kind: "payment_proof", paperlessId: 999, amountPaise: 100 });
     const { url, seen } = fixtureServer(routes());
     await reaction(url)({ expenseId: bill.expenseId, addTags: ["reimb:ready"], removeTags: [] });
     expect(patches(seen).map((p) => p.path)).toEqual(["/api/documents/101/"]);
+    expect((await health()).writeBack.notFound).toBe(before + 1);
   });
 });
 
@@ -149,17 +188,38 @@ describe("on the queue (pg-boss)", () => {
   beforeAll(async () => {
     await boss.start();
     await boss.deleteQueue(WRITE_BACK);
+    // As an earlier release made it: starting the worker brings its settings up to date.
+    await boss.createQueue(WRITE_BACK, { policy: "key_strict_fifo" });
   });
   afterAll(() => boss.stop({ graceful: false }));
   const enqueue = enqueueTo(boss);
   const job = { name: "paperless.setTags" as const, data: { billId: randomUUID(), paperlessId: 101, addTags: ["reimb:ready"], removeTags: [] } };
 
-  it("retries with backoff for about a day, in the order Books enqueued, and never runs two jobs at once", async () => {
-    const { url } = fixtureServer(routes());
-    await startWriteBack(boss, { db, paperless: paperlessHttp({ baseUrl: url, token: "test-token-not-real-0002", allowInsecureLocal: true }) });
+  it("keeps each Claimant's jobs in Books' order, and a job paperless keeps failing holds back only its own Claimant's", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const [stuck, after, theirs] = [await shopBill(mickey, 102), await shopBill(mickey, 103), await shopBill(dexter, 101)];
+    await createWriteBackQueue(boss); // as web does at start, before it enqueues
+    const tag = (bill: { billId: string }, paperlessId: number) => ({ name: WRITE_BACK, data: { billId: bill.billId, paperlessId, addTags: ["reimb:ready"], removeTags: [] } });
+    for (const [bill, id] of [[stuck, 102], [after, 103], [theirs, 101]] as const) await db.transaction((tx) => enqueue(tx, tag(bill, id)));
+    const { url, seen } = fixtureServer(routes({ "PATCH /api/documents/102/": { status: 503, json: { detail: "down" } } }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await startWriteBack(boss, { db, paperless: paperlessHttp({ baseUrl: url, token: "test-token-not-real-0002", allowInsecureLocal: true }) }, { pollingIntervalSeconds: 0.5 });
+    await expect.poll(() => patches(seen).map((p) => p.path), { timeout: 10_000 }).toContain("/api/documents/101/");
+    await new Promise((r) => setTimeout(r, 1_500)); // a few more polls: Mickey's later job must still wait
     await boss.offWork(WRITE_BACK);
-    expect(await boss.getQueue(WRITE_BACK)).toMatchObject({ policy: "key_strict_fifo", retryLimit: 20, retryDelay: 30, retryBackoff: true, retryDelayMax: 3600 });
-  });
+    expect(patches(seen).map((p) => p.path)).not.toContain("/api/documents/103/");
+    const [first] = await boss.findJobs(WRITE_BACK, { key: mickey.claimantId });
+    expect(first).toMatchObject({ state: "retry", data: { billId: stuck.billId } });
+    // Said once, with the job and its Claimant, never the token.
+    const lines = logged.mock.calls.map((c) => c.join(" ")).filter((l) => l.includes("paperless write-back"));
+    logged.mockRestore();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(first!.id);
+    expect(lines[0]).toContain(mickey.claimantId);
+    expect(lines[0]).not.toContain("test-token-not-real-0002");
+    expect(await boss.getQueue(WRITE_BACK)).toMatchObject({ policy: "key_strict_fifo", retryLimit: 20, retentionSeconds: 60 * 24 * 3600 });
+    await boss.deleteAllJobs(WRITE_BACK);
+  }, 20_000);
 
   it("is enqueued in the command's transaction: a rolled-back one leaves no job, a committed one does", async () => {
     await expect(db.transaction(async (tx) => {
