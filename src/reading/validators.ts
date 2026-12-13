@@ -55,7 +55,7 @@ const all = {
   /** Readers of two model families read the proposal's total, on a printed bill. Agreement only adds; it never fails. */
   "cross-family-agreement": ({ invoice, total }, readings) => {
     if (invoice.kind === "handwritten_bill" || total === null) return {};
-    const families = new Set(readings.filter((r) => r.proposal.total?.paise === total.paise).map((r) => r.family));
+    const families = new Set(readings.filter((r) => r.proposal.total?.paise === total.paise && r.family !== "unknown").map((r) => r.family));
     return families.size >= 2 ? { grand_total: "pass" } : {};
   },
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks } from "@/src/books/books";
 import { claimantForPaperlessUser } from "@/src/claimants/claimants";
@@ -35,7 +35,7 @@ const paperless: Paperless = {
 // The reader answers each document by its id, as scripted by the test.
 const answers = new Map<DocumentId, ExtractResult>();
 let reading: DocumentId = 0;
-const SCRIPTED = { name: "scripted", model: "none", version: "1", family: "test" };
+const SCRIPTED = { name: "scripted", model: "none", version: "1" };
 const extractor = { source: SCRIPTED, extract: async () => answers.get(reading) ?? { status: "contract_mismatch" as const, reason: "invalid" as const } };
 const claimantFor = (email: string | null) => claimantForPaperlessUser(db, email);
 const intake = createIntake({
@@ -339,7 +339,7 @@ describe("Intake: Readings (3.2b)", () => {
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const stored = await db.select().from(readings).where(eq(readings.paperlessId, id));
     expect(stored).toEqual([
-      expect.objectContaining({ checksum: `${id}`.padStart(64, "0"), extractor: "scripted", model: "none", version: "1", family: "test", by: "provider", claimantId: actor.claimantId, extraction: answer.status === "read" && answer.extraction }),
+      expect.objectContaining({ checksum: `${id}`.padStart(64, "0"), extractor: "scripted", model: "none", version: "1", family: "unknown", by: "provider", claimantId: actor.claimantId, extraction: answer.status === "read" && answer.extraction }),
     ]);
     const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
     expect(bill).toMatchObject({ amountPaise: 118000, billNo: "SI-0042", billDate: "2026-12-03", vendor: "Sample Tools", gstin: "00AAKCD4821M1ZR", confirmedFields: [], differsFromDocument: false });
@@ -365,10 +365,22 @@ describe("Intake: Readings (3.2b)", () => {
     const id = arrives(username, read({ ...printed, grand_total: "1,180.00" }), { type: "Invoice" });
     const other = read({ ...printed, grand_total: "1,108.00" });
     if (other.status !== "read") throw new Error("setup");
-    await createReadings(db).add({ paperlessId: id, checksum: "c", source: { name: "other", model: "m", version: "1", family: "elsewhere" }, by: "provider", claimantId: (await claimantFor(username))!, extraction: other.extraction });
+    await createReadings(db).add({ paperlessId: id, checksum: "c", source: { name: "other", model: "m", version: "1" }, by: "provider", claimantId: (await claimantFor(username))!, extraction: other.extraction });
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
     expect(bill).toMatchObject({ amountPaise: null, billNo: "SI-0045", billDate: "2026-12-03", vendor: "Sample Tools" });
+  });
+
+  it("a pushed Reading's family comes from its self-declared model, and the Claimant is told it is their own Claude Code", async () => {
+    const { username } = await claimant();
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "SI-0046", bill_date: "3 December 2026", grand_total: "1,180.00" }), { type: "Invoice" });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const claimantId = (await claimantFor(username))!;
+    const store = createReadings(db);
+    expect(await store.add({ paperlessId: id, checksum: "c", source: { name: "claude-code", model: "gemini-3-pro", version: "1" }, by: "claude_code", claimantId, extraction: { invoices: [] } })).toBe(true);
+    const stored = await db.select().from(readings).where(and(eq(readings.paperlessId, id), eq(readings.by, "claude_code")));
+    expect(stored).toMatchObject([{ family: "google" }]);
+    expect((await store.of(id, claimantId)).map((r) => r.reader)).toEqual(["scripted", "your Claude Code"]);
   });
 
   it("couldn't read: no Reading is stored", async () => {

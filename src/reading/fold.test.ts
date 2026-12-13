@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Money } from "../money/money";
-import type { RawExtraction } from "./extractor";
+import { familyOf, type RawExtraction } from "./extractor";
 import { fold, type Confirmed, type FieldProposal, type FoldInput, type Reading } from "./fold";
 import { printedRupees } from "./printed";
 import type { Located } from "./locator";
@@ -49,7 +49,7 @@ const invoice = (fields: Partial<Invoice> = {}): Invoice => ({
   bill_number: "CRG-0042", bill_number_label: "Invoice No.", bill_date: "12 Nov 2026", bill_date_label: "Date",
   grand_total: "₹4,331.00", grand_total_label: "Grand Total", ...fields,
 });
-const reading = (id: string, family: string, ...invoices: Invoice[]): Reading => ({ id, family, extraction: { invoices } });
+const reading = (id: string, family: string, ...invoices: Invoice[]): Reading => ({ id, family, reader: id, extraction: { invoices } });
 
 /** A Payment of this many paise on this date, matched to the document's Expense. */
 const paid = (paise: number, date = "2026-11-12") => ({ amount: rupees(paise), date });
@@ -239,6 +239,92 @@ describe("several Readings", () => {
 
   it("no Readings, no proposal", () => {
     expect(fold({ readings: [], pages: [printed], validators: all, today })).toEqual([]);
+  });
+});
+
+describe("differing Readings (task 6.5)", () => {
+  const provider = (inv: Invoice): Reading => ({ id: "claude-cli/opus/1", family: "anthropic", reader: "claude-cli", extraction: { invoices: [inv] } });
+  const mine = (inv: Invoice): Reading => ({ id: "claude-code/gpt/1", family: "openai", reader: "your Claude Code", extraction: { invoices: [inv] } });
+  const sevenHundred = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Total", "₹700.00"))];
+
+  it("each candidate is named by who read it: the provider's name, 'your Claude Code' for the Claimant's own", () => {
+    const total = open(one([provider(invoice({ grand_total: "₹700.00" })), mine(invoice({ grand_total: "₹7,000.00" }))], sevenHundred).fields.grand_total);
+    expect(total.candidates.map((c) => [c.value.paise, c.readers])).toEqual([[70000, ["claude-cli"]], [700000, ["your Claude Code"]]]);
+    const same = open(one([provider(invoice()), mine(invoice())]).fields.bill_number);
+    expect(same.candidates.map((c) => c.readers)).toEqual([["claude-cli", "your Claude Code"]]);
+  });
+
+  it.each([
+    ["total", { grand_total: "₹4,331.00" }, { grand_total: "₹4,313.00" }, "grand_total"],
+    ["date", { bill_date: "12 Nov 2026" }, { bill_date: "13 Nov 2026" }, "bill_date"],
+    ["bill number", { bill_number: "CRG-0042" }, { bill_number: "CRG-0043" }, "bill_number"],
+    ["GSTIN", { vendor_gstin: "29ABCDE1234F1ZW" }, { vendor_gstin: "29ABCDE1234F2ZW" }, "vendor_gstin"],
+  ] as const)("a differing %s stops, and nothing is taken", (_, a, b, f) => {
+    const field = open(one([provider(invoice(a)), mine(invoice(b))]).fields[f]);
+    expect(field).toMatchObject({ status: "stop", value: null });
+    expect(field.reasons).toContain("readings_differ");
+    expect(field.candidates).toHaveLength(2);
+  });
+
+  it("a differing vendor never stops: the page's is shown, the other kept as a candidate (on record)", () => {
+    const vendor = open(one([provider(invoice()), mine(invoice({ vendor_name: "Courage Hardwares Pvt" }))]).fields.vendor_name);
+    expect(vendor).toMatchObject({ status: "clean", value: "Courage Hardware" });
+    expect(vendor.candidates.map((c) => c.value)).toEqual(["Courage Hardware", "Courage Hardwares Pvt"]);
+  });
+
+  it("bill numbers compare as the duplicate guard does: case, spaces and separators dropped (SI-0042 = si 0042)", () => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "SI-0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Grand", "Total", "₹4,331.00"))];
+    const n = open(one([provider(invoice({ bill_number: "SI-0042" })), mine(invoice({ bill_number: "si 0042" })), { ...mine(invoice({ bill_number: "SI/0042" })), id: "r3" }], pages).fields.bill_number);
+    expect(n.reasons).not.toContain("readings_differ");
+    expect(n.candidates).toHaveLength(1);
+  });
+
+  it("a differing total with one candidate on the page: it is choice 1 and Enter takes it", () => {
+    const total = open(one([mine(invoice({ grand_total: "₹7,000.00" })), provider(invoice({ grand_total: "₹700.00" }))], sevenHundred).fields.grand_total);
+    expect(total.candidates.map((c) => c.value.paise)).toEqual([70000, 700000]);
+    expect(total.choose).toBe(false);
+  });
+
+  it("a differing total with one candidate equal to the Payment: it is choice 1, though not on the page", () => {
+    const blank = [page(line(20, "Courage", "Hardware"))];
+    const total = open(one([provider(invoice({ grand_total: "₹700.00" })), mine(invoice({ grand_total: "₹7,000.00" }))], blank, undefined, paid(700000)).fields.grand_total);
+    expect(total.candidates.map((c) => c.value.paise)).toEqual([700000, 70000]);
+    expect(total.choose).toBe(false);
+  });
+
+  it("a differing total with both or neither on the page or equal to the Payment: no default, 'Choose 1 or 2'", () => {
+    const both = open(one([provider(invoice({ grand_total: "₹700.00" })), mine(invoice({ grand_total: "₹7,000.00" }))], sevenHundred, undefined, paid(700000)).fields.grand_total);
+    expect(both.choose).toBe(true);
+    const neither = open(one([provider(invoice({ grand_total: "₹800.00" })), mine(invoice({ grand_total: "₹8,000.00" }))], sevenHundred).fields.grand_total);
+    expect(neither.choose).toBe(true);
+  });
+
+  it("only a differing total can leave Enter without a choice", () => {
+    const p = one([provider(invoice({ bill_date: "12 Nov 2026", bill_number: "CRG-0042" })), mine(invoice({ bill_date: "13 Nov 2026", bill_number: "CRG-0043" }))]);
+    for (const f of Object.values(p.fields)) expect(open(f).choose).toBe(false);
+  });
+
+  it("differing dates: the one nearest the Payment date first (review design §2.6)", () => {
+    const date = open(one([provider(invoice({ bill_date: "02 Nov 2026" })), mine(invoice({ bill_date: "12 Nov 2026" }))], [printed], undefined, paid(433100, "2026-11-03")).fields.bill_date);
+    expect(date.candidates.map((c) => c.value)).toEqual(["2026-11-02", "2026-11-12"]);
+  });
+
+  it("differing bill numbers: the one with an invoice label first (review design §2.6)", () => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(50, "Reference", "Number", "8830015527"), line(60, "Invoice", "No.", "CRG-0042"))];
+    const n = open(one([provider(invoice({ bill_number: "8830015527", bill_number_label: "Reference Number" })), mine(invoice())], pages).fields.bill_number);
+    expect(n.candidates.map((c) => c.value)).toEqual(["CRG-0042", "8830015527"]);
+  });
+
+  it("'Two readings agree' never on an agreeing date or bill number whose total does not stop", () => {
+    const p = one([provider(invoice({ bill_date: "12 Nov 2026" })), mine(invoice({ bill_date: "12-Nov-2026" }))]);
+    expect(open(p.fields.grand_total).status).toBe("clean");
+    expect(p.twoReadingsAgree).toBe(false);
+  });
+
+  it("'Two readings agree' needs two known families: an unknown model's Reading is no second vote", () => {
+    const blank = [page(line(20, "Courage", "Hardware"))];
+    expect(one([provider(invoice()), { ...mine(invoice()), family: "unknown" }], blank).twoReadingsAgree).toBe(false);
+    expect(one([provider(invoice()), mine(invoice())], blank).twoReadingsAgree).toBe(true);
   });
 });
 
@@ -732,6 +818,22 @@ describe("Readings store and wiring (3.2b)", () => {
   it.todo('"treat a repeated submission from the same extractor version as the same Reading": unique on (document, extractor name, model, version) (design §3)');
   it.todo('Books ReviseExtraction: "Books accepts a revised extraction for a document and updates only unconfirmed fields" (ADR 0006)');
   it.todo('"a value the Claimant confirmed, or a Bill on a submitted Claim, MUST NOT change" (document-intake): a Bill on a submitted Claim passes all its fields as confirmed');
-  it.todo('Intake wiring: the claude-cli Reading is stored with family "anthropic"; a Claude Code Reading\'s family comes from its self-declared model ("Model name is self-declared": one Claimant, one family, one vote)');
   it.todo('"Reading arrives while the Bill is open": "the values on screen stay as they are" and "that field becomes a stop before the Bill can be confirmed" (review UI over this fold)');
+});
+
+describe("model family (design §3 \"Readings\"): from the reader's name and its self-declared model", () => {
+  it.each([
+    ["claude-cli", "claude-opus-5-5", "anthropic"],
+    ["claude-cli", "opus", "anthropic"],
+    ["claude-code", "claude-sonnet-5", "anthropic"],
+    ["claude-code", "Claude Opus 5.5", "anthropic"],
+    ["claude-code", "gpt-5.2", "openai"],
+    ["claude-code", "o4-mini", "openai"],
+    ["claude-code", "gemini-3-pro", "google"],
+    ["claude-code", "glm-5", "unknown"],
+    ["claude-code", "", "unknown"],
+    ["canned", "none", "unknown"],
+  ])("%s %s is %s", (name, model, family) => {
+    expect(familyOf({ name, model })).toBe(family);
+  });
 });
