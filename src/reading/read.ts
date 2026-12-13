@@ -47,6 +47,10 @@ export type ReadInput = {
 export function reader(extractor: Extractor) {
   let signedOut = false;
   return {
+    /** True once the Extractor answered `refused`: nothing is read until a fresh reader (after dues-claude-login). */
+    get signedOut() {
+      return signedOut;
+    },
     async read(input: ReadInput, attempt: number): Promise<ReadOutcome> {
       if (!Number.isInteger(attempt) || attempt < 1) throw new RangeError(`attempt counts reads from 1, got ${attempt}`);
       if (signedOut) return { kind: "couldnt_read", reason: "signed_out" };

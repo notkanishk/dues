@@ -1,0 +1,219 @@
+// Intake (design §5, document-intake; tasks 3.7, 3.8): one paperless document in, one Books command out. It hides
+// fetching the document, owner → Claimant, the reader call and its retry, converting what was read, the Payment method
+// hints; Books decides under the Claimant's lock what the document means (LogDocument, design D5).
+import type { createBooks, Result } from "@/src/books/books";
+import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, todayIn } from "@/src/books/core";
+import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
+import type { RawExtraction } from "@/src/reading/extractor";
+import type { PageText } from "@/src/reading/page-text";
+import { printedDate, printedRupees } from "@/src/reading/printed";
+import { READ_RETRY, type reader } from "@/src/reading/read";
+
+export type IntakeOutcome =
+  | { kind: "logged"; events: Extract<Result, { ok: true }>["events"] }
+  /** linked: taken already (a repeated webhook); own_upload: a document Dues made (a Claim form). */
+  | { kind: "skipped"; reason: "linked" | "own_upload" }
+  /**
+   * Nothing created, and an admin is shown why: no paperless owner (or one with no email), an owner who is not exactly one
+   * Claimant (document-intake "Unknown owner"), paperless no longer has it, or paperless stayed down past PAPERLESS_RETRY.
+   */
+  | { kind: "parked"; reason: "no_owner" | "unknown_owner" | "not_found" | "paperless_unavailable" }
+  /** Ask again after afterMs, as this read attempt and paperless outage count (a read attempt counts only when the reader was asked). */
+  | { kind: "retry"; afterMs: number; attempt: number; outages: number }
+  /** The reader is signed out: nothing is logged; ask again after afterMs with the same attempt, so it is read once signed in. */
+  | { kind: "deferred"; reason: "signed_out"; afterMs: number; attempt: number }
+  /** Books refused the command: a bug, or a document Books cannot take; left for an admin (it keeps `inbox`). */
+  | { kind: "rejected"; reason: string; field?: string };
+
+export type IntakeDeps = {
+  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken">;
+  /** Claimants' `claimantForPaperlessUser`: the one Claimant with exactly this email, else null. */
+  claimantFor: (email: string | null) => Promise<string | null>;
+  paperless: Paperless;
+  /** One per worker process (read.ts): it holds the signed-out state. */
+  reader: ReturnType<typeof reader>;
+  pageText: PageText;
+  now: () => Date;
+};
+
+/** How often, and how far apart, a document is fetched again while paperless is unavailable (READ_RETRY's shape): about 10 hours. */
+export const PAPERLESS_RETRY = { attempts: 20, afterMs: 30 * 60_000 } as const;
+/** How long a document waits while the reader is signed out before Intake looks again (a sign-in restarts the worker). */
+export const SIGNED_OUT_RECHECK_MS = 15 * 60_000;
+/** paperless's own document type for a Claim form Dues uploaded (FUNCTIONAL §5). */
+const CLAIM_FORM = "Claim form";
+/** Marketplaces whose payments are online orders (W1.4: Amazon, Robu, Blinkit → online). */
+// ponytail: a fixed list until payee memory (3.8b) remembers each payee's type.
+const MARKETPLACES = ["amazon", "flipkart", "robu", "blinkit", "zepto", "swiggy instamart", "bigbasket"];
+/** The longest side of an image sent to the reader, and how many pages of a PDF it sees (design §3 rendering). */
+const MAX_SIDE = 2048;
+const READER_PAGES = 4;
+/** The longest a name (vendor, payee) or an identifier (bill number, UPI reference) read from a document is kept. */
+const MAX_NAME = 200;
+const MAX_ID = 64;
+
+export function createIntake({ books, claimantFor, paperless, reader: billReader, pageText, now }: IntakeDeps) {
+  return {
+    /**
+     * Takes one paperless document, safe to call any number of times for it. `attempt` counts this document's reads
+     * from 1 (never pg-boss's retry count); `outages`, the times paperless was unavailable for it. Every outcome but
+     * logged, skipped and retry is noted for an admin. Throws only on a bug or paperless refusing the service account:
+     * the job's own retry and dead letter note it, and it is not counted as a read.
+     */
+    async handleDocument(paperlessId: DocumentId, attempt = 1, outages = 0): Promise<IntakeOutcome> {
+      const outcome = await take(paperlessId, attempt, outages);
+      if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred")
+        await books.documentNotTaken(paperlessId, outcome.kind === "rejected" && outcome.field ? `${outcome.reason}: ${outcome.field}` : outcome.reason);
+      return outcome;
+    },
+  };
+
+  async function take(paperlessId: DocumentId, attempt: number, outages: number): Promise<IntakeOutcome> {
+    if (await books.documentTaken(paperlessId)) return { kind: "skipped", reason: "linked" };
+    const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out", afterMs: SIGNED_OUT_RECHECK_MS, attempt };
+    if (billReader.signedOut) return signedOut;
+    const down = (): IntakeOutcome =>
+      outages + 1 >= PAPERLESS_RETRY.attempts ? { kind: "parked", reason: "paperless_unavailable" } : { kind: "retry", afterMs: PAPERLESS_RETRY.afterMs, attempt, outages: outages + 1 };
+    const got = await paperless.getDocument(paperlessId);
+    if (got.status === "not_found") return { kind: "parked", reason: "not_found" };
+    if (got.status === "unavailable") return down();
+    if (got.status !== "ok") throw new Error(`intake: paperless ${got.status} for document ${paperlessId}`);
+    const doc = got.value;
+    if (doc.type === CLAIM_FORM) return { kind: "skipped", reason: "own_upload" };
+    if (!doc.ownerEmail) return { kind: "parked", reason: "no_owner" };
+    const claimantId = await claimantFor(doc.ownerEmail);
+    if (!claimantId) return { kind: "parked", reason: "unknown_owner" };
+    const actor: Actor = { claimantId, roles: ["claimant"], via: "intake" };
+
+    const file = await paperless.download(paperlessId, "original");
+    if (file.status === "unavailable") return down();
+    if (file.status !== "ok") throw new Error(`intake: paperless ${file.status} downloading document ${paperlessId}`);
+    const pages = await pageText.read({ bytes: file.value, mime: doc.mime, checksum: doc.checksum });
+    const textLayer = Array.isArray(pages) && pages.some((p) => p.words.length > 0);
+    const outcome = await billReader.read({ images: await imagesOf(file.value, doc.mime, textLayer), pages }, attempt);
+    if (outcome.kind === "retry") return { kind: "retry", afterMs: outcome.afterMs, attempt: attempt + 1, outages };
+    if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: read once signed in
+
+    const at = now();
+    const invoice = outcome.kind === "reading" ? outcome.extraction.invoices[0] : undefined; // ponytail: the first invoice of a file only
+    const command = await commandFor(doc, invoice, at, actor);
+    const result = await books.execute(actor, outcome.kind === "couldnt_read" ? { ...command, couldntRead: outcome.reason } : command);
+    return result.ok ? { kind: "logged", events: result.events } : { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }) };
+  }
+
+  /**
+   * What was read, as Books' LogDocument. The document's kind decides the path, never whether a total was read: a bill
+   * (an invoice, receipt or handwritten bill; an "other" paperless does not call Payment proof) goes to matching, its
+   * blanks left for review; a payment confirmation is a payment (W1). A document the reader could not read at all is
+   * what paperless's own type says: an Invoice or Informal bill is a bill, anything else a payment.
+   */
+  async function commandFor(doc: PaperlessDocument, invoice: RawExtraction["invoices"][number] | undefined, at: Date, actor: Actor): Promise<LogDocument> {
+    const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
+    const amount = invoice?.grand_total ? printedRupees(invoice.grand_total) : null;
+    const read = dateOf(invoice?.bill_date ?? null, today);
+    const date = read && read <= today ? read : doc.created; // a misread future date is no date; Books refuses a future fallback
+    const name = clip(invoice?.vendor_name, MAX_NAME);
+    const field = doc.fields["Expense ID"];
+    const expenseId = typeof field === "string" && field.trim() ? field.trim() : null;
+    const base = { type: "LogDocument" as const, paperlessId: doc.id };
+    const isBill = invoice
+      ? invoice.kind !== "payment_confirmation" && (invoice.kind !== "other" || doc.type !== "Payment proof")
+      : doc.type === "Invoice" || doc.type === "Informal bill";
+    if (isBill) {
+      return {
+        ...base,
+        read: {
+          type: "bill",
+          total: amount && amount.paise > 0 ? amount : null,
+          billDate: date,
+          vendor: name,
+          platform: null, // ponytail: the reader names the seller only; a marketplace is matched by its own name
+          orderRef: orderRefIn(doc.text),
+          expenseId,
+        },
+        billKind: (invoice ? invoice.kind === "handwritten_bill" : doc.type === "Informal bill") ? "informal" : "invoice",
+        billNo: clip(invoice?.bill_number, MAX_ID),
+      };
+    }
+    return {
+      ...base,
+      read: {
+        type: "payment",
+        amount: amount && amount.paise > 0 ? amount : null,
+        paidOn: date,
+        payee: name,
+        payeeStandsFor: [],
+        upiRef: clip(invoice?.bill_number, MAX_ID), // on a payment confirmation the reader's bill number is its reference
+        // ponytail: when Dues took it, not when paperless did; a read retried for hours drifts out of the 10 minutes.
+        receivedAt: at.toISOString(),
+        expenseId,
+      },
+      kind: kindOf(name),
+      paymentMethodId: await methodOf(actor, doc.text),
+    };
+  }
+
+  /** The Claimant's one active Payment method whose hints the confirmation shows; none, or more than one: not recorded. */
+  async function methodOf(actor: Actor, text: string) {
+    const listed = await books.paymentMethods(actor);
+    if (!listed.ok) return null;
+    const lower = text.toLowerCase();
+    const shows = (h: { bank: string | null; cardLast4: string | null; upiHandle: string | null }) =>
+      (!!h.cardLast4 && new RegExp(`(?:[x*•]{2,}|ending(?: in)?)\\s*${h.cardLast4}\\b`, "i").test(text)) ||
+      (!!h.upiHandle && lower.includes(h.upiHandle.toLowerCase())) ||
+      (!!h.bank && lower.includes(h.bank.toLowerCase()));
+    const found = listed.paymentMethods.filter((m) => !m.archived && shows(m.hints));
+    return found.length === 1 ? found[0]!.id : null;
+  }
+}
+
+/** Free text from the reader, trimmed and at most `max` characters; blank is null. */
+const clip = (s: string | null | undefined, max: number) => s?.trim().slice(0, max).trim() || null;
+
+/** A printed date's one reading, or null when it has none or two (03/04 is either; the fold chooses neither). */
+const dateOf = (printed: string | null, today: string) => {
+  const found = printed ? printedDate(printed, today) : [];
+  return found.length === 1 ? found[0]!.iso : null;
+};
+
+const kindOf = (payee: string | null): LogExpense["kind"] => (payee && MARKETPLACES.some((m) => payee.toLowerCase().includes(m)) ? "online" : "shop");
+
+/** An order number printed with its label (Amazon's "Order Number: 402-…"), at least 6 characters; else null. */
+export function orderRefIn(text: string): string | null {
+  const m = /\border\s*(?:number|no\.?|id)\s*[:#]?\s*#?\s*([A-Z0-9][A-Z0-9-]{5,})/i.exec(text);
+  return m ? m[1]! : null;
+}
+
+/**
+ * The reader's images (design §3 rendering): a photo or screenshot as a JPEG at most 2048 px on its longer side; a PDF's
+ * first 4 pages, at 100 dpi beside its text layer, else 200 dpi (pdftoppm, in the worker image). Anything it cannot
+ * render is no image, never a throw: the reader then reads the text layer alone, or answers couldn't read.
+ */
+export async function imagesOf(bytes: Uint8Array, mime: string, textLayer: boolean): Promise<Uint8Array[]> {
+  if (mime === "application/pdf") {
+    const pages: Uint8Array[] = [];
+    for (let n = 1; n <= READER_PAGES; n++) {
+      const page = await poppler(["pdftoppm", "-jpeg", "-r", textLayer ? "100" : "200", "-f", `${n}`, "-l", `${n}`, "-singlefile", "-"], bytes);
+      if (!page?.length) break; // past the last page, or no pdftoppm
+      pages.push(page);
+    }
+    return pages;
+  }
+  if (!mime.startsWith("image/")) return [];
+  try {
+    return [await new Bun.Image(bytes).resize(MAX_SIDE, MAX_SIDE, { fit: "inside" }).jpeg().bytes()];
+  } catch {
+    return mime === "image/jpeg" ? [bytes] : []; // not an image Bun can decode: the reader gets what it can use
+  }
+}
+
+/** A poppler tool's stdout for these bytes on stdin; null when it fails or is not installed. */
+async function poppler(argv: string[], input: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const child = Bun.spawn(argv, { stdin: input, stdout: "pipe", stderr: "ignore" });
+    const out = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+    return (await child.exited) === 0 ? out : null;
+  } catch {
+    return null;
+  }
+}

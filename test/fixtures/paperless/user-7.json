@@ -1,7 +1,7 @@
 {
   "id": 7,
   "username": "mickey",
-  "email": "",
+  "email": "mickey@lab.example.org",
   "password": "**********",
   "first_name": "Mickey",
   "last_name": "Mouse",

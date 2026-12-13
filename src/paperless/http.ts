@@ -150,7 +150,7 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       if (got.status !== "ok") return got;
       const d = got.value;
       const [owner, type, tags, fields] = await Promise.all([
-        d.owner === null ? ok(null) : call("GET", `api/users/${d.owner}/`, z.object({ username: z.string() })),
+        d.owner === null ? ok(null) : call("GET", `api/users/${d.owner}/`, z.object({ email: z.string().nullish() })),
         names("document_types", d.document_type === null ? [] : [d.document_type]),
         names("tags", d.tags),
         names("custom_fields", d.custom_fields.map((f) => f.field)),
@@ -164,7 +164,7 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       if (!root) return mismatch(`document ${id} has no root version`);
       const document: PaperlessDocument = {
         id: d.id,
-        ownerUsername: owner.value?.username ?? null,
+        ownerEmail: owner.value?.email?.trim() || null,
         checksum: root.checksum,
         mime: d.mime_type,
         text: d.content,

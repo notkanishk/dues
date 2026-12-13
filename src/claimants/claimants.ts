@@ -1,7 +1,7 @@
 // Claimants (design §7, identity-access): who is asking. One deep Module behind `authenticate(request)`; it hides
 // Zitadel, the session table, token hashing (HMAC under SESSION_KEY) and first-sign-in Claimant creation. Session model: ADR 0010.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
 import { isUuid } from "@/src/books/funds";
@@ -99,6 +99,18 @@ export async function sessionActor(db: NodePgDatabase, claimantId: string, at: D
     .orderBy(desc(sessions.createdAt))
     .limit(1);
   return session?.roles.includes("claimant") ? { claimantId, roles: session.roles, via: "session" } : null;
+}
+
+/**
+ * The Claimant a paperless user stands for (design §7; document-intake "Owner decides the Claimant"): the one whose email
+ * is the paperless user's, whole and ignoring case. Null for no email, no such Claimant, or several: a document is never
+ * filed under a guessed Claimant, so never by the email's local part or a lookalike domain.
+ */
+export async function claimantForPaperlessUser(db: NodePgDatabase, email: string | null): Promise<string | null> {
+  const wanted = email?.trim().toLowerCase();
+  if (!wanted) return null;
+  const rows = await db.select({ id: claimants.id }).from(claimants).where(sql`lower(${claimants.email}) = ${wanted}`).limit(2);
+  return rows.length === 1 ? rows[0]!.id : null;
 }
 
 /** The dev demo login's people: fictional, one per access outcome. */

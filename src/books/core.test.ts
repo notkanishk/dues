@@ -907,7 +907,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         const billBefore = (id: string) => Object.values(before.expenses).flatMap((e) => e.bills).find((b) => b.id === id)!;
         const expectedNow = new Map<string, number>();
         for (const event of decision.events) {
-          if (event.type === "ExpenseLogged") open[event.expenseId] = event.amount.paise; // a detached Bill's own Payment
+          if (event.type === "ExpenseLogged") open[event.expenseId] = event.amount!.paise; // a detached Bill's own Payment
           if (event.type === "ExpenseCorrected" && event.changes.amount) open[event.expenseId]! += event.changes.amount.to!.paise - event.changes.amount.from!.paise;
           if (event.type === "BillCorrected" && event.changes.amount) open[event.expenseId]! -= event.changes.amount.to!.paise - event.changes.amount.from!.paise;
           if (event.type === "BillCancelled" && (command.type === "CloseExpense" || command.type === "MoveBill"))

@@ -42,6 +42,8 @@ COPY --from=build /src/.next/static ./.next/static
 COPY --from=build /src/public ./public
 COPY --from=build /src/dist/scripts/start-web.js ./start-web.js
 COPY --from=build /src/dist/worker/index.js ./worker.js
+# PDFium for the worker's PDF text layer (src/reading/pdfium-text-layer.ts resolves its WASM from node_modules).
+COPY --from=build /src/node_modules/@embedpdf/pdfium ./node_modules/@embedpdf/pdfium
 COPY --from=build /src/drizzle ./drizzle
 # ponytail: app files stay root-owned and read-only to the app; give .next/cache to the user if ISR or next/image arrive.
 USER 65532:65532

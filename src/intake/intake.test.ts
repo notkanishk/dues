@@ -1,0 +1,490 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createBooks } from "@/src/books/books";
+import { claimantForPaperlessUser } from "@/src/claimants/claimants";
+import type { Actor, LogExpense } from "@/src/books/core";
+import { db, pool } from "@/src/db/index";
+import { claimants, documents, expenses } from "@/src/db/schema";
+import type { Annotation, DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
+import type { ExtractResult, RawExtraction } from "@/src/reading/extractor";
+import { cannedPageText } from "@/src/reading/page-text";
+import { reader } from "@/src/reading/read";
+import { WRITE_BACK } from "@/src/reactions/paperless";
+import { createIntake, imagesOf, orderRefIn } from "./intake";
+
+// Intake (tasks 3.7, 3.8) through its Interface against a real Postgres: a fake paperless, a scripted reader, real Books.
+// Fictional shops and Cartoon Network Claimants only.
+
+let clock = new Date("2026-12-10T09:00:00.000Z");
+const jobs: unknown[] = [];
+const books = createBooks({ db, now: () => clock, enqueue: async (_tx, job) => void jobs.push(job) });
+
+// The in-memory Paperless fake (design §4 Seam): documents by id; nothing written back here.
+const docs = new Map<DocumentId, PaperlessDocument>();
+const paperless: Paperless = {
+  getDocument: async (id) => (docs.has(id) ? { status: "ok", value: docs.get(id)! } : { status: "not_found" }),
+  download: async (id) => (docs.has(id) ? { status: "ok", value: new TextEncoder().encode(`file ${id}`) } : { status: "not_found" }),
+  annotate: async (_id: DocumentId, _a: Annotation) => ({ status: "ok", value: undefined }),
+  upload: async () => ({ status: "rejected", detail: "not in this fake" }),
+  findByChecksum: async () => ({ status: "ok", value: null }),
+  listInbox: async () => ({ status: "ok", value: [] }),
+};
+
+// The reader answers each document by its id, as scripted by the test.
+const answers = new Map<DocumentId, ExtractResult>();
+let reading: DocumentId = 0;
+const extractor = { extract: async () => answers.get(reading) ?? { status: "contract_mismatch" as const, reason: "invalid" as const } };
+const claimantFor = (email: string | null) => claimantForPaperlessUser(db, email);
+const intake = createIntake({
+  books,
+  claimantFor,
+  paperless,
+  reader: reader(extractor),
+  pageText: cannedPageText({ name: "canned", model: "none", version: "0" }, { status: "unavailable", reason: "unsupported" }),
+  now: () => clock,
+});
+const handle = (id: DocumentId, attempt = 1) => ((reading = id), intake.handleDocument(id, attempt));
+
+let nextId = 9_000_000 + Math.floor(Math.random() * 1_000_000);
+type Read = Partial<RawExtraction["invoices"][number]>;
+const read = (r: Read): ExtractResult => ({
+  status: "read",
+  extraction: {
+    invoices: [{ kind: "payment_confirmation", vendor_name: null, vendor_gstin: null, bill_number: null, bill_number_label: null, bill_date: null, bill_date_label: null, grand_total: null, grand_total_label: null, ...r }],
+  },
+});
+/** A document owned by the paperless user with this email, read as `answer`. */
+function arrives(owner: string | null, answer: ExtractResult, extra: Partial<PaperlessDocument> = {}): DocumentId {
+  const id = nextId++;
+  docs.set(id, { id, ownerEmail: owner, checksum: `${id}`.padStart(64, "0"), mime: "image/jpeg", text: "", type: "Payment proof", tags: ["inbox"], fields: {}, created: "2026-12-10", ...extra });
+  answers.set(id, answer);
+  return id;
+}
+
+/** A Claimant row; `username` is the email their paperless user has. */
+async function claimant(email = `dexter-${randomUUID().slice(0, 8)}@lab.example.org`): Promise<{ actor: Actor; username: string }> {
+  const [row] = await db.insert(claimants).values({ sub: `test:${randomUUID()}`, name: "Dexter", email }).returning({ id: claimants.id });
+  return { actor: { claimantId: row!.id, roles: ["claimant"], via: "session" }, username: email };
+}
+const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
+/** The admin's "Couldn't take in document" items for this document. */
+const notTaken = async (id: DocumentId) => {
+  const r = await books.items(admin, clock, "everyone");
+  if (!r.ok) throw new Error("items");
+  return r.items.filter((i) => i.rule === "document_not_taken" && i.paperlessId === id);
+};
+const expensesOf = (actor: Actor) => db.select().from(expenses).where(eq(expenses.claimantId, actor.claimantId)).orderBy(expenses.id);
+const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+
+beforeAll(() => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+});
+afterAll(() => pool.end());
+
+describe("Intake: payment confirmations (3.7)", () => {
+  it("logs an open Expense at once, with the confirmation as Payment proof and the method its hints match", async () => {
+    const { actor, username } = await claimant();
+    await books.execute(actor, { type: "CreatePaymentMethod", label: "Lab card", hints: { cardLast4: "4242" } });
+    await books.execute(actor, { type: "CreatePaymentMethod", label: "Cash" });
+    const id = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "₹2,500.00", bill_number: "123456789012", bill_date: "9 Dec 2026" }), {
+      text: "Paid ₹2,500 to Sample Electronics from card XXXX 4242",
+    });
+
+    const out = await handle(id);
+    expect(out).toMatchObject({ kind: "logged" });
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ amountPaise: 250000, payee: "Sample Electronics", paidOn: "2026-12-09", upiRef: "123456789012", kind: "shop", source: "document", whatFor: null });
+    const methods = await books.paymentMethods(actor);
+    if (!methods.ok) throw new Error("no methods");
+    expect(e!.paymentMethodId).toBe(methods.paymentMethods.find((m) => m.label === "Lab card")!.id);
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: e!.id, upiRef: "123456789012" }]);
+    const view = await books.expense(actor, e!.id);
+    expect(view).toMatchObject({ ok: true, expense: { status: "open", amount: rupees(250000) } });
+  });
+
+  it("leaves the method unset when no hint, or more than one, matches; a marketplace payee is online", async () => {
+    const { actor, username } = await claimant();
+    await handle(arrives(username, read({ vendor_name: "Robu.in", grand_total: "1,299.00", bill_number: "223456789012" }), { text: "Paid to Robu.in" }));
+    expect(await expensesOf(actor)).toMatchObject([{ paymentMethodId: null, kind: "online", paidOn: "2026-12-10" }]);
+  });
+
+  it("the same UPI reference attaches to the existing Expense instead of logging a second", async () => {
+    const { actor, username } = await claimant();
+    await handle(arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "2500", bill_number: "323456789012" })));
+    const second = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "2500", bill_number: "323456789012" }));
+    expect(await handle(second)).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached" }] });
+    const all = await expensesOf(actor);
+    expect(all).toHaveLength(1);
+    expect(await db.select().from(documents).where(eq(documents.expenseId, all[0]!.id))).toHaveLength(2);
+  });
+
+  it("unreadable: an Expense with the document attached, a blank amount and \"Couldn't read\"; entering the amount clears it", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, { status: "contract_mismatch", reason: "invalid" });
+    await handle(id);
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ amountPaise: null, source: "document", paidOn: "2026-12-10" });
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: e!.id, couldntRead: "invalid" }]);
+    const items = async () => {
+      const r = await books.items(actor, clock);
+      return r.ok ? r.items.map((i) => i.rule) : [];
+    };
+    expect(await items()).toContain("couldnt_read");
+
+    expect(await books.execute(actor, { type: "CorrectExpense", expenseId: e!.id, amount: rupees(45000) })).toMatchObject({ ok: true });
+    expect(await items()).not.toContain("couldnt_read");
+    const view = await books.expense(actor, e!.id);
+    expect(view).toMatchObject({ ok: true, expense: { amount: rupees(45000), openAmount: rupees(0), bills: [{ amount: rupees(45000) }] } });
+  });
+
+  it("two unreadables within 10 minutes: the second is offered as \"Same payment as\" the first, never merged; 11 minutes: no offer", async () => {
+    const { actor, username } = await claimant();
+    clock = new Date("2026-12-10T10:00:00.000Z");
+    await handle(arrives(username, read({ vendor_name: "Sample Electronics" })));
+    clock = new Date("2026-12-10T10:06:00.000Z");
+    await handle(arrives(username, read({ vendor_name: "Sample Electronics" })));
+    clock = new Date("2026-12-10T10:30:00.000Z");
+    await handle(arrives(username, read({})));
+    const [first, second, third] = await expensesOf(actor);
+    expect(second!.samePaymentAs).toBe(first!.id);
+    expect(third!.samePaymentAs).toBeNull();
+    const r = await books.items(actor, clock);
+    if (!r.ok) throw new Error("items");
+    expect(r.items.filter((i) => i.rule === "same_payment")).toMatchObject([{ expenseId: second!.id, otherId: first!.id, reference: second!.reference, otherReference: first!.reference }]);
+  });
+
+  it("a repeat webhook is a no-op", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "250.00", bill_number: "423456789012" }));
+    await handle(id);
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" });
+    expect(await expensesOf(actor)).toHaveLength(1);
+    // And under the lock: the same LogDocument twice logs once.
+    const command = { type: "LogDocument", paperlessId: id, read: { type: "payment", amount: rupees(25000), paidOn: "2026-12-10", payee: "X", payeeStandsFor: [], upiRef: null, receivedAt: clock.toISOString() } } as const;
+    expect(await books.execute({ ...actor, via: "intake" }, command)).toEqual({ ok: true, events: [] });
+    expect(await expensesOf(actor)).toHaveLength(1);
+  });
+
+  it("an owner who is not a Claimant: nothing is created, and an admin sees the document", async () => {
+    const id = arrives("mandark-not-a-claimant@lab.example.org", read({ grand_total: "10" }));
+    expect(await handle(id)).toEqual({ kind: "parked", reason: "unknown_owner" });
+    expect(await notTaken(id)).toMatchObject([{ title: "Couldn't take in document", reason: "unknown_owner", claimantId: null }]);
+    expect(await notTaken(id)).toHaveLength(1); // the same document again is one item
+    const ownerless = arrives(null, read({ grand_total: "10" }));
+    expect(await handle(ownerless)).toEqual({ kind: "parked", reason: "no_owner" });
+    expect(await notTaken(ownerless)).toMatchObject([{ reason: "no_owner" }]);
+    // Only an admin on the Everyone view sees them.
+    const own = await books.items(admin, clock);
+    expect(own.ok && own.items.some((i) => i.rule === "document_not_taken")).toBe(false);
+  });
+
+  it("matches the owner only by the whole email, any case: never by its local part, never on another domain, never one of several", async () => {
+    const local = `mandark-${randomUUID().slice(0, 8)}`;
+    const { actor } = await claimant(`${local}@lab.example.org`);
+    // The same local part on another domain, and the bare local part as paperless's username might be: not this Claimant.
+    expect(await handle(arrives(`${local}@evil.example.com`, read({ grand_total: "10" })))).toEqual({ kind: "parked", reason: "unknown_owner" });
+    expect(await handle(arrives(local, read({ grand_total: "10" })))).toEqual({ kind: "parked", reason: "unknown_owner" });
+    expect(await expensesOf(actor)).toHaveLength(0);
+    expect(await handle(arrives(`${local.toUpperCase()}@Lab.Example.org`, read({ grand_total: "10" })))).toMatchObject({ kind: "logged" });
+    expect(await expensesOf(actor)).toHaveLength(1);
+    // Two Claimants with one email: neither is guessed.
+    const twice = `courage-${randomUUID().slice(0, 8)}@farm.example.org`;
+    await claimant(twice);
+    await claimant(twice);
+    expect(await handle(arrives(twice, read({ grand_total: "10" })))).toEqual({ kind: "parked", reason: "unknown_owner" });
+  });
+
+  it("the reader asks to read again later: the retry and the next attempt pass through, nothing is logged", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, { status: "unavailable", reason: "transient" });
+    expect(await handle(id, 1)).toEqual({ kind: "retry", afterMs: 120_000, attempt: 2, outages: 0 });
+    expect(await expensesOf(actor)).toHaveLength(0);
+  });
+});
+
+describe("Intake: bills (3.7, 3.8)", () => {
+  it("invoice first logs an Expense with Payment method \"not recorded\"; a late confirmation attaches and fills it", async () => {
+    const { actor, username } = await claimant();
+    await books.execute(actor, { type: "CreatePaymentMethod", label: "Lab UPI", hints: { upiHandle: "dexter@okbank" } });
+    const bill = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "SI-0042", bill_date: "3 December 2026", grand_total: "1,180.00" }), { type: "Invoice" });
+    await handle(bill);
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ amountPaise: 118000, vendor: "Sample Tools", paidOn: "2026-12-03", paymentMethodId: null, source: "document" });
+    const view = await books.expense(actor, e!.id);
+    expect(view).toMatchObject({ ok: true, expense: { openAmount: rupees(0), bills: [{ kind: "invoice", billNo: "SI-0042", billDate: "2026-12-03", amount: rupees(118000), status: "ready" }] } });
+    // W4.5: the linked document leaves Inbox and shows ready, by the write-back job queued in the same transaction.
+    if (!view.ok) return;
+    expect(jobs).toContainEqual({ name: WRITE_BACK, data: { billId: view.expense.bills[0]!.id, paperlessId: bill, addTags: ["reimb:ready"], removeTags: ["inbox"] } });
+
+    const confirmation = arrives(username, read({ vendor_name: "Sample Tools", grand_total: "1,179.50", bill_number: "523456789012", bill_date: "5-Dec-2026" }), { text: "UPI dexter@okbank" });
+    expect(await handle(confirmation)).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: e!.id }] });
+    const after = await expensesOf(actor);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ paidOn: "2026-12-05", upiRef: "523456789012", amountPaise: 118000 });
+    expect(after[0]!.paymentMethodId).not.toBeNull();
+  });
+
+  it("attaches an exact invoice to a shop payment's Bill, and saves the first invoice's order number on an Order", async () => {
+    const { actor, username } = await claimant();
+    const shop = await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(45000), paidOn: "2026-12-08", payee: "Courage's Corner Store" });
+    const order = await books.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(300000), paidOn: "2026-12-08", payee: "Amazon" });
+    if (!shop.ok || !order.ok) throw new Error("setup");
+    const shopId = (shop.events[0] as { expenseId: string }).expenseId;
+    const orderId = (order.events[0] as { expenseId: string }).expenseId;
+
+    await handle(arrives(username, read({ kind: "receipt", vendor_name: "Courage's Corner Store", bill_number: "CC-17", bill_date: "8 Dec 2026", grand_total: "450.00" }), { type: "Invoice" }));
+    expect(await books.expense(actor, shopId)).toMatchObject({ ok: true, expense: { bills: [{ kind: "invoice", billNo: "CC-17", status: "ready" }] } });
+
+    const part = arrives(username, read({ kind: "ecommerce_invoice", vendor_name: "Amazon", bill_number: "AMZ-1", bill_date: "9 Dec 2026", grand_total: "1,000.00" }), {
+      type: "Invoice",
+      text: "Tax Invoice\nOrder Number: 402-1234567-7654321\nSold by Gizmo Retail",
+    });
+    await handle(part);
+    const [row] = await db.select().from(expenses).where(eq(expenses.id, orderId));
+    expect(row!.orderRef).toBe("402-1234567-7654321");
+    expect(await books.expense(actor, orderId)).toMatchObject({
+      ok: true,
+      expense: { bills: [{ amount: rupees(200000), status: "expected" }, { amount: rupees(100000), billNo: "AMZ-1", status: "ready" }] },
+    });
+  });
+
+  it("an attach that raises a Check emits CheckRaised in the same decision as the attach", async () => {
+    const { actor, username } = await claimant();
+    for (const payee of ["Sample Tools", "Gizmo Parts Bazaar"]) await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(90000), paidOn: "2026-12-08", payee });
+    const out = await handle(arrives(username, read({ kind: "tax_invoice", vendor_name: "Somewhere Else", bill_number: "SE-1", bill_date: "8 Dec 2026", grand_total: "900.00" }), { type: "Invoice" }));
+    expect(out).toMatchObject({ kind: "logged", events: [{ type: "BillDocumentAttached" }, { type: "CheckRaised" }] });
+    if (out.kind !== "logged") return;
+    const [attached, check] = out.events as unknown as [{ billId: string }, { billId: string; couldAlsoBe: string[] }];
+    expect(check.billId).toBe(attached.billId);
+    expect(check.couldAlsoBe).toHaveLength(1);
+  });
+
+  it("an upload carrying its Expense ID attaches to that Expense with no Check", async () => {
+    const { actor, username } = await claimant();
+    const logged = await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(70000), paidOn: "2026-12-01", payee: "Sample Tools" });
+    if (!logged.ok) throw new Error("setup");
+    const id = (logged.events[0] as { expenseId: string }).expenseId;
+    const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, id));
+    const out = await handle(arrives(username, read({ kind: "tax_invoice", vendor_name: "Other", bill_number: "X-9", bill_date: "2 Nov 2026", grand_total: "650.00" }), { type: "Invoice", fields: { "Expense ID": reference } }));
+    expect(out).toMatchObject({ kind: "logged", events: [{ type: "BillDocumentAttached", expenseId: id, amount: rupees(65000) }] });
+  });
+});
+
+describe("Intake: what a reader leaves for review", () => {
+  it("an invoice whose total can't be read is a Bill stopped for review, never Payment proof; its number is no UPI reference", async () => {
+    const { actor, username } = await claimant();
+    const before = jobs.length;
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "SI-0077", bill_date: "3 Dec 2026", grand_total: null }), { type: "Invoice" });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ amountPaise: null, upiRef: null, vendor: "Sample Tools", paidOn: "2026-12-03" });
+    const view = await books.expense(actor, e!.id);
+    expect(view).toMatchObject({ ok: true, expense: { bills: [{ kind: "invoice", billNo: "SI-0077", amount: null }] } });
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: null, upiRef: null }]);
+    expect(jobs.length).toBe(before); // not ready: the document stays in paperless's Inbox
+    const r = await books.items(actor, clock);
+    expect(r.ok && r.items.filter((i) => i.rule === "couldnt_read")).toMatchObject([{ expenseId: e!.id }]);
+  });
+
+  it("a bill date Books refuses still logs the document, with the date left for review (W4: any document is logged)", async () => {
+    const { actor, username } = await claimant();
+    // No readable date, and paperless's own date is after today: no date at all.
+    const id = arrives(username, read({ kind: "receipt", vendor_name: "Sample Tools", bill_number: "R-1", grand_total: "300.00" }), { type: "Invoice", created: "2027-01-05" });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ amountPaise: 30000, paidOn: null });
+    const view = await books.expense(actor, e!.id);
+    expect(view).toMatchObject({ ok: true, expense: { bills: [{ amount: rupees(30000), billDate: null, status: "expected" }] } });
+    const r = await books.items(actor, clock);
+    expect(r.ok && r.items.filter((i) => i.rule === "couldnt_read")).toMatchObject([{ expenseId: e!.id }]);
+    // The date entered: the Bill is ready (marked as differing from its document, as any value entered on one is).
+    if (!view.ok) return;
+    const billId = view.expense.bills[0]!.id;
+    expect(await books.execute(actor, { type: "CorrectBill", billId, billDate: "2026-12-04" })).toMatchObject({ ok: true });
+    expect(await books.expense(actor, e!.id)).toMatchObject({ ok: true, expense: { bills: [{ billDate: "2026-12-04", status: "ready" }] } });
+  });
+
+  it("dates by today in Kolkata, not UTC: at 00:30 IST a bill dated today is today, not the future", async () => {
+    const { actor, username } = await claimant();
+    clock = new Date("2026-12-10T19:00:00.000Z"); // 11 Dec, 00:30 in Kolkata; still 10 Dec in UTC
+    await handle(arrives(username, read({ kind: "receipt", vendor_name: "Sample Tools", bill_number: "R-2", bill_date: "11 Dec 2026", grand_total: "120.00" }), { type: "Invoice", created: "2026-12-01" }));
+    expect(await expensesOf(actor)).toMatchObject([{ paidOn: "2026-12-11" }]);
+    clock = new Date("2026-12-10T09:00:00.000Z");
+  });
+
+  it("clips what the reader wrote to sensible lengths", async () => {
+    const { actor, username } = await claimant();
+    const long = "Z".repeat(5000);
+    await handle(arrives(username, read({ vendor_name: long, grand_total: "10.00", bill_number: `9${"1".repeat(500)}` })));
+    const [e] = await expensesOf(actor);
+    expect(e!.payee!.length).toBe(200);
+    expect(e!.upiRef!.length).toBe(64);
+    await handle(arrives(username, read({ kind: "tax_invoice", vendor_name: long, bill_number: long, bill_date: "3 Dec 2026", grand_total: "77.00" }), { type: "Invoice" }));
+    const bill = (await expensesOf(actor)).find((x) => x.vendor);
+    expect(bill!.vendor!.length).toBe(200);
+    const view = await books.expense(actor, bill!.id);
+    expect(view.ok && view.expense.bills[0]!.billNo!.length).toBe(64);
+  });
+});
+
+describe("Intake: references and outages", () => {
+  it("a confirmation repeating a closed Expense's UPI reference attaches to it as Payment proof; no second Expense", async () => {
+    const { actor, username } = await claimant();
+    await handle(arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "250.00", bill_number: "723456789012" })));
+    const [e] = await expensesOf(actor);
+    expect(await books.execute(actor, { type: "CloseExpense", expenseId: e!.id, reason: "written_off", refunds: {} })).toMatchObject({ ok: true });
+    const again = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "250.00", bill_number: "723456789012" }));
+    expect(await handle(again)).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: e!.id, changes: {} }] });
+    expect(await expensesOf(actor)).toHaveLength(1);
+  });
+
+  it("a confirmation carrying an Expense ID attaches to that Expense, whatever it reads", async () => {
+    const { actor, username } = await claimant();
+    const logged = await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(70000), paidOn: "2026-12-01", payee: "Sample Tools" });
+    if (!logged.ok) throw new Error("setup");
+    const id = (logged.events[0] as { expenseId: string }).expenseId;
+    const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, id));
+    const out = await handle(arrives(username, read({ vendor_name: "Elsewhere", grand_total: "5.00", bill_number: "823456789012" }), { fields: { "Expense ID": reference } }));
+    expect(out).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: id }] });
+    expect(await expensesOf(actor)).toHaveLength(1);
+  });
+
+  it("paperless down: tried again a bounded number of times, then left for an admin", async () => {
+    const id = nextId++;
+    const down = { ...paperless, getDocument: async () => ({ status: "unavailable" as const, reason: "server" as const }) };
+    const flaky = createIntake({ books, claimantFor, paperless: down, reader: reader(extractor), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    expect(await flaky.handleDocument(id, 1, 0)).toEqual({ kind: "retry", afterMs: 30 * 60_000, attempt: 1, outages: 1 });
+    expect(await flaky.handleDocument(id, 1, 19)).toEqual({ kind: "parked", reason: "paperless_unavailable" });
+    expect(await notTaken(id)).toMatchObject([{ reason: "paperless_unavailable" }]);
+  });
+
+  it("one document logged at once twice, by one Claimant or two, is taken once (the lock, then the documents key)", async () => {
+    const { actor } = await claimant();
+    const other = (await claimant()).actor;
+    const id = nextId++;
+    const command = { type: "LogDocument", paperlessId: id, read: { type: "payment", amount: rupees(4200), paidOn: "2026-12-10", payee: "X", payeeStandsFor: [], upiRef: null, receivedAt: clock.toISOString() } } as const;
+    const runs = await Promise.allSettled([books.execute({ ...actor, via: "intake" }, command), books.execute({ ...actor, via: "intake" }, command), books.execute({ ...other, via: "intake" }, command)]);
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toHaveLength(1);
+    expect([...(await expensesOf(actor)), ...(await expensesOf(other))]).toHaveLength(1);
+    // The loser either saw it taken (no events) or lost the key race (a throw, which the job retries, then skips).
+    expect(runs.filter((r) => r.status === "fulfilled" && r.value.ok && r.value.events.length > 0)).toHaveLength(1);
+  });
+});
+
+describe("Intake: what an Expense ID or a reference names (review round 2)", () => {
+  /** An Expense of the Actor's, logged by hand; its id and Reference. */
+  const logged = async (actor: Actor, command: Omit<LogExpense, "type">) => {
+    const r = await books.execute(actor, { type: "LogExpense", ...command });
+    if (!r.ok) throw new Error("setup");
+    const [e, bill] = r.events as unknown as [{ expenseId: string }, { billId: string }];
+    const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, e.expenseId));
+    return { id: e.expenseId, billId: bill.billId, reference };
+  };
+  const halfRead = (expenseId: string) =>
+    [read({ kind: "tax_invoice", vendor_name: "Sample Mart", bill_number: "SM-1", bill_date: "2 Dec 2026", grand_total: null }), { type: "Invoice", fields: { "Expense ID": expenseId } }] as const;
+
+  it("a half-read bill naming a settled Expense leaves it settled and logs a new Expense", async () => {
+    const { actor, username } = await claimant();
+    const settled = await logged(actor, { kind: "online", amount: rupees(80000), paidOn: "2026-12-01", payee: "Sample Mart" });
+    await books.execute(actor, { type: "CancelBill", billId: settled.billId });
+    const view = await books.expense(actor, settled.id);
+    if (!view.ok) throw new Error("setup");
+    await books.execute(actor, { type: "MarkRefundReceived", refundId: view.expense.refunds[0]!.id, refundedOn: "2026-12-02" });
+    expect(await books.expense(actor, settled.id)).toMatchObject({ ok: true, expense: { status: "settled" } });
+
+    expect(await handle(arrives(username, ...halfRead(settled.reference)))).toMatchObject({ kind: "logged" });
+    expect(await books.expense(actor, settled.id)).toMatchObject({ ok: true, expense: { status: "settled", bills: [{ id: settled.billId }] } });
+    expect(await expensesOf(actor)).toHaveLength(2);
+  });
+
+  it("a half-read bill naming an open Expense of the Claimant's goes on it", async () => {
+    const { actor, username } = await claimant();
+    const open = await logged(actor, { kind: "shop", amount: rupees(70000), paidOn: "2026-12-01", payee: "Sample Mart" });
+    expect(await handle(arrives(username, ...halfRead(open.reference)))).toMatchObject({ kind: "logged", events: [{ type: "BillAdded", expenseId: open.id }] });
+    expect(await expensesOf(actor)).toHaveLength(1);
+  });
+
+  it("an Expense ID that is not one of the Claimant's is noted for an admin, and the document is matched as usual", async () => {
+    const { actor, username } = await claimant();
+    const others = await logged((await claimant()).actor, { kind: "shop", amount: rupees(70000), paidOn: "2026-12-01", payee: "Sample Mart" });
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Mart", bill_number: "SM-2", bill_date: "2 Dec 2026", grand_total: "700.00" }), { type: "Invoice", fields: { "Expense ID": others.reference } });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect(await expensesOf(actor)).toHaveLength(1);
+    expect(await notTaken(id)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+    const missing = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "5.00", bill_number: "923456789013" }), { fields: { "Expense ID": "E-99999999" } });
+    expect(await handle(missing)).toMatchObject({ kind: "logged" });
+    expect(await notTaken(missing)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+  });
+
+  it("a document already taken is never noted as not taken", async () => {
+    const { username } = await claimant();
+    const id = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "5.00", bill_number: "923456789014" }));
+    await handle(id);
+    await books.documentNotTaken(id, "failed"); // a dead-lettered retry of a job that had already logged it
+    expect(await notTaken(id)).toEqual([]);
+  });
+
+  it("a repeated UPI reference skips an Expense closed as a duplicate and goes to the one kept", async () => {
+    const { actor, username } = await claimant();
+    const kept = await logged(actor, { kind: "shop", amount: rupees(40000), paidOn: "2026-12-01", payee: "Sample Mart" });
+    const twin = await logged(actor, { kind: "shop", amount: rupees(40000), paidOn: "2026-12-01", payee: "Sample Mart", upiRef: "933456789012" });
+    expect(await books.execute(actor, { type: "KeepWhich", billId: twin.billId, otherId: kept.billId, keep: kept.billId })).toMatchObject({ ok: true });
+    const out = await handle(arrives(username, read({ vendor_name: "Sample Mart", grand_total: "400.00", bill_number: "933456789012" })));
+    expect(out).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: kept.id }] });
+    expect(await expensesOf(actor)).toHaveLength(2);
+  });
+});
+
+describe("Intake: a document the reader can't read at all (review round 2)", () => {
+  it("paperless's own type Invoice makes it a Bill stopped for review, never Payment proof", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, { status: "contract_mismatch", reason: "invalid" }, { type: "Invoice" });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ amountPaise: null, upiRef: null });
+    expect(await books.expense(actor, e!.id)).toMatchObject({ ok: true, expense: { bills: [{ kind: "invoice", amount: null }] } });
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: null }]);
+  });
+});
+
+describe("Intake: the reader signed out (PR #56)", () => {
+  it("logs nothing and takes no document: the document is deferred, its attempt unspent, and an admin sees why", async () => {
+    const { actor, username } = await claimant();
+    // A fresh reader: once refused it stays signed out for this process, so the shared one is not touched.
+    let asked = 0;
+    const signedOut = createIntake({ books, claimantFor, paperless, reader: reader({ extract: async () => ((asked++), { status: "refused" }) }), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    const id = arrives(username, read({}));
+    expect(await signedOut.handleDocument(id, 2)).toEqual({ kind: "deferred", reason: "signed_out", afterMs: 15 * 60_000, attempt: 2 });
+    expect(await signedOut.handleDocument(id, 2)).toEqual({ kind: "deferred", reason: "signed_out", afterMs: 15 * 60_000, attempt: 2 });
+    expect(asked).toBe(1); // once signed out, the reader is not asked again
+    expect(await expensesOf(actor)).toEqual([]);
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toEqual([]);
+    expect(await notTaken(id)).toMatchObject([{ reason: "signed_out" }]);
+    // Signed in again (a fresh worker, a fresh reader): the same document is read and logged, and the item clears.
+    answers.set(id, read({ vendor_name: "Sample Electronics", grand_total: "10.00", bill_number: "623456789012" }));
+    expect(await handle(id, 2)).toMatchObject({ kind: "logged" });
+    expect(await expensesOf(actor)).toMatchObject([{ amountPaise: 1000 }]);
+    expect(await notTaken(id)).toEqual([]);
+  });
+});
+
+describe("orderRefIn", () => {
+  it.each([
+    ["Order Number: 402-1234567-7654321", "402-1234567-7654321"],
+    ["Order ID #OD123456789012", "OD123456789012"],
+    ["order no. 55512", null], // too short to be an order number
+    ["Invoice Number: SI-0042", null],
+  ])("%s → %s", (text, ref) => expect(orderRefIn(text)).toBe(ref));
+});
+
+describe("imagesOf (design §3 rendering)", () => {
+  it.skipIf(!Bun.which("pdftoppm"))("a PDF's pages as JPEGs; anything unrenderable is no image, never a throw", async () => {
+    const pdf = await Bun.file("test/fixtures/evals/gold/dexter-lab/document.pdf").bytes();
+    const pages = await imagesOf(pdf, "application/pdf", true);
+    expect(pages.length).toBeGreaterThan(0);
+    expect([...pages[0]!.slice(0, 2)]).toEqual([0xff, 0xd8]);
+    expect(await imagesOf(new TextEncoder().encode("not a pdf"), "application/pdf", false)).toEqual([]);
+    expect(await imagesOf(new TextEncoder().encode("not a png"), "image/png", false)).toEqual([]);
+  });
+});

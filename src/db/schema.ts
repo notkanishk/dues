@@ -69,6 +69,9 @@ export const expenses = pgTable(
     // of this Expense's Bills it moved there.
     duplicateKeptPaise: bigint("duplicate_kept_paise", { mode: "number" }),
     duplicateMoved: integer("duplicate_moved"),
+    // "Same payment as E-x?" (document-intake): logged from a confirmation with no readable reference within 10 minutes of
+    // this one's. Only offered: nothing merges until the Claimant says so.
+    samePaymentAs: uuid("same_payment_as").references((): AnyPgColumn => expenses.id),
     createdAt: createdAt(),
   },
   (t) => [
@@ -90,6 +93,36 @@ export const expenses = pgTable(
     }),
   ],
 );
+
+// Every paperless document Intake has taken (document-intake, design D4): one row per document, so a repeated webhook
+// is a no-op. A Payment proof names the Expense it proves (expense_id, with its reference); a bill names its Bill
+// (bill_id), which carries the document itself (bills.paperless_id). couldnt_read: the reader's reason when it read
+// nothing (a signed-out reader writes no row: the document waits until it is signed in).
+export const documents = pgTable(
+  "documents",
+  {
+    paperlessId: integer("paperless_id").primaryKey(),
+    claimantId: uuid("claimant_id").notNull(),
+    expenseId: uuid("expense_id").references((): AnyPgColumn => expenses.id),
+    billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+    upiRef: text("upi_ref"),
+    couldntRead: text("couldnt_read"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("documents_names_one", sql`num_nonnulls(${t.expenseId}, ${t.billId}) = 1`),
+    index("documents_expense_id_idx").on(t.expenseId),
+    index("documents_created_at_idx").on(t.createdAt),
+  ],
+);
+
+// paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
+// its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+export const documentProblems = pgTable("document_problems", {
+  paperlessId: integer("paperless_id").primaryKey(),
+  reason: text("reason").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
 
 export const billReferenceSeq = pgSequence("bill_reference_seq");
 
