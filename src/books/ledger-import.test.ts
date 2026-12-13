@@ -66,6 +66,11 @@ describe("parseLedgerCsv: the history file's rows", () => {
     }
   });
 
+  it("takes `batch` as the claim column, as the owner's history file names it; extra columns are ignored", () => {
+    const text = "id,status,date,bill_no,description,amount,batch,submitted_on,source,order_ref,payment,remarks\n7,filed,2025-04-03,X-1,Hex keys,10,2025/April1,2025-04-30,shop,,upi,\n";
+    expect(parseLedgerCsv(text)).toEqual({ rows: [{ line: 2, date: "2025-04-03", billNo: "X-1", description: "Hex keys", amountPaise: 1000, claimName: "2025/April1" }], unparseable: [] });
+  });
+
   it("refuses a file whose header lacks a column, reading no row", () => {
     expect(parseLedgerCsv("date,bill_no,amount,claim\n2025-04-03,X-1,10,2025/April1\n")).toEqual({ rows: [], unparseable: [{ line: 1, reason: "header" }] });
   });

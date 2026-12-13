@@ -56,15 +56,21 @@ function dateRange(dates: readonly string[]): string {
 }
 
 /**
- * {breakdown}: the Claim's lines grouped as on the form, one "- what: amount" each, a No bill marked "(no bill)"; each
- * Purpose's group under its name, the lines of no Purpose first with no heading, groups apart by a blank line.
+ * {breakdown} (owner H9, as the filed mails): one line per run of form rows sharing a Purpose, numbered by the form's S.No,
+ * no amounts: "Bills 3–4 – Servo, Wheels – for Robotics club." Lines of no Purpose are each their own line ("Bill 1 – Solder.");
+ * a No bill keeps "(no bill)". Form order is byPurpose's, so each named Purpose is one run.
  */
-const breakdown = (lines: MailClaim["lines"]) =>
-  byPurpose(lines)
-    .map(([purpose, same]) =>
-      [...(purpose === null ? [] : [purpose]), ...same.map((l) => `- ${l.what}: ${formatRupees(l.amount)}${l.kind === "no_bill" ? " (no bill)" : ""}`)].join("\n"),
-    )
-    .join("\n\n");
+function breakdown(lines: MailClaim["lines"]): string {
+  let sno = 0;
+  return byPurpose(lines)
+    .flatMap(([purpose, same]) => (purpose === null ? same.map((l) => [l]) : [same]).map((run) => [purpose, run] as const))
+    .map(([purpose, run]) => {
+      const [from, to] = [sno + 1, (sno += run.length)];
+      const what = run.map((l) => `${l.what}${l.kind === "no_bill" ? " (no bill)" : ""}`).join(", ");
+      return `${from === to ? `Bill ${from}` : `Bills ${from}–${to}`} – ${what}${purpose === null ? "" : ` – for ${purpose}`}`.replace(/\.$/, "") + ".";
+    })
+    .join("\n");
+}
 
 /**
  * The Fund's mail filled for one Claim: subject and body from the template and nothing else; To and CC as the Fund

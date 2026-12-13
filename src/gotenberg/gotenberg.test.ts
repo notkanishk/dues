@@ -53,4 +53,19 @@ describe("Gotenberg Adapter", () => {
     expect(await gotenberg({ baseUrl: url, maxBytes: 50 }).convert(DOCX)).toEqual({ ok: false, code: "converter_unavailable" });
     expect(await gotenberg({ baseUrl: url, maxBytes: 100 }).convert(DOCX)).toMatchObject({ ok: true });
   });
+
+  it("JPEG pages to one PDF: each page a file named in page order, merged by Gotenberg; down is converter_unavailable", async () => {
+    let body = "";
+    server = createServer((req, res) => {
+      req.setEncoding("latin1").on("data", (c: string) => (body += c)).on("end", () => res.writeHead(200).end("%PDF-1.7"));
+    });
+    const url = await new Promise<string>((resolve) => server!.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server!.address() as AddressInfo).port}`)));
+    const pages = Array.from({ length: 11 }, (_, i) => new Uint8Array([0xff, 0xd8, i]));
+    expect(await gotenberg({ baseUrl: url }).jpegsToPdf(pages)).toEqual({ ok: true, pdf: new TextEncoder().encode("%PDF-1.7") });
+    // Gotenberg merges in file-name order: zero-padded, so page 10 follows page 9.
+    expect([...body.matchAll(/filename="([^"]+)"/g)].map((m) => m[1])).toEqual(pages.map((_, i) => `page-${String(i + 1).padStart(4, "0")}.jpg`));
+    expect(body).toMatch(/name="stages"\r\n\r\n\[\{"op":"merge"\}\]/);
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    expect(await gotenberg({ baseUrl: await serve(503) }).jpegsToPdf(pages)).toEqual({ ok: false, code: "converter_unavailable" });
+  });
 });

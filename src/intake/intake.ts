@@ -3,7 +3,7 @@
 // hints; Books decides under the Claimant's lock what the document means (LogDocument, design D5).
 import type { createBooks, Result } from "@/src/books/books";
 import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, todayIn } from "@/src/books/core";
-import { jpegWithin } from "@/src/images/jpeg";
+import { jpegWithin, pageJpeg } from "@/src/images/jpeg";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { Money } from "@/src/money/money";
 import type { RawExtraction } from "@/src/reading/extractor";
@@ -213,8 +213,8 @@ export async function imagesOf(bytes: Uint8Array, mime: string, textLayer: boole
   if (mime === "application/pdf") {
     const pages: Uint8Array[] = [];
     for (let n = 1; n <= READER_PAGES; n++) {
-      const page = await poppler(["pdftoppm", "-jpeg", "-r", textLayer ? "100" : "200", "-f", `${n}`, "-l", `${n}`, "-singlefile", "-"], bytes);
-      if (!page?.length) break; // past the last page, or no pdftoppm
+      const page = await pageJpeg(bytes, n, textLayer ? 100 : 200);
+      if (!page) break; // past the last page, or no pdftoppm
       pages.push(page);
     }
     return pages;
@@ -225,13 +225,3 @@ export async function imagesOf(bytes: Uint8Array, mime: string, textLayer: boole
   return mime === "image/jpeg" ? [bytes] : []; // not an image Bun can decode: the reader gets what it can use
 }
 
-/** A poppler tool's stdout for these bytes on stdin; null when it fails or is not installed. */
-async function poppler(argv: string[], input: Uint8Array): Promise<Uint8Array | null> {
-  try {
-    const child = Bun.spawn(argv, { stdin: input, stdout: "pipe", stderr: "ignore" });
-    const out = new Uint8Array(await new Response(child.stdout).arrayBuffer());
-    return (await child.exited) === 0 ? out : null;
-  } catch {
-    return null;
-  }
-}

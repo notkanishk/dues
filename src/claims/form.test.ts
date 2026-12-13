@@ -81,8 +81,8 @@ describe("Claim form .docx", () => {
       " | O-week",
       "4 | 05/11/26 | PP/2026/118 | Banner print | 1000.00/- | Y | ",
       "5 | - | - | Auto to hardware market | 60.00/- | N | No bill (cash)",
-      "Total | 2661.00/- | ",
-      "Total Amount in Words: Two Thousand Six Hundred Sixty-One Rupees Only",
+      "Total | 2,661.00/- | ",
+      "Total Amount in Words: Two Thousand Six Hundred Sixty-One Rupees Only.",
       "Employee Signature:                Checked by:                Approved by:                Accounts:",
     ]);
   });
@@ -221,8 +221,8 @@ describe.skipIf(!process.env.GOTENBERG_URL)("Claim form PDF through real Gotenbe
         "O-week",
         "4", "05/11/26", "PP/2026/118", "Banner print", "1000.00/-", "Y",
         "5", "-", "-", "Auto to hardware market", "60.00/-", "N", "No bill (cash)",
-        "Total", "2661.00/-",
-        "Two Thousand Six Hundred Sixty-One Rupees Only",
+        "Total", "2,661.00/-",
+        "Two Thousand Six Hundred Sixty-One Rupees Only.",
       ]),
     ).toEqual([]);
   });
@@ -234,6 +234,6 @@ describe.skipIf(!process.env.GOTENBERG_URL)("Claim form PDF through real Gotenbe
     const { pages, text } = await rendered(lines);
     expect(pages).toBe(2);
     const rows = lines.flatMap((l, i) => [String(i + 1), `${String(i + 1).padStart(2, "0")}/11/26`, `AC-${300 + i}`, l.what, `${100 + i}.${String(i).padStart(2, "0")}/-`, "Y"]);
-    expect(notInOrder(text, [...rows, "Total", "1955.00/-", "One Thousand Nine Hundred Fifty-Five Rupees Only"])).toEqual([]);
+    expect(notInOrder(text, [...rows, "Total", "1,955.00/-", "One Thousand Nine Hundred Fifty-Five Rupees Only."])).toEqual([]);
   });
 });

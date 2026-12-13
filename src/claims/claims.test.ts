@@ -98,18 +98,23 @@ describe("Fund templates", () => {
     expect(body("For {purpose}", [ml("1.00")])).toBe("For");
   });
 
-  it("Breakdown: one line per Claim line, \"- what: amount\", grouped by Purpose as the form is (no Purpose first, no heading; then each Purpose under its name)", () => {
+  it("Breakdown (owner H9, as the filed mails): one line per run of form rows of one Purpose, numbered by the form's S.No, descriptions joined, \" – for <Purpose>\"; no amounts", () => {
     const lines = [
       ml("1,180.25", { what: "Servo", purpose: "Robotics club" }),
       ml("180.00", { what: "Solder" }),
       ml("1,000.00", { what: "Banner", purpose: "O-week" }),
       ml("40.00", { what: "Wheels", purpose: "Robotics club" }),
+      ml("380.00", { what: "Hex keys for the lab." }),
     ];
-    expect(body("{breakdown}", lines)).toBe(["- Solder: ₹180.00", "", "Robotics club", "- Servo: ₹1,180.25", "- Wheels: ₹40.00", "", "O-week", "- Banner: ₹1,000.00"].join("\n"));
+    // Form order: no Purpose first (each its own line), then each Purpose in the order first met.
+    expect(body("{breakdown}", lines)).toBe(
+      ["Bill 1 – Solder.", "Bill 2 – Hex keys for the lab.", "Bills 3–4 – Servo, Wheels – for Robotics club.", "Bill 5 – Banner – for O-week."].join("\n"),
+    );
   });
 
-  it("No-bill line in the breakdown: marked \"(no bill)\"", () => {
-    expect(body("{breakdown}", [ml("60.00", { what: "Auto to hardware market", kind: "no_bill", billDate: null })])).toBe("- Auto to hardware market: ₹60.00 (no bill)");
+  it("No-bill line in the breakdown: keeps its \"(no bill)\" mark, inside a Purpose's run too", () => {
+    expect(body("{breakdown}", [ml("60.00", { what: "Auto to hardware market", kind: "no_bill", billDate: null })])).toBe("Bill 1 – Auto to hardware market (no bill).");
+    expect(body("{breakdown}", [ml("60.00", { what: "Auto", kind: "no_bill", purpose: "O-week" }), ml("9.00", { what: "Tape", purpose: "O-week" })])).toBe("Bills 1–2 – Auto (no bill), Tape – for O-week.");
   });
 
   it.todo("Edit before it is made: the Claimant changes a word in the draft body; the draft that is made carries the change and the Fund's template is unchanged");
@@ -504,6 +509,19 @@ describe("Claim package build", () => {
       });
     });
 
+    it("Breakdown numbers are the form's S.No: rows counted across the form's groups in order", () => {
+      const mail: Mail = { to: [], cc: [], subject: "", body: "{breakdown}" };
+      const lines = [
+        line({ billId: "b-servo", purpose: "Robotics club", what: "Servo" }),
+        line({ billId: "b-solder", what: "Solder" }),
+        line({ billId: "b-wheels", purpose: "Robotics club", what: "Wheels" }),
+      ];
+      const result = built(lines, mail);
+      if (!result.ok) throw new Error("expected a package");
+      expect(result.groups.flatMap((g) => g.lines.map((l) => l.billId))).toEqual(["b-solder", "b-servo", "b-wheels"]); // S.No 1, 2, 3
+      expect(result.mail?.body).toBe("Bill 1 – Solder.\nBills 2–3 – Servo, Wheels – for Robotics club.");
+    });
+
     it("A Claim of only no-bill lines builds: total ₹80.00, no file at all", () => {
       const result = built([
         line({ kind: "no_bill", what: "Auto to hardware market", amount: rs("60.00"), remark: "No bill (cash)" }),
@@ -531,7 +549,7 @@ describe("Claim package build", () => {
       const mail: Mail = { to: [], cc: [], subject: "{purpose} {date_range}", body: "{breakdown}" };
       expect(built([line({ purpose: "O-week", what: "Banner", billDate: "2026-11-03", amount: rs("410.40") })], mail)).toMatchObject({
         ok: true,
-        mail: { subject: "O-week 3 Nov 2026", body: "O-week\n- Banner: ₹410.40" },
+        mail: { subject: "O-week 3 Nov 2026", body: "Bill 1 – Banner – for O-week." },
       });
     });
 

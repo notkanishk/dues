@@ -1,4 +1,5 @@
-// The one Bun image resize, shared by intake's reader images (design §3 rendering) and attachment sizing's image Adapter (design §6).
+// The one Bun image resize and the one pdftoppm call, shared by intake's reader images (design §3 rendering) and attachment
+// sizing's Shrinker Adapter (design §6).
 
 /**
  * A JPEG at most `maxSide` px on its longer side; null when Bun cannot decode the bytes. Never larger than the source unless
@@ -10,4 +11,21 @@ export async function jpegWithin(bytes: Uint8Array, maxSide: number, enlarge = f
   } catch {
     return null;
   }
+}
+
+/** A poppler tool's stdout for these bytes on stdin; null when it fails or is not installed. */
+export async function poppler(argv: string[], input: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const child = Bun.spawn(argv, { stdin: input, stdout: "pipe", stderr: "ignore" });
+    const out = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+    return (await child.exited) === 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Page `n` (from 1) of a PDF as a JPEG at `dpi` (pdftoppm, in the worker image); null past the last page or when it cannot render. */
+export async function pageJpeg(pdf: Uint8Array, n: number, dpi: number, quality?: number): Promise<Uint8Array | null> {
+  const page = await poppler(["pdftoppm", "-jpeg", ...(quality ? ["-jpegopt", `quality=${quality}`] : []), "-r", `${dpi}`, "-f", `${n}`, "-l", `${n}`, "-singlefile", "-"], pdf);
+  return page?.length ? page : null;
 }

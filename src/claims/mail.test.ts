@@ -47,6 +47,7 @@ describe("mail zip with attachment sizing (tasks 4.8g)", () => {
     const before = FILES.map((f) => f.bytes.slice());
     // 1,110 bytes over a target of 1,000: the largest photo (b2, 300) becomes a 150-byte PNG, and that fits.
     const fit = await fitMail(FORM, FILES, { shrink: async ({ bytes }) => ({ bytes: bytes.slice(0, bytes.length / 2), contentType: "image/png" }) }, 1_000);
+    if (!fit.ok) throw new Error(JSON.stringify(fit));
     expect(fit.note).toBe("1 photo made smaller to fit 25 MB");
     const zip = new PizZip(must(mailZip(packageOf(LINES), fit)).zip);
     expect(Object.keys(zip.files)).toEqual(["November_Reimbursement_Form-1.pdf", "Café Invoice.pdf", "बिजली बिल.png", "Wheels Bill.png", "mail.txt"]);
@@ -58,7 +59,7 @@ describe("mail zip with attachment sizing (tasks 4.8g)", () => {
     const third = Math.floor((RAW_TARGET - FORM.length) / 3);
     const big = FILES.map((f, i) => ({ ...f, bytes: bytes(i + 2, i === 2 ? RAW_TARGET - FORM.length - 2 * third : third) }));
     const fit = await fitMail(FORM, big, { shrink: async () => { throw new Error("nothing to shrink"); } });
-    expect(fit.split).toBe(false);
+    if (!fit.ok) throw new Error(JSON.stringify(fit));
     expect(fit.formPdf.length + fit.files.reduce((n, f) => n + f.bytes.length, 0)).toBe(RAW_TARGET);
     expect(must(mailEml(packageOf(LINES), fit)).eml.length).toBeLessThan(25_000_000);
   });
