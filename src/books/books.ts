@@ -169,6 +169,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         confirmed: b.confirmedFields as BillField[], // the bills_confirmed_fields check keeps them review fields
         remarks: b.remarks,
         cancelled: b.cancelledAt !== null,
+        usedUp: b.cancelReason === "used_up",
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
         fromBillId: b.fromBillId,
         fromRefundId: b.fromRefundId,

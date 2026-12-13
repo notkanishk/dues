@@ -867,9 +867,9 @@ describe("Bill corrections", () => {
 
     ok(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(150000) }));
     expect((await read(mickey, expenseId)).bills.map((b) => b.amount?.paise)).toEqual([150000, 150000]);
-    // ₹3,000.00 covers what was still expected: the expected Bill is used up (cancelled, no Refund), never refused (round 2 P3).
+    // ₹3,000.00 covers what was still expected: the expected Bill is used up (cancelled, no Refund), never refused.
     const whole = ok(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(300000) }));
-    expect(whole.events[1]).toEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "cancelled" });
+    expect(whole.events[1]).toEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "used_up" });
     expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ status: "cancelled" }, { amount: rupees(300000) }] });
   });
 });
@@ -1138,7 +1138,7 @@ describe("The Order page", () => {
     const to = await order(mickey, 50000);
     ok(await books.execute(mickey, { type: "MoveBill", billId: from.billIds[0]!, toExpenseId: to.expenseId }));
     expect(await page(mickey, to.expenseId)).toMatchObject({ openAmount: rupees(0), refunds: [], stillExpected: null, bills: [{ id: from.billIds[0] }] });
-    expect((await read(mickey, to.expenseId)).bills.find((b) => b.id === to.expectedBillId)).toMatchObject({ status: "cancelled", cancelReason: "cancelled" });
+    expect((await read(mickey, to.expenseId)).bills.find((b) => b.id === to.expectedBillId)).toMatchObject({ status: "cancelled", cancelReason: "used_up" });
     expect(await page(mickey, from.expenseId)).toMatchObject({ openAmount: rupees(0), stillExpected: { amount: rupees(487000) } });
   });
 

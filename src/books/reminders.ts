@@ -60,7 +60,9 @@ export type AttentionItem =
  * A Notice (GLOSSARY): a one-time message about what Dues did on its own, distinct from an Attention item. "₹2,100 invoice
  * added to <vendor> · <what for>. ₹2,770 still expected." with Undo and Move (bill-matching "Dues says what an auto-attach
  * did"), until acknowledged (AcknowledgeNotice), its Claim submitted, or Undo would be refused. vendor: the Expense's
- * vendor, else its payee; stillExpected: every Bill of it still waiting for its invoice, null when none.
+ * vendor, else its payee; stillExpected: every Bill of it still waiting for its invoice, null when none. usedUp: what the
+ * attach (or a later Reading) used up, the Bills it covers that the Order no longer waits for, null when none; shown after
+ * the first line as "₹870 no longer expected: this invoice covers it." (proposed words, for the owner to approve).
  */
 export type Notice = {
   readonly notice: "invoice_added";
@@ -71,6 +73,7 @@ export type Notice = {
   readonly vendor: string | null;
   readonly whatFor: string | null;
   readonly stillExpected: Money | null;
+  readonly usedUp: Money | null;
 };
 
 /** One Claimant's Notices, from their Expenses and who else holds their Bills (Slice.peers), as UndoAttach reads them. */
@@ -81,7 +84,10 @@ export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"]
     const stillExpected = waiting.length ? sum(waiting.map((b) => b.amount!)) : null;
     return e.bills
       .filter((b) => b.autoAttach?.notice && !attachRefusal(slice, e, b))
-      .map((b): Notice => ({ notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected }));
+      .map((b): Notice => {
+        const usedUp = e.bills.filter((u) => b.autoAttach!.usedUp?.includes(u.id) && u.amount).map((u) => u.amount!);
+        return { notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected, usedUp: usedUp.length ? sum(usedUp) : null };
+      });
   });
 }
 

@@ -214,7 +214,7 @@ describe("UndoAttach (3.6b)", () => {
   });
 });
 
-// Round 2 P1 on PR #71, through Postgres: the expected Bill an invoice used up is cancelled, and its Undo reopens it.
+// Through Postgres: the expected Bill an invoice used up is cancelled, and its Undo reopens it.
 describe("an invoice that covers the expected Bill too (owner Q5, Q6)", () => {
   it("₹4,000.00 delivered and ₹870.00 expected: a ₹4,870.00 invoice uses the expected Bill up; Undo reopens it and the delivered Bill waits again", async () => {
     const mickey = claimant();
@@ -223,7 +223,7 @@ describe("an invoice that covers the expected Bill too (owner Q5, Q6)", () => {
     if (split?.type !== "BillAdded") throw new Error("expected the delivered Bill");
     const id = paperlessId();
     expect(attachedBill(await invoice(mickey, id, 487000))).toBe(split.billId);
-    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 87000, cancelReason: "cancelled" });
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 87000, cancelReason: "used_up" });
     expect(await billRow(split.billId)).toMatchObject({ amountPaise: 487000, paperlessId: id });
     expect(await documentRow(id)).toMatchObject({ autoAttach: expect.objectContaining({ as: "onto", usedUp: [order.billId] }) });
     ok(await books.execute(mickey, { type: "UndoAttach", billId: split.billId }));
@@ -327,7 +327,7 @@ describe("MoveAttach (3.6b)", () => {
     ]);
   });
 
-  // Round 2 P2: reimbursed, the moved invoice is its Ledger line in the guard's read; the mark travels with it.
+  // Reimbursed, the moved invoice is its Ledger line in the guard's read; the mark travels with it.
   it("the moved invoice reimbursed on the other Expense, the Order's remainder claimed later as a No bill: still a Possible duplicate", async () => {
     const mickey = claimant();
     const paise = randomInt(300000, 900000);
@@ -345,7 +345,7 @@ describe("MoveAttach (3.6b)", () => {
     ]);
   });
 
-  // Round 2 P3: a Move onto the Expense the invoice was for, fitting it exactly, is not marked: its leftover never warns.
+  // A Move onto the Expense the invoice was for, fitting it exactly, is not marked: its leftover never warns.
   it("a Move that fits the other Expense exactly is not marked, so the Order's leftover claimed later does not warn", async () => {
     const mickey = claimant();
     const paise = randomInt(300000, 900000);

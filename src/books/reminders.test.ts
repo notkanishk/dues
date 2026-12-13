@@ -102,7 +102,7 @@ describe("Refunds and Mismatch", () => {
     expect(itemsFor({ expenses: [cancelled({ received: true, receivedAmount: rupees(50000) })] })).toEqual([]);
   });
 
-  // Owner H5 (14 Dec 2026), review P2-4: on a closed Expense, only a Refund a Recall turned net raises Refund owed: its Bill
+  // Owner H5 (14 Dec 2026): on a closed Expense, only a Refund a Recall turned net raises Refund owed: its Bill
   // was left on its Claim at the close and came off (cancelled) at the Recall.
   const closedWith = (left: boolean) =>
     expense({

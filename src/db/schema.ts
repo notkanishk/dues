@@ -199,7 +199,8 @@ export const bills = pgTable(
     confirmedFields: text("confirmed_fields").array().notNull().default(sql`'{}'`),
     remarks: text("remarks"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
-    // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d).
+    // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d);
+    // used_up, an invoice or a moved Bill covered it, so money given back reopens it.
     cancelReason: text("cancel_reason"),
     // "No more invoices" (W2.9): how an Order's expected Bill was closed out; set while closed out, cleared by undo.
     closedAs: text("closed_as"),
@@ -238,7 +239,7 @@ export const bills = pgTable(
   (t) => [
     check("bills_reference_format", referenceFormat("B")),
     check("bills_kind", sql`${t.kind} in ('invoice', 'informal', 'payment_proof', 'no_bill')`),
-    check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
+    check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned', 'used_up')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),

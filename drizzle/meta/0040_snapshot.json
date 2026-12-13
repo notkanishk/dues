@@ -1,5 +1,5 @@
 {
-  "id": "7243dad0-ba54-44b8-aca6-d172c005166f",
+  "id": "90f5c0ef-749b-4136-9052-eb8de6ec6d79",
   "prevId": "ea641f12-93a5-49c7-814f-8f2a5566afaa",
   "version": "7",
   "dialect": "postgresql",
@@ -466,7 +466,7 @@
         },
         "bills_cancel_reason": {
           "name": "bills_cancel_reason",
-          "value": "\"bills\".\"cancel_reason\" in ('cancelled', 'returned')"
+          "value": "\"bills\".\"cancel_reason\" in ('cancelled', 'returned', 'used_up')"
         },
         "bills_closed_as": {
           "name": "bills_closed_as",

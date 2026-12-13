@@ -215,7 +215,7 @@ export async function openWarnings(q: Q) {
       paise: ledgerLines.amountPaise,
       date: sql<string | null>`coalesce(${ledgerLines.billDate}, ${expenses.paidOn})::text`,
       vendor: vendorOrPayee,
-      // A reimbursed Bill is its Ledger line here, so a Move's mark and a leftover travel with it (review P2).
+      // A reimbursed Bill is its Ledger line here, so a Move's mark and a leftover travel with it.
       movedOff: bills.movedOff,
       leftover,
     })
