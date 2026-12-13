@@ -32,16 +32,18 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 - **THEN** a dry run names its line and the column at fault, and a real run is refused until it is fixed
 
 #### Scenario: Month-first dates
-- **WHEN** a slash date in the file reads only month first (04/13/2025)
-- **THEN** every slash date in that file is refused as of ambiguous locale, since 05/04/2025 could then be either day
+- **WHEN** a numeric date in the file, written with slashes, dashes or dots, reads only month first (04/13/2025, 04-13-2025)
+- **THEN** every numeric date in that file is refused as of ambiguous locale, since 05/04/2025 could then be either day
+- **AND** dates written YYYY-MM-DD or with a month name stay accepted
 
 #### Scenario: Row with no date
 - **WHEN** a row has no date
 - **THEN** it is imported, and the dry run reports how many rows have no date
 
 #### Scenario: Partial overlap
-- **WHEN** the Claimant already has imported lines and the import would add some but not all of its rows (an edited, reordered or inserted row)
+- **WHEN** the Claimant already has imported lines and the import would add any of its rows: some but not all (an edited, reordered or inserted row), or all of them (an edit may change every row's key)
 - **THEN** a real run is refused unless the admin allows a partial import, and the dry run says which case it is (first import, re-run, partial, or none of these rows stored)
+- **AND** a first import (no imported lines yet) and a full re-run (nothing new) need no such allowance
 
 #### Scenario: Target named
 - **WHEN** the import script runs

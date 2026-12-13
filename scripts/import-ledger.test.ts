@@ -81,20 +81,24 @@ describe("import-ledger", () => {
     expect(await linesOf(dexter)).toEqual([]);
   });
 
-  it("counts rows with no date, explains a month-first file, and refuses a partial re-run unless --allow-partial", async () => {
+  it("counts rows with no date, explains a month-first file, and refuses a partial or all-new re-run unless --allow-partial", async () => {
     const [admin, dexter] = [await person("Scrooge", ["claimant", "admin"]), await person("Dexter", null)];
     const head = "date,bill_no,description,amount,claim\n";
     const undated = `${head}2025-04-03,X-1,,10,2025/April1\n,X-2,,20,2025/April1\n`;
     expect(await importLedger(undated, dexter, admin, false)).toContain("1 row has no date (still imported)");
     expect(await importLedger(`${head}04/13/2025,X-1,,10,2025/April1\n`, dexter, admin, false)).toContain(
-      "Cannot read line 2: date (a slash date in this file reads only month first, so no slash date in it is taken; write dates as YYYY-MM-DD)",
+      "Cannot read line 2: date (a numeric date in this file reads only month first, so no slash, dash or dot date in it is taken; write dates as YYYY-MM-DD)",
     );
     await importLedger(undated, dexter, admin, true);
     const edited = undated.replace(",20,", ",25,");
     expect(await importLedger(edited, dexter, admin, false)).toContain("Partial: 1 of 2 rows is imported already; --commit refuses this without --allow-partial");
-    await expect(importLedger(edited, dexter, admin, true)).rejects.toThrow(/would add some but not all of its rows.*--allow-partial/);
+    await expect(importLedger(edited, dexter, admin, true)).rejects.toThrow(/imported lines already.*--allow-partial/);
     expect(await linesOf(dexter)).toHaveLength(2);
     expect((await importLedger(edited, dexter, admin, true, true))[1]).toBe("Imported: 2 rows read, 1 new");
+    expect(await linesOf(dexter)).toHaveLength(3);
+    const allNew = `${head}2024-03-01,Y-1,,30,2024/March1\n`;
+    expect(await importLedger(allNew, dexter, admin, false)).toContain("This Claimant has imported lines already, none of them these rows; --commit refuses this without --allow-partial");
+    await expect(importLedger(allNew, dexter, admin, true)).rejects.toThrow(/imported lines already.*--allow-partial/);
     expect(await linesOf(dexter)).toHaveLength(3);
   });
 });

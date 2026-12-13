@@ -20,15 +20,16 @@ export type LedgerRow = {
   readonly claimName: string;
 };
 /** A row that cannot be taken, by its line and the first column at fault ("header": the file has not all five columns;
- *  "ambiguous_locale": a slash date in a file where some slash date reads only month first, so none of them is trusted). */
+ *  "ambiguous_locale": a numeric date in a file where some numeric date reads only month first, so none of them is trusted). */
 export type Unparseable = { readonly line: number; readonly reason: "header" | "columns" | "date" | "ambiguous_locale" | "bill_no" | "amount" | "claim" };
 
 const COLUMNS = ["date", "bill_no", "description", "amount", "claim"] as const;
 const tidy = (s: string | null) => s?.trim().replace(/\s+/g, " ") || null;
-const SLASH_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/;
-/** A slash date that is no date day first but is one month first ("04/13/2025"): the file was written month first. */
+/** A numeric date, slash, dash or dot ("05/04/2025", "05-04-25", "05.04.2025"); ISO and month names are never ambiguous. */
+const NUMERIC_DATE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/;
+/** A numeric date that is no date day first but is one month first ("04/13/2025"): the file was written month first. */
 const monthFirstOnly = (day: string | null) => {
-  const m = day && SLASH_DATE.exec(day);
+  const m = day && NUMERIC_DATE.exec(day);
   return !!m && parseDateText(day) === null && parseDateText(`${m[2]}/${m[1]}/${m[3]}`) !== null;
 };
 
@@ -69,8 +70,8 @@ export function invalidRow(row: LedgerRow): Unparseable["reason"] | null {
 /**
  * The history file (FUNCTIONAL "Ledger line (history)": date, bill_no, description, amount, claim, found by the header) as
  * rows: dates as review reads a printed one (ISO, 05/04/2025 day first, 5-Apr-2025), amounts as typed ones (₹, Rs and
- * grouping allowed), exact paise. If any slash date reads only month first, every slash date in the file is refused
- * (ambiguous_locale): 05/04 could then be either. A row it cannot read is named, never guessed at or dropped silently.
+ * grouping allowed), exact paise. If any numeric date (slash, dash or dot) reads only month first, every numeric date in
+ * the file is refused (ambiguous_locale): 05/04 could then be either. A row it cannot read is named, never guessed at or dropped silently.
  */
 export function parseLedgerCsv(text: string): { rows: LedgerRow[]; unparseable: Unparseable[] } {
   const [header, ...body] = records(text.replace(/^﻿/, ""));
@@ -87,7 +88,7 @@ export function parseLedgerCsv(text: string): { rows: LedgerRow[]; unparseable: 
       continue;
     }
     const day = tidy(fields[date]!);
-    if (monthFirst && day && SLASH_DATE.test(day)) {
+    if (monthFirst && day && NUMERIC_DATE.test(day)) {
       unparseable.push({ line, reason: "ambiguous_locale" });
       continue;
     }
@@ -132,7 +133,7 @@ function collisions(rows: readonly LedgerRow[]) {
   return [...groups.values()].filter((g) => g.length > 1).map((g) => g.map((r) => r.line));
 }
 
-/** allowPartial: take a batch that adds some but not all of its rows to a Claimant with imported lines (see Overlap). */
+/** allowPartial: take a batch that adds rows to a Claimant with imported lines, some or all of its rows (see Overlap). */
 export type ImportLedgerLines = { readonly type: "ImportLedgerLines"; readonly claimantId: string; readonly rows: readonly LedgerRow[]; readonly dryRun: boolean; readonly allowPartial?: boolean };
 export const isLedgerImportCommand = (command: { type: string }): command is ImportLedgerLines => command.type === "ImportLedgerLines";
 
@@ -158,8 +159,8 @@ export type LedgerImported = {
 /**
  * How a batch stands to the Claimant's imported lines (the Ledger is append-only, so a wrong import stays): "first", they
  * have none; "rerun", every row is stored already (adds nothing); "partial", some rows are stored and some not (an edited,
- * reordered or inserted row shifts keys), refused for a real run unless allowPartial; "none_stored", they have imported
- * lines but none is one of these rows (adds all).
+ * reordered or inserted row shifts keys); "none_stored", they have imported lines but none is one of these rows (adds all:
+ * an edit that changed every key would import the history twice). A real run of partial or none_stored needs allowPartial.
  */
 export type Overlap = "first" | "rerun" | "partial" | "none_stored";
 
@@ -178,7 +179,7 @@ export async function loadLedgerImportSlice(tx: Tx, command: ImportLedgerLines):
   return { exists, rows, keys, stored: new Set(stored.map((s) => s.key!)), hasImports };
 }
 
-/** Only an admin by session imports (design: admin Actor), for a Claimant who exists; a partial batch only with allowPartial. */
+/** Only an admin by session imports (design: admin Actor), for a Claimant who exists; a partial or none_stored batch only with allowPartial. */
 export function decideLedgerImport(slice: LedgerImportSlice, command: ImportLedgerLines, actor: Actor): { ok: true; event: LedgerImported } | Rejected {
   if (!isAdmin(actor)) return reject("forbidden");
   if (!slice.exists) return reject("not_found");
@@ -190,7 +191,7 @@ export function decideLedgerImport(slice: LedgerImportSlice, command: ImportLedg
   if (unparseable.length && command.dryRun !== true) return rejectField("rows");
   const imported = slice.keys.filter((k) => !slice.stored.has(k)).length;
   const overlap: Overlap = !slice.hasImports ? "first" : imported === 0 ? "rerun" : imported < slice.rows.length ? "partial" : "none_stored";
-  if (overlap === "partial" && command.dryRun !== true && command.allowPartial !== true) return { ...reject("invalid_transition"), detail: "partial_import" };
+  if ((overlap === "partial" || overlap === "none_stored") && command.dryRun !== true && command.allowPartial !== true) return { ...reject("invalid_transition"), detail: "partial_import" };
   const perClaim = [...Map.groupBy(slice.rows, (r) => tidy(r.claimName)!)].map(([claimName, rows]) => ({ claimName, rows: rows.length, total: sum(rows.map((r) => ({ paise: r.amountPaise, currency: "INR" as const }))) }));
   return {
     ok: true,

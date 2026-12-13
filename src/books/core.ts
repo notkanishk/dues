@@ -723,7 +723,7 @@ export type Rejected = {
    * "payback", it is a Payback or holds a Bill in a Payback link; "kept", an earlier Same thing kept it. Filing's
    * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment. UndoAttach's and
    * MoveAttach's "expected_changed": an expected Bill can no longer take back exactly what the attach moved (movedBack).
-   * ImportLedgerLines' "partial_import": the batch would add some but not all of its rows to a Claimant with imported lines.
+   * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    */
   readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment" | "expected_changed" | "partial_import";
   readonly blocker?: Duplicate;

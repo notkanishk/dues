@@ -52,6 +52,20 @@ describe("parseLedgerCsv: the history file's rows", () => {
     });
   });
 
+  it("refuses every numeric date (slash, dash or dot) in a file where a dash or dot date reads only month first; ISO and month-name dates stay", () => {
+    const head = "date,bill_no,description,amount,claim\n";
+    expect(parseLedgerCsv(`${head}05-04-2025,X-1,,10,2025/April1\n05.04.2025,X-2,,10,2025/April1\n`).rows.map((r) => r.date)).toEqual(["2025-04-05", "2025-04-05"]);
+    for (const monthFirst of ["04-13-2025", "04.13.2025"]) {
+      const text = `${head}05/04/2025,X-1,,10,2025/April1\n${monthFirst},X-2,,10,2025/April1\n05-04-2025,X-3,,10,2025/April1\n05.04.25,X-4,,10,2025/April1\n2025-04-20,X-5,,10,2025/April1\n5-Apr-2025,X-6,,10,2025/April1\n`;
+      const { rows, unparseable } = parseLedgerCsv(text);
+      expect(rows.map((r) => [r.line, r.date])).toEqual([
+        [6, "2025-04-20"],
+        [7, "2025-04-05"],
+      ]);
+      expect(unparseable).toEqual([2, 3, 4, 5].map((line) => ({ line, reason: "ambiguous_locale" })));
+    }
+  });
+
   it("refuses a file whose header lacks a column, reading no row", () => {
     expect(parseLedgerCsv("date,bill_no,amount,claim\n2025-04-03,X-1,10,2025/April1\n")).toEqual({ rows: [], unparseable: [{ line: 1, reason: "header" }] });
   });
@@ -177,7 +191,7 @@ describe("ImportLedgerLines through Books", () => {
     expect(await auditOf(dexter.claimantId)).toEqual([]);
   });
 
-  it("Partial overlap: once the Claimant has imported lines, a run that would add some but not all of its rows is refused unless allowPartial; a dry run names the case", async () => {
+  it("Partial overlap: once the Claimant has imported lines, a run that would add some or all of its rows is refused unless allowPartial; a dry run names the case", async () => {
     const admin = await named("Scrooge", ["claimant", "admin"]);
     const dexter = await named("Dexter");
     expect(ok(await books.execute(admin, importing(dexter.claimantId, rows, true))).events[0]).toMatchObject({ imported: 5, overlap: "first" });
@@ -187,11 +201,15 @@ describe("ImportLedgerLines through Books", () => {
     expect(await books.execute(admin, importing(dexter.claimantId, edited))).toEqual({ ok: false, reason: "invalid_transition", detail: "partial_import" });
     expect(await linesOf(dexter.claimantId)).toHaveLength(5);
     expect(await auditOf(dexter.claimantId)).toHaveLength(1);
-    // A file none of whose rows is stored yet adds them all: not partial, but named, since the Claimant has imported lines.
+    // A file none of whose rows is stored yet, for a Claimant with imported lines, is refused the same way: an edit that
+    // changed every key would otherwise import the whole history twice. The dry run names it.
     const other = [{ line: 2, date: "2024-03-01", billNo: "GPB-2001", description: "Gears", amountPaise: 5000, claimName: "2024/March1" }];
     expect(ok(await books.execute(admin, importing(dexter.claimantId, other, true))).events[0]).toMatchObject({ imported: 1, overlap: "none_stored" });
+    expect(await books.execute(admin, importing(dexter.claimantId, other))).toEqual({ ok: false, reason: "invalid_transition", detail: "partial_import" });
+    expect(await linesOf(dexter.claimantId)).toHaveLength(5);
     expect(ok(await books.execute(admin, { ...importing(dexter.claimantId, edited), allowPartial: true })).events[0]).toMatchObject({ imported: 1, overlap: "partial" });
-    expect(await linesOf(dexter.claimantId)).toHaveLength(6);
+    expect(ok(await books.execute(admin, { ...importing(dexter.claimantId, other), allowPartial: true })).events[0]).toMatchObject({ imported: 1, overlap: "none_stored" });
+    expect(await linesOf(dexter.claimantId)).toHaveLength(7);
   });
 
   it("Dry run: counts the rows with no date, which are still imported", async () => {
@@ -234,7 +252,8 @@ describe("ImportLedgerLines through Books", () => {
     /** Dexter's history with one row of this number and amount, imported by an admin. */
     const history = async (owner: Actor, billNo: string, amountPaise: number) => {
       const admin = await named("Scrooge", ["claimant", "admin"]);
-      ok(await books.execute(admin, importing(owner.claimantId, [{ line: 2, date: "2025-04-03", billNo, description: "Servo motors", amountPaise, claimName: "2025/April1" }])));
+      const row = { line: 2, date: "2025-04-03", billNo, description: "Servo motors", amountPaise, claimName: "2025/April1" };
+      ok(await books.execute(admin, { ...importing(owner.claimantId, [row]), allowPartial: true })); // a second history row for one Claimant adds all-new rows
     };
     const create = (billId: string) => ({ type: "CreateClaim" as const, billIds: [billId] });
 
