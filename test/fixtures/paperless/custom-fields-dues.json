@@ -1,0 +1,10 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    { "id": 5, "name": "Bill ID", "data_type": "string", "extra_data": { "select_options": [], "default_currency": null }, "document_count": 2 },
+    { "id": 6, "name": "Bill no", "data_type": "string", "extra_data": { "select_options": [], "default_currency": null }, "document_count": 2 },
+    { "id": 7, "name": "Claim", "data_type": "string", "extra_data": { "select_options": [], "default_currency": null }, "document_count": 1 }
+  ]
+}
