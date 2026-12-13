@@ -77,7 +77,7 @@ The system SHALL attach a second confirmation carrying the same transaction refe
 - **THEN** the confirmation is attached to the Expense that was kept
 
 ### Requirement: "Same payment as E-x?" without a reference
-The system SHALL, when neither of two confirmations from the same Claimant carries a readable reference and they arrive within 10 minutes of each other, offer "Same payment as E-x?" and merge only after the Claimant confirms with one tap, and MUST NOT merge automatically. "Same" SHALL close one of the two as a duplicate of the other, as "same thing" does (duplicate-guard "Resolving a warning", its refusals and its Undo included): the one whose amount couldn't be read when only one couldn't, else the one offered; its confirmations move with it as Payment proof. "Different" SHALL clear the offer.
+The system SHALL, when neither of two confirmations from the same Claimant carries a readable reference and they arrive within 10 minutes of each other, offer "Same payment as E-x?" and merge only after the Claimant confirms with one tap, and MUST NOT merge automatically. "Same" SHALL close one of the two as a duplicate of the other, as "same thing" does (duplicate-guard "Resolving a warning", its refusals and its Undo included): the one whose amount couldn't be read when only one couldn't, else the one that asks "Same payment as E-x?"; its confirmations move with it as Payment proof. "Different" SHALL clear the offer.
 
 #### Scenario: Offer within 10 minutes
 - **WHEN** two unreadable-reference confirmations from one Claimant arrive 6 minutes apart

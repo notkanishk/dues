@@ -1217,10 +1217,30 @@ describe("Authorization at the Actor Seam", () => {
     return { ...placed, fulfilledBillId: added.billId, refundId: refund.refundId, purposeId: made.purposeId, claimId, claimedBillId, readyBillId, sentClaimId };
   };
   type Target = Awaited<ReturnType<typeof books3000>>;
+  /** Beside books3000: an invoice Intake auto-attaches to a shop's waiting Bill, and two unreadable-reference confirmations, the second asking "Same payment as E-x?". */
+  const attached = async (owner: Actor) => {
+    const intake: Actor = { ...owner, via: "intake" };
+    ok(await books.execute(owner, { type: "LogExpense", kind: "shop", amount: rupees(234500), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Solder" }));
+    const read = { type: "bill" as const, total: rupees(234500), billDate: "2026-11-20", vendor: "Gizmo Parts Bazaar", platform: null, orderRef: null, expenseId: null };
+    const attach = ok(await books.execute(intake, { type: "LogDocument", paperlessId: nextPaperlessId++, read, billKind: "invoice", billNo: "GP-7" })).events.find((e) => e.type === "AutoAttached");
+    const confirmation = async () =>
+      ok(
+        await books.execute(intake, {
+          type: "LogDocument",
+          paperlessId: nextPaperlessId++,
+          read: { type: "payment", amount: rupees(7700), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() },
+        }),
+      ).events[0];
+    await confirmation();
+    const asker = await confirmation();
+    if (attach?.type !== "AutoAttached" || asker?.type !== "ExpenseLogged" || !asker.samePaymentAs) throw new Error("expected an auto-attach and a Same payment question");
+    return { attachedBillId: attach.billId, askerId: asker.expenseId };
+  };
 
   // Every command, one each: a Command type missing here fails the typecheck, so a new operation cannot skip these tests.
   let nextPaperlessId = 700_000_000 + Math.floor(Math.random() * 100_000_000);
-  const everyCommand = (t: Target, otherExpenseId = t.expenseId): { [T in Command["type"]]: Extract<Command, { type: T }> } => ({
+  // attachedBillId: a Bill an automatic attach gave its document; askerId: an Expense asking "Same payment as E-x?" (attached()).
+  const everyCommand = (t: Target & { attachedBillId?: string; askerId?: string }, otherExpenseId = t.expenseId): { [T in Command["type"]]: Extract<Command, { type: T }> } => ({
     LogExpense: logExpense("shop", 100),
     LogNoBillEntry: { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-20", whatFor: "Auto to hardware market" },
     SplitExpectedBill: { type: "SplitExpectedBill", billId: t.expectedBillId, amount: rupees(100), fulfilledOn: "2026-11-22" },
@@ -1257,10 +1277,10 @@ describe("Authorization at the Actor Seam", () => {
     UndoPaybackLink: { type: "UndoPaybackLink", billId: t.fulfilledBillId },
     KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
     UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
-    AnswerSamePayment: { type: "AnswerSamePayment", expenseId: t.expenseId, answer: "different" },
-    UndoAttach: { type: "UndoAttach", billId: t.fulfilledBillId },
-    MoveAttach: { type: "MoveAttach", billId: t.fulfilledBillId, toExpenseId: otherExpenseId },
-    DismissAttachNotice: { type: "DismissAttachNotice", billId: t.fulfilledBillId },
+    AnswerSamePayment: { type: "AnswerSamePayment", expenseId: t.askerId ?? t.expenseId, answer: "different" },
+    UndoAttach: { type: "UndoAttach", billId: t.attachedBillId ?? t.fulfilledBillId },
+    MoveAttach: { type: "MoveAttach", billId: t.attachedBillId ?? t.fulfilledBillId, toExpenseId: otherExpenseId },
+    AcknowledgeNotice: { type: "AcknowledgeNotice", billId: t.attachedBillId ?? t.fulfilledBillId },
     // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
     LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
@@ -1603,16 +1623,21 @@ describe("Authorization at the Actor Seam", () => {
     const same = (x: unknown) => JSON.stringify(x).replace(ids, "#").replace(/"paperlessId":\d+/g, '"paperlessId":#'); // each LogDocument names a fresh document
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
     const outcomes = new Set<string>();
+    const setUp = async () => {
+      const [mickey, dexter, minnie, courage] = [claimant(), claimant(), admin(), claimant()];
+      const world = async (actor: Actor, owner: Actor) => {
+        // An admin's LogExpense is the admin's own, so it goes into the admin's own one active Purpose, as the owner's goes into theirs.
+        if (actor !== owner) ok(await books.execute(actor, { type: "CreatePurpose", name: "Robotics trip", fundId: MAKERSPACE }));
+        return { actor, owner, t: { ...(await books3000(owner)), ...(await attached(owner)) }, other: (await order(owner, 500000)).expenseId };
+      };
+      return { mickey, dexter, minnie, courage, worlds: await Promise.all([world(mickey, mickey), world(minnie, dexter)]) };
+    };
+    // Set up a few starts at a time: all at once would queue past the pool's connect timeout.
+    const starts: Awaited<ReturnType<typeof setUp>>[] = [];
+    for (let i = 0; i < names.length; i += 8) starts.push(...(await Promise.all(names.slice(i, i + 8).map(setUp))));
     await Promise.all(
-      names.map(async (_, start) => {
-        const [mickey, dexter, minnie, courage] = [claimant(), claimant(), admin(), claimant()];
+      starts.map(async ({ mickey, dexter, minnie, courage, worlds }, start) => {
         const roleless: Actor = { ...mickey, roles: [] };
-        const world = async (actor: Actor, owner: Actor) => {
-          // An admin's LogExpense is the admin's own, so it goes into the admin's own one active Purpose, as the owner's goes into theirs.
-          if (actor !== owner) ok(await books.execute(actor, { type: "CreatePurpose", name: "Robotics trip", fundId: MAKERSPACE }));
-          return { actor, owner, t: await books3000(owner), other: (await order(owner, 500000)).expenseId };
-        };
-        const worlds = await Promise.all([world(mickey, mickey), world(minnie, dexter)]);
         const [own, admins] = worlds as [(typeof worlds)[number], (typeof worlds)[number]];
         const view = (reader: Actor, w: typeof own) =>
           Promise.all([books.expense(reader, w.t.expenseId), books.order(reader, w.t.expenseId), books.expense(reader, w.other)]);
@@ -1652,12 +1677,12 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, ConfirmFields and ReviseExtraction, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
-    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); AnswerSamePayment, which needs two
-    // unreadable confirmations, and the auto-attach's Undo, Move and dismissal, which need one (attach-undo.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DismissAttachNotice"];
+    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts). The auto-attach's Undo, Move and
+    // Notice, and AnswerSamePayment, are reached from attached()'s setup.
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
-  }, 300_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~215 s at 39 commands
+  }, 300_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();

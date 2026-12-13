@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, isExpected, linkable, openCheck, type RefundState, todayIn } from "./core";
+import { attachRefusal, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -31,21 +31,6 @@ export type AttentionItem =
   | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string }
   /** A Payment proof whose amount, or a document's Bill whose total or date, could not be read (document-intake "Couldn't read this payment"): until entered. */
   | { readonly rule: "couldnt_read"; readonly title: "Couldn't read"; readonly expenseId: string }
-  /**
-   * "₹2,100 invoice added to <shop> · <what for>. ₹2,770 still expected." with Undo and Move (bill-matching "Dues says
-   * what an auto-attach did"): said once, until dismissed or acted on, and only while Undo would be taken. shop: the
-   * Expense's vendor, else its payee; stillExpected: what its expected Bills still wait for, null when none.
-   */
-  | {
-      readonly rule: "auto_attached";
-      readonly title: "Invoice added";
-      readonly expenseId: string;
-      readonly billId: string;
-      readonly amount: Money;
-      readonly shop: string | null;
-      readonly whatFor: string | null;
-      readonly stillExpected: Money | null;
-    }
   /** "Same payment as E-x?" (document-intake): offered, never merged. */
   | { readonly rule: "same_payment"; readonly title: "Same payment?"; readonly expenseId: string; readonly otherId: string }
   | { readonly rule: "needs_description"; readonly title: string; readonly expenseIds: readonly string[] }
@@ -68,6 +53,35 @@ export type AttentionItem =
     }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
+
+/**
+ * A Notice (GLOSSARY): a one-time message about what Dues did on its own, distinct from an Attention item. "₹2,100 invoice
+ * added to <vendor> · <what for>. ₹2,770 still expected." with Undo and Move (bill-matching "Dues says what an auto-attach
+ * did"), until acknowledged (AcknowledgeNotice), its Claim submitted, or Undo would be refused. vendor: the Expense's
+ * vendor, else its payee; stillExpected: every Bill of it still waiting for its invoice, null when none.
+ */
+export type Notice = {
+  readonly notice: "invoice_added";
+  readonly title: "Invoice added";
+  readonly expenseId: string;
+  readonly billId: string;
+  readonly amount: Money;
+  readonly vendor: string | null;
+  readonly whatFor: string | null;
+  readonly stillExpected: Money | null;
+};
+
+/** One Claimant's Notices, from their Expenses and who else holds their Bills (Slice.peers), as UndoAttach reads them. */
+export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"] = {}): Notice[] {
+  const slice = { expenses: Object.fromEntries(expenses.map((e) => [e.id, e])), peers };
+  return expenses.flatMap((e) => {
+    const waiting = e.bills.filter((b) => lacksDocument(b) && b.amount);
+    const stillExpected = waiting.length ? sum(waiting.map((b) => b.amount!)) : null;
+    return e.bills
+      .filter((b) => b.autoAttach?.notice && !attachRefusal(slice, e, b))
+      .map((b): Notice => ({ notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected }));
+  });
+}
 
 /** A live Bill still owed its document: not cancelled, not a No bill, none attached. */
 const lacksDocument = (b: ExpenseState["bills"][number]) => !b.cancelled && b.kind !== "no_bill" && b.paperlessId === null;
@@ -100,13 +114,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     // Until answered: "different" clears it; "same" closes one of the two (AnswerSamePayment asks the same).
     const other = e.samePaymentAs ? snapshot.expenses.find((o) => o.id === e.samePaymentAs) : undefined;
     if (e.samePaymentAs && !other?.closedReason && !other?.draft) items.push({ rule: "same_payment", title: "Same payment?", expenseId: e.id, otherId: e.samePaymentAs });
-    const expected = e.bills.filter(isExpected);
     for (const b of e.bills) {
       if (openCheck(b) && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id });
-      if (b.autoAttach?.notice && !attachRefusal(e, b)) {
-        const stillExpected = expected.length ? sum(expected.map((x) => x.amount!)) : null;
-        items.push({ rule: "auto_attached", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, shop: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected });
-      }
       // Expected: goods not yet arrived. A Fulfilled Bill with no document is Invoice waiting's, never its own item.
       if (!b.cancelled && !b.fulfilledOn && paidDays !== null && paidDays > 7) items.push({ rule: "goods_late", title: "Goods late", expenseId: e.id, billId: b.id, days: paidDays });
     }

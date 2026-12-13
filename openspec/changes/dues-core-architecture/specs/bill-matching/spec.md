@@ -93,7 +93,7 @@ The system SHALL treat the platform of a marketplace invoice (for example Amazon
 - **THEN** it matches the Expense exactly
 
 ### Requirement: Dues says what an auto-attach did
-The system SHALL, after an automatic attach, say once "₹2,100 invoice added to <shop> · <what for>. ₹2,770 still expected." with Undo and Move, until the Claimant dismisses it or acts on it. A bill attached by its Expense ID, or under a Check, is not an automatic attach. Undo SHALL leave the Expense exactly as it was before the attach (a split taken back, a waiting Bill waiting again with its own values, an order number the attach saved cleared) and put the document back in paperless-ngx's Inbox, linked to nothing and never taken in again. Move SHALL do the same and attach the document to another open Expense of the Claimant's as intake would. Both MUST be refused once anything done since depends on the attach: the Bill on a submitted or reimbursed Claim (until recalled), a field confirmed or edited, money back on it, a Check, a Payback link or a merged duplicate, or the split's expected Bill no longer waiting. A Bill on a draft Claim comes off it first, listed.
+The system SHALL, after an automatic attach, say once "₹2,100 invoice added to <vendor> · <what for>. ₹2,770 still expected." with Undo and Move, as a Notice (not an Attention item): it stays until the Claimant acknowledges it, the Bill's Claim is submitted, or Undo would be refused, and it never comes back, a recall included. "Still expected" SHALL count every Bill of the Expense still waiting for its invoice, a Fulfilled one included. A bill attached by its Expense ID, or under a Check, is not an automatic attach. Undo SHALL leave the Expense exactly as it was before the attach (a split taken back by what the Bill holds now, so a total a later Reading revised loses nothing; a waiting Bill waiting again with its own values; an order number the attach saved cleared) and MUST NOT leave the document linked to nothing: it becomes its own invoice-only Expense, as a bill that matches nothing does, listed with the Undo. Move SHALL do the same on the first Expense and attach the document to another open Expense of the Claimant's by intake's rules: onto an entry without a bill as "Add a bill" does; onto the Bill waiting for it only when the amount fits as matching would; else as an extra Bill, saying how much the Expense's Bills then exceed its Payment, which blocks filing until the amounts are put right. The first invoice's order number SHALL be saved on the Expense it moves to. Move is all or nothing. Both MUST be refused once anything done since depends on the attach: the Bill on a submitted or reimbursed Claim (until recalled), a field confirmed or edited, money back on it, a Check, a Payback offer or link, a colleague's or a duplicate's copy merged into it, or the split's expected Bill no longer waiting; the Notice MUST NOT offer an Undo that would be refused. A Bill on a draft Claim comes off it first, listed.
 
 #### Scenario: Message after an auto-attach
 - **WHEN** a ₹2,100.00 Invoice attaches to a Sample Tools Expense "Solder" with ₹2,770.00 still expected
@@ -102,11 +102,19 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 #### Scenario: Undo
 - **WHEN** the Claimant taps Undo
 - **THEN** the Bill is detached and the expected Bill is ₹4,870.00 again
-- **AND** the invoice is back in paperless-ngx's Inbox, linked to nothing
+- **AND** the invoice is its own invoice-only Expense of ₹2,100.00
+
+#### Scenario: Undo after a later Reading
+- **WHEN** a later Reading revised the ₹2,100.00 Bill to ₹2,150.00, leaving ₹2,720.00 expected, and the Claimant taps Undo
+- **THEN** the expected Bill is ₹4,870.00 again and the invoice's own Expense is ₹2,150.00
 
 #### Scenario: Move
-- **WHEN** the Claimant taps Move and picks E-12
-- **THEN** the expected Bill is ₹4,870.00 again and the invoice is attached to E-12
+- **WHEN** the Claimant taps Move and picks E-12, a ₹2,100.00 shop Expense whose Bill waits for its invoice
+- **THEN** the expected Bill is ₹4,870.00 again and the invoice is attached to E-12's Bill
+
+#### Scenario: Move where it does not fit
+- **WHEN** the Claimant moves the ₹2,100.00 invoice to E-13, a ₹1,500.00 shop Expense
+- **THEN** it is an extra Bill on E-13, Dues says E-13's Bills now exceed its Payment by ₹2,100.00, and E-13's Bills are not filed until that is put right
 
 #### Scenario: Undo after confirming
 - **WHEN** the Claimant has confirmed the Bill's total, or it is on a submitted Claim

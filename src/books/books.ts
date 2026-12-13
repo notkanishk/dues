@@ -6,7 +6,7 @@ import { auditLog, bills, claimants as claimantsTable, claims, documentProblems,
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
-import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists } from "./reminders";
+import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
 import {
@@ -18,6 +18,7 @@ import {
   type BillState,
   type BillStatus,
   type ClaimAs,
+  coverable,
   claimable,
   type ClaimState,
   type ClaimStatus,
@@ -111,7 +112,7 @@ const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
  * The one place Books loads rows. Scoped to the Actor's Claimant: another Claimant's Expense is
  * simply absent, so callers answer not_found and existence does not leak (design D6). An admin's scope is everyone's.
  */
-async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], everyones = false) {
+async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], everyones = false, withDocuments = false) {
   const wanted = ids.filter(isUuid);
   if (wanted.length === 0) return [];
   const rows = await q
@@ -129,9 +130,12 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
     .orderBy(bills.id);
   const refundRows = await q.select().from(refunds).where(inArray(refunds.expenseId, found)).orderBy(refunds.id);
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
-  // Their documents: a Bill's auto-attach record (documents.auto_attach), and each Expense's Payment proofs.
+  // Their documents, only for what reads them (NEEDS_DOCUMENTS, notices): a Bill's auto-attach record (documents.auto_attach),
+  // and each Expense's Payment proofs. Absent otherwise: no Notice, no proofs.
   const billIds = billRows.map((r) => r.bill.id);
-  const documentRows = await q.select().from(documents).where(or(inArray(documents.expenseId, found), billIds.length ? inArray(documents.billId, billIds) : undefined));
+  const documentRows = withDocuments
+    ? await q.select().from(documents).where(or(inArray(documents.expenseId, found), billIds.length ? inArray(documents.billId, billIds) : undefined))
+    : [];
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = billRows
@@ -284,14 +288,15 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const merging = await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(inArray(bills.mergedInto, moved));
       return [0, [command.expenseId, ...(kept?.id ? [kept.id] : []), ...merging.map((r) => r.id)]];
     }
-    case "DismissAttachNotice":
+    case "AcknowledgeNotice":
       return [0, await expenseOf(tx, bills, command.billId)];
     case "UndoAttach":
     case "MoveAttach": {
-      // Any Expense with a duplicate's copy merged into the Bill, which refuses it. Move: the target, and a new Bill's key.
+      // Any Expense with a duplicate's copy merged into the Bill, which refuses it. Undo: the keys of the document's own
+      // invoice-only Expense and Bill; Move: the target, and an extra Bill's key.
       const merging = isUuid(command.billId) ? await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.mergedInto, command.billId)) : [];
       const named = [...(await expenseOf(tx, bills, command.billId)), ...merging.map((r) => r.id)];
-      return command.type === "MoveAttach" ? [1, [...named, command.toExpenseId]] : [0, named];
+      return command.type === "MoveAttach" ? [1, [...named, command.toExpenseId]] : [2, named];
     }
     case "AnswerSamePayment": {
       // The Expense it asks about, and any closed as a duplicate of either (an earlier Same thing kept it: refused).
@@ -348,7 +353,7 @@ async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ bi
  * Slice.peers for these Bills: the other Claimants holding each (sharedBills), whether theirs is a Payback, and a
  * colleague's copy already merged into it. Nothing else of theirs (owner PB4).
  */
-async function peersOf(tx: Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
+async function peersOf(tx: NodePgDatabase | Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
   if (!billIds.length) return {};
   const shared = (await sharedBills(tx)).filter((r) => billIds.includes(r.billId)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback }));
   const merged = await tx
@@ -411,17 +416,22 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
   }
 }
 
+/** The commands whose Bills' peers the core reads (Slice.peers): Payback links, and what would take a colleague's copy away. */
+const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach"]);
+/** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich"]);
+
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
-  const loaded = await loadExpenses(tx, actor, expenseIds);
+  const loaded = await loadExpenses(tx, actor, expenseIds, false, NEEDS_DOCUMENTS.has(command.type));
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   const side = await paybackSide(tx, actor, command);
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], true)) expenses[e.state.id] = e.state;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
-    command.type === "MarkAsPayback" || command.type === "OfferPaybackLink" || command.type === "KeepWhich" || command.type === "UndoKeepWhich" || command.type === "AnswerSamePayment" || command.type === "UndoAttach" || command.type === "MoveAttach"
+    NEEDS_PEERS.has(command.type)
       ? await peersOf(tx, loaded.flatMap((e) => e.state.bills.map((b) => b.id)))
       : command.type === "AnswerPaybackLink" && side
         ? await peersOf(tx, [side.billId])
@@ -464,6 +474,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   } else if (command.type === "CorrectExpense") {
     const owner = own(expenses, command.expenseId)?.claimantId;
     if (owner) links = await linksFor(tx, owner, command);
+  } else if (command.type === "UndoAttach") {
+    // The document's own invoice-only Expense goes where Intake would put it: its owner's preselected Fund and Purpose.
+    const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
+    if (owner) links = { ...NO_LINKS, fallback: await preselectedOf(tx, { claimantId: owner, roles: ["claimant"], via: "intake" }) };
   } else if (command.type === "DetachBill") {
     // The new Expense's paid-on is the Bill's date: judged in its owner's zone, as a Payment is.
     const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
@@ -605,8 +619,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       kind: state.kind ?? "shop",
       paidOn: row.paidOn,
       payment: state.amount,
-      // What a bill can still cover: the Bills waiting for a document, and any Open amount. A blank amount matches no bill.
-      openAmount: sum([deriveExpense(state).openAmount ?? zero, ...state.bills.filter(awaitsDocument).map((b) => b.amount!)]),
+      openAmount: coverable(state), // what a bill can still cover; a blank amount matches no bill
       payee: row.payee,
       vendor: row.vendor,
       payeeStandsFor: [], // ponytail: payee aliases arrive with payee memory (3.8b)
@@ -693,7 +706,6 @@ const SUBJECT = {
   invoice_waiting: "expenseId",
   mismatch: "expenseId",
   check_match: "billId",
-  auto_attached: "billId",
   couldnt_read: "expenseId",
   same_payment: "expenseId",
   claim_unpaid: "claimId",
@@ -750,7 +762,7 @@ function entityOf(event: Event): [Entity, string] {
     case "ProofMoveFromDuplicateUndone":
       return ["expense", event.toExpenseId];
     case "AutoAttached":
-    case "AttachNoticeDismissed":
+    case "NoticeAcknowledged":
     case "DocumentUnlinked":
     case "BillDocumentDetached":
       return ["bill", event.billId];
@@ -839,6 +851,11 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "ClaimSubmitted":
       // The latest submission's date; the name was given at the package build and is frozen from here (claims "Claim naming").
       await tx.update(claims).set({ status: "submitted", submittedOn: event.submittedOn, totalPaise: event.total.paise }).where(eq(claims.id, event.claimId));
+      // A Notice is said once: sent, its Bill's "Invoice added" is spent, and a recall does not bring it back.
+      await tx
+        .update(documents)
+        .set({ autoAttach: sql`jsonb_set(${documents.autoAttach}, '{notice}', 'false')` })
+        .where(and(isNotNull(documents.autoAttach), inArray(documents.billId, tx.select({ id: bills.id }).from(bills).where(eq(bills.claimId, event.claimId)))));
       return;
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
@@ -891,6 +908,7 @@ async function write(tx: Tx, event: Event, at: Date) {
         remarks: event.remarks,
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
+        movedFrom: event.movedFrom ?? null,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -903,7 +921,7 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount.paise, billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
+        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
       return;
@@ -931,13 +949,11 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "AutoAttached":
       await tx.update(documents).set({ autoAttach: event.attach }).where(eq(documents.paperlessId, event.paperlessId));
       return;
-    case "AttachNoticeDismissed":
+    case "NoticeAcknowledged":
       await tx.update(documents).set({ autoAttach: sql`jsonb_set(${documents.autoAttach}, '{notice}', 'false')` }).where(eq(documents.billId, event.billId));
       return;
-    case "DocumentUnlinked":
-      // Released, it stays taken (a repeat is a no-op) and linked to nothing; moved, the attach to the other Expense takes it anew.
-      if (event.released) await tx.update(documents).set({ billId: null, autoAttach: null, releasedAt: at }).where(eq(documents.paperlessId, event.paperlessId));
-      else await tx.delete(documents).where(eq(documents.paperlessId, event.paperlessId));
+    case "DocumentUnlinked": // the attach that follows takes it anew, on its new Bill
+      await tx.delete(documents).where(eq(documents.paperlessId, event.paperlessId));
       return;
     case "BillDocumentDetached": {
       const r = event.restored;
@@ -1522,6 +1538,27 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const problems = isAdmin(viewer(actor, view)) ? await db.select().from(documentProblems).orderBy(documentProblems.paperlessId) : [];
       const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.reason, since: p.updatedAt, claimantId: null }));
       return { ok: true as const, items: [...items, ...notTaken] };
+    },
+
+    /**
+     * The Actor's own Notices (GLOSSARY; reminders `notices`), each with its Bill's Reference: read beside the attention list,
+     * never part of it. Loads only the Expenses with a Notice standing, and any whose duplicate's copy is merged into one
+     * of its Bills (which refuses the Undo it offers).
+     */
+    async notices(actor: Actor) {
+      if (!mayEnter(actor)) return forbidden;
+      const standing = await db
+        .select({ billId: bills.id, expenseId: bills.expenseId })
+        .from(documents)
+        .innerJoin(bills, eq(documents.billId, bills.id))
+        .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+        .where(and(ownExpenses(actor), sql`(${documents.autoAttach} ->> 'notice')::boolean`));
+      const billIds = standing.map((r) => r.billId);
+      const merging = billIds.length ? await db.selectDistinct({ expenseId: bills.expenseId }).from(bills).where(inArray(bills.mergedInto, billIds)) : [];
+      const loaded = await loadExpenses(db, actor, [...new Set([...standing, ...merging].map((r) => r.expenseId))], false, true);
+      const reference = new Map(loaded.flatMap((e) => e.bills.map((b) => [b.id, b.reference])));
+      const said = notices(loaded.map((e) => e.state), await peersOf(db, billIds));
+      return { ok: true as const, notices: said.map((n) => ({ ...n, reference: reference.get(n.billId)! })) };
     },
 
     /**

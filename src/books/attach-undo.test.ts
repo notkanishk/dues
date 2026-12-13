@@ -4,13 +4,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { bills, claims, documents, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
-import type { Actor, Job } from "./core";
+import { type Actor, type BillState, type Command, decide, type ExpenseState, type Job, type Slice } from "./core";
+import { notices } from "./reminders";
 
 // After an auto-attach (bill-matching "Dues says what an auto-attach did"; tasks 3.6a/3.6b): the attention item said once,
 // UndoAttach and MoveAttach; "Same payment as E-x?" answered (document-intake); "Add a bill" on an entry (2.8a/2.8b).
 // Through Books' Interface on a real Postgres, as Intake logs documents. Fresh Claimants and amounts; invented shops.
 
 const NOW = new Date("2026-11-25T06:30:00.000Z");
+const MICKEY: Actor = { claimantId: "00000000-0000-7000-8000-00000000000a", roles: ["claimant"], via: "session" };
 const jobs: Job[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
 const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
@@ -53,20 +55,43 @@ beforeAll(() => {
 });
 afterAll(() => pool.end());
 
-describe("Auto-attach message (3.6a)", () => {
-  it("a ₹2,100.00 invoice auto-attaches to the Sample Tools Order Solder: one item with ₹2,770.00 still expected, until dismissed", async () => {
+const noticesOf = async (actor: Actor) => {
+  const read = await books.notices(actor);
+  if (!read.ok) throw new Error("expected notices");
+  return read.notices;
+};
+const revised = (actor: Actor, billId: string, paise: number) => books.execute(intake(actor), { type: "ReviseExtraction", billId, total: rupees(paise) });
+/** A draft of these Bills, named as its package build would name it (no command names one). */
+const draft = async (actor: Actor, billIds: string[]) => {
+  const created = ok(await books.execute(actor, { type: "CreateClaim", billIds })).events[0];
+  if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
+  await db.update(claims).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claims.id, created.claimId));
+  return created.claimId;
+};
+/** The document's own invoice-only Expense Undo logged, and its Bill. */
+const unmatched = (result: Result) => {
+  const events = ok(result).events;
+  const e = events.find((x) => x.type === "ExpenseLogged");
+  const b = events.find((x) => x.type === "BillAdded");
+  if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected the document's own Expense");
+  return { expenseId: e.expenseId, billId: b.billId };
+};
+
+describe("Invoice added: a Notice (3.6a)", () => {
+  it("a ₹2,100.00 invoice auto-attaches to the Sample Tools Order Solder: one Notice with ₹2,770.00 still expected, never an attention item, until acknowledged", async () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487000);
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 210000));
-    const said = (await itemsOf(mickey)).filter((i) => i.rule === "auto_attached");
-    expect(said).toEqual([
-      expect.objectContaining({ rule: "auto_attached", expenseId: order.expenseId, billId, amount: rupees(210000), shop: "Sample Tools", whatFor: "Solder", stillExpected: rupees(277000) }),
+    expect(await noticesOf(mickey)).toEqual([
+      expect.objectContaining({ notice: "invoice_added", title: "Invoice added", expenseId: order.expenseId, billId, amount: rupees(210000), vendor: "Sample Tools", whatFor: "Solder", stillExpected: rupees(277000) }),
     ]);
-    const dismissed = ok(await books.execute(mickey, { type: "DismissAttachNotice", billId }));
-    expect(dismissed.events.map((e) => e.type)).toEqual(["AttachNoticeDismissed"]);
-    expect((await itemsOf(mickey)).filter((i) => i.rule === "auto_attached")).toEqual([]);
-    // Dismissed is not undone: Undo still works from the Bill.
+    expect((await itemsOf(mickey)).map((i) => i.title)).not.toContain("Invoice added");
+    const acknowledged = ok(await books.execute(mickey, { type: "AcknowledgeNotice", billId }));
+    expect(acknowledged.events.map((e) => e.type)).toEqual(["NoticeAcknowledged"]);
+    expect(await noticesOf(mickey)).toEqual([]);
+    expect(await books.execute(mickey, { type: "AcknowledgeNotice", billId })).toEqual({ ok: false, reason: "invalid_transition" });
+    // Acknowledged is not undone: Undo still works from the Bill.
     ok(await books.execute(mickey, { type: "UndoAttach", billId }));
   });
 
@@ -74,35 +99,63 @@ describe("Auto-attach message (3.6a)", () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487000);
     ok(await invoice(mickey, paperlessId(), 210000, { expenseId: order.expenseId }));
-    expect((await itemsOf(mickey)).filter((i) => i.rule === "auto_attached")).toEqual([]);
+    expect(await noticesOf(mickey)).toEqual([]);
+  });
+
+  it("said once: submitted on a Claim, it is spent, and a recall does not bring it back", async () => {
+    const mickey = claimant();
+    await logged(mickey, "shop", 45500, "Gizmo Parts Bazaar");
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 45500, { vendor: "Gizmo Parts Bazaar" }));
+    const claimId = await draft(mickey, [billId]);
+    expect(await noticesOf(mickey)).toEqual([expect.objectContaining({ billId })]); // on a draft, Undo still takes it
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    expect(await noticesOf(mickey)).toEqual([]);
   });
 });
 
 describe("UndoAttach (3.6b)", () => {
-  it("Undo: the split Bill is gone, ₹4,870.00 is expected again, the document is back in paperless's Inbox and stays taken", async () => {
+  it("Undo: the split Bill is gone, ₹4,870.00 is expected again, and the invoice is its own invoice-only Expense, listed", async () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487000);
     const id = paperlessId();
-    const billId = attachedBill(await invoice(mickey, id, 210000, { orderRef: "ORD-77" }));
+    const billId = attachedBill(await invoice(mickey, id, 210000, { orderRef: "ORD-77", vendor: "Sample Tools" }));
     const preview = await books.preview(mickey, { type: "UndoAttach", billId });
-    expect(preview).toMatchObject({ ok: true, jobs: [{ name: "paperless.setTags", data: { paperlessId: id, unlinked: true, addTags: ["inbox"] } }] });
     jobs.length = 0;
-    const result = ok(await books.execute(mickey, { type: "UndoAttach", billId }));
-    expect(result.events).toEqual([
-      { type: "DocumentUnlinked", billId, expenseId: order.expenseId, paperlessId: id, released: true },
+    const result = await books.execute(mickey, { type: "UndoAttach", billId });
+    const own = unmatched(result);
+    expect(preview).toMatchObject({ ok: true, events: ok(result).events.map((e) => ({ type: e.type })) });
+    expect(ok(result).events).toEqual([
+      { type: "DocumentUnlinked", billId, expenseId: order.expenseId, paperlessId: id, toExpenseId: own.expenseId, over: null },
       { type: "BillWithdrawn", billId, expenseId: order.expenseId, amount: rupees(210000) },
       { type: "ExpectedBillIncreased", billId: order.billId, expenseId: order.expenseId, amount: rupees(487000) },
       { type: "OrderRefCleared", expenseId: order.expenseId, orderRef: "ORD-77" },
+      expect.objectContaining({ type: "ExpenseLogged", expenseId: own.expenseId, claimantId: mickey.claimantId, kind: "shop", amount: rupees(210000), paidOn: "2026-11-21", vendor: "Sample Tools", orderRef: "ORD-77", paymentMethodId: null, source: "document" }),
+      expect.objectContaining({ type: "BillAdded", billId: own.billId, expenseId: own.expenseId, kind: "invoice", amount: rupees(210000), fulfilledOn: "2026-11-21", paperlessId: id }),
     ]);
-    expect(jobs).toEqual([{ name: "paperless.setTags", data: { paperlessId: id, unlinked: true, addTags: ["inbox"], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"] } }]);
+    expect(jobs).toEqual([{ name: "paperless.setTags", data: { billId: own.billId, paperlessId: id, addTags: ["reimb:ready"], removeTags: ["inbox"] } }]);
     expect(await billRow(billId)).toBeUndefined();
     expect(await billRow(order.billId)).toMatchObject({ amountPaise: 487000, cancelledAt: null, paperlessId: null });
     expect((await db.select().from(expenses).where(eq(expenses.id, order.expenseId)))[0]!.orderRef).toBeNull();
-    expect(await documentRow(id)).toMatchObject({ billId: null, expenseId: null, autoAttach: null });
-    expect((await itemsOf(mickey)).filter((i) => i.rule === "auto_attached")).toEqual([]);
+    expect(await documentRow(id)).toMatchObject({ billId: own.billId, expenseId: null, autoAttach: null });
+    expect(await noticesOf(mickey)).toEqual([]);
     // Taken still: a repeated webhook changes nothing, and a second Undo is refused.
     expect(ok(await invoice(mickey, id, 210000)).events).toEqual([]);
     expect(await books.execute(mickey, { type: "UndoAttach", billId })).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("after a late Reading revised ₹2,100.00 to ₹2,150.00: Undo gives the Order back ₹2,150.00, so ₹4,870.00 is covered and nothing is lost", async () => {
+    const mickey = claimant();
+    const order = await logged(mickey, "online", 487000);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    ok(await revised(mickey, billId, 215000));
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 272000 });
+    const own = unmatched(await books.execute(mickey, { type: "UndoAttach", billId }));
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 487000 });
+    expect(await billRow(own.billId)).toMatchObject({ amountPaise: 215000 });
+    const read = await books.expense(mickey, order.expenseId);
+    if (!read.ok) throw new Error("expected the Order");
+    expect(read.expense.bills.filter((b) => b.status !== "cancelled").map((b) => b.amount)).toEqual([rupees(487000)]);
   });
 
   it("Undo onto a shop's waiting Bill: it waits again with its own amount and nothing of the document", async () => {
@@ -111,11 +164,11 @@ describe("UndoAttach (3.6b)", () => {
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 45000, { vendor: "Gizmo Parts Bazaar" }));
     expect(billId).toBe(bought.billId);
-    const before = (await billRow(billId))!;
-    expect(before).toMatchObject({ kind: "invoice", paperlessId: id });
-    const result = ok(await books.execute(mickey, { type: "UndoAttach", billId }));
-    expect(result.events.map((e) => e.type)).toEqual(["DocumentUnlinked", "BillDocumentDetached"]);
+    expect(await billRow(billId)).toMatchObject({ kind: "invoice", paperlessId: id });
+    const result = await books.execute(mickey, { type: "UndoAttach", billId });
+    expect(ok(result).events.map((e) => e.type)).toEqual(["DocumentUnlinked", "BillDocumentDetached", "ExpenseLogged", "BillAdded"]);
     expect(await billRow(billId)).toMatchObject({ kind: null, amountPaise: 45000, billNo: null, billDate: null, fulfilledOn: "2026-11-19", paperlessId: null, vendor: null, remarks: null });
+    expect(await documentRow(id)).toMatchObject({ billId: unmatched(result).billId });
   });
 
   it("refused once something depends on it: a confirmed field (invalid_transition), a submitted Claim (locked)", async () => {
@@ -124,15 +177,13 @@ describe("UndoAttach (3.6b)", () => {
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45100, { vendor: "Gizmo Parts Bazaar" }));
     ok(await books.execute(mickey, { type: "ConfirmFields", billId, fields: ["total"] }));
     expect(await books.execute(mickey, { type: "UndoAttach", billId })).toEqual({ ok: false, reason: "invalid_transition" });
-    expect((await itemsOf(mickey)).filter((i) => i.rule === "auto_attached")).toEqual([]);
+    expect(await noticesOf(mickey)).toEqual([]);
 
     const minnie = claimant();
     await logged(minnie, "shop", 45200, "Gizmo Parts Bazaar");
     const sent = attachedBill(await invoice(minnie, paperlessId(), 45200, { vendor: "Gizmo Parts Bazaar" }));
-    const created = ok(await books.execute(minnie, { type: "CreateClaim", billIds: [sent] })).events[0];
-    if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
-    await db.update(claims).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claims.id, created.claimId));
-    ok(await books.execute(minnie, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    const claimId = await draft(minnie, [sent]);
+    ok(await books.execute(minnie, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
     expect(await books.execute(minnie, { type: "UndoAttach", billId: sent })).toEqual({ ok: false, reason: "locked" });
   });
 
@@ -142,19 +193,19 @@ describe("UndoAttach (3.6b)", () => {
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45300, { vendor: "Gizmo Parts Bazaar" }));
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [billId] }));
     const result = ok(await books.execute(mickey, { type: "UndoAttach", billId }));
-    expect(result.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "DocumentUnlinked", "BillDocumentDetached", "DraftClaimRemoved"]);
+    expect(result.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "DocumentUnlinked", "BillDocumentDetached", "ExpenseLogged", "BillAdded", "DraftClaimRemoved"]);
   });
 
   it("another Claimant's Bill is not_found", async () => {
     const mickey = claimant();
     await logged(mickey, "shop", 45400, "Gizmo Parts Bazaar");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45400, { vendor: "Gizmo Parts Bazaar" }));
-    for (const command of [{ type: "UndoAttach", billId }, { type: "DismissAttachNotice", billId }] as const) expect(await books.execute(claimant(), command)).toEqual({ ok: false, reason: "not_found" });
+    for (const command of [{ type: "UndoAttach", billId }, { type: "AcknowledgeNotice", billId }] as const) expect(await books.execute(claimant(), command)).toEqual({ ok: false, reason: "not_found" });
   });
 });
 
 describe("MoveAttach (3.6b)", () => {
-  it("Move: the split is undone on the Order, and the invoice attaches to the other Expense as Intake would have", async () => {
+  it("onto a Bill that does not fit (₹2,100.00 onto a ₹1,500.00 shop's): an extra Bill, its over-coverage reported, and filing it blocked until put right", async () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
@@ -162,23 +213,92 @@ describe("MoveAttach (3.6b)", () => {
     const billId = attachedBill(await invoice(mickey, id, 210000));
     jobs.length = 0;
     const result = ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId }));
+    const extra = attachedBill(result);
     expect(result.events).toEqual([
-      { type: "DocumentUnlinked", billId, expenseId: order.expenseId, paperlessId: id, released: false },
+      { type: "DocumentUnlinked", billId, expenseId: order.expenseId, paperlessId: id, toExpenseId: other.expenseId, over: rupees(210000) },
       { type: "BillWithdrawn", billId, expenseId: order.expenseId, amount: rupees(210000) },
       { type: "ExpectedBillIncreased", billId: order.billId, expenseId: order.expenseId, amount: rupees(487000) },
-      expect.objectContaining({ type: "BillDocumentAttached", billId: other.billId, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000) }),
+      expect.objectContaining({ type: "BillAdded", billId: extra, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000), fulfilledOn: "2026-11-21", movedFrom: order.expenseId }),
     ]);
-    expect(jobs).toEqual([{ name: "paperless.setTags", data: { billId: other.billId, paperlessId: id, addTags: ["reimb:ready"], removeTags: ["inbox"] } }]);
-    expect(await documentRow(id)).toMatchObject({ billId: other.billId, autoAttach: null });
-    expect((await itemsOf(mickey)).filter((i) => i.rule === "auto_attached")).toEqual([]);
+    expect(extra).not.toBe(other.billId);
+    expect(await billRow(other.billId)).toMatchObject({ paperlessId: null, amountPaise: 150000 }); // still waiting for its own invoice
+    expect(jobs).toEqual([{ name: "paperless.setTags", data: { billId: extra, paperlessId: id, addTags: ["reimb:ready"], removeTags: ["inbox"] } }]);
+    expect(await documentRow(id)).toMatchObject({ billId: extra, autoAttach: null });
+    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] })).toEqual({ ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" });
+    expect(await noticesOf(mickey)).toEqual([]);
   });
 
-  it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition)", async () => {
+  it("onto a Bill waiting for it that fits as Intake would match it: attached there, and the order number moves with it", async () => {
     const mickey = claimant();
-    await logged(mickey, "online", 487100);
-    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const order = await logged(mickey, "online", 487000);
+    const id = paperlessId();
+    const billId = attachedBill(await invoice(mickey, id, 210000, { orderRef: "ORD-88" }));
+    const other = await logged(mickey, "shop", 210000, "Duckburg Components", "Wire");
+    const result = ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId }));
+    expect(result.events).toEqual([
+      { type: "DocumentUnlinked", billId, expenseId: order.expenseId, paperlessId: id, toExpenseId: other.expenseId, over: null },
+      { type: "BillWithdrawn", billId, expenseId: order.expenseId, amount: rupees(210000) },
+      { type: "ExpectedBillIncreased", billId: order.billId, expenseId: order.expenseId, amount: rupees(487000) },
+      { type: "OrderRefCleared", expenseId: order.expenseId, orderRef: "ORD-88" },
+      expect.objectContaining({ type: "BillDocumentAttached", billId: other.billId, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000), fulfilledOn: "2026-11-19" }),
+      { type: "OrderRefSaved", expenseId: other.expenseId, orderRef: "ORD-88" },
+    ]);
+    expect((await db.select().from(expenses).where(eq(expenses.id, other.expenseId)))[0]!.orderRef).toBe("ORD-88");
+  });
+
+  it("an added Bill moved onto an entry without a bill: its No bill becomes the invoice (AddBillToEntry's path), no second Bill", async () => {
+    const mickey = claimant();
+    const bought = await logged(mickey, "shop", 500000, "Gizmo Parts Bazaar");
+    ok(await invoice(mickey, paperlessId(), 500000, { vendor: "Gizmo Parts Bazaar" }));
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: bought.expenseId, amount: rupees(700000) }));
+    const id = paperlessId();
+    const billId = attachedBill(await invoice(mickey, id, 200000, { vendor: "Gizmo Parts Bazaar" }));
+    expect(billId).not.toBe(bought.billId); // added: no Bill was waiting
+    const [e, b] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "shop", amount: rupees(200000), paidOn: "2026-11-20", whatFor: "Soldering tips", payee: "Gizmo Parts Bazaar" })).events;
+    if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected an entry");
+    const result = ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: e.expenseId }));
+    expect(result.events).toEqual([
+      { type: "DocumentUnlinked", billId, expenseId: bought.expenseId, paperlessId: id, toExpenseId: e.expenseId, over: null },
+      { type: "BillWithdrawn", billId, expenseId: bought.expenseId, amount: rupees(200000) },
+      expect.objectContaining({ type: "BillDocumentAttached", billId: b.billId, expenseId: e.expenseId, kind: "invoice", amount: rupees(200000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)", paperlessId: id }),
+    ]);
+  });
+
+  it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {
+    const mickey = claimant();
+    const order = await logged(mickey, "online", 487100);
+    const id = paperlessId();
+    const billId = attachedBill(await invoice(mickey, id, 210000));
     const dexters = await logged(claimant(), "shop", 210000);
     expect(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: dexters.expenseId })).toEqual({ ok: false, reason: "not_found" });
+    const closed = await logged(mickey, "online", 300000, "Duckburg Components", "Wire");
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: closed.expenseId, reason: "written_off", refunds: {} }));
+    expect(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: closed.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await documentRow(id)).toMatchObject({ billId, autoAttach: expect.objectContaining({ expenseId: order.expenseId }) });
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 277100 });
+  });
+});
+
+describe("Undo and Move refused where a Payback or a merge depends on the Bill; the Notice offers neither", () => {
+  const bill = (b: Partial<BillState> & { id: string }): BillState => ({ kind: null, amount: rupees(30000), billNo: null, billDate: null, fulfilledOn: "2026-11-19", paperlessId: null, differs: false, remarks: null, cancelled: false, closedAs: null, fromBillId: null, claim: null, ...b });
+  const expense = (e: Partial<ExpenseState> & { id: string; bills: BillState[] }): ExpenseState => ({ claimantId: MICKEY.claimantId, draft: false, closedReason: null, kind: "shop", amount: rupees(75000), payee: "Gizmo Parts Bazaar", paidOn: "2026-11-19", whatFor: "Solder", fundId: "f-1", purposeId: null, paymentMethodId: null, refunds: [], writtenOff: rupees(0), ...e });
+  const attached = bill({ id: "b-1", kind: "invoice", amount: rupees(45000), billNo: "SI-1", billDate: "2026-11-21", paperlessId: 41, autoAttach: { expenseId: "e-1", as: "added", unmatched: { kind: "shop", orderRef: null }, notice: true } });
+  // A Fulfilled Bill still waiting for its invoice counts as still expected.
+  const bought = expense({ id: "e-1", bills: [attached, bill({ id: "b-2" })] });
+  const refused = (slice: Omit<Slice, "newIds">) =>
+    (["UndoAttach", "MoveAttach"] as const).map((type) => decide({ newIds: ["n-1", "n-2"], ...slice }, { type, billId: "b-1", toExpenseId: "e-9" } as Command, MICKEY, NOW));
+
+  it("standing: the Notice counts every Bill still waiting for its invoice", () => {
+    expect(notices([bought])).toEqual([expect.objectContaining({ billId: "b-1", vendor: "Gizmo Parts Bazaar", stillExpected: rupees(30000) })]);
+  });
+
+  it.each([
+    ["a colleague's copy merged into it (a confirmed Payback link)", { expenses: { "e-1": bought }, peers: { "b-1": [{ claimantId: "c-2", payback: false, merged: true as const }] } }],
+    ["offered to link as a Payback", { expenses: { "e-1": expense({ id: "e-1", bills: [{ ...attached, paybackOffered: true }] }) } }],
+    ["a duplicate's copy merged into it (Same thing)", { expenses: { "e-1": bought, "e-2": expense({ id: "e-2", closedReason: "duplicate", bills: [bill({ id: "b-3", kind: "invoice", paperlessId: 41, mergedInto: "b-1" })] }) } }],
+  ])("%s: both refused, and no Notice", (_, slice) => {
+    expect(refused(slice)).toEqual([{ ok: false, reason: "invalid_transition" }, { ok: false, reason: "invalid_transition" }]);
+    expect(notices(Object.values(slice.expenses), "peers" in slice ? slice.peers : {})).toEqual([]);
   });
 });
 
@@ -224,6 +344,16 @@ describe("Same payment as E-x? (document-intake)", () => {
     expect((await itemsOf(mickey)).filter((i) => i.rule === "same_payment")).toEqual(asked);
   });
 
+  it("same, refused when the one closing cannot close (money back on it): says keeping the other would be taken; a malformed answer names the field", async () => {
+    const mickey = claimant();
+    newExpense(await confirmation(mickey, paperlessId(), 50000));
+    const asker = newExpense(await confirmation(mickey, paperlessId(), 50000));
+    const bill = (await db.select().from(bills).where(eq(bills.expenseId, asker.expenseId)))[0]!;
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: bill.id, amount: rupees(10000), reason: "partial" }));
+    expect(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "same" })).toEqual({ ok: false, reason: "invalid_transition", detail: "money_back", keepOther: true });
+    expect(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "maybe" as "same" })).toEqual({ ok: false, reason: "validation", field: "answer" });
+  });
+
   it("different: the question is cleared and not asked again", async () => {
     const mickey = claimant();
     newExpense(await confirmation(mickey, paperlessId(), null));
@@ -250,28 +380,47 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
     jobs.length = 0;
     const result = ok(await invoice(mickey, id, 61000, { expenseId, vendor: "Gizmo Parts Bazaar", billNo: "GP-118" }));
     expect(result.events).toEqual([
-      { type: "BillDocumentAttached", billId, expenseId, kind: "invoice", amount: rupees(61000), billNo: "GP-118", billDate: "2026-11-21", fulfilledOn: "2026-11-20", paperlessId: id, remarks: null, vendor: "Gizmo Parts Bazaar" },
+      { type: "BillDocumentAttached", billId, expenseId, kind: "invoice", amount: rupees(61000), billNo: "GP-118", billDate: "2026-11-21", fulfilledOn: "2026-11-20", paperlessId: id, remarks: "No bill (cash)", vendor: "Gizmo Parts Bazaar" },
     ]);
     expect(jobs).toEqual([{ name: "paperless.setTags", data: { billId, paperlessId: id, addTags: ["reimb:ready"], removeTags: ["inbox"] } }]);
     const read = await books.expense(mickey, expenseId);
     if (!read.ok) throw new Error("expected the entry");
-    expect(read.expense.bills).toEqual([expect.objectContaining({ id: billId, kind: "invoice", amount: rupees(61000), confirmed: false, remarks: null, status: "ready" })]);
-    expect((await itemsOf(mickey)).filter((i) => i.rule === "auto_attached")).toEqual([]);
+    expect(read.expense.bills).toEqual([expect.objectContaining({ id: billId, kind: "invoice", amount: rupees(61000), confirmed: false, remarks: "No bill (cash)", status: "ready" })]);
+    expect(await noticesOf(mickey)).toEqual([]);
   });
 
-  it("a total that couldn't be read keeps the entry's amount, and the document stays in the Inbox until review", async () => {
+  const unreadBill = (actor: Actor, expenseId: string) =>
+    books.execute(intake(actor), {
+      type: "LogDocument",
+      paperlessId: paperlessId(),
+      read: { type: "bill", total: null, billDate: "2026-11-21", vendor: null, platform: null, orderRef: null, expenseId },
+      billKind: "informal",
+    });
+
+  it("a total that couldn't be read is left blank, stopped for review (Couldn't read), not filled in as if read; the entry's remarks stay", async () => {
     const mickey = claimant();
     const { expenseId, billId } = await entry(mickey);
     jobs.length = 0;
-    const result = ok(
-      await books.execute(intake(mickey), {
-        type: "LogDocument",
-        paperlessId: paperlessId(),
-        read: { type: "bill", total: null, billDate: "2026-11-21", vendor: null, platform: null, orderRef: null, expenseId },
-        billKind: "informal",
-      }),
-    );
-    expect(result.events).toEqual([expect.objectContaining({ type: "BillDocumentAttached", billId, kind: "informal", amount: rupees(60000), remarks: "Informal/raw bill attached" })]);
+    const result = ok(await unreadBill(mickey, expenseId));
+    expect(result.events).toEqual([expect.objectContaining({ type: "BillDocumentAttached", billId, kind: "informal", amount: null, remarks: "No bill (cash)" })]);
+    expect(jobs).toEqual([]);
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "couldnt_read")).toEqual([expect.objectContaining({ expenseId })]);
+  });
+
+  it("on a Draft Claim the money never changes: a ₹610.00 or unread total keeps the entry's ₹600.00, marked differs, stopped for review", async () => {
+    const mickey = claimant();
+    const read = await entry(mickey);
+    const claimId = await draft(mickey, [read.billId]);
+    jobs.length = 0;
+    const id = paperlessId();
+    expect(ok(await invoice(mickey, id, 61000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar" })).events).toEqual([
+      expect.objectContaining({ type: "BillDocumentAttached", billId: read.billId, kind: "invoice", amount: rupees(60000), differs: true, paperlessId: id }),
+    ]);
+    expect(await billRow(read.billId)).toMatchObject({ amountPaise: 60000, differsFromDocument: true, paperlessId: id });
+
+    const unread = await entry(mickey);
+    ok(await books.execute(mickey, { type: "AddBill", claimId, billId: unread.billId }));
+    expect(ok(await unreadBill(mickey, unread.expenseId)).events).toEqual([expect.objectContaining({ type: "BillDocumentAttached", billId: unread.billId, amount: rupees(60000), differs: true })]);
     expect(jobs).toEqual([]);
   });
 });

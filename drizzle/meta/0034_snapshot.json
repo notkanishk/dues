@@ -1,5 +1,5 @@
 {
-  "id": "431bd073-fca3-4804-90c1-8c24c55bcbbd",
+  "id": "5dbdba48-5aa0-4ae6-9ceb-1c19d0d80c6e",
   "prevId": "5f15e601-83e3-4247-b6d6-b0d45a56b714",
   "version": "7",
   "dialect": "postgresql",
@@ -796,12 +796,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "released_at": {
-          "name": "released_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "moved_from": {
           "name": "moved_from",
           "type": "uuid",
@@ -910,7 +904,7 @@
       "checkConstraints": {
         "documents_names_one": {
           "name": "documents_names_one",
-          "value": "num_nonnulls(\"documents\".\"expense_id\", \"documents\".\"bill_id\") = case when \"documents\".\"released_at\" is null then 1 else 0 end"
+          "value": "num_nonnulls(\"documents\".\"expense_id\", \"documents\".\"bill_id\") = 1"
         }
       },
       "isRLSEnabled": false

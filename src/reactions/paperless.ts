@@ -3,9 +3,9 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgBoss, WorkOptions } from "pg-boss";
 import type { Tx } from "@/src/books/books";
 import type { Job, SetTags } from "@/src/books/core";
-import { bills, claims, documents, expenses } from "@/src/db/schema";
+import { bills, claims, expenses } from "@/src/db/schema";
 import { monetary, money } from "@/src/money/money";
-import type { Annotation, Paperless } from "@/src/paperless/paperless";
+import type { Paperless } from "@/src/paperless/paperless";
 
 // Paperless write-back (design §10 Reactions, D8; tasks 3.11, 3.12): after Books commits, each document the job names
 // gets the job's tag change and, read from Postgres at run time, its document type, correspondent and custom fields
@@ -18,8 +18,6 @@ export type WriteBackDeps = { db: NodePgDatabase; paperless: Paperless };
 /** The Reaction. Throws when paperless should be tried again later (or is set up wrong), so the queue retries the job. */
 export const writeBack = ({ db, paperless }: WriteBackDeps) =>
   async (job: SetTags): Promise<void> => {
-    // A document Undo linked to nothing (UndoAttach): no Bill holds it, so only the tags, and the Dues fields cleared.
-    if ("unlinked" in job) return annotated(paperless, job.paperlessId, { addTags: job.addTags, removeTags: job.removeTags, fields: { "Expense ID": null, "Bill ID": null, Amount: null, "Bill no": null } });
     const except = "exceptBillIds" in job && job.exceptBillIds?.length ? notInArray(bills.id, [...job.exceptBillIds]) : undefined;
     const target = "billId" in job ? eq(bills.id, job.billId) : "claimId" in job ? eq(bills.claimId, job.claimId) : eq(bills.expenseId, job.expenseId);
     const rows = await db
@@ -29,7 +27,7 @@ export const writeBack = ({ db, paperless }: WriteBackDeps) =>
       // Never a colleague's merged copy (PB3): it shares the Payback's Bill's document, which is the payer's to write.
       .where(and(target, except, isNotNull(bills.paperlessId), isNull(bills.paidBackInto)));
     for (const row of rows) {
-      await annotated(paperless, row.paperlessId!, {
+      const result = await paperless.annotate(row.paperlessId!, {
         addTags: job.addTags,
         removeTags: job.removeTags,
         ...(row.kind && TYPES[row.kind] && { type: TYPES[row.kind] }),
@@ -42,20 +40,15 @@ export const writeBack = ({ db, paperless }: WriteBackDeps) =>
           ...("fields" in job && job.fields),
         },
       });
+      // Deleted in paperless, or hidden from the service account (a missing object-level grant answers the same, task
+      // 3.13): no retry brings it back, so the others go on, and the heartbeat counts it.
+      if (result.status === "not_found") {
+        notFound++;
+        console.warn(`paperless write-back: document ${row.paperlessId} not found, skipped`);
+      }
+      else if (result.status !== "ok") throw new Error(`paperless write-back to document ${row.paperlessId}: ${JSON.stringify(result)}`);
     }
   };
-
-/**
- * One document's write. Deleted in paperless, or hidden from the service account (a missing object-level grant answers the
- * same, task 3.13): no retry brings it back, so the others go on, and the heartbeat counts it. Anything else throws.
- */
-async function annotated(paperless: Paperless, paperlessId: number, annotation: Annotation) {
-  const result = await paperless.annotate(paperlessId, annotation);
-  if (result.status === "not_found") {
-    notFound++;
-    console.warn(`paperless write-back: document ${paperlessId} not found, skipped`);
-  } else if (result.status !== "ok") throw new Error(`paperless write-back to document ${paperlessId}: ${JSON.stringify(result)}`);
-}
 
 // ponytail: counted since the worker started, so a restart resets it; the warnings stay in the log.
 let notFound = 0;
@@ -82,9 +75,7 @@ const QUEUE = { policy: "key_strict_fifo", retryLimit: 20, retryDelay: 30, retry
 /** The Claimant whose books the job retags: its ordering key. */
 async function claimantOf(tx: Tx, job: SetTags): Promise<string> {
   const [row] =
-    "unlinked" in job
-      ? await tx.select({ id: documents.claimantId }).from(documents).where(eq(documents.paperlessId, job.paperlessId))
-      : "billId" in job
+    "billId" in job
       ? await tx.select({ id: expenses.claimantId }).from(bills).innerJoin(expenses, eq(expenses.id, bills.expenseId)).where(eq(bills.id, job.billId))
       : "claimId" in job
         ? await tx.select({ id: claims.claimantId }).from(claims).where(eq(claims.id, job.claimId))
