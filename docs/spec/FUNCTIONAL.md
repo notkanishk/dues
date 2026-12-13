@@ -320,7 +320,7 @@ Rule: a dashboard list is one that should be empty, and filters read link fields
 
 **Own uploads:** paperless adds `inbox` to every consumed document, including the tracker's own uploads (Claim forms, Amazon invoices, the historic import). The tracker removes `inbox` from them, or Inbox never empties.
 
-**API use by the tracker:** service-account token; `GET /api/documents/<id>/` (+ OCR content) on webhook; `custom_field_query` to find by Expense/Bill ID; `bulk_edit` to set tags/fields on confirm; `post_document` (+ `/api/tasks/`) for uploads (claim forms, Amazon invoices).
+**API use by the tracker:** service-account token; `GET /api/documents/<id>/` (+ OCR content) on webhook; `custom_field_query` to find by Expense/Bill ID; one `PATCH /api/documents/<id>/` per document to set its tags, type, correspondent and fields (the full tag set, read first); `post_document` (+ `/api/tasks/`) for uploads (claim forms, Amazon invoices).
 
 ## 6. File storage (ADR 0004)
 

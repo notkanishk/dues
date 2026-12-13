@@ -44,6 +44,12 @@ export function formatRupees(m: Money): string {
   return `${sign}₹${indian.format(rupees)}.${rest}`;
 }
 
+/** paperless's monetary custom field (the Amount field): "INR2500.00", currency code then plain rupees, paise exactly as stored. */
+export function monetary(m: Money): string {
+  const { sign, rupees, rest } = split(m.paise);
+  return `${m.currency}${sign}${rupees}.${rest}`;
+}
+
 /** A Claim line's amount as the form prints it: "1180.25/-", no ₹ and no grouping, paise exactly as stored. */
 export function formAmount(m: Money): string {
   const { sign, rupees, rest } = split(m.paise);
