@@ -20,6 +20,7 @@ import {
   MAKERSPACE,
   NO_LINKS,
   claimView,
+  coverable,
   type ClaimStatus,
   type Slice,
 } from "./core";
@@ -4038,8 +4039,8 @@ describe("auto-attach Undo and Move", () => {
   });
 
   it("Undo of an added Bill after a Reading moved ₹50.00 off the expected Bill: the expected Bill gets it back", () => {
-    // Order ₹4,870.00: ₹870.00 expected and ₹4,000.00 arrived, waiting. The ₹2,100.00 invoice is added (not split).
-    const parts = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(87000) }), bill({ id: "w-1", amount: rupees(400000), fulfilledOn: "2026-11-19" })] });
+    // Order ₹4,870.00: ₹870.00 expected and ₹1,000.00 arrived, waiting. The ₹2,100.00 invoice splits neither: it is added.
+    const parts = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(87000) }), bill({ id: "w-1", amount: rupees(100000), fulfilledOn: "2026-11-19" })] });
     const candidates = [{ id: "e-1", kind: "online", paidOn: "2026-11-19", payment: rupees(487000), openAmount: rupees(487000), payee: "Sample Tools", vendor: "Sample Tools", payeeStandsFor: [], orderRef: null, payback: false, invoiceOnly: false, upiRefs: [], proofReceivedAt: null }] as Slice["candidates"];
     const read = { type: "bill", total: rupees(210000), billDate: "2026-11-19", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
     const logged = run({ expenses: { "e-1": parts }, newIds: ["n-1", "b-1"], candidates }, { type: "LogDocument", paperlessId: 41, read, billKind: "invoice", billNo: "SI-1" } as Command, intake);
@@ -4049,6 +4050,44 @@ describe("auto-attach Undo and Move", () => {
     const undone = run({ ...revised.after, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "b-1" });
     expect(undone.after.expenses["n-2"]!.amount).toEqual(rupees(215000));
     expect(amountOf(undone.after, "e-1", "b-0")).toBe(87000);
+  });
+
+  // Owner Q5, 14 Dec 2026: several Bills waiting on one Order. A smaller invoice splits the delivered waiting Bill, as the
+  // expected Bill's split does, so one purchase never ends up across two Expenses.
+  const invoiceOn = (slice: Slice, paise: number, paperlessId: number, newIds: string[]) => {
+    const e = slice.expenses["e-1"]!;
+    const candidates = [{ id: "e-1", kind: "online", paidOn: "2026-11-19", payment: e.amount, openAmount: coverable(e), payee: "Sample Tools", vendor: "Sample Tools", payeeStandsFor: [], orderRef: null, payback: false, invoiceOnly: false, upiRefs: [], proofReceivedAt: null }] as Slice["candidates"];
+    const read = { type: "bill", total: rupees(paise), billDate: "2026-11-19", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
+    return run({ ...slice, newIds, candidates }, { type: "LogDocument", paperlessId, read, billKind: "invoice", billNo: `SI-${paperlessId}` } as Command, intake);
+  };
+  const waitingParts = (deliveredFirst: boolean) => {
+    const expected = bill({ id: "b-0", amount: rupees(87000) });
+    const delivered = bill({ id: "w-1", amount: rupees(400000), fulfilledOn: "2026-11-19" });
+    return { expenses: { "e-1": order({ id: "e-1", bills: deliveredFirst ? [delivered, expected] : [expected, delivered] }) }, newIds: [] } as Slice;
+  };
+  for (const deliveredFirst of [false, true])
+    it(`several Bills waiting (₹870.00 expected, ₹4,000.00 delivered${deliveredFirst ? ", listed first" : ""}): ₹2,100.00 splits the delivered one; ₹1,900.00 and ₹870.00 then go onto the waiting Bills, all on one Expense`, () => {
+      const first = invoiceOn(waitingParts(deliveredFirst), 210000, 41, ["n-1", "b-1"]);
+      expect(first.events.slice(0, 2)).toEqual([
+        { type: "ExpectedBillReduced", billId: "w-1", expenseId: "e-1", amount: rupees(190000) },
+        expect.objectContaining({ type: "BillAdded", billId: "b-1", expenseId: "e-1", amount: rupees(210000), paperlessId: 41 }),
+      ]);
+      expect(first.events.find((e) => e.type === "AutoAttached")).toMatchObject({ attach: { as: "split", moved: [{ billId: "w-1", paise: -210000 }] } });
+      expect(amountOf(first.after, "e-1", "b-0")).toBe(87000);
+      const second = invoiceOn({ ...first.after, candidates: undefined }, 190000, 42, ["n-2", "b-2"]);
+      expect(second.events[0]).toMatchObject({ type: "BillDocumentAttached", billId: "w-1", expenseId: "e-1", amount: rupees(190000), paperlessId: 42 });
+      const third = invoiceOn({ ...second.after, candidates: undefined }, 87000, 43, ["n-3", "b-3"]);
+      expect(third.events[0]).toMatchObject({ type: "BillDocumentAttached", billId: "b-0", expenseId: "e-1", amount: rupees(87000), paperlessId: 43 });
+      expect(Object.keys(third.after.expenses)).toEqual(["e-1"]);
+      expect(deriveExpense(third.after.expenses["e-1"]!).openAmount).toEqual(rupees(0));
+    });
+
+  it("Undo of a split of the delivered waiting Bill gives it back its ₹4,000.00", () => {
+    const split = invoiceOn(waitingParts(false), 210000, 41, ["n-1", "b-1"]);
+    const undone = run({ ...split.after, candidates: undefined, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "b-1" });
+    expect(amountOf(undone.after, "e-1", "w-1")).toBe(400000);
+    expect(amountOf(undone.after, "e-1", "b-0")).toBe(87000);
+    expect(undone.after.expenses["n-2"]!.amount).toEqual(rupees(210000));
   });
 
   it("the Notice is spent once Undo is refused, and does not come back when the refusal ends", () => {
@@ -4101,7 +4140,7 @@ describe("auto-attach Undo and Move", () => {
 
   // Round 3 (verify64b 2a, 2b, 2f): Undo gives back exactly what was moved for the attach, or is refused.
   const addedOnParts = () => {
-    const parts = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(87000) }), bill({ id: "w-1", amount: rupees(400000), fulfilledOn: "2026-11-19" })] });
+    const parts = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(87000) }), bill({ id: "w-1", amount: rupees(100000), fulfilledOn: "2026-11-19" })] });
     const candidates = [{ id: "e-1", kind: "online", paidOn: "2026-11-19", payment: rupees(487000), openAmount: rupees(487000), payee: "Sample Tools", vendor: "Sample Tools", payeeStandsFor: [], orderRef: null, payback: false, invoiceOnly: false, upiRefs: [], proofReceivedAt: null }] as Slice["candidates"];
     const read = { type: "bill", total: rupees(210000), billDate: "2026-11-19", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
     const logged = run({ expenses: { "e-1": parts }, newIds: ["n-1", "b-1"], candidates }, { type: "LogDocument", paperlessId: 41, read, billKind: "invoice", billNo: "SI-1" } as Command, intake);
