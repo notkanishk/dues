@@ -77,7 +77,7 @@ The system SHALL attach a second confirmation carrying the same transaction refe
 - **THEN** the confirmation is attached to the Expense that was kept
 
 ### Requirement: "Same payment as E-x?" without a reference
-The system SHALL, when neither of two confirmations from the same Claimant carries a readable reference and they arrive within 10 minutes of each other, offer "Same payment as E-x?" and merge only after the Claimant confirms with one tap, and MUST NOT merge automatically.
+The system SHALL, when neither of two confirmations from the same Claimant carries a readable reference and they arrive within 10 minutes of each other, offer "Same payment as E-x?" and merge only after the Claimant confirms with one tap, and MUST NOT merge automatically. "Same" SHALL close one of the two as a duplicate of the other, as "same thing" does (duplicate-guard "Resolving a warning", its refusals and its Undo included): the one whose amount couldn't be read when only one couldn't, else the one offered; its confirmations move with it as Payment proof. "Different" SHALL clear the offer.
 
 #### Scenario: Offer within 10 minutes
 - **WHEN** two unreadable-reference confirmations from one Claimant arrive 6 minutes apart
@@ -90,6 +90,14 @@ The system SHALL, when neither of two confirmations from the same Claimant carri
 #### Scenario: Never automatic
 - **WHEN** the offer is not confirmed
 - **THEN** both Expenses remain separate
+
+#### Scenario: Same
+- **WHEN** the Claimant answers "same" on E-41, offered as the same payment as E-40, whose amount couldn't be read
+- **THEN** E-40 closes as a duplicate of E-41 by the "same thing" rules (duplicate-guard), its confirmation moving to E-41 as Payment proof, and the Undo of "same thing" restores both and asks again
+
+#### Scenario: Different
+- **WHEN** the Claimant answers "different"
+- **THEN** the offer is cleared and not made again for that pair
 
 ### Requirement: Couldn't read this payment
 The system SHALL, when no amount can be extracted from a payment confirmation, still create the Expense with the confirmation attached and the amount blank, flagged "Couldn't read this payment", MUST NOT drop the document, and SHALL let the Claimant enter the amount once.

@@ -1257,6 +1257,10 @@ describe("Authorization at the Actor Seam", () => {
     UndoPaybackLink: { type: "UndoPaybackLink", billId: t.fulfilledBillId },
     KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
     UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
+    AnswerSamePayment: { type: "AnswerSamePayment", expenseId: t.expenseId, answer: "different" },
+    UndoAttach: { type: "UndoAttach", billId: t.fulfilledBillId },
+    MoveAttach: { type: "MoveAttach", billId: t.fulfilledBillId, toExpenseId: otherExpenseId },
+    DismissAttachNotice: { type: "DismissAttachNotice", billId: t.fulfilledBillId },
     // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
     LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
@@ -1648,11 +1652,12 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, ConfirmFields and ReviseExtraction, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
-    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
+    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); AnswerSamePayment, which needs two
+    // unreadable confirmations, and the auto-attach's Undo, Move and dismissal, which need one (attach-undo.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DismissAttachNotice"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
-  }, 180_000); // every command, four Actors each, against a remote test database
+  }, 300_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~215 s at 39 commands
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();

@@ -75,6 +75,27 @@ describe("a Bill's document", () => {
   });
 });
 
+describe("a document Undo linked to nothing (UndoAttach)", () => {
+  it("gets the job's tags and its Dues fields cleared, with no Bill to read", async () => {
+    const { url, seen } = fixtureServer(routes());
+    await reaction(url)({ paperlessId: 101, unlinked: true, addTags: ["inbox"], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"] });
+    expect(patches(seen)).toEqual([
+      {
+        path: "/api/documents/101/",
+        json: {
+          tags: [1, 9],
+          custom_fields: [
+            { field: 2, value: null },
+            { field: 5, value: null },
+            { field: 4, value: null },
+            { field: 6, value: null },
+          ],
+        },
+      },
+    ]);
+  });
+});
+
 describe("an Expense's documents", () => {
   it("every Bill of it with a document, but those of exceptBillIds; a Bill with no document is skipped", async () => {
     const bill = await shopBill(claimant(), 101);

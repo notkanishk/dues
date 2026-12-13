@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
-import { BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
+import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -97,7 +97,10 @@ export const expenses = pgTable(
 // Every paperless document Intake has taken (document-intake, design D4): one row per document, so a repeated webhook
 // is a no-op. A Payment proof names the Expense it proves (expense_id, with its reference); a bill names its Bill
 // (bill_id), which carries the document itself (bills.paperless_id). couldnt_read: the reader's reason when it read
-// nothing (a signed-out reader writes no row: the document waits until it is signed in).
+// nothing (a signed-out reader writes no row: the document waits until it is signed in). auto_attach: what an automatic
+// attach did, so UndoAttach restores it exactly (tasks 3.6a/3.6b); released_at: undone, back in paperless's Inbox and
+// linked to nothing, yet still taken (a repeat stays a no-op). moved_from: a Payment proof moved here by "Same payment"
+// from the Expense it closed, which its Undo moves back.
 export const documents = pgTable(
   "documents",
   {
@@ -107,11 +110,15 @@ export const documents = pgTable(
     billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
     upiRef: text("upi_ref"),
     couldntRead: text("couldnt_read"),
+    autoAttach: jsonb("auto_attach").$type<AutoAttach>(),
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+    movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),
     createdAt: createdAt(),
   },
   (t) => [
-    check("documents_names_one", sql`num_nonnulls(${t.expenseId}, ${t.billId}) = 1`),
+    check("documents_names_one", sql`num_nonnulls(${t.expenseId}, ${t.billId}) = case when ${t.releasedAt} is null then 1 else 0 end`),
     index("documents_expense_id_idx").on(t.expenseId),
+    index("documents_bill_id_idx").on(t.billId), // Books reads a Bill's auto-attach record on every load
     index("documents_created_at_idx").on(t.createdAt),
   ],
 );

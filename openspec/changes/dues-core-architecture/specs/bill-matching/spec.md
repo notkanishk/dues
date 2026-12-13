@@ -93,7 +93,7 @@ The system SHALL treat the platform of a marketplace invoice (for example Amazon
 - **THEN** it matches the Expense exactly
 
 ### Requirement: Dues says what an auto-attach did
-The system SHALL, after an automatic attach, say once "₹2,100 invoice added to <shop> · <what for>. ₹2,770 still expected." with Undo and Move.
+The system SHALL, after an automatic attach, say once "₹2,100 invoice added to <shop> · <what for>. ₹2,770 still expected." with Undo and Move, until the Claimant dismisses it or acts on it. A bill attached by its Expense ID, or under a Check, is not an automatic attach. Undo SHALL leave the Expense exactly as it was before the attach (a split taken back, a waiting Bill waiting again with its own values, an order number the attach saved cleared) and put the document back in paperless-ngx's Inbox, linked to nothing and never taken in again. Move SHALL do the same and attach the document to another open Expense of the Claimant's as intake would. Both MUST be refused once anything done since depends on the attach: the Bill on a submitted or reimbursed Claim (until recalled), a field confirmed or edited, money back on it, a Check, a Payback link or a merged duplicate, or the split's expected Bill no longer waiting. A Bill on a draft Claim comes off it first, listed.
 
 #### Scenario: Message after an auto-attach
 - **WHEN** a ₹2,100.00 Invoice attaches to a Sample Tools Expense "Solder" with ₹2,770.00 still expected
@@ -102,6 +102,15 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 #### Scenario: Undo
 - **WHEN** the Claimant taps Undo
 - **THEN** the Bill is detached and the expected Bill is ₹4,870.00 again
+- **AND** the invoice is back in paperless-ngx's Inbox, linked to nothing
+
+#### Scenario: Move
+- **WHEN** the Claimant taps Move and picks E-12
+- **THEN** the expected Bill is ₹4,870.00 again and the invoice is attached to E-12
+
+#### Scenario: Undo after confirming
+- **WHEN** the Claimant has confirmed the Bill's total, or it is on a submitted Claim
+- **THEN** Undo and Move are refused and the message is no longer shown
 
 ### Requirement: Anything else raises a Check
 The system SHALL attach any bill that is not auto-attached to the best candidate, SHALL raise a visible "Check: could also be <Expense ID>" in attention with a one-tap move, SHALL let the Claimant confirm or move it, and MUST keep the Bill off every Claim until then. The best candidate SHALL be ranked by order number, then exact amount within the window, then vendor, then nearest date, then lowest ID. See claims for the claim block. Only intake SHALL raise a Check, as it attaches the bill; the system MUST refuse a Check raised by anyone else (a Claimant, an admin, a Claude Code token) as forbidden (owner C2, 12 Dec 2026).
