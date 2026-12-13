@@ -345,6 +345,32 @@ describe("Intake: Readings (3.2b)", () => {
     expect(bill).toMatchObject({ amountPaise: 118000, billNo: "SI-0042", billDate: "2026-12-03", vendor: "Sample Tools", gstin: "00AAKCD4821M1ZR", confirmedFields: [], differsFromDocument: false });
   });
 
+  it("the vendor and GSTIN land with the Bill in LogDocument's one transaction: nothing after it can lose them", async () => {
+    const { username } = await claimant();
+    // Books that dies after its first command: only what LogDocument itself wrote survives.
+    let commands = 0;
+    const once = { ...books, execute: (...args: Parameters<typeof books.execute>) => (commands++ ? Promise.reject(new Error("crashed")) : books.execute(...args)) };
+    const crashy = createIntake({ books: once, readings: createReadings(db), claimantFor, paperless, reader: reader(extractor), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", vendor_gstin: "00AAKCD4821M1ZR", bill_number: "SI-0043", bill_date: "3 December 2026", grand_total: "1,180.00" }), { type: "Invoice" });
+    reading = id;
+    expect(await crashy.handleDocument(id, 1)).toMatchObject({ kind: "logged" });
+    expect(commands).toBe(1);
+    const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
+    expect(bill).toMatchObject({ vendor: "Sample Tools", gstin: "00AAKCD4821M1ZR" });
+  });
+
+  it("two Readings that disagree on a value fold to none: the Bill's total is left blank for review, what they agree on stays", async () => {
+    const { username } = await claimant();
+    const printed = { kind: "tax_invoice" as const, vendor_name: "Sample Tools", bill_number: "SI-0045", bill_date: "3 December 2026" };
+    const id = arrives(username, read({ ...printed, grand_total: "1,180.00" }), { type: "Invoice" });
+    const other = read({ ...printed, grand_total: "1,108.00" });
+    if (other.status !== "read") throw new Error("setup");
+    await createReadings(db).add({ paperlessId: id, checksum: "c", source: { name: "other", model: "m", version: "1", family: "elsewhere" }, by: "provider", claimantId: (await claimantFor(username))!, extraction: other.extraction });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
+    expect(bill).toMatchObject({ amountPaise: null, billNo: "SI-0045", billDate: "2026-12-03", vendor: "Sample Tools" });
+  });
+
   it("couldn't read: no Reading is stored", async () => {
     const { username } = await claimant();
     const id = arrives(username, { status: "contract_mismatch", reason: "suspicious" });
@@ -358,7 +384,25 @@ describe("Intake: Readings (3.2b)", () => {
     const one = { paperlessId: id, checksum: "c", source: SCRIPTED, by: "provider" as const, claimantId: randomUUID(), extraction: { invoices: [] } };
     await store.add(one);
     await store.add({ ...one, extraction: { invoices: [] } });
-    expect(await store.of(id)).toHaveLength(1);
+    expect(await store.of(id, one.claimantId)).toHaveLength(1);
+  });
+
+  it("the Readings store keeps a document's Readings to its Claimant, and clips what was read as Intake does", async () => {
+    const store = createReadings(db);
+    const { actor, username } = await claimant();
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "SI-0044", bill_date: "3 December 2026", grand_total: "250.00" }), { type: "Invoice" });
+    await handle(id); // taken: the documents row names this Claimant
+    const invoice = (r: Read) => ({ invoices: [{ kind: "receipt" as const, vendor_name: null, vendor_gstin: null, bill_number: null, bill_number_label: null, bill_date: null, bill_date_label: null, grand_total: null, grand_total_label: null, ...r }] });
+    const pushed = { paperlessId: id, checksum: "c", by: "claude_code" as const, extraction: invoice({ vendor_name: "S".repeat(500), bill_number: "9".repeat(500) }) };
+    // Someone else's push for this document is refused; theirs is stored, clipped.
+    expect(await store.add({ ...pushed, source: { ...SCRIPTED, name: "other" }, claimantId: randomUUID() })).toBe(false);
+    expect(await store.add({ ...pushed, source: { ...SCRIPTED, name: "own" }, claimantId: actor.claimantId })).toBe(true);
+    // A push for a document nobody has taken yet is refused too: whose it is is not known.
+    expect(await store.add({ ...pushed, paperlessId: nextId++, source: SCRIPTED, claimantId: actor.claimantId })).toBe(false);
+    const mine = await store.of(id, actor.claimantId);
+    expect(mine.map((r) => r.id)).toEqual(["scripted/none/1", "own/none/1"]);
+    expect(mine[1]!.extraction.invoices[0]).toMatchObject({ vendor_name: "S".repeat(200), bill_number: "9".repeat(64) });
+    expect(await store.of(id, randomUUID())).toEqual([]);
   });
 });
 

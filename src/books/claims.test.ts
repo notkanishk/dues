@@ -274,7 +274,7 @@ describe("Filing by Fund", () => {
       ],
       billIds: [clean],
       total: rupees(25000),
-      confirmed: rupees(25000), // the blocked Bill, estimated, is out of the File and its parts too (owner FL3)
+      notEstimated: rupees(25000), // the blocked Bill, estimated, is out of the File and its parts too (owner FL3)
       estimated: rupees(0),
       canFile: true,
       draft: null,

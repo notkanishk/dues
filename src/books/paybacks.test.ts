@@ -171,6 +171,16 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     expect(await itemsOf(dexter, "paid_you_back")).toEqual([]);
   });
 
+  it("document kept: Mickey's own amount and number count as confirmed, so a later Reading of the document leaves them", async () => {
+    const world = await sharedBill({ mickeyDocument: null });
+    const { mickey, dexter, paise, billNo, payback, theirs } = world;
+    ok(await books.execute(dexter, { type: "ConfirmFields", billId: theirs.billId, fields: ["total", "billNo"] }));
+    await linked(world);
+    const intake: Actor = { ...mickey, via: "intake" };
+    ok(await books.execute(intake, { type: "ReviseExtraction", billId: payback.billId, total: rupees(700), billNo: "ST-misread", vendor: "Sample Tools" }));
+    expect((await expenseRead(mickey, payback.expenseId)).bills).toEqual([expect.objectContaining({ id: payback.billId, amount: rupees(paise), billNo, vendor: "Sample Tools" })]);
+  });
+
   it("document kept: Mickey's copy without a document takes Dexter's, and gives it back on undo", async () => {
     const world = await sharedBill({ mickeyDocument: null });
     const { mickey, dexter, payback, theirs } = world;
@@ -273,6 +283,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "PaybackOfferCleared", entity: "bill", entityId: payback.billId, fromState: "expected", toState: "expected" },
       { actorId: dexter.claimantId, ownerId: dexter.claimantId, event: "BillMerged", entity: "bill", entityId: theirs.billId, fromState: "ready", toState: "ready" },
       { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "DocumentKept", entity: "bill", entityId: payback.billId, fromState: "expected", toState: "ready" },
+      { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "FieldsConfirmed", entity: "bill", entityId: payback.billId, fromState: "ready", toState: "ready" },
       { actorId: dexter.claimantId, ownerId: dexter.claimantId, event: "PaybackLinked", entity: "expense", entityId: theirs.expenseId, fromState: "open", toState: "closed" },
     ]);
     expect(new Set(rows.filter((r) => r.command === "AnswerPaybackLink").map((r) => r.at.getTime())).size).toBe(1);

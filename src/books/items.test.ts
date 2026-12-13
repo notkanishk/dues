@@ -147,7 +147,7 @@ describe("home(actor)", () => {
           bills: [{ billId: ready.billId, block: null, estimated: true, reference: expect.stringMatching(/^B-\d+$/) }],
           billIds: [ready.billId],
           total: rupees(25000),
-          confirmed: rupees(0),
+          notEstimated: rupees(0),
           estimated: rupees(25000),
           canFile: true,
           draft: null,
@@ -158,22 +158,27 @@ describe("home(actor)", () => {
     });
   });
 
-  it("splits a File's total into confirmed and estimated (unverified) Bills, and a draft Claim's the same way (owner FL3)", async () => {
+  it("splits a File's total into estimated (total not yet confirmed) and not estimated, and a draft Claim's the same way (owner FL3)", async () => {
     const mickey = claimant();
-    const [checked, unchecked, drafted] = [await shop(mickey), await shop(mickey), await shop(mickey)];
+    const [checked, unchecked, drafted, cash] = [await shop(mickey), await shop(mickey), await shop(mickey), await shop(mickey)];
     for (const [i, b] of [checked, unchecked, drafted].entries()) await db.update(bills).set({ kind: "invoice", paperlessId: 9_100_000 + i, amountPaise: 10000 * (i + 1) }).where(eq(bills.id, b.billId));
-    ok(await books.execute(mickey, { type: "ConfirmFields", billId: checked.billId, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    // A Bill with no document (the Claimant's own amount) is not estimated, and not "confirmed" either.
+    await db.update(bills).set({ kind: "no_bill", remarks: "No bill (cash)", amountPaise: 4025 }).where(eq(bills.id, cash.billId));
+    // Only the total confirmed: the amount is no longer estimated, though the Bill is not yet confirmed (GLOSSARY Estimated).
+    ok(await books.execute(mickey, { type: "ConfirmFields", billId: checked.billId, fields: ["total"] }));
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [drafted.billId] }));
     const read = await books.home(mickey);
     if (!read.ok) throw new Error("expected Home");
-    // ₹100.00 confirmed and ₹200.00 estimated: shown apart, the File's total still theirs together; the draft's ₹300.00 estimated.
+    // ₹100.00 + ₹40.25 not estimated and ₹200.00 estimated: shown apart and exact, the File's total rounded up; the draft's ₹300.00 estimated.
     expect(read.readyToFile[0]).toMatchObject({
-      bills: [{ billId: checked.billId, estimated: false }, { billId: unchecked.billId, estimated: true }],
-      total: rupees(30000),
-      confirmed: rupees(10000),
+      bills: [{ billId: checked.billId, estimated: false }, { billId: unchecked.billId, estimated: true }, { billId: cash.billId, estimated: false }],
+      total: rupees(34100),
+      notEstimated: rupees(14025),
       estimated: rupees(20000),
-      draft: { total: rupees(30000), confirmed: rupees(0), estimated: rupees(30000) },
+      draft: { total: rupees(30000), notEstimated: rupees(0), estimated: rupees(30000) },
     });
+    const view = await books.expense(mickey, checked.expenseId);
+    expect(view.ok && view.expense.bills[0]!.confirmed).toBe(false);
   });
 
   it("names a draft Claim's lines and the Claim as it names ready Bills, so Home can show them (owner FL4)", async () => {

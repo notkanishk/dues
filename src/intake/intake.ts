@@ -9,7 +9,7 @@ import type { RawExtraction } from "@/src/reading/extractor";
 import { fold, type InvoiceProposal } from "@/src/reading/fold";
 import type { PageText } from "@/src/reading/page-text";
 import { READ_RETRY, type reader } from "@/src/reading/read";
-import type { createReadings } from "@/src/reading/store";
+import { clip, type createReadings, MAX_ID, MAX_NAME } from "@/src/reading/store";
 
 export type IntakeOutcome =
   | { kind: "logged"; events: Extract<Result, { ok: true }>["events"] }
@@ -52,9 +52,6 @@ const MARKETPLACES = ["amazon", "flipkart", "robu", "blinkit", "zepto", "swiggy 
 /** The longest side of an image sent to the reader, and how many pages of a PDF it sees (design §3 rendering). */
 const MAX_SIDE = 2048;
 const READER_PAGES = 4;
-/** The longest a name (vendor, payee) or an identifier (bill number, UPI reference) read from a document is kept. */
-const MAX_NAME = 200;
-const MAX_ID = 64;
 
 export function createIntake({ books, claimantFor, paperless, reader: billReader, readings, pageText, now }: IntakeDeps) {
   return {
@@ -104,19 +101,10 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
       await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, by: "provider", claimantId, extraction: outcome.extraction });
     }
     // ponytail: the first invoice of a file only
-    const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;
+    const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;
     const command = await commandFor(doc, read, today, at, actor);
     const result = await books.execute(actor, outcome.kind === "couldnt_read" ? { ...command, couldntRead: outcome.reason } : command);
-    if (!result.ok) return { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }) };
-    // The Bill takes what LogDocument does not carry: the seller and GSTIN the Readings give (ReviseExtraction).
-    const made = result.events.find((e) => (e.type === "BillAdded" || e.type === "BillDocumentAttached") && e.paperlessId === paperlessId);
-    const extra = { ...(read?.vendor && { vendor: read.vendor }), ...(read?.gstin && { gstin: read.gstin }) };
-    if (made && "billId" in made && Object.keys(extra).length) {
-      const revised = await books.execute(actor, { type: "ReviseExtraction", billId: made.billId, ...extra });
-      // its own audited command; the outcome stays LogDocument's
-      if (!revised.ok) console.warn(`intake: document ${paperlessId} logged, its vendor and GSTIN not: ${revised.reason}`);
-    }
-    return { kind: "logged", events: result.events };
+    return result.ok ? { kind: "logged", events: result.events } : { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }) };
   }
 
   /**
@@ -150,6 +138,7 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
         },
         billKind: (invoice ? invoice.kind === "handwritten_bill" : doc.type === "Informal bill") ? "informal" : "invoice",
         billNo: invoice?.billNo ?? null,
+        gstin: invoice?.gstin ?? null,
       };
     }
     return {
@@ -183,9 +172,6 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     return found.length === 1 ? found[0]!.id : null;
   }
 }
-
-/** Free text from the reader, trimmed and at most `max` characters; blank is null. */
-const clip = (s: string | null | undefined, max: number) => s?.trim().slice(0, max).trim() || null;
 
 /** One invoice's values as the Readings fold them (null: none, or Readings that differ), clipped to what Dues keeps. */
 type Values = { kind: InvoiceProposal["kind"]; total: Money | null; date: string | null; billNo: string | null; vendor: string | null; gstin: string | null };

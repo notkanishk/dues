@@ -174,8 +174,9 @@ export function homeLists(snapshot: AttentionSnapshot) {
     }
   }
   const amounts = (lines: Line[]) => lines.flatMap((l) => (l.amount ? [l.amount] : []));
-  // Owner FL3: how much of a total is confirmed and how much estimated (unverified), each exact in paise; total stays rounded up.
-  const split = (lines: Line[]) => ({ confirmed: sum(amounts(lines.filter((l) => !l.estimated))), estimated: sum(amounts(lines.filter((l) => l.estimated))) });
+  // Owner FL3: how much of a total is estimated (unverified) and how much not (a confirmed total, or the Claimant's own on a
+  // Bill with no document), each exact in paise; the total stays rounded up, so the parts may sum below it (the UI labels it).
+  const split = (lines: Line[]) => ({ notEstimated: sum(amounts(lines.filter((l) => !l.estimated))), estimated: sum(amounts(lines.filter((l) => l.estimated))) });
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
     // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). The draft Claim filing adds

@@ -269,8 +269,8 @@ describe("Intake's items (document-intake)", () => {
 describe("Home lists", () => {
   const FUND = "00000000-0000-7000-8000-0000000000f1";
   const fileable = (billId: string) => ({ billId, block: null, estimated: false });
-  // Owner FL3: a File's confirmed and estimated parts, exact; entries without a bill are never estimated.
-  const parts = (confirmed: number, estimated = 0) => ({ confirmed: rupees(confirmed), estimated: rupees(estimated) });
+  // Owner FL3: a File's not-estimated and estimated parts, exact; entries without a bill are never estimated.
+  const parts = (notEstimated: number, estimated = 0) => ({ notEstimated: rupees(notEstimated), estimated: rupees(estimated) });
   const entry = (id: string, fundId = MAKERSPACE) => expense({ id, kind: "shop", fundId, bills: [bill({ id: `b-${id}`, kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)" })] });
 
   it("Waiting for invoice lists open Expenses with no Bill document yet, but never an entry without a bill or a draft", () => {

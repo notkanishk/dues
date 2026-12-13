@@ -56,6 +56,8 @@ import {
   type RefundReason,
   type RefundStatus,
   type Rejected,
+  type ReviseExtraction,
+  revision,
   type Slice,
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
@@ -422,7 +424,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const duplicates = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill" || command.type === "ReviseExtraction"
-      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command.type === "CorrectBill" ? command : { type: "CorrectBill", billId: command.billId, amount: command.total, billNo: command.billNo })), [command.billId])
+      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command.type === "CorrectBill" ? command : revisionOf(e, command))), [command.billId])
       : undefined;
   // What the Expense's Claimant may link it to: a new one is the Actor's, and goes where the Actor's prompt preselects
   // when it names neither; a corrected one stays its owner's (an admin's included).
@@ -463,6 +465,12 @@ const corrected = (expense: ExpenseState, command: CorrectBill): ExpenseState =>
     return { ...b, billNo, amount: isPayment(command.amount) ? command.amount! : b.amount };
   }),
 });
+
+/** What a ReviseExtraction would apply to this Expense's Bill (none of it when the Bill is elsewhere). */
+const revisionOf = (expense: ExpenseState, command: ReviseExtraction): CorrectBill => {
+  const bill = expense.bills.find((b) => b.id === command.billId);
+  return bill ? revision(bill, command) : { type: "CorrectBill", billId: command.billId };
+};
 
 /** A Claim's figures as stored: submitted-on, reimbursed-on and the amount received; null until then. */
 const claimFigures = (row: typeof claims.$inferSelect) => ({
@@ -851,6 +859,8 @@ async function write(tx: Tx, event: Event, at: Date) {
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
+        vendor: event.vendor ?? null,
+        gstin: event.gstin ?? null,
         createdAt: at,
       });
       if (event.paperlessId !== undefined) await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
@@ -858,7 +868,7 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount.paise, billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks })
+        .set({ kind: event.kind, amountPaise: event.amount.paise, billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
       return;

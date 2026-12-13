@@ -87,6 +87,50 @@ describe("ReviseExtraction", () => {
     expect(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised, total: rupees(700) })).toEqual({ ok: false, reason: "locked" });
   });
 
+  it("the duplicate guard asks about the values a Reading would apply: a confirmed total stays, so a new number alone is no duplicate", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["total"] }));
+    ok(await books.execute(t.mickey, { type: "CreateClaim", billIds: [t.billId] }));
+    // Another Claimant's ₹7.00 Bill with the same number: the Reading's raw total and number together would match it.
+    const billNo = `GPB/${randomUUID().slice(0, 8)}`;
+    const other = await billWithDocument();
+    await db.update(bills).set({ billNo, amountPaise: 700 }).where(eq(bills.id, other.billId));
+    ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised, billNo, total: rupees(700) }));
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), billNo });
+  });
+
+  it("never changes the money of a Bill on a Draft Claim: a new total is refused; the same total and other fields still go", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.mickey, { type: "CreateClaim", billIds: [t.billId] }));
+    expect(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised, total: rupees(117000) })).toEqual({ ok: false, reason: "locked", detail: "on_draft" });
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), vendor: null });
+    ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised, billNo: `GPB/${randomUUID().slice(0, 8)}` }));
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), vendor: "Gizmo Parts Bazaar" });
+  });
+
+  it("a new total on an Order's delivered Bill moves its expected remainder, an event of its own in the audit (show automatic changes)", async () => {
+    const t = await billWithDocument();
+    const [logged, expected] = ok(
+      await books.execute(t.mickey, { type: "LogExpense", kind: "online", amount: rupees(300000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Spindle" }),
+    ).events;
+    if (logged?.type !== "ExpenseLogged" || expected?.type !== "BillAdded") throw new Error("expected an Order");
+    const split = ok(await books.execute(t.mickey, { type: "SplitExpectedBill", billId: expected.billId, amount: rupees(120000), fulfilledOn: "2026-11-19" })).events;
+    const delivered = split.find((e) => e.type === "BillAdded");
+    if (delivered?.type !== "BillAdded") throw new Error("expected a delivered Bill");
+    await db.update(bills).set({ paperlessId: nextPaperlessId++, kind: "invoice" }).where(eq(bills.id, delivered.billId));
+    const events = ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: delivered.billId, total: rupees(125000) })).events;
+    expect(events).toContainEqual({ type: "ExpectedBillReduced", billId: expected.billId, expenseId: logged.expenseId, amount: rupees(175000) });
+    const rows = await db.select().from(auditLog).where(and(eq(auditLog.entityId, expected.billId), eq(auditLog.command, "ReviseExtraction")));
+    expect(rows).toMatchObject([{ event: "ExpectedBillReduced" }]);
+  });
+
+  it("only the Claimant in a session confirms: Intake and MCP are refused", async () => {
+    const t = await billWithDocument();
+    for (const via of ["intake", "mcp"] as const)
+      expect(await books.execute({ ...t.mickey, via }, { type: "ConfirmFields", billId: t.billId, fields: ["total"] })).toEqual({ ok: false, reason: "forbidden" });
+    ok(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["total"] }));
+  });
+
   it("ConfirmFields refuses a field that is not a review field and a Bill without a document", async () => {
     const t = await billWithDocument();
     expect(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["remarks" as "total"] })).toEqual({ ok: false, reason: "validation", field: "fields" });

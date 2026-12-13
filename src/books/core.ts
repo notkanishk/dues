@@ -139,10 +139,11 @@ export type BillField = (typeof BILL_FIELDS)[number];
 /** Confirmed: the Claimant confirmed every review field (Bill review's "Confirm bill"). */
 export const billConfirmed = (bill: BillState) => BILL_FIELDS.every((f) => bill.confirmed?.includes(f));
 /**
- * Estimated (unverified): a Bill whose amount came from reading its document and is not yet confirmed. A Bill with no
- * document (a No bill, an entry) carries the Claimant's own amount, so it is never estimated.
+ * Estimated (unverified): a Bill whose amount came from reading its document and whose total is not yet confirmed (GLOSSARY
+ * Estimated; the other review fields don't matter here). A Bill with no document (a No bill, an entry) carries the
+ * Claimant's own amount: never estimated, and never "confirmed" either.
  */
-export const estimated = (bill: BillState) => bill.paperlessId !== null && !billConfirmed(bill);
+export const estimated = (bill: BillState) => bill.paperlessId !== null && !bill.confirmed?.includes("total");
 /**
  * The Claimant confirms these review fields of a Bill with a document as they stand (Bill review: a field's confirm, or
  * "Confirm bill" with every field). A Reading never changes a confirmed field again.
@@ -163,6 +164,20 @@ export type ReviseExtraction = {
   readonly vendor?: string;
   readonly gstin?: string;
 };
+/**
+ * The CorrectBill a ReviseExtraction amounts to for its amount, number and date: only fields not confirmed, and a number
+ * only on an Invoice. Books' duplicate guard previews exactly this, so it asks about what would be applied.
+ */
+export function revision(bill: BillState, command: ReviseExtraction): CorrectBill {
+  const open = (f: BillField) => command[f] !== undefined && !bill.confirmed?.includes(f);
+  return {
+    type: "CorrectBill",
+    billId: bill.id,
+    ...(open("total") && { amount: command.total }),
+    ...(open("billNo") && bill.kind === "invoice" && { billNo: command.billNo }), // only an Invoice has one
+    ...(open("date") && { billDate: command.date }),
+  };
+}
 /**
  * Closes a draft or open Expense as duplicate or written off (owner S5: a personal purchase is never logged) (expense-tracking "Closing an Expense" (D2);
  * the close code below cites it as "(D2)"). The Claimant answers for each expected Refund: it stays expected, or it is
@@ -234,6 +249,8 @@ export type LogDocument = {
   /** A bill's kind and, for an Invoice, its number as printed. */
   readonly billKind?: "invoice" | "informal";
   readonly billNo?: string | null;
+  /** A bill's seller's GSTIN as printed; its Bill takes it, and read.vendor, in this same command. */
+  readonly gstin?: string | null;
   /** A payment's: the Claimant's one Payment method whose hints the confirmation shows; omitted or null: not recorded. */
   readonly paymentMethodId?: string | null;
   /** Why the reader read nothing (read.ts couldnt_read's reason), kept on the document's record. */
@@ -425,10 +442,12 @@ export type Event =
       readonly fromBillId: string | null;
       /** A shortfall's No bill (A3b): the Refund received short. */
       readonly fromRefundId?: string;
-      /** A Bill made from a document (LogDocument): its number and date as read, and the paperless document. */
+      /** A Bill made from a document (LogDocument): its number, date, seller and GSTIN as read, and the paperless document. */
       readonly billNo?: string | null;
       readonly billDate?: string | null;
       readonly paperlessId?: number;
+      readonly vendor?: string;
+      readonly gstin?: string;
     }
   /** A document attached to a Bill still waiting for one (LogDocument): it takes the document's kind, values and amount. */
   | {
@@ -442,6 +461,9 @@ export type Event =
       readonly fulfilledOn: string;
       readonly paperlessId: number;
       readonly remarks: string | null;
+      /** The seller and GSTIN as read; absent: none read. */
+      readonly vendor?: string;
+      readonly gstin?: string;
     }
   /**
    * A payment confirmation attached to an Expense as Payment proof (LogDocument). changes: what it filled in (an invoice-only
@@ -934,7 +956,9 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   const remarks = kind === "informal" ? INFORMAL_REMARK : null;
   const vendor = read.vendor?.trim() || null; // null shows "Unknown"; review asks for it
   const orderRef = read.orderRef?.trim() || null;
-  const doc = { kind, billNo, billDate, paperlessId, remarks };
+  const gstin = typeof command.gstin === "string" ? command.gstin.trim() || null : null;
+  // The Bill's seller and GSTIN as read, in this one transaction with it (never a second command a crash could lose).
+  const doc = { kind, billNo, billDate, paperlessId, remarks, ...(vendor && { vendor }), ...(gstin && { gstin }) };
   // W4.5: once linked, the document leaves paperless's Inbox and shows ready (the write-back Reaction, set semantics).
   const linkedJob = (id: string): Job => ({ name: "paperless.setTags", data: { billId: id, paperlessId, ...READY_TAGS } });
   // A bill goes on the Expense its Expense ID names only while that Expense is open (one of Matching's candidates): a
@@ -985,7 +1009,7 @@ export const awaitsDocument = (b: BillState) => !b.cancelled && !b.claim && b.pa
 function attachDocument(
   expense: ExpenseState,
   total: Money,
-  doc: { kind: BillKind; billNo: string | null; billDate: string; paperlessId: number; remarks: string | null },
+  doc: { kind: BillKind; billNo: string | null; billDate: string; paperlessId: number; remarks: string | null; vendor?: string; gstin?: string },
   newBillId: string,
 ): (Extract<Event, { type: "BillDocumentAttached" | "BillAdded" | "ExpectedBillReduced" }> & { billId: string })[] {
   const waiting = expense.bills.find(awaitsDocument);
@@ -1248,6 +1272,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok([{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms]);
     }
     case "ConfirmFields": {
+      if (actor.via !== "session") return reject("forbidden"); // only the Claimant, in Bill review: never a machine
       const fields = command.fields;
       if (!Array.isArray(fields) || !fields.length || !fields.every((f) => (BILL_FIELDS as readonly unknown[]).includes(f))) return rejectField("fields");
       const found = findBill(slice, command.billId);
@@ -1268,13 +1293,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (open("vendor") && typeof command.vendor !== "string") return rejectField("vendor");
       if (open("gstin") && typeof command.gstin !== "string") return rejectField("gstin");
       // The amount, number and date move as a correction does (the expected remainder, the duplicate guard), but are no edit.
-      const corrected = decideOne(slice, {
-        type: "CorrectBill",
-        billId: bill.id,
-        ...(open("total") && { amount: command.total }),
-        ...(open("billNo") && bill.kind === "invoice" && { billNo: command.billNo }), // only an Invoice has one
-        ...(open("date") && { billDate: command.date }),
-      }, actor, now);
+      const revised = revision(bill, command);
+      // A Draft Claim's money is what the Claimant put on it: a Reading never changes it unseen (show automatic changes).
+      if (bill.claim === "draft" && changed("amount", bill.amount, revised.amount).amount) return { ...reject("locked"), detail: "on_draft" };
+      const corrected = decideOne(slice, revised, actor, now);
       if (!corrected.ok) return corrected;
       const read = { ...(open("vendor") && changed("vendor", bill.vendor ?? null, command.vendor)), ...(open("gstin") && changed("gstin", bill.gstin ?? null, command.gstin)) };
       const events = corrected.events.filter((e) => e.type !== "FieldsConfirmed");
@@ -1684,6 +1706,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!payback.payback || payback.draft || payback.closedReason || into.cancelled || !oneColleague(slice.peers?.[into.id] ?? [])) return reject("invalid_transition");
       if (!linkable(mine, bill)) return reject("invalid_transition");
       const kept = into.paperlessId === null && bill.paperlessId !== null;
+      // The payer's Bill had no document, so every value it holds is the payer's own, never read: once it holds the
+      // document they count as confirmed, so no Reading of it ever overwrites them (stricter than the colleague's own
+      // confirmations, whose values are not carried: a flag never sits on a value nobody confirmed).
+      const payers = kept ? BILL_FIELDS.filter((f) => valueOf(into, f) !== null && !into.confirmed?.includes(f)) : [];
       return ok(
         [
           { type: "PaybackOfferCleared", billId: into.id, expenseId: payback.id, reason: "linked" },
@@ -1691,6 +1717,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           ...(bill.paybackOffered ? [{ type: "PaybackOfferCleared" as const, billId: bill.id, expenseId: mine.id, reason: "linked" as const }] : []),
           { type: "BillMerged", billId: bill.id, expenseId: mine.id, intoBillId: into.id },
           ...(kept ? [{ type: "DocumentKept" as const, billId: into.id, expenseId: payback.id, fromBillId: bill.id, paperlessId: bill.paperlessId! }] : []),
+          ...(payers.length ? [{ type: "FieldsConfirmed" as const, billId: into.id, expenseId: payback.id, fields: payers }] : []),
           { type: "PaybackLinked", expenseId: mine.id, paybackExpenseId: payback.id, claimantId: mine.claimantId },
         ],
         // Their Expense closes, so its documents lose their reimb:* tags as any close's do. ponytail: a kept document is
@@ -2216,6 +2243,8 @@ export function apply(slice: Slice, event: Event): Slice {
         fulfilledOn: event.fulfilledOn,
         paperlessId: event.paperlessId ?? null,
         differs: false,
+        ...(event.vendor && { vendor: event.vendor }),
+        ...(event.gstin && { gstin: event.gstin }),
         remarks: event.remarks,
         cancelled: false,
         closedAs: null,
@@ -2391,6 +2420,10 @@ function claimMoved(slice: Slice, claimId: string, status: ClaimStatus): Slice {
   );
   return { ...slice, claims, expenses };
 }
+
+/** A Bill's value for a review field; null: none. */
+const valueOf = (bill: BillState, field: BillField) =>
+  ({ total: bill.amount, date: bill.billDate, billNo: bill.billNo, vendor: bill.vendor ?? null, gstin: bill.gstin ?? null })[field];
 
 /** CorrectBill's fields as Bill review names them. */
 const FIELD_OF = [["amount", "total"], ["billNo", "billNo"], ["billDate", "date"]] as const;

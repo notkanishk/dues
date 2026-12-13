@@ -1311,8 +1311,9 @@ describe("Authorization at the Actor Seam", () => {
       const minnie: Actor = { ...admin(), via };
       const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
       for (const command of Object.values(touching)) {
-        // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's.
-        const refused = (command.type === "RaiseCheck" || command.type === "ReviseExtraction") && via === "mcp" ? "forbidden" : "not_found";
+        // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's. ConfirmFields
+        // is a session's only, refused before any lookup either way.
+        const refused = ((command.type === "RaiseCheck" || command.type === "ReviseExtraction") && via === "mcp") || command.type === "ConfirmFields" ? "forbidden" : "not_found";
         expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: refused });
       }
       expect(await books.expense(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
