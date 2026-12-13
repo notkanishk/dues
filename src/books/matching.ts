@@ -49,7 +49,7 @@ export type DocumentFacts = BillFacts | PaymentFacts;
 export type CandidateExpense = {
   readonly id: string;
   readonly kind: LogExpense["kind"];
-  readonly paidOn: string;
+  readonly paidOn: string | null; // null: a confirmation whose date couldn't be read; never inside a date window
   readonly payment: Money | null;
   readonly openAmount: Money;
   readonly payee: string | null;
@@ -72,7 +72,7 @@ export type Proposal =
 
 const DAY_MS = 86_400_000;
 /** Whole days between two business dates; Date.UTC of a date is a whole number of days in ms, so this is exact. */
-const daysApart = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS;
+const daysApart = (a: string | null, b: string) => (a === null ? Infinity : Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / DAY_MS);
 
 // Legal-form words that never tell two shops apart, but only at the end of a name ("Private Label Tools" keeps its
 // "Private"). "Co" is not one: "Hardware Co" and "Hardware Ltd" may be two shops.

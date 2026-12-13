@@ -1,6 +1,7 @@
 // Books' functional core (design §1): decide and apply are pure; the shell (books.ts) does the I/O.
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
+import { type CandidateExpense, type DocumentFacts, propose } from "./matching";
 
 // ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
@@ -183,6 +184,26 @@ export type DetachBill = { readonly type: "DetachBill"; readonly billId: string 
 export type RaiseCheck = { readonly type: "RaiseCheck"; readonly billId: string; readonly couldAlsoBe: readonly string[] };
 /** The Claimant confirms the Bill belongs where it is: its Check is cleared. A move to an Expense the Check names clears it too (MoveBill). */
 export type ConfirmMatch = { readonly type: "ConfirmMatch"; readonly billId: string };
+/**
+ * A paperless document Intake read (document-intake; design §5, D5): the fact, never the match. Books decides under the
+ * Claimant's lock what it means (Matching's propose): a Payment proof of an Expense, a Bill attached to one (with a Check
+ * when another could be it), or a new Expense. Only Intake issues it. The same paperlessId again changes nothing.
+ */
+export type LogDocument = {
+  readonly type: "LogDocument";
+  readonly paperlessId: number;
+  /** What was read, converted. A payment's amount is null when it couldn't be read ("Couldn't read this payment"). */
+  readonly read: DocumentFacts;
+  /** A new Expense's kind, guessed by Intake from the payee; omitted: shop. */
+  readonly kind?: LogExpense["kind"];
+  /** A bill's kind and, for an Invoice, its number as printed. */
+  readonly billKind?: "invoice" | "informal";
+  readonly billNo?: string | null;
+  /** A payment's: the Claimant's one Payment method whose hints the confirmation shows; omitted or null: not recorded. */
+  readonly paymentMethodId?: string | null;
+  /** Why the reader read nothing (read.ts couldnt_read's reason), kept on the document's record. */
+  readonly couldntRead?: string;
+};
 /** A leftover under this is offered "₹1 left. Close the order?"; from it up, the three-way question (decision 55). */
 export const LEFTOVER_QUESTION_FROM: Money = { paise: 1000, currency: "INR" };
 /** The Home Advance block (expense-tracking "Home lists and the Advance block"): red below this much left… */
@@ -309,7 +330,8 @@ export type Command =
   | AnswerPaybackLink
   | UndoPaybackLink
   | KeepWhich
-  | UndoKeepWhich;
+  | UndoKeepWhich
+  | LogDocument;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
 export type RefundReason = "cancelled" | "returned" | "partial";
@@ -336,7 +358,8 @@ export type Event =
       readonly expenseId: string;
       readonly claimantId: string;
       readonly kind: LogExpense["kind"] | null;
-      readonly amount: Money;
+      /** null: a payment confirmation whose amount couldn't be read (LogDocument). */
+      readonly amount: Money | null;
       readonly paidOn: string | null;
       readonly payee: string | null;
       readonly vendor: string | null;
@@ -348,14 +371,16 @@ export type Event =
       readonly paymentMethodId: string | null;
       readonly upiRef: string | null;
       readonly notes: string | null;
-      readonly source: "manual";
+      readonly source: "manual" | "document";
+      /** "Same payment as E-x?": offered only (LogDocument), never merged. */
+      readonly samePaymentAs?: string;
     }
   | {
       readonly type: "BillAdded";
       readonly billId: string;
       readonly expenseId: string;
       readonly kind: BillKind | null; // null until a document says what it is
-      readonly amount: Money;
+      readonly amount: Money | null; // null: its payment couldn't be read (LogDocument)
       readonly fulfilledOn: string | null;
       /** A leftover's No bill (W2.9): the Order's What for, its remark and the expected Bill it came from; else null. */
       readonly description: string | null;
@@ -363,7 +388,43 @@ export type Event =
       readonly fromBillId: string | null;
       /** A shortfall's No bill (A3b): the Refund received short. */
       readonly fromRefundId?: string;
+      /** A Bill made from a document (LogDocument): its number and date as read, and the paperless document. */
+      readonly billNo?: string | null;
+      readonly billDate?: string | null;
+      readonly paperlessId?: number;
     }
+  /** A document attached to a Bill still waiting for one (LogDocument): it takes the document's kind, values and amount. */
+  | {
+      readonly type: "BillDocumentAttached";
+      readonly billId: string;
+      readonly expenseId: string;
+      readonly kind: BillKind;
+      readonly amount: Money;
+      readonly billNo: string | null;
+      readonly billDate: string;
+      readonly fulfilledOn: string;
+      readonly paperlessId: number;
+      readonly remarks: string | null;
+    }
+  /**
+   * A payment confirmation attached to an Expense as Payment proof (LogDocument). changes: what it filled in (an invoice-only
+   * Expense's paid-on, and any Payment method, payee or reference not yet recorded).
+   */
+  | {
+      readonly type: "PaymentProofAttached";
+      readonly expenseId: string;
+      readonly paperlessId: number;
+      readonly upiRef: string | null;
+      readonly couldntRead: string | null;
+      readonly changes: {
+        readonly paidOn?: Change<string | null>;
+        readonly paymentMethodId?: Change<string | null>;
+        readonly payee?: Change<string | null>;
+        readonly upiRef?: Change<string | null>;
+      };
+    }
+  /** The first invoice's order number, saved on the Order so later invoices match on it (bill-matching, marketplaces). */
+  | { readonly type: "OrderRefSaved"; readonly expenseId: string; readonly orderRef: string }
   | { readonly type: "BillMoved"; readonly billId: string; readonly fromExpenseId: string; readonly toExpenseId: string }
   | { readonly type: "ExpectedBillReduced"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
@@ -615,6 +676,8 @@ export type ExpenseState = {
   /** What that close found (ExpenseClosedAsDuplicate's keptPaid and moved), so its Undo sees what changed since. */
   duplicateKeptPaid?: Money | null;
   duplicateMoved?: number | null;
+  /** "Same payment as E-x?" offered against that Expense (LogDocument); absent or null: none. */
+  samePaymentAs?: string | null;
   kind: LogExpense["kind"] | null;
   amount: Money | null;
   payee: string | null;
@@ -650,6 +713,11 @@ export type Slice = {
   readonly warned?: boolean;
   /** For AnswerPaybackLink and UndoPaybackLink: the other side's Bill the shell matched, its Expense loaded across Claimants. */
   readonly partner?: string;
+  /** For LogDocument: Matching's view of the Actor's open Expenses (each also in expenses), and the document already taken. */
+  readonly candidates?: readonly CandidateExpense[];
+  readonly linked?: boolean;
+  /** For LogDocument: the Actor's Expense the document's Expense ID (a Reference) names, if any. */
+  readonly namedExpense?: string | null;
 };
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
@@ -731,6 +799,143 @@ const paidOnRefusal = (field: string, s: unknown, links: Links | undefined, now:
 export const isPayment = (m: Money | undefined) =>
   m?.currency === "INR" && Number.isSafeInteger(m.paise) && m.paise > 0;
 
+/** The informal bill's automatic remark (expense-tracking "Bill kinds and remarks"). */
+export const INFORMAL_REMARK = "Informal/raw bill attached";
+
+/**
+ * LogDocument (document-intake, bill-matching): Matching's proposal over the Actor's open Expenses, carried out in one
+ * decision, so a Check is raised with its attach and nothing can claim the Bill in between (3.8). A date that is not a
+ * real one up to today in the Claimant's zone is no date.
+ */
+function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date): Decision {
+  if (actor.via !== "intake") return reject("forbidden");
+  if (slice.linked) return ok([]); // a repeated webhook: taken already
+  if (!Number.isSafeInteger(command.paperlessId) || command.paperlessId <= 0) return rejectField("paperlessId");
+  const dated = (d: string | null) => (d !== null && !paidOnRefusal("date", d, slice.links, now) ? d : null);
+  const read = command.read;
+  const facts: DocumentFacts = read.type === "bill" ? { ...read, expenseId: slice.namedExpense ?? null } : read;
+  const proposal = propose(facts, slice.candidates ?? []);
+  const { paperlessId } = command;
+  const [newId, billId] = slice.newIds as [string, string];
+
+  if (read.type === "payment") {
+    if (read.amount !== null && !isPayment(read.amount)) return rejectField("amount");
+    const paidOn = dated(read.paidOn);
+    const upiRef = read.upiRef?.trim() || null;
+    const proof = (expenseId: string, changes: Extract<Event, { type: "PaymentProofAttached" }>["changes"]): Event => ({
+      type: "PaymentProofAttached",
+      expenseId,
+      paperlessId,
+      upiRef,
+      couldntRead: command.couldntRead ?? null,
+      changes,
+    });
+    if (proposal.type === "attachProof") {
+      const expense = slice.expenses[proposal.expenseId]!;
+      const candidate = slice.candidates!.find((c) => c.id === expense.id)!;
+      // An invoice-only Expense's paid-on is the bill's date until its payment says when it was paid (W4.4).
+      const changes = {
+        ...(paidOn && (candidate.invoiceOnly || expense.paidOn === null) ? changed("paidOn", expense.paidOn, paidOn) : {}),
+        ...(expense.paymentMethodId === null && command.paymentMethodId ? changed("paymentMethodId", null, command.paymentMethodId) : {}),
+        ...(expense.payee === null && read.payee ? changed("payee", null, read.payee) : {}),
+        ...(upiRef && !candidate.upiRefs.length ? changed("upiRef", null, upiRef) : {}),
+      };
+      return ok([proof(expense.id, changes)]);
+    }
+    // A new Expense: logged at once with whatever was read (W1.4). mergeSuggestion is not offered yet: no MergeExpenses.
+    const kind = command.kind ?? "shop";
+    return ok([
+      {
+        type: "ExpenseLogged",
+        expenseId: newId,
+        claimantId: actor.claimantId,
+        kind,
+        amount: read.amount,
+        paidOn,
+        payee: read.payee,
+        vendor: null,
+        payback: false,
+        orderRef: null,
+        whatFor: null,
+        fundId: (slice.links ?? NO_LINKS).fallback.fundId,
+        purposeId: (slice.links ?? NO_LINKS).fallback.purposeId,
+        paymentMethodId: command.paymentMethodId ?? null,
+        upiRef,
+        notes: null,
+        source: "document",
+        ...(proposal.type === "samePaymentSuggestion" && { samePaymentAs: proposal.expenseId }),
+      },
+      { type: "BillAdded", billId, expenseId: newId, kind: null, amount: read.amount, fulfilledOn: kind === "online" ? null : paidOn, description: null, remarks: null, fromBillId: null },
+      proof(newId, {}),
+    ] as Event[]);
+  }
+
+  if (!isPayment(read.total)) return rejectField("total");
+  const billDate = dated(read.billDate);
+  if (!billDate) return rejectField("billDate");
+  const kind = command.billKind ?? "invoice";
+  const billNo = kind === "invoice" ? command.billNo?.trim() || null : null;
+  const remarks = kind === "informal" ? INFORMAL_REMARK : null;
+  const doc = { kind, billNo, billDate, paperlessId, remarks };
+  // W4.5: once linked, the document leaves paperless's Inbox and shows ready (the write-back Reaction, set semantics).
+  const linkedJob = (id: string): Job => ({ name: "paperless.setTags", data: { billId: id, paperlessId, addTags: ["reimb:ready"], removeTags: ["inbox"] } });
+  if (proposal.type === "attach" || proposal.type === "attachWithCheck") {
+    const expense = slice.expenses[proposal.expenseId]!;
+    const candidate = slice.candidates!.find((c) => c.id === expense.id)!;
+    const attached = attachDocument(expense, read.total, doc, billId);
+    const attachedId = attached[attached.length - 1]!.billId;
+    const orderRef = read.orderRef?.trim();
+    return ok([
+      ...attached,
+      ...(proposal.type === "attachWithCheck" ? [{ type: "CheckRaised" as const, billId: attachedId, expenseId: expense.id, couldAlsoBe: [...proposal.others] }] : []),
+      // The first invoice's order number is saved, so later invoices match on it exactly (bill-matching, marketplaces).
+      ...(orderRef && !candidate.orderRef ? [{ type: "OrderRefSaved" as const, expenseId: expense.id, orderRef }] : []),
+    ], [linkedJob(attachedId)]);
+  }
+  // No match: an invoice-only Expense, Payment method "not recorded", its Bill Fulfilled and claimable at once (W4).
+  return ok([
+    {
+      type: "ExpenseLogged",
+      expenseId: newId,
+      claimantId: actor.claimantId,
+      kind: read.platform ? "online" : (command.kind ?? "shop"),
+      amount: read.total,
+      paidOn: billDate,
+      payee: null,
+      vendor: read.vendor?.trim() || null, // null shows "Unknown"; review asks for it
+      payback: false,
+      orderRef: read.orderRef?.trim() || null,
+      whatFor: null,
+      fundId: (slice.links ?? NO_LINKS).fallback.fundId,
+      purposeId: (slice.links ?? NO_LINKS).fallback.purposeId,
+      paymentMethodId: null,
+      upiRef: null,
+      notes: null,
+      source: "document",
+    },
+    { type: "BillAdded", billId, expenseId: newId, amount: read.total, fulfilledOn: billDate, description: null, fromBillId: null, ...doc },
+  ], [linkedJob(billId)]);
+}
+
+/**
+ * A bill's document onto its Expense: onto the Bill still waiting for one (a shop's Fulfilled Bill, whatever the amount,
+ * or an Order's expected Bill of exactly this amount); splitting an Order's larger expected Bill (W2.2); else as a new
+ * Fulfilled Bill. The attached Bill is the last event's.
+ */
+function attachDocument(
+  expense: ExpenseState,
+  total: Money,
+  doc: { kind: BillKind; billNo: string | null; billDate: string; paperlessId: number; remarks: string | null },
+  newBillId: string,
+): (Extract<Event, { type: "BillDocumentAttached" | "BillAdded" | "ExpectedBillReduced" }> & { billId: string })[] {
+  const waiting = expense.bills.find((b) => !b.cancelled && !b.claim && b.paperlessId === null && b.kind === null && b.amount);
+  if (waiting && (waiting.fulfilledOn || waiting.amount!.paise === total.paise))
+    return [{ type: "BillDocumentAttached", billId: waiting.id, expenseId: expense.id, amount: total, fulfilledOn: waiting.fulfilledOn ?? doc.billDate, ...doc }];
+  const added = { type: "BillAdded" as const, billId: newBillId, expenseId: expense.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: null, ...doc };
+  if (waiting && waiting.amount!.paise > total.paise) return [{ type: "ExpectedBillReduced", billId: waiting.id, expenseId: expense.id, amount: minus(waiting.amount!, total) }, added];
+  return [added];
+}
+
 /**
  * Decides a command. Whatever path took a draft Claim's last Bill, the draft is removed in the same command, named last
  * (D3), so the result lists it (D1). The shell loads every Bill on each draft it loads, so "no Bill left" is the whole Claim.
@@ -748,6 +953,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
 
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   switch (command.type) {
+    case "LogDocument":
+      return logDocument(slice, command, actor, now);
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");
@@ -926,7 +1133,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           : []
         : from && to
           ? moveExpected(expense, to.paise - from.paise)
-          : [];
+          : to
+            ? // "Couldn't read this payment", amount entered (document-intake): its Bill still waiting with no amount takes it.
+              expense.bills
+                .filter((b) => !b.amount && !b.cancelled && b.paperlessId === null)
+                .map((b): Event => ({ type: "BillCorrected", billId: b.id, expenseId: expense.id, changes: { amount: { from: null, to } }, differs: false }))
+            : [];
       if (!Array.isArray(moved)) return moved;
       // Its Bills leave the Claim's Fund (claims "Expense moved while its Bill is on a draft"), or lose the What for a Claim
       // needs: they come off its draft. Into another Fund, they go on that Fund's draft, made if it has none (C3).
@@ -1883,6 +2095,7 @@ export function apply(slice: Slice, event: Event): Slice {
             fundId: event.fundId,
             purposeId: event.purposeId,
             paymentMethodId: event.paymentMethodId,
+            ...(event.samePaymentAs && { samePaymentAs: event.samePaymentAs }),
             bills: [],
             refunds: [],
             writtenOff: zero,
@@ -1895,10 +2108,10 @@ export function apply(slice: Slice, event: Event): Slice {
         id: event.billId,
         kind: event.kind,
         amount: event.amount,
-        billNo: null,
-        billDate: null,
+        billNo: event.billNo ?? null,
+        billDate: event.billDate ?? null,
         fulfilledOn: event.fulfilledOn,
-        paperlessId: null,
+        paperlessId: event.paperlessId ?? null,
         differs: false,
         remarks: event.remarks,
         cancelled: false,
@@ -1912,6 +2125,17 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
       return updateBill(slice, event.expenseId, event.billId, { amount: event.amount });
+    case "BillDocumentAttached": {
+      const { type: _, billId, expenseId, ...attached } = event;
+      return updateBill(slice, expenseId, billId, attached);
+    }
+    case "PaymentProofAttached": {
+      const expense = slice.expenses[event.expenseId]!;
+      const { upiRef: _, ...changes } = event.changes;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(changes) } } };
+    }
+    case "OrderRefSaved":
+      return slice; // not part of the core's Expense state
     case "BillRemovedFromClaim":
       return updateBill(slice, event.expenseId, event.billId, { claim: null, claimId: null });
     case "BillAddedToClaim":

@@ -253,8 +253,17 @@ describe("Check match and Claim unpaid", () => {
   });
 });
 
-describe("Rules whose data Dues does not hold yet", () => {
-  it.todo("Couldn't read: a Payment proof with no extracted amount raises Couldn't read (needs Intake's payment-proof Expenses and their flag, document-intake \"Couldn't read this payment\")");
+describe("Intake's items (document-intake)", () => {
+  it("Couldn't read: an open Expense whose amount couldn't be read, until it is entered", () => {
+    const blank = expense({ id: "e-1", amount: null, whatFor: "Solder", bills: [bill({ id: "b-1", amount: null })] });
+    expect(itemsFor({ expenses: [blank] }).map((i) => i.rule)).toContain("couldnt_read");
+    expect(itemsFor({ expenses: [{ ...blank, amount: rupees(45000), bills: [bill({ id: "b-1", amount: rupees(45000) })] }] }).map((i) => i.rule)).not.toContain("couldnt_read");
+  });
+
+  it("Same payment as E-x?: offered on the second Expense, naming the first", () => {
+    const second = expense({ id: "e-2", whatFor: "Solder", samePaymentAs: "e-1" });
+    expect(itemsFor({ expenses: [second] }).filter((i) => i.rule === "same_payment")).toEqual([{ rule: "same_payment", title: "Same payment?", expenseId: "e-2", otherId: "e-1" }]);
+  });
 });
 
 describe("Home lists", () => {

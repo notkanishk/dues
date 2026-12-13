@@ -1216,6 +1216,7 @@ describe("Authorization at the Actor Seam", () => {
   type Target = Awaited<ReturnType<typeof books3000>>;
 
   // Every command, one each: a Command type missing here fails the typecheck, so a new operation cannot skip these tests.
+  let nextPaperlessId = 700_000_000 + Math.floor(Math.random() * 100_000_000);
   const everyCommand = (t: Target, otherExpenseId = t.expenseId): { [T in Command["type"]]: Extract<Command, { type: T }> } => ({
     LogExpense: logExpense("shop", 100),
     LogNoBillEntry: { type: "LogNoBillEntry", kind: "service", amount: rupees(6000), paidOn: "2026-11-20", whatFor: "Auto to hardware market" },
@@ -1251,6 +1252,8 @@ describe("Authorization at the Actor Seam", () => {
     UndoPaybackLink: { type: "UndoPaybackLink", billId: t.fulfilledBillId },
     KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
     UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
+    // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
+    LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1283,7 +1286,7 @@ describe("Authorization at the Actor Seam", () => {
     const t = await books3000(mickey);
     const own = await books3000(dexter);
     const before = await snapshot(mickey, t);
-    const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, ...touching } = everyCommand(t);
+    const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
     for (const command of Object.values(touching)) {
       // Only Intake raises a Check (owner C2), checked first: as Intake, Dexter still finds nothing of Mickey's.
       expect(await books.execute(command.type === "RaiseCheck" ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
@@ -1301,7 +1304,7 @@ describe("Authorization at the Actor Seam", () => {
     const before = await snapshot(mickey, t);
     for (const via of ["mcp", "intake"] as const) {
       const minnie: Actor = { ...admin(), via };
-      const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, ...touching } = everyCommand(t);
+      const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
       for (const command of Object.values(touching)) {
         // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's.
         const refused = command.type === "RaiseCheck" && via === "mcp" ? "forbidden" : "not_found";
@@ -1587,7 +1590,7 @@ describe("Authorization at the Actor Seam", () => {
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
     const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
-    const same = (x: unknown) => JSON.stringify(x).replace(ids, "#");
+    const same = (x: unknown) => JSON.stringify(x).replace(ids, "#").replace(/"paperlessId":\d+/g, '"paperlessId":#'); // each LogDocument names a fresh document
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
     const outcomes = new Set<string>();
     await Promise.all(
@@ -1606,7 +1609,8 @@ describe("Authorization at the Actor Seam", () => {
         for (let k = 0; k < names.length; k++) {
           const name = names[(start + k) % names.length]!;
           // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
-          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" ? { ...owner, via: "intake" } : actor);
+          // LogDocument likewise: Intake logs a document as its owner's Claimant.
+          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "LogDocument" ? { ...owner, via: "intake" } : actor);
           // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
           const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
           const rows = await ownerRows(mickey);
@@ -1615,7 +1619,7 @@ describe("Authorization at the Actor Seam", () => {
             books.expense(who, own.t.expenseId),
             books.order(who, own.other),
           ]);
-          if ((name !== "LogExpense" && name !== "LogNoBillEntry") || who === roleless) expect(tried, `${name} by ${refused === "forbidden" ? "a role-less Actor" : "another Claimant"}`).toEqual({ ok: false, reason: refused });
+          if ((name !== "LogExpense" && name !== "LogNoBillEntry" && name !== "LogDocument") || who === roleless) expect(tried, `${name} by ${refused === "forbidden" ? "a role-less Actor" : "another Claimant"}`).toEqual({ ok: false, reason: refused });
           expect([read, page]).toEqual([{ ok: false, reason: refused }, { ok: false, reason: refused }]);
           expect(await ownerRows(mickey)).toBe(rows);
           expect(await readsBy(who)).toBe(0);
@@ -1676,6 +1680,7 @@ describe("Authorization at the Actor Seam", () => {
       ];
       for (const command of commands) {
         // LogExpense and LogNoBillEntry with every id real are the commands here that may go through.
+        if (command.type === "LogDocument") continue; // names no id; Intake's alone (intake.test.ts)
         if ((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !("fundId" in command) && !("purposeId" in command) && !("paymentMethodId" in command)) continue;
         const result = await books.execute(command.type === "RaiseCheck" ? { ...mickey, via: "intake" } : mickey, command); // only Intake raises a Check (C2)
         expect(result.ok ? "ok" : result.reason, `${command.type} ${JSON.stringify(command)}`).toMatch(/^(not_found|validation)$/);
