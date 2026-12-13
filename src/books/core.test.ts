@@ -23,7 +23,7 @@ import {
   type ClaimStatus,
   type Slice,
 } from "./core";
-import { notices } from "./reminders";
+import { attentionItems, notices } from "./reminders";
 
 // Pure core: no database. Expected values are written by hand from the spec scenarios.
 const mickey: Actor = { claimantId: "00000000-0000-7000-8000-00000000000a", roles: ["claimant"], via: "session" };
@@ -2339,6 +2339,19 @@ describe("CloseExpense per Bill with a document (D2)", () => {
       ],
     });
     expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(3000) });
+  });
+
+  // AWAY-LOG P3-4, owner 14 Dec 2026 (H5): E-213 closed with B-431 left on its Claim, ₹200.00 back recorded while sent.
+  it("Recall turns a left Bill's while-sent Refund net on a closed Expense: that expected Refund raises Refund owed like any other", () => {
+    const refunded = run(sent(e213()), { type: "ExpectRefund", billId: "b-2", amount: rupees(20000), reason: "partial" }, ["r-1"]).slice;
+    const closed = run(refunded, close("written_off", { "b-2": { choice: "leave" } })).slice;
+    const recalled = run(closed, { type: "RecallClaim", claimId: "c-1" });
+    expect(recalled.decision).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "RefundClaimedNet", refundId: "r-1", expenseId: "e-1" }]) });
+    const e = recalled.slice.expenses["e-1"]!;
+    expect(e.closedReason).toBe("written_off");
+    const elevenDaysAgo = new Date(now.getTime() - 11 * 86_400_000);
+    const items = attentionItems({ expenses: [{ ...e, loggedAt: elevenDaysAgo, refunds: e.refunds.map((r) => ({ ...r, expectedSince: elevenDaysAgo })) }], claims: [] }, now, "Asia/Kolkata");
+    expect(items).toEqual([{ rule: "refund_owed", title: "Refund owed", expenseId: "e-1", refundId: "r-1", days: 11 }]);
   });
 
   it("Recall twice: once recalled the Claim is gone (emptied), so a second recall is refused and writes off nothing more", () => {
