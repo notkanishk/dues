@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BILL_NO_IGNORED, type BillSeen, billSeller, compareBills, normaliseBillNo, sameShipment, type Seller } from "./bill-numbers";
+import { BILL_NO_IGNORED, type BillSeen, billSeller, compareBills, maySameSeller, normaliseBillNo, SUFFIXES, sameShipment, type Seller } from "./bill-numbers";
 
 // duplicate-guard "Block rules", "Warn rules", "No match": every example in the spec, invented shops and numbers.
 // A seller given as a string is its name only.
@@ -25,6 +25,11 @@ describe("normaliseBillNo", () => {
     const create = sql.slice(sql.indexOf("ADD CONSTRAINT"));
     const classes = [...create.matchAll(/regexp_replace\("(?:bills"\.")?(\w+)", '\[(.*?)\]'/g)].map((m) => [m[1], m[2]]);
     expect(classes).toEqual(["bill_no", "gstin", "vendor", "gstin", "vendor", "bill_no"].map((column) => [column, BILL_NO_IGNORED]));
+    // A vendor of company-form words only is unknown there too: the same SUFFIXES, and spaces among the separators left.
+    const words = [...create.matchAll(/'\\m\((.*?)\)\\M'/g)].map((m) => m[1]);
+    expect(words).toEqual([[...SUFFIXES].join("|"), [...SUFFIXES].join("|")]);
+    const rest = [...create.matchAll(/~ '\[\^(.*?)\]'/g)].map((m) => m[1]);
+    expect(rest).toEqual([`\\x20-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\x7e${BILL_NO_IGNORED}`, `\\x20-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\x7e${BILL_NO_IGNORED}`]);
     const spaces = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c)).filter((c) => /\s/.test(c));
     expect(spaces.filter((c) => normaliseBillNo(`A${c}B`) !== "ab")).toEqual([]);
   });
@@ -104,14 +109,34 @@ describe("billSeller", () => {
     [{ gstin: null, vendor: " Duckburg  COMPONENTS\u00a0" }, "duckburgcomponents"], // read as a Bill number is
     [{ vendor: "  " }, null], // unknown
     [{}, null],
+    [{ vendor: "Pvt Ltd" }, null], // company-form words only: unknown (owner A2, 14 Dec 2026)
+    [{ vendor: "The Company" }, null],
+    [{ vendor: "& Co." }, null],
+    [{ gstin: "29AAACD1234F1Z5", vendor: "LLP" }, "29aaacd1234f1z5"],
+    [{ vendor: "Agrabah Pvt Ltd" }, "agrabahpvtltd"], // a real name keeps its company-form words
   ])("%o → %s", (bill, seller) => expect(billSeller(bill)).toBe(seller));
+});
+
+// owner A2, 14 Dec 2026: a name of company-form words only (SUFFIXES) is no name; a real name is compared as before.
+describe("maySameSeller", () => {
+  it.each<[string, Seller, Seller, boolean]>([
+    ["a company-form-only name beside a real one", { vendor: "Private Limited" }, { vendor: "Agrabah Pvt Ltd" }, true],
+    ["two company-form-only names", { vendor: "Pvt Ltd" }, { vendor: "LLP" }, true],
+    ["a company-form-only name beside a different GSTIN", { gstin: "29AAACD1234F1Z5", vendor: "Pvt Ltd" }, { gstin: "27AAACG5678K1Z2", vendor: "Agrabah Pvt Ltd" }, false],
+    ["one real name, case and spacing aside", { vendor: "Agrabah Pvt Ltd" }, { vendor: "agrabah pvt. ltd" }, true],
+    ["a real name with and without its company-form words", { vendor: "Agrabah Pvt Ltd" }, { vendor: "Agrabah" }, false],
+    ["two real names", { vendor: "Agrabah Pvt Ltd" }, { vendor: "Agrabah Traders Pvt Ltd" }, false],
+  ])("%s", (_, a, b, same) => {
+    expect(maySameSeller(a, b)).toBe(same);
+    expect(maySameSeller(b, a)).toBe(same);
+  });
 });
 
 // design D5: the guard may be stricter than the backstop, never looser. Whatever the constraint refuses (sellers whose
 // billSeller is the same, or unknown on either side), compareBills blocks too.
 it("compareBills blocks every pair of sellers the bills_on_claim_number constraint would refuse", () => {
   const facts = [null, "29AAACD1234F1Z5", "27AAACG5678K1Z2", " "];
-  const names = [null, DUCKBURG, GIZMO, " duckburg COMPONENTS"];
+  const names = [null, DUCKBURG, GIZMO, " duckburg COMPONENTS", "Pvt Ltd", "Agrabah Pvt Ltd"];
   const sellers = facts.flatMap((gstin) => names.map((vendor): Seller => ({ gstin, vendor })));
   for (const a of sellers)
     for (const b of sellers) {

@@ -112,7 +112,7 @@ A Bill issued by the vendor with a bill number, typically a GST tax invoice.
 _Avoid_: Tax receipt
 
 **Seller**:
-The business that issued a Bill, known by its GSTIN, else its name as printed ("Sold by"). Two Bills have the same seller when their GSTINs or their names match. Not the payee: the Payment may go to a marketplace or a colleague instead.
+The business that issued a Bill, known by its GSTIN, else its name as printed ("Sold by"). Two Bills have the same seller when their GSTINs or their names match. A name made only of company-form words, such as "Pvt Ltd" or "& Co", counts as no name: the seller is unknown. Not the payee: the Payment may go to a marketplace or a colleague instead.
 _Avoid_: Merchant, payee
 
 **Informal bill**:

@@ -4,7 +4,7 @@
 import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { bills, claims, duplicatePairs, expenses, ledgerLines } from "@/src/db/schema";
-import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller } from "./bill-numbers";
+import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
 import { isUuid } from "./funds";
@@ -41,16 +41,6 @@ export type DuplicateWarning = { readonly billId: string; readonly claimantId: s
 /** A pair stored once, whichever way round it is named: (a, b) and (b, a) are one key. */
 export const pairKey = (a: string, b: string) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 
-// Words a vendor's name may carry or drop without naming another vendor.
-const SUFFIXES = new Set(["pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "and", "the"]);
-/** A vendor's name as compared: lower case, letters and digits only, the SUFFIXES words dropped, no spaces. */
-const vendorKey = (vendor: string) =>
-  vendor
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w && !SUFFIXES.has(w))
-    .join("");
 /**
  * "Similar vendor" (duplicate-guard "Warn rules"; proposed 10 Dec 2026, for the owner to confirm): the two names are
  * the same once case, spaces, punctuation and the words in SUFFIXES (Pvt Ltd, & Co…) are dropped, or one contains the

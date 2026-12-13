@@ -242,6 +242,7 @@ export const bills = pgTable(
     // fail closed, is the exclusion constraint bills_on_claim_number (migration 0038), which drizzle cannot express: the
     // same number as normaliseBillNo reads it, 4+ characters, the same amount, and sellers (billSeller) that may be one; a
     // looser backstop than the guard (maySameSeller), which also finds one seller by name when a GSTIN is on one side only.
+    // A vendor of company-form words only (SUFFIXES) is an unknown seller in both.
   ],
 );
 

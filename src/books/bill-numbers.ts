@@ -54,22 +54,39 @@ const meet = (na: string, nb: string) => {
   return [...forms(na)].some((f) => fb.has(f));
 };
 
+// Words a vendor's name may carry or drop without naming another vendor. A name of these words only is no name (owner
+// A2, 14 Dec 2026). Migration 0038 holds a copy, which bill-numbers.test.ts checks.
+export const SUFFIXES = new Set(["pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "and", "the"]);
+/** A vendor's name as compared: lower case, letters and digits only, the SUFFIXES words dropped, no spaces. */
+export const vendorKey = (vendor: string) =>
+  vendor
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w && !SUFFIXES.has(w))
+    .join("");
+/** A seller's fact read as a Bill number is; "" when unknown, as is a vendor of SUFFIXES words only. */
+const fact = (seller: Seller | null, f: "gstin" | "vendor") => {
+  const value = seller?.[f] ?? "";
+  return f === "vendor" && !vendorKey(value) ? "" : normaliseBillNo(value);
+};
+
 /**
  * Who sold a Bill as the bills_on_claim_number constraint (migration 0038) reads it: its GSTIN, else its vendor, each read
- * as a Bill number is; null when neither is known. The constraint is a looser backstop than the guard (design D5): a
- * GSTIN on one side and only a name on the other are two sellers to it, though maySameSeller may find them one. Its
- * test checks the guard blocks whatever the constraint refuses.
+ * as a Bill number is; null when neither is known (a vendor of SUFFIXES words only is not known). The constraint is a
+ * looser backstop than the guard (design D5): a GSTIN on one side and only a name on the other are two sellers to it,
+ * though maySameSeller may find them one. Its test checks the guard blocks whatever the constraint refuses.
  */
-export const billSeller = ({ gstin, vendor }: Seller) => normaliseBillNo(gstin ?? "") || normaliseBillNo(vendor ?? "") || null;
+export const billSeller = (seller: Seller) => fact(seller, "gstin") || fact(seller, "vendor") || null;
 
 /**
  * duplicate-guard "Block rules": "the seller is the same (by GSTIN or name), or unknown on either side". Two sellers are
  * known different only when a fact known on both sides differs (two GSTINs, or two names, each read as a Bill number is)
- * and no fact known on both sides is the same; anything else may be one seller.
+ * and no fact known on both sides is the same; anything else may be one seller. A name of SUFFIXES words only is unknown.
  */
 export function maySameSeller(a: Seller | null, b: Seller | null) {
   const known = (["gstin", "vendor"] as const)
-    .map((f) => [normaliseBillNo(a?.[f] ?? ""), normaliseBillNo(b?.[f] ?? "")])
+    .map((f) => [fact(a, f), fact(b, f)])
     .filter(([x, y]) => x && y);
   return !known.length || known.some(([x, y]) => x === y);
 }

@@ -7,6 +7,10 @@
 -- seller becomes a range: a known one the single point of its 64-bit hash, an unknown one int8range(null, null), which is
 -- every value. Two ranges overlap when the sellers are the same or either is unknown, so && on them is the block tier's
 -- "same seller, or unknown on either side". A hash collision of two different sellers only blocks, never lets one through.
+-- A vendor of company-form words only (SUFFIXES in bill-numbers.ts: "Pvt Ltd", "& Co") is unknown (owner A2, 14 Dec
+-- 2026): with those words dropped, nothing but ASCII punctuation and spaces is left. ponytail: \m \M and lower() read
+-- words as Postgres does, which can only keep known a vendor billSeller drops (as "pvt_ltd"), so the backstop stays looser
+-- than the guard; a non-ASCII capital lowering to an ASCII suffix (Turkish dotted I in "İNC") is the known exception.
 -- The character class is BILL_NO_IGNORED (bill-numbers.test.ts checks every copy of it here).
 --
 -- Why existing rows cannot violate it: the old index refused two live Claim lines of one normalised number and amount
@@ -29,8 +33,10 @@ ALTER TABLE "bills" ADD CONSTRAINT "bills_on_claim_number" EXCLUDE USING gist (
   (lower(regexp_replace("bill_no", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g'))) WITH =,
   "amount_paise" WITH =,
   (int8range(
-    hashtextextended(coalesce(nullif(lower(regexp_replace("gstin", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), ''), nullif(lower(regexp_replace("vendor", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), '')), 0),
-    hashtextextended(coalesce(nullif(lower(regexp_replace("gstin", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), ''), nullif(lower(regexp_replace("vendor", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), '')), 0),
+    hashtextextended(coalesce(nullif(lower(regexp_replace("gstin", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), ''), case when regexp_replace(lower("vendor"), '\m(pvt|private|ltd|limited|llp|inc|co|company|and|the)\M', '', 'g') ~ '[^\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]'
+      then nullif(lower(regexp_replace("vendor", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), '') end), 0),
+    hashtextextended(coalesce(nullif(lower(regexp_replace("gstin", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), ''), case when regexp_replace(lower("vendor"), '\m(pvt|private|ltd|limited|llp|inc|co|company|and|the)\M', '', 'g') ~ '[^\x20-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]'
+      then nullif(lower(regexp_replace("vendor", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')), '') end), 0),
     '[]'
   )) WITH &&
 ) WHERE (claim_id is not null and cancelled_at is null and length(regexp_replace("bill_no", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g')) >= 4);

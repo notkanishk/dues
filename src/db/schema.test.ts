@@ -228,6 +228,7 @@ describe("One Bill number on live Claims", () => {
   it("lets two known different sellers' Bills of one number and amount both be on Claims (warned, not blocked)", async () => {
     await both({ vendor: "Duckburg Components" }, { vendor: "Gizmo Parts Bazaar" });
     await both({ gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, { gstin: "27AAACG5678K1Z2", vendor: "Duckburg Components" });
+    await both({ vendor: "Agrabah Pvt Ltd" }, { vendor: "Agrabah Traders Pvt Ltd" }); // real names keep their company-form words
   });
 
   it.each<[string, Seller, Seller]>([
@@ -236,6 +237,9 @@ describe("One Bill number on live Claims", () => {
     ["an unknown seller after a known one", { vendor: "Duckburg Components" }, {}],
     ["a known seller after an unknown one", {}, { gstin: "29AAACD1234F1Z5" }],
     ["two unknown sellers", { vendor: "  " }, {}],
+    ["a name of company-form words only (owner A2), after a known one", { vendor: "Agrabah Pvt Ltd" }, { vendor: "Pvt Ltd" }],
+    ["a name of company-form words only, before a known one", { vendor: "The Company & Co." }, { vendor: "Duckburg Components" }],
+    ["two names of company-form words only", { vendor: "Private Limited" }, { vendor: "LLP" }],
   ])("still refuses one number and amount on two live Claims for %s", async (_, a, b) => refused(both(a, b)));
 });
 
