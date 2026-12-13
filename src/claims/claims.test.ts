@@ -108,7 +108,7 @@ describe("Fund templates", () => {
     ];
     // Form order: no Purpose first (each its own line), then each Purpose in the order first met.
     expect(body("{breakdown}", lines)).toBe(
-      ["Bill 1 – Solder.", "Bill 2 – Hex keys for the lab.", "Bills 3–4 – Servo, Wheels – for Robotics club.", "Bill 5 – Banner – for O-week."].join("\n"),
+      ["Bill 1 – Solder.", "Bill 2 – Hex keys for the lab.", "Bills 3–4 – Servo, Wheels – for Robotics club.", "Bill 5 – Banner – for O-week."].join("\n\n"),
     );
   });
 
@@ -519,7 +519,7 @@ describe("Claim package build", () => {
       const result = built(lines, mail);
       if (!result.ok) throw new Error("expected a package");
       expect(result.groups.flatMap((g) => g.lines.map((l) => l.billId))).toEqual(["b-solder", "b-servo", "b-wheels"]); // S.No 1, 2, 3
-      expect(result.mail?.body).toBe("Bill 1 – Solder.\nBills 2–3 – Servo, Wheels – for Robotics club.");
+      expect(result.mail?.body).toBe("Bill 1 – Solder.\n\nBills 2–3 – Servo, Wheels – for Robotics club.");
     });
 
     it("A Claim of only no-bill lines builds: total ₹80.00, no file at all", () => {

@@ -1,7 +1,10 @@
 // The Adapter of attachment sizing's Shrinker (tasks 4.8h): photos, and scanned PDFs through pdftoppm and Gotenberg. No database.
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
+import { poppler } from "./jpeg";
 import { type PagesToPdf, shrinker as shrinkerOf } from "./shrinker";
 
 /** A PagesToPdf that records the pages it is given and answers with `pdf` (or down). */
@@ -41,7 +44,7 @@ describe("shrinker, the image Adapter of attachment sizing (tasks 4.8h)", () => 
 });
 
 /** A PDF with no text layer: each page one JPEG drawn over a 298 × 421 pt page (A6), as a scanner makes it. Built by hand. */
-const scannedPdf = async (sizes: readonly [number, number][]) => {
+const scannedPdf = async (sizes: readonly [number, number][], [pw, ph] = [298, 421]) => {
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];
   const offsets: number[] = [];
@@ -60,10 +63,10 @@ const scannedPdf = async (sizes: readonly [number, number][]) => {
   add("%PDF-1.4\n");
   obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
   obj(2, `<< /Type /Pages /Kids [${sizes.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] /Count ${sizes.length} >>`);
-  const draw = "q 298 0 0 421 0 0 cm /Im0 Do Q";
+  const draw = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
   for (const [i, [w, h]] of sizes.entries()) {
     const jpeg = await new Bun.Image(png(w, h)).jpeg({ quality: 95 }).bytes();
-    obj(3 + i * 3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 298 421] /Resources << /XObject << /Im0 ${5 + i * 3} 0 R >> >> /Contents ${4 + i * 3} 0 R >>`);
+    obj(3 + i * 3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${5 + i * 3} 0 R >> >> /Contents ${4 + i * 3} 0 R >>`);
     obj(4 + i * 3, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
     obj(5 + i * 3, `<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`, jpeg, "\nendstream");
   }
@@ -100,16 +103,44 @@ describe.skipIf(!Bun.which("pdftoppm"))("shrinker, scanned PDFs (owner Q20): pag
     expect(await shrinkerOf(pages).shrink(pdfOf(new TextEncoder().encode("%PDF-1.4 broken")), "scanned_pdf")).toBeNull();
     expect(calls).toEqual([]);
   });
+
+  it("Gotenberg refusing the pages (400, 422), a 5xx or a throw: null (left as it is), never breaks fitMail", async () => {
+    const original = await scannedPdf([[1240, 1754]]);
+    for (const status of [400, 422, 500]) {
+      const server = createServer((req, res) => req.resume().on("end", () => res.writeHead(status).end("no")));
+      const url = await new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)));
+      expect(await shrinkerOf(gotenberg({ baseUrl: url })).shrink(pdfOf(original), "scanned_pdf")).toBeNull();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const throwing: PagesToPdf = { jpegsToPdf: async () => { throw new Error("gotenberg: unexpected status 422"); } };
+    expect(await shrinkerOf(throwing).shrink(pdfOf(original), "scanned_pdf")).toBeNull();
+  });
+
+  it("a huge page is rendered at most 2200 px on its longer side, not at 150 dpi (a 2000 × 3000 pt page would be 6250 px)", async () => {
+    const { calls, pages } = recordingPdf();
+    await shrinkerOf(pages).shrink(pdfOf(await scannedPdf([[600, 900]], [2000, 3000])), "scanned_pdf");
+    const m = await new Bun.Image(calls[0]![0]!).metadata();
+    expect(Math.max(m.width, m.height)).toBeLessThanOrEqual(2200);
+    expect(Math.max(m.width, m.height)).toBeGreaterThan(2100);
+  });
+});
+
+describe.skipIf(!Bun.which("sleep"))("poppler runner", () => {
+  it("a tool past its timeout is killed: null (the PDF is left as it was), not a hang", async () => {
+    const start = performance.now();
+    expect(await poppler(["sleep", "10"], new Uint8Array(), 50)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
 });
 
 describe.skipIf(!Bun.which("pdftoppm") || !process.env.GOTENBERG_URL)("shrinker, scanned PDFs through real Gotenberg", () => {
-  it("a two-page 300 ppi scan comes back a smaller PDF with both pages, each one 150 dpi JPEG, no text layer added", async () => {
-    const original = await scannedPdf([[1240, 1754], [1240, 1754]]);
+  it("a three-page 300 ppi scan comes back a smaller PDF with every page, each one 150 dpi JPEG, no text layer added", async () => {
+    const original = await scannedPdf([[1240, 1754], [1754, 1240], [1240, 1754]]);
     const copy = await shrinkerOf(gotenberg({ baseUrl: process.env.GOTENBERG_URL! })).shrink(pdfOf(original), "scanned_pdf");
     expect(copy?.contentType).toBe("application/pdf");
     expect(copy!.bytes.length).toBeLessThan(original.length);
     const info = Bun.spawnSync(["pdfinfo", "-"], { stdin: copy!.bytes }).stdout.toString();
-    expect(info).toMatch(/Pages:\s+2\b/);
+    expect(info).toMatch(/Pages:\s+3\b/);
   });
 });
 

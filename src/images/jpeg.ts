@@ -13,10 +13,16 @@ export async function jpegWithin(bytes: Uint8Array, maxSide: number, enlarge = f
   }
 }
 
-/** A poppler tool's stdout for these bytes on stdin; null when it fails or is not installed. */
-export async function poppler(argv: string[], input: Uint8Array): Promise<Uint8Array | null> {
+/** Per poppler call (pdfinfo, or one pdftoppm page); a page at 150–200 dpi renders in well under a second. */
+export const POPPLER_TIMEOUT_MS = 30_000;
+
+/**
+ * A poppler tool's stdout for these bytes on stdin; null when it fails, is not installed, or runs past `timeoutMs` (then it is
+ * killed with SIGKILL: a stuck render ignores nothing gentler, and its output is dropped anyway).
+ */
+export async function poppler(argv: string[], input: Uint8Array, timeoutMs = POPPLER_TIMEOUT_MS): Promise<Uint8Array | null> {
   try {
-    const child = Bun.spawn(argv, { stdin: input, stdout: "pipe", stderr: "ignore" });
+    const child = Bun.spawn(argv, { stdin: input, stdout: "pipe", stderr: "ignore", timeout: timeoutMs, killSignal: "SIGKILL" });
     const out = new Uint8Array(await new Response(child.stdout).arrayBuffer());
     return (await child.exited) === 0 ? out : null;
   } catch {

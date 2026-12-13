@@ -202,7 +202,7 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 
 #### Scenario: Breakdown
 - **WHEN** the body contains {breakdown}
-- **THEN** it has one line per run of form rows of one Purpose, numbered by the form's S.No and with no amounts: "Bills 3–4 – Servo, Wheels – for Robotics club."; each line of no Purpose is its own line, "Bill 1 – Solder." (owner H9, as the filed mails)
+- **THEN** it has one line per run of form rows of one Purpose, numbered by the form's S.No and with no amounts, lines apart by a blank line: "Bills 3–4 – Servo, Wheels – for Robotics club."; each line of no Purpose is its own line, "Bill 1 – Solder." (owner H9, as the filed mails)
 
 #### Scenario: Date range
 - **WHEN** the body contains {date_range} and the Claim's Bills are dated 3 and 28 November 2026

@@ -56,7 +56,7 @@ function dateRange(dates: readonly string[]): string {
 }
 
 /**
- * {breakdown} (owner H9, as the filed mails): one line per run of form rows sharing a Purpose, numbered by the form's S.No,
+ * {breakdown} (owner H9, as the filed mails): one line per run (a blank line between) of form rows sharing a Purpose, numbered by the form's S.No,
  * no amounts: "Bills 3–4 – Servo, Wheels – for Robotics club." Lines of no Purpose are each their own line ("Bill 1 – Solder.");
  * a No bill keeps "(no bill)". Form order is byPurpose's, so each named Purpose is one run.
  */
@@ -69,7 +69,7 @@ function breakdown(lines: MailClaim["lines"]): string {
       const what = run.map((l) => `${l.what}${l.kind === "no_bill" ? " (no bill)" : ""}`).join(", ");
       return `${from === to ? `Bill ${from}` : `Bills ${from}–${to}`} – ${what}${purpose === null ? "" : ` – for ${purpose}`}`.replace(/\.$/, "") + ".";
     })
-    .join("\n");
+    .join("\n\n");
 }
 
 /**

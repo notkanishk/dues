@@ -69,7 +69,7 @@ Function only; UI is designed separately. Terms are defined in [GLOSSARY.md](GLO
 Removed 12 Dec 2026 (owner S1): money a Claimant may owe back for a Bill the university paid (returned, partly refunded, or not claimed after all) is sorted outside Dues. Dues records nothing for it and never refuses a recall because of it; nothing appears on a form (no minus lines).
 
 ### Ledger line (history)
-The existing `ledger.csv` rows (199 at import). Read-only history: date, bill_no, description, amount, claim. Imported as Ledger lines with no Expense or Bill behind them (design D9), so the duplicate check sees them.
+The existing `ledger.csv` rows (199 at import). Read-only history: date, bill_no, description, amount, claim (a header `batch` is taken as `claim`, as the owner's file names it; owner, 14 Dec 2026). Imported as Ledger lines with no Expense or Bill behind them (design D9), so the duplicate check sees them.
 
 ### Claimant (profile)
 Identity from Zitadel (subject, name, email). Profile fields the form needs: full name, employee code, designation. Payment methods (list of labels, e.g. "Savings account", "Credit card", "Cash"; editable, can be archived, never hard-coded or seeded; the entry-without-a-bill sheet and the payment prompt preselect the Claimant's own active method labelled "Cash", case-insensitive and trimmed, none if they have none), each with optional match hints (bank name, card last 4, UPI handle) used to recognise it on a payment screenshot. Notification preference (Web Push on/off, daily nudge time). Funds: their own order and which they hide (never shared). Claim naming sequence.
@@ -409,7 +409,7 @@ Remaining items are facts to check, not decisions (item 7 is an open design deci
 3. Server-side form rendering must match the current docx exactly — test LibreOffice conversion against a Word-exported PDF.
 4. Which payment apps' success screens can share an image directly vs need a screenshot. Official pages confirm a Share button only for Google Pay and Paytm, and say nothing about image vs text for any app: **device test needed** (CRED, GPay, PhonePe, Paytm, BHIM, a bank app). W1 already falls back to screenshot → share.
 5. Gmail compose scope: whether the university Workspace allows it (being checked). Without it, W7 falls back to the zip or `.eml`. Registering Dues with Google for Gmail drafts is parked (owner: later).
-6. Attachment size: shrinking and splitting are decided (W7); the limit is to be confirmed with one real ~22 MB test draft.
+6. Attachment size: shrinking is decided (W7); no splitting (owner Q21, 14 Dec 2026): one mail per form, and a mail still over the limit after shrinking is refused (`too_big`) naming the largest file to remove or replace. The limit is to be confirmed with one real ~22 MB test draft.
 7. Home screen and the filing flow (W7, W10) are for the designer to shape.
 8. ~~Which Fund a new Purpose starts on~~ **Resolved (owner, 2026-11-27):** the Fund currently preselected on the prompt.
 3a. Form PDF (item 3) will be tested with Gotenberg on the tracker's own LXC once it exists.
