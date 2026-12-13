@@ -290,6 +290,23 @@ describe("MoveAttach (3.6b)", () => {
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] }));
   });
 
+  // Review residual risk: the Move gives the first Order its ₹2,100.00 back; claimed later as a No bill, the Order's remainder
+  // and the moved invoice could be one purchase claimed twice. The duplicate guard warns on the pair.
+  it("a Move gives the Order its expected Bill back; that remainder claimed as a No bill while the invoice files on the other Expense: a Possible duplicate", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000); // no other test's Bill of this amount warns with the leftover
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = await logged(mickey, "shop", 210000, "Duckburg Components", "Wire");
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: paise });
+    const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
+    expect(await billRow(leftover)).toMatchObject({ kind: "no_bill", amountPaise: paise, expenseId: order.expenseId });
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([
+      expect.objectContaining({ rule: "possible_duplicate", billId: leftover, otherId: moved }),
+    ]);
+  });
+
   it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487100);

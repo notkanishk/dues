@@ -107,16 +107,18 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   for (const e of snapshot.expenses) {
     // Counted in hours from logging, not calendar days (reminders "Ageing in the Claimant's zone"; owner M3).
     if (e.draft && !e.closedReason && now.getTime() - e.loggedAt.getTime() > DAY) items.push({ rule: "draft_waiting", title: "Draft waiting", expenseId: e.id });
-    const refundsOwed = () =>
-      e.refunds.flatMap((r) => {
+    const refundsOwed = (of: readonly AttentionRefund[]) =>
+      of.flatMap((r) => {
         const days = daysFrom(todayIn(zone, r.expectedSince), today);
         return awaited(r) && days > 10 ? [{ rule: "refund_owed" as const, title: "Refund owed" as const, expenseId: e.id, refundId: r.id, days }] : [];
       });
     const { status, reason } = deriveExpense(e);
     if (status !== "open") {
-      // Every Refund Dues still waits for raises it, a closed Expense's too: one its close kept expected, or one a Recall
-      // turned net on a Bill left on its Claim (owner, 14 Dec 2026: H5).
-      if (e.closedReason) items.push(...refundsOwed());
+      // On a closed Expense only a partial Refund a Recall turned net raises it: its Bill, left on its Claim at the close,
+      // came off it cancelled (owner H5, 14 Dec 2026). One the close kept expected does not: nothing there clears it.
+      // ponytail: derived, not stored; a net Refund kept expected on a Bill that close left reads as H5 too once recalled.
+      const recalled = new Set(e.bills.filter((b) => b.leftOnClaim && b.cancelled).map((b) => b.id));
+      if (e.closedReason) items.push(...refundsOwed(e.refunds.filter((r) => r.reason === "partial" && r.billId && recalled.has(r.billId))));
       continue; // the other rules speak of open Expenses only
     }
     const paidDays = e.paidOn ? daysFrom(e.paidOn, today) : null;
@@ -132,7 +134,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
       // Expected: goods not yet arrived. A Fulfilled Bill with no document is Invoice waiting's, never its own item.
       if (!b.cancelled && !b.fulfilledOn && paidDays !== null && paidDays > 7) items.push({ rule: "goods_late", title: "Goods late", expenseId: e.id, billId: b.id, days: paidDays });
     }
-    items.push(...refundsOwed());
+    items.push(...refundsOwed(e.refunds));
     // The only invoice reminder: one per Expense however many Bills lack a document, for as long as it waits. Only for
     // delivered Bills: goods still expected are Goods late's alone (owner M2).
     if (paidDays !== null && paidDays > 14 && e.bills.some((b) => lacksDocument(b) && b.fulfilledOn)) items.push({ rule: "invoice_waiting", title: "Invoice waiting", expenseId: e.id, days: paidDays });

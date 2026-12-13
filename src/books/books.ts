@@ -1043,6 +1043,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         remarks: event.remarks,
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
+        movedOff: event.movedOff ?? null,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -1055,7 +1056,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
+        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.movedOff && { movedOff: event.movedOff }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at, unlinked);
       return;
@@ -1100,7 +1101,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       const r = event.restored;
       await tx
         .update(bills)
-        .set({ kind: r.kind, amountPaise: r.amount?.paise ?? null, billNo: r.billNo, billDate: r.billDate, fulfilledOn: r.fulfilledOn, remarks: r.remarks, vendor: r.vendor, gstin: r.gstin, paperlessId: null, differsFromDocument: false, confirmedFields: [] })
+        .set({ kind: r.kind, amountPaise: r.amount?.paise ?? null, billNo: r.billNo, billDate: r.billDate, fulfilledOn: r.fulfilledOn, remarks: r.remarks, vendor: r.vendor, gstin: r.gstin, paperlessId: null, differsFromDocument: false, confirmedFields: [], movedOff: null })
         .where(eq(bills.id, event.billId));
       return;
     }

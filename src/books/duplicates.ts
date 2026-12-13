@@ -34,6 +34,10 @@ export type Seen = {
   readonly vendor: string | null;
   /** A Bill's seller as stored, when it has a GSTIN or a name; absent or null: none stored (a Ledger line stores none). */
   readonly seller?: Seller | null;
+  /** A Bill a Move (MoveAttach) brought here: the Expense it took the document off. */
+  readonly movedOff?: string | null;
+  /** A Bill that is an Order's leftover claimed as a No bill (Claim without a bill). */
+  readonly leftover?: boolean;
 };
 /** One Bill's Possible duplicate: the Bill it is about (always the Claimant's own) and the Bill or Ledger line it meets. */
 export type DuplicateWarning = { readonly billId: string; readonly claimantId: string; readonly otherId: string; readonly otherClaimantId: string };
@@ -85,6 +89,12 @@ function warns(a: Seen, b: Seen) {
 }
 
 /**
+ * A Move's invoice and the leftover No bill later claimed on the Expense it was moved off, whatever the amounts: the Move gave
+ * that Expense its expected amount back, so if the invoice was its purchase after all, one purchase is claimed twice.
+ */
+const movedOffLeftover = (a: Seen, b: Seen) => !!a.movedOff && a.movedOff === b.expenseId && !!b.leftover;
+
+/**
  * Every open warning among these Bills and Ledger lines, across all Claimants, but the pairs remembered as different.
  * Each is about a Bill: a Bill and a Ledger line warn on the Bill; two Bills of one Claimant warn once, on the newer
  * (the larger UUIDv7); two Claimants' Bills warn each Claimant on their own. Two Ledger lines warn nobody (no Bill to be
@@ -98,6 +108,8 @@ export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet
   seen.forEach((s, i) => {
     put(`paise:${s.paise}`, i);
     for (const form of billNoForms(s.billNo)) put(`no:${form}`, i);
+    if (s.movedOff) put(`off:${s.movedOff}`, i);
+    if (s.leftover && s.expenseId) put(`off:${s.expenseId}`, i);
   });
   const candidates = new Set<number>();
   for (const at of buckets.values()) for (const [k, i] of at.entries()) for (const j of at.slice(k + 1)) candidates.add(i * seen.length + j);
@@ -106,7 +118,7 @@ export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet
     const [a, b] = [seen[Math.floor(pair / seen.length)]!, seen[pair % seen.length]!];
     if (a.kind === "ledger" && b.kind === "ledger") continue; // two Ledger lines warn nobody
     if ((a.of && a.of === b.of) || (a.expenseId && a.expenseId === b.expenseId)) continue;
-    if (different.has(pairKey(a.id, b.id)) || !warns(a, b)) continue;
+    if (different.has(pairKey(a.id, b.id)) || !(warns(a, b) || movedOffLeftover(a, b) || movedOffLeftover(b, a))) continue;
     const bills = [a, b].filter((s) => s.kind === "bill");
     const about = bills.length === 2 && a.claimantId === b.claimantId ? [a.id > b.id ? a : b] : bills;
     for (const s of about) {
@@ -169,6 +181,8 @@ export async function openWarnings(q: Q) {
       date: sql<string | null>`coalesce(${bills.billDate}, ${expenses.paidOn})::text`,
       vendor: vendorOrPayee,
       stored: sellerColumns,
+      movedOff: bills.movedOff,
+      leftover: sql<boolean>`${bills.kind} = 'no_bill' and ${bills.fromBillId} is not null`,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))

@@ -49,12 +49,21 @@ The system SHALL attach a bill of exactly the Open amount automatically as a Ful
 
 ### Requirement: A smaller invoice splits the Order
 The system SHALL attach a bill smaller than an online Expense's Open amount automatically, splitting the Order's expected Bill, when the date is within the window AND the order number or the shop matches. The shop includes the platform and learned aliases. Otherwise the bill MUST attach to the best candidate with a Check. An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split it.
-Where several Bills of the Order wait for their invoice, the bill SHALL go onto the one of exactly its amount; else, when it is smaller than a delivered Bill waiting for its invoice, it SHALL split that Bill the same way (the waiting Bill keeps the rest); else it splits the expected Bill. It MUST NOT be added as a new Bill beside a waiting Bill it could split, so one purchase never ends up split across two Expenses (owner Q5, 14 Dec 2026).
+Where several Bills of the Order wait for their invoice, the bill SHALL go onto the one of exactly its amount; else, when it is smaller than a delivered Bill waiting for its invoice, it SHALL split that Bill the same way (the waiting Bill keeps the rest); else it splits the expected Bill; else, larger than every waiting Bill, it SHALL go onto the largest delivered one whatever the amount, the excess a Mismatch that never blocks filing (owner Q6). It MUST NOT be added as a new Bill beside a waiting Bill, so one purchase never ends up split across two Expenses (owner Q5, 14 Dec 2026). A later Reading or correction of an invoice that split a delivered waiting Bill SHALL move its difference onto that Bill while it still waits; otherwise onto the expected Bill.
 
 #### Scenario: Several Bills waiting: a smaller invoice splits the delivered one
 - **WHEN** a ₹4,870.00 Order has ₹870.00 still expected and a delivered ₹4,000.00 Bill waiting for its invoice, and a ₹2,100.00 Invoice of it arrives
 - **THEN** a Fulfilled Bill of ₹2,100.00 is attached and the delivered Bill waits for ₹1,900.00
 - **AND** a later ₹1,900.00 Invoice goes onto that waiting Bill, and an ₹870.00 one onto the expected Bill, all on the one Expense
+
+#### Scenario: A Reading revises the invoice that split the delivered Bill
+- **WHEN** the ₹2,100.00 Invoice that split that delivered Bill to ₹1,900.00 is read again as ₹2,000.00
+- **THEN** the delivered Bill waits for ₹2,000.00, the expected Bill stays ₹870.00, and the Open amount is unchanged
+- **AND** a later ₹2,000.00 Invoice goes onto the delivered Bill exactly
+
+#### Scenario: Larger than every waiting Bill
+- **WHEN** that Order (₹4,000.00 delivered and waiting, ₹870.00 expected) meets a ₹4,100.00 Invoice, or a ₹4,870.00 one covering both
+- **THEN** it goes onto the delivered Bill, no Bill is added, and the Bills then exceed the Payment: a Mismatch that does not block filing
 
 #### Scenario: Order number matches
 - **WHEN** a ₹2,100.00 Invoice dated within the window carries the order number of a ₹4,870.00 online Expense with an expected Bill of ₹4,870.00

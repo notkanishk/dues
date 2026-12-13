@@ -281,6 +281,13 @@
       "when": 1797192731337,
       "tag": "0039_expenses_deleted_at",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797196697765,
+      "tag": "0040_bills_moved_off",
+      "breakpoints": true
     }
   ]
 }
