@@ -527,8 +527,6 @@ export type Event =
       readonly paperlessId?: number;
       readonly vendor?: string;
       readonly gstin?: string;
-      /** Landed here by MoveAttach, as an extra Bill or a new split one: filing is blocked while its Expense over-covers (overCovered). */
-      readonly landedByMove?: true;
     }
   /** A document attached to a Bill still waiting for one (LogDocument): it takes the document's kind, values and amount. */
   | {
@@ -549,8 +547,6 @@ export type Event =
       /** The seller and GSTIN as read; absent: none read. */
       readonly vendor?: string;
       readonly gstin?: string;
-      /** Landed here by MoveAttach: filing is blocked while its Expense over-covers (overCovered). */
-      readonly landedByMove?: true;
     }
   /**
    * A payment confirmation attached to an Expense as Payment proof (LogDocument). changes: what it filled in (an invoice-only
@@ -766,7 +762,7 @@ export type Rejected = {
    * offered to link, by either Claimant, or that a copy is merged into); "kept", an earlier Same thing kept it. KeepWhich's
    * alone: "money_back", it has a Refund or a write-off; "on_draft", a Bill that would stay on it, or move where its Draft
    * Claim does not take it, is on a Draft Claim (billIds). Filing's
-   * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment. UndoAttach's and
+   * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment (overCovered). UndoAttach's and
    * MoveAttach's "expected_changed": an expected Bill can no longer take back exactly what the attach moved (movedBack).
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    * DeleteExpense's "same_thing": it was closed as a duplicate by a Same thing (UndoKeepWhich undoes that).
@@ -832,8 +828,6 @@ export type BillState = {
   mergedInto?: string | null;
   /** What the automatic attach that gave it its document did (documents.auto_attach); absent or null: not auto-attached. */
   autoAttach?: AutoAttach | null;
-  /** Landed on its Expense by MoveAttach, until it moves on; absent or false: not. Filing is blocked while that Expense over-covers. */
-  landedByMove?: boolean;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -2230,16 +2224,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           : fitsAmount(target, total)
             ? attachDocument(target, total, doc, slice.newIds[0]!)
             : [{ type: "BillAdded" as const, billId: slice.newIds[0]!, expenseId: target.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: null, ...doc }];
-      // Whichever way it lands, the Bill is marked: any over this Move reports blocks filing by one rule (overCovered).
+      // Any over it reports is a Mismatch, as for any over-covered Expense: filing is not blocked (owner Q6, 14 Dec 2026).
       const landed = placed.at(-1) as Extract<Event, { type: "BillAdded" | "BillDocumentAttached" }>;
-      const attached: Event[] = [...placed.slice(0, -1), { ...landed, landedByMove: true }];
       const orderRef = attach.unmatched.orderRef;
       const saves: Event[] = orderRef && !target.orderRef ? [{ type: "OrderRefSaved", expenseId: target.id, orderRef }] : [];
-      const after = [...attachUndone(expense, bill, target.id, null), ...attached, ...saves].reduce(apply, slice);
+      const after = [...attachUndone(expense, bill, target.id, null), ...placed, ...saves].reduce(apply, slice);
       const over = overOf(after.expenses[target.id]!);
       // An entry on a Draft Claim keeping its own amount stays in paperless's Inbox for review, as from Intake.
       const held = landed.type === "BillDocumentAttached" && landed.differs;
-      return ok([...attachUndone(expense, bill, target.id, over), ...attached, ...saves], held ? [] : [linked(landed.billId)]);
+      return ok([...attachUndone(expense, bill, target.id, over), ...placed, ...saves], held ? [] : [linked(landed.billId)]);
     }
     case "AcknowledgeNotice": {
       const found = findBill(slice, command.billId);
@@ -2346,13 +2339,13 @@ function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBloc
 }
 
 /**
- * How much more than its Payment a Same thing's kept Expense, or one a Move landed a Bill on, shows in Bills, or null. Its Bills could be claimed twice for
- * one Payment, so none is filed or sent until the amounts are put right (blockOf, SubmitClaim).
+ * How much more than its Payment a Same thing's kept Expense shows in Bills, or null. Two Expenses of one purchase joined, its
+ * Bills could claim that purchase twice, so none is filed or sent until the amounts are put right (blockOf, SubmitClaim).
+ * Any other Expense whose Bills exceed its Payment, a Move's or a Reading's included, is a Mismatch item and files, each Bill
+ * at its own amount (owner Q6 and Q9, 14 Dec 2026).
  */
-// ponytail: only an Expense a Same thing or a Move moved a Bill to; any other whose Bills exceed its Payment is a Mismatch item and
-// still files (no rule blocks it).
 function overCovered(expense: ExpenseState): Money | null {
-  const open = expense.bills.some((b) => b.movedFrom || b.landedByMove) ? openAmount(expense) : null;
+  const open = expense.bills.some((b) => b.movedFrom) ? openAmount(expense) : null;
   return open && open.paise < 0 ? minus(zero, open) : null;
 }
 
@@ -2728,7 +2721,6 @@ export function apply(slice: Slice, event: Event): Slice {
         fromBillId: event.fromBillId,
         claim: null,
         ...(event.fromRefundId && { fromRefundId: event.fromRefundId }),
-        ...(event.landedByMove && { landedByMove: true }),
       };
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, bills: [...expense.bills, bill] } } };
     }
@@ -2892,8 +2884,7 @@ export function apply(slice: Slice, event: Event): Slice {
       const to = slice.expenses[event.toExpenseId]!;
       const found = from.bills.find((b) => b.id === event.billId)!;
       // Moved on, it is no longer the kept Expense's by a Same thing (its Undo counts one fewer, and refuses).
-      // Moved by hand, it is no longer where a Move landed it (overCovered); through Same thing and its Undo the mark travels with it.
-      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, ...(event.type === "BillMoved" && found.landedByMove && { landedByMove: false }) };
+      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null };
       return {
         ...slice,
         expenses: {

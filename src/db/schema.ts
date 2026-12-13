@@ -227,8 +227,8 @@ export const bills = pgTable(
     // "Same thing": this Bill's document is the kept Expense's Bill's, so it is merged into that Bill and stays on its closed
     // Expense, out of every guard, until Undo. Null: not merged.
     mergedInto: uuid("merged_into").references((): AnyPgColumn => bills.id),
-    // Landed on its Expense by an auto-attach's Move (MoveAttach), until it moves on: filing is blocked while that Expense's
-    // Bills show more than its Payment, as for a Same thing's (movedFrom), but Same thing and its Undo never read it.
+    // Unused since owner Q6 (14 Dec 2026): a Move over the Payment no longer blocks filing, so nothing reads or writes it.
+    // ponytail: column left in place (expand/contract); drop it in a follow-up migration once this build is on prod.
     landedByMove: boolean("landed_by_move").notNull().default(false),
     createdAt: createdAt(),
   },

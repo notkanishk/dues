@@ -181,7 +181,6 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         movedFrom: b.movedFrom,
         mergedInto: b.mergedInto,
         autoAttach,
-        landedByMove: b.landedByMove,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -1044,7 +1043,6 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         remarks: event.remarks,
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
-        landedByMove: event.landedByMove ?? false,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -1057,7 +1055,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.landedByMove && { landedByMove: true }) })
+        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at, unlinked);
       return;
@@ -1107,7 +1105,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, landedByMove: false }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
