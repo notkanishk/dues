@@ -352,7 +352,7 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 |---|---|
 | Draft waiting | Expense `draft` > 24 hours since logged (hours, not calendar days) |
 | Goods late | Bill `expected` > 7 days after paid_on |
-| Refund owed | Refund `expected` > 10 days |
+| Refund owed | Refund `expected` > 10 days, one Dues waits for, on an open or a closed Expense (owner H5, 14 Dec 2026: a Refund a Recall turns net on a Bill left on its Claim too) |
 | Mismatch | Nothing expected (no expected Bill or Refund) but Bills + Refunds ≠ Payment; fires at once. Fix: add a Bill, record a Refund, or correct the amount |
 | Invoice waiting | Expense in Waiting for invoice > 14 days from paid-on with a Fulfilled Bill lacking a document (a Bill still expected is Goods late's, per Bill): the only invoice reminder, raised once; "Ask <name> for the <vendor> invoice" when the Orderer is someone else |
 | Needs description | Expense without "what for" (one grouped item; daily nudge) |
