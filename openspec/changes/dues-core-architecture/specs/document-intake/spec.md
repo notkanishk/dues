@@ -239,12 +239,14 @@ The system SHALL read every Claimant's documents with the Claude Code CLI on the
 - **THEN** it is sent no more documents until someone signs it in again
 - **AND** nothing is logged from a document meanwhile: it waits, recorded for the sweep; the worker heartbeat says the reader is signed out
 - **AND** an admin's Everyone view shows exactly one item, "The bill reader is signed out: an admin runs dues-claude-login on the server", from the refused read until the worker starts again or a read succeeds (owner H3), in place of a "Couldn't take in document" item for each waiting document
-- **AND** only a document that would be read waits: a Claim form Dues uploaded, a document with no or an unknown owner, or a file already on a Bill is handled as when signed in, and a skipped document leaves no admin item
+- **AND** only a document that would be read waits: a Claim form Dues uploaded, a document with no or an unknown owner, or a file already on a Bill is handled as when signed in; a skipped document no longer waits, and any other admin note on it stays
+- **AND** Dues learns of a sign-out only when a read is refused: with no document to read, no item shows
 
 #### Scenario: Signed in again
 - **WHEN** an admin runs `dues-claude-login`, which recreates the worker
-- **THEN** the admin's item clears, and every document that waited is queued once, as a sweep, to be read again (owner H4); a restart during the sweep queues none twice
-- **AND** a new bill's job goes before the sweep's, so a sweep backlog never delays it
+- **THEN** the admin's item clears, and every document that waited is queued once, as a sweep, to be read again (owner H4); a restart during the sweep queues them again, and a job already waiting for a document is not doubled
+- **AND** until it is read, an admin's Everyone view shows each waiting document as "Couldn't take in document", reason "Waiting to be read"
+- **AND** a new bill's job, and its retries, go before the sweep's, so a sweep backlog never delays it
 - **AND** a swept document starts its read retries afresh: retry counts reset once per sign-in (accepted, owner 14 Dec 2026)
 - **AND** a document whose Bill was taken meanwhile, a confirmed one included, is never read again
 

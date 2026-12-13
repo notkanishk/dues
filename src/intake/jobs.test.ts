@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { createIntake, IntakeOutcome } from "./intake";
-import { INTAKE_QUEUE, NEW_BILL_PRIORITY, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, sweepSignedOut, webhook } from "./jobs";
+import { type IntakeJob, INTAKE_QUEUE, NEW_BILL_PRIORITY, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, SWEEP_PRIORITY, sweepSignedOut, webhook } from "./jobs";
 
 // The paperless webhook and the intake job (task 3.8; PR #56 "What 3.7 must wire"). No database: fakes only.
 
@@ -55,6 +55,14 @@ describe("intake job", () => {
     expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 2, outages: 0 }, options: { startAfter: 120, singletonKey: "document:7" } }]);
   });
 
+  it("a new bill's retry keeps its priority over the sweep", async () => {
+    const { sent, boss: b } = boss();
+    await sendIntake(b, 7);
+    const first = sent[0]!.data as IntakeJob;
+    await runIntakeJob(intakeAnswering({ kind: "retry", afterMs: 120_000, attempt: 2, outages: 0 }), b, first);
+    expect(sent[1]).toEqual({ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 2, outages: 0, priority: NEW_BILL_PRIORITY }, options: { startAfter: 120, singletonKey: "document:7", priority: NEW_BILL_PRIORITY } });
+  });
+
   it("a deferral (the reader signed out) queues nothing: the sweep at the next sign-in reads it", async () => {
     const { sent, boss: b } = boss();
     await runIntakeJob(intakeAnswering({ kind: "deferred", reason: "signed_out" }), b, { paperlessId: 7, attempt: 3, outages: 2 });
@@ -66,14 +74,14 @@ describe("intake job", () => {
     const calls: string[] = [];
     await sweepSignedOut({ setReaderSignedOut: async (on) => void calls.push(`signedOut:${on}`), queueAwaitingReader: async () => (calls.push("queue"), [7, 9]) }, b);
     expect(calls).toEqual(["signedOut:false", "queue"]);
-    expect(sent).toEqual([7, 9].map((paperlessId) => ({ name: INTAKE_QUEUE, data: { paperlessId, attempt: 1 }, options: { singletonKey: `document:${paperlessId}`, priority: 0 } })));
+    expect(sent).toEqual([7, 9].map((paperlessId) => ({ name: INTAKE_QUEUE, data: { paperlessId, attempt: 1, priority: SWEEP_PRIORITY }, options: { singletonKey: `document:${paperlessId}`, priority: SWEEP_PRIORITY } })));
   });
 
   it("a new document (the webhook's) outranks the sweep", async () => {
     const { sent, boss: b } = boss();
     await sendIntake(b, 11);
-    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 11, attempt: 1 }, options: { singletonKey: "document:11", priority: NEW_BILL_PRIORITY } }]);
-    expect(NEW_BILL_PRIORITY).toBeGreaterThan(0);
+    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 11, attempt: 1, priority: NEW_BILL_PRIORITY }, options: { singletonKey: "document:11", priority: NEW_BILL_PRIORITY } }]);
+    expect(NEW_BILL_PRIORITY).toBeGreaterThan(SWEEP_PRIORITY);
   });
 
   it("a throw reaches pg-boss and queues no next attempt", async () => {

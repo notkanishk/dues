@@ -8,8 +8,11 @@ import type { createIntake } from "./intake";
 export const INTAKE_QUEUE = "intake" satisfies Job["name"]; // Books enqueues to it too (DeleteExpense)
 /** A job that threw past pg-boss's own retries: kept here 60 days, and noted for an admin (runDeadIntakeJob). */
 export const INTAKE_DEAD = "intake-dead";
-/** outages: how often paperless was unavailable for this document (PAPERLESS_RETRY); absent: none yet. */
-export type IntakeJob = { paperlessId: number; attempt: number; outages?: number };
+/**
+ * outages: how often paperless was unavailable for this document (PAPERLESS_RETRY); absent: none yet. priority: the
+ * first job's pg-boss priority, kept by its retries; absent: a job queued before it was carried (pg-boss's default, 0).
+ */
+export type IntakeJob = { paperlessId: number; attempt: number; outages?: number; priority?: number };
 
 type Boss = Pick<PgBoss, "createQueue" | "send">;
 
@@ -29,12 +32,14 @@ export async function createIntakeQueues(boss: Boss) {
 /** One waiting intake job per document (the queue's `short` policy); Books' enqueue keys its intake jobs the same. */
 export const intakeKey = (paperlessId: number) => `document:${paperlessId}`;
 
-/** pg-boss priority (higher first) of a new document's job: a sweep backlog (priority 0) never delays a new bill. */
+/** pg-boss priority (higher first) of a new document's job: a sweep backlog never delays a new bill. */
 export const NEW_BILL_PRIORITY = 1;
+/** pg-boss priority of a job the sweep at sign-in queues: below every new bill. */
+export const SWEEP_PRIORITY = 0;
 
 /** A document's first job; null when one already waits for it (a repeated webhook). */
 export const sendIntake = (boss: Boss, paperlessId: number, priority = NEW_BILL_PRIORITY) =>
-  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId), priority });
+  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1, priority } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId), priority });
 
 /**
  * One job: Intake takes the document; a retry is the next job, `afterMs` later, carrying its attempt and outages
@@ -44,8 +49,8 @@ export const sendIntake = (boss: Boss, paperlessId: number, priority = NEW_BILL_
 export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss: Boss, job: IntakeJob) {
   const outcome = await intake.handleDocument(job.paperlessId, job.attempt, job.outages ?? 0);
   if (outcome.kind === "retry") {
-    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.outages };
-    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: intakeKey(job.paperlessId) });
+    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.outages, priority: job.priority };
+    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: intakeKey(job.paperlessId), priority: job.priority });
   }
   if (outcome.kind === "rejected" || outcome.kind === "parked") console.warn(`intake: document ${job.paperlessId} ${outcome.kind}: ${outcome.reason}`);
   return outcome;
@@ -60,7 +65,7 @@ export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss
  */
 export async function sweepSignedOut(books: { setReaderSignedOut(signedOut: boolean): Promise<void>; queueAwaitingReader(): Promise<number[]> }, boss: Boss) {
   await books.setReaderSignedOut(false);
-  for (const paperlessId of await books.queueAwaitingReader()) await sendIntake(boss, paperlessId, 0);
+  for (const paperlessId of await books.queueAwaitingReader()) await sendIntake(boss, paperlessId, SWEEP_PRIORITY);
 }
 
 /** A job pg-boss gave up on (the dead letter): noted for an admin, never dropped; the worker log holds its error. */
