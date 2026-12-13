@@ -97,6 +97,27 @@ describe("an Expense's documents", () => {
   });
 });
 
+describe("a deleted Expense's documents (expense-tracking \"Deleting an Expense\")", () => {
+  it("go back to the inbox and lose Dues' fields: clearFields writes each of them empty", async () => {
+    const bill = await shopBill(claimant(), 101);
+    const { url, seen } = fixtureServer(routes());
+    await reaction(url)({ expenseId: bill.expenseId, addTags: ["inbox"], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], clearFields: true });
+    expect(patches(seen)).toEqual([
+      {
+        path: "/api/documents/101/",
+        json: expect.objectContaining({
+          custom_fields: [
+            { field: 2, value: null },
+            { field: 5, value: null },
+            { field: 4, value: null },
+            { field: 6, value: null },
+          ],
+        }),
+      },
+    ]);
+  });
+});
+
 describe("a Claim's documents", () => {
   it("every Bill on it, with the Claim field the job sets", async () => {
     const actor = claimant();
