@@ -45,10 +45,10 @@ const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i + i
  * A shop Expense in this Fund whose Bill is a document in Paperless, taken by Dues for the Claimant with that file's
  * checksum (no command attaches one yet: as claims.test.ts).
  */
-const billed = async (actor: Actor, fundId: string, paise: number, whatFor: string, set: Partial<typeof bills.$inferInsert> = {}) => {
+const billed = async (actor: Actor, fundId: string, paise: number, whatFor: string, set: Partial<typeof bills.$inferInsert> = {}, log: { payee?: string; payback?: boolean } = {}) => {
   const doc = newDoc();
   const [logged, added] = ok(
-    await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-12", payee: "Gizmo Parts Bazaar", whatFor, fundId }),
+    await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-12", payee: "Gizmo Parts Bazaar", whatFor, fundId, ...log }),
   ).events;
   if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
   await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-11-12", paperlessId: doc, ...set }).where(eq(bills.id, added.billId));
@@ -211,6 +211,32 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     await db.update(bills).set({ kind: null }).where(eq(bills.id, solder));
     await expect(buildClaimPackage(deps(), mickey, claimId)).rejects.toThrow(`Bill ${solder} is on a Claim without a kind`);
     expect(await labelOf(mickey, claimId)).toBe("Draft");
+  });
+
+  it("a partial Refund claimed net puts the Bill on the form less the refund, with the refund's remark; claimed in full, at the whole amount", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const net = await billed(mickey, fundId, 100_000, "Solder");
+    const full = await billed(mickey, fundId, 50_000, "Wheels");
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: net, amount: rupees(20_000), reason: "partial" }));
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: full, amount: rupees(10_000), reason: "partial", claimAs: "full" }));
+    const built = must(await buildClaimPackage(deps(), mickey, await draft(mickey, net, full)));
+    expect(built.package.groups.flatMap((g) => g.lines.map((l) => [l.what, l.amount, l.remark]))).toEqual([
+      ["Solder", rupees(80_000), "₹200.00 refunded"],
+      ["Wheels", rupees(50_000), null],
+    ]);
+    expect(built.mail?.body).toContain("Please find 2026/November1 for ₹1,300.00.");
+  });
+
+  it("a Payback's Bill file is named with the colleague it paid ({person}); a Bill of the Claimant's own has none", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey, { fileNamePattern: "{what} {person} {kind}" });
+    const paidBack = await billed(mickey, fundId, 30_000, "Servo", {}, { payee: "Dexter", payback: true });
+    const own = await billed(mickey, fundId, 10_000, "Solder");
+    const built = must(await buildClaimPackage(deps(), mickey, await draft(mickey, paidBack, own)));
+    expect(built.package.groups.flatMap((g) => g.lines.map((l) => l.file))).toEqual(["Servo Dexter Invoice", "Solder Invoice"]);
   });
 
   it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {
