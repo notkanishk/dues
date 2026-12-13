@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
+import { atATime } from "@/test/at-a-time";
 import { retagJob } from "@/test/retag";
 import { auditLog, bills, claims, expenses, refunds, writeOffs } from "@/src/db/schema";
 import { createBooks, lockClaimant, type Result } from "./books";
@@ -1632,48 +1633,45 @@ describe("Authorization at the Actor Seam", () => {
       };
       return { mickey, dexter, minnie, courage, worlds: await Promise.all([world(mickey, mickey), world(minnie, dexter)]) };
     };
-    // Set up a few starts at a time: all at once would queue past the pool's connect timeout.
-    const starts: Awaited<ReturnType<typeof setUp>>[] = [];
-    for (let i = 0; i < names.length; i += 8) starts.push(...(await Promise.all(names.slice(i, i + 8).map(setUp))));
-    await Promise.all(
-      starts.map(async ({ mickey, dexter, minnie, courage, worlds }, start) => {
-        const roleless: Actor = { ...mickey, roles: [] };
-        const [own, admins] = worlds as [(typeof worlds)[number], (typeof worlds)[number]];
-        const view = (reader: Actor, w: typeof own) =>
-          Promise.all([books.expense(reader, w.t.expenseId), books.order(reader, w.t.expenseId), books.expense(reader, w.other)]);
-        for (let k = 0; k < names.length; k++) {
-          const name = names[(start + k) % names.length]!;
-          // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
-          // LogDocument likewise: Intake logs a document as its owner's Claimant.
-          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "ReviseExtraction" || name === "LogDocument" ? { ...owner, via: "intake" } : actor);
-          // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
-          const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
-          const rows = await ownerRows(mickey);
-          const [tried, read, page] = await Promise.all([
-            books.execute(as(who), everyCommand(own.t, own.other)[name]),
-            books.expense(who, own.t.expenseId),
-            books.order(who, own.other),
-          ]);
-          if ((name !== "LogExpense" && name !== "LogNoBillEntry" && name !== "LogDocument") || who === roleless) expect(tried, `${name} by ${refused === "forbidden" ? "a role-less Actor" : "another Claimant"}`).toEqual({ ok: false, reason: refused });
-          expect([read, page]).toEqual([{ ok: false, reason: refused }, { ok: false, reason: refused }]);
-          expect(await ownerRows(mickey)).toBe(rows);
-          expect(await readsBy(who)).toBe(0);
+    // A few starts at a time, set up and run: all at once queue past the pool's connect timeout (a flake on main's CI).
+    const starts = await atATime(8, names, setUp);
+    await atATime(8, starts, async ({ mickey, dexter, minnie, courage, worlds }, start) => {
+      const roleless: Actor = { ...mickey, roles: [] };
+      const [own, admins] = worlds as [(typeof worlds)[number], (typeof worlds)[number]];
+      const view = (reader: Actor, w: typeof own) =>
+        Promise.all([books.expense(reader, w.t.expenseId), books.order(reader, w.t.expenseId), books.expense(reader, w.other)]);
+      for (let k = 0; k < names.length; k++) {
+        const name = names[(start + k) % names.length]!;
+        // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
+        // LogDocument likewise: Intake logs a document as its owner's Claimant.
+        const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "ReviseExtraction" || name === "LogDocument" ? { ...owner, via: "intake" } : actor);
+        // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
+        const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
+        const rows = await ownerRows(mickey);
+        const [tried, read, page] = await Promise.all([
+          books.execute(as(who), everyCommand(own.t, own.other)[name]),
+          books.expense(who, own.t.expenseId),
+          books.order(who, own.other),
+        ]);
+        if ((name !== "LogExpense" && name !== "LogNoBillEntry" && name !== "LogDocument") || who === roleless) expect(tried, `${name} by ${refused === "forbidden" ? "a role-less Actor" : "another Claimant"}`).toEqual({ ok: false, reason: refused });
+        expect([read, page]).toEqual([{ ok: false, reason: refused }, { ok: false, reason: refused }]);
+        expect(await ownerRows(mickey)).toBe(rows);
+        expect(await readsBy(who)).toBe(0);
 
-          const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(as(w.actor, w.owner), everyCommand(w.t, w.other)[name])));
-          expect(same(byAdmin), `${name}, step ${k} from ${names[start]}`).toBe(same(byOwner));
-          outcomes.add(`${name}:${byOwner!.ok ? "ok" : byOwner!.reason}`);
-          const [ownReads, adminReads] = [await readsBy(mickey), await readsBy(minnie)];
-          const [mine, theirs] = await Promise.all([view(mickey, own), view(minnie, admins)]);
-          expect(same(theirs)).toBe(same(mine));
-          // X2: the owner's own reads write none; the admin's reads of Dexter's write exactly one each that found it.
-          expect(await readsBy(mickey)).toBe(ownReads);
-          expect(await readsBy(minnie)).toBe(adminReads + theirs.filter((r) => r.ok).length);
-        }
-        expect(await view(dexter, admins)).toEqual(await view(minnie, admins));
-        // Every entry the admin wrote names the admin as actor and Dexter as owner, but the admin's own LogExpense and Purpose.
-        for (const row of await auditRowsOf(minnie)) expect(row.ownerId).toBe(["LogExpense", "LogNoBillEntry", "CreatePurpose"].includes(row.command) ? minnie.claimantId : dexter.claimantId);
-      }),
-    );
+        const [byOwner, byAdmin] = await Promise.all(worlds.map((w) => books.execute(as(w.actor, w.owner), everyCommand(w.t, w.other)[name])));
+        expect(same(byAdmin), `${name}, step ${k} from ${names[start]}`).toBe(same(byOwner));
+        outcomes.add(`${name}:${byOwner!.ok ? "ok" : byOwner!.reason}`);
+        const [ownReads, adminReads] = [await readsBy(mickey), await readsBy(minnie)];
+        const [mine, theirs] = await Promise.all([view(mickey, own), view(minnie, admins)]);
+        expect(same(theirs)).toBe(same(mine));
+        // X2: the owner's own reads write none; the admin's reads of Dexter's write exactly one each that found it.
+        expect(await readsBy(mickey)).toBe(ownReads);
+        expect(await readsBy(minnie)).toBe(adminReads + theirs.filter((r) => r.ok).length);
+      }
+      expect(await view(dexter, admins)).toEqual(await view(minnie, admins));
+      // Every entry the admin wrote names the admin as actor and Dexter as owner, but the admin's own LogExpense and Purpose.
+      for (const row of await auditRowsOf(minnie)) expect(row.ownerId).toBe(["LogExpense", "LogNoBillEntry", "CreatePurpose"].includes(row.command) ? minnie.claimantId : dexter.claimantId);
+    });
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, ConfirmFields and ReviseExtraction, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
