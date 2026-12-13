@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
+import { attachRefusal, type AutoAttach, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -60,9 +60,12 @@ export type AttentionItem =
  * A Notice (GLOSSARY): a one-time message about what Dues did on its own, distinct from an Attention item. "₹2,100 invoice
  * added to <vendor> · <what for>. ₹2,770 still expected." with Undo and Move (bill-matching "Dues says what an auto-attach
  * did"), until acknowledged (AcknowledgeNotice), its Claim submitted, or Undo would be refused. vendor: the Expense's
- * vendor, else its payee; stillExpected: every Bill of it still waiting for its invoice, null when none. usedUp: what the
- * attach (or a later Reading) used up, the Bills it covers that the Order no longer waits for, null when none; shown after
- * the first line as "₹870 no longer expected: this invoice covers it." (proposed words, for the owner to approve).
+ * vendor, else its payee; stillExpected: every Bill of it still waiting for its invoice, null when none. changed: each
+ * other waiting Bill the attach and its later Readings changed, beyond a split's own amount (which stillExpected says), and
+ * by how much, one line each after the first (proposed words, for the owner to approve):
+ *   used_up: "₹870 no longer expected: this bill covers it."
+ *   less:    "₹100 less expected: this bill covers it."
+ *   more:    "₹50 expected again: this bill no longer covers it."
  */
 export type Notice = {
   readonly notice: "invoice_added";
@@ -73,7 +76,7 @@ export type Notice = {
   readonly vendor: string | null;
   readonly whatFor: string | null;
   readonly stillExpected: Money | null;
-  readonly usedUp: Money | null;
+  readonly changed: readonly { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" | "more" }[];
 };
 
 /** One Claimant's Notices, from their Expenses and who else holds their Bills (Slice.peers), as UndoAttach reads them. */
@@ -84,10 +87,25 @@ export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"]
     const stillExpected = waiting.length ? sum(waiting.map((b) => b.amount!)) : null;
     return e.bills
       .filter((b) => b.autoAttach?.notice && !attachRefusal(slice, e, b))
-      .map((b): Notice => {
-        const usedUp = e.bills.filter((u) => b.autoAttach!.usedUp?.includes(u.id) && u.amount).map((u) => u.amount!);
-        return { notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected, usedUp: usedUp.length ? sum(usedUp) : null };
-      });
+      .map((b): Notice => ({ notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected, changed: changedBy(e, b.autoAttach!) }));
+  });
+}
+
+/**
+ * What an attach and its Readings changed on each other waiting Bill: from what it waited for before (its amount less what
+ * they moved, or nothing if something else had used it up and they reopened it) to now (nothing once used up).
+ */
+function changedBy(e: ExpenseState, attach: AutoAttach): Notice["changed"] {
+  const own = attach.as === "split" ? attach.moved.slice(1) : attach.moved; // a split's first move is the split itself
+  const ids = new Set([...own.map((m) => m.billId), ...(attach.usedUp ?? []), ...(attach.reopened ?? [])]);
+  return [...ids].flatMap((billId) => {
+    const u = e.bills.find((x) => x.id === billId);
+    if (!u?.amount) return [];
+    const now = u.cancelled ? 0 : u.amount.paise;
+    const before = attach.reopened?.includes(billId) ? 0 : u.amount.paise - own.filter((m) => m.billId === billId).reduce((t, m) => t + m.paise, 0);
+    const by = now - before;
+    if (!by) return [];
+    return [{ billId, amount: { ...u.amount, paise: Math.abs(by) }, change: now === 0 ? "used_up" : by < 0 ? "less" : "more" }];
   });
 }
 
