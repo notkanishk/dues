@@ -147,6 +147,7 @@ describe("Building a draft Claim", () => {
     expect(await books.execute(mickey, create(more.billId))).toEqual({
       ok: true,
       events: [{ type: "BillAddedToClaim", billId: more.billId, expenseId: more.expenseId, claimId: first }],
+      jobs: [],
     });
     expect(await commandRows(mickey, "CreateClaim")).toHaveLength(3); // the first Claim, its Bill, and the second Bill on it
     const [logged, added] = ok(
@@ -708,7 +709,7 @@ describe("Closing per Bill with a document", () => {
     const listed = { ok: true, events: [{ type: "ExpenseRemainderWrittenOff", expenseId: a.expenseId, reason: "written_off", amount: rupees(204000) }] };
     expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [] });
     expect(await writeOffsOf(a.expenseId)).toEqual([]);
-    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await books.execute(mickey, close)).toEqual({ ...listed, jobs: [] });
     expect(await writeOffsOf(a.expenseId)).toEqual([{ refundId: null, billId: null, closeReason: "written_off", amountPaise: 204000 }]);
     expect(enqueued).toHaveLength(jobs); // not closed: its documents keep their tags
     expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "open", closedReason: null, openAmount: rupees(0), reason: { code: "ready_to_file" }, bills: [{ status: "ready" }] } });
@@ -744,7 +745,7 @@ describe("Closing per Bill with a document", () => {
     };
     expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["ready"]); // previewed, not moved
-    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await books.execute(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
     expect(await books.expense(mickey, e209)).toMatchObject({ ok: true, expense: { bills: [{ id: a.billId, status: "ready" }, { status: "ready" }] } }); // in the order made
     expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "closed", bills: [] } });
     // Another Claimant's Expense is not a target: not_found, as MoveBill.
@@ -769,7 +770,7 @@ describe("Closing per Bill with a document", () => {
     };
     expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["claimed"]);
-    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await books.execute(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
     expect(await statusOf(mickey, a.expenseId)).toEqual(["cancelled"]);
     expect(await books.claims(mickey)).toEqual({ ok: true, claims: [] });
   });
@@ -814,6 +815,7 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" })).toEqual({
       ok: true,
       events: [{ type: "ClaimSubmitted", claimId, claimantId: mickey.claimantId, fundId: expect.any(String), name, submittedOn: "2026-11-25", total: rupees(124100) }],
+      jobs: [claimTags(claimId, "reimb:claimed", { fields: { Claim: name } })],
     });
     expect(enqueued.slice(jobs)).toEqual([claimTags(claimId, "reimb:claimed", { fields: { Claim: name } })]);
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "submitted", name, label: name, submittedOn: "2026-11-25", total: rupees(124100), reimbursedOn: null, received: null } });

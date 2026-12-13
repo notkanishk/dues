@@ -4,6 +4,7 @@ import type { PgBoss, WorkOptions } from "pg-boss";
 import type { Tx } from "@/src/books/books";
 import type { Job, SetTags } from "@/src/books/core";
 import { bills, claims, expenses } from "@/src/db/schema";
+import { intakeKey } from "@/src/intake/jobs";
 import { monetary, money } from "@/src/money/money";
 import type { Paperless } from "@/src/paperless/paperless";
 
@@ -32,13 +33,17 @@ export const writeBack = ({ db, paperless }: WriteBackDeps) =>
         removeTags: job.removeTags,
         ...(row.kind && TYPES[row.kind] && { type: TYPES[row.kind] }),
         ...(row.vendor && { correspondent: row.vendor }),
-        fields: {
-          "Expense ID": row.expenseRef,
-          "Bill ID": row.billRef,
-          Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!),
-          "Bill no": row.billNo,
-          ...("fields" in job && job.fields),
-        },
+        // A deleted Expense's documents lose Dues' fields (clearFields): each written empty.
+        fields:
+          "clearFields" in job && job.clearFields
+            ? { "Expense ID": null, "Bill ID": null, Amount: null, "Bill no": null }
+            : {
+                "Expense ID": row.expenseRef,
+                "Bill ID": row.billRef,
+                Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!),
+                "Bill no": row.billNo,
+                ...("fields" in job && job.fields),
+              },
       });
       // Deleted in paperless, or hidden from the service account (a missing object-level grant answers the same, task
       // 3.13): no retry brings it back, so the others go on, and the heartbeat counts it.
@@ -62,7 +67,7 @@ export async function writeBackHealth(boss: Pick<PgBoss, "getQueue" | "getBlocke
   return { writeBack: { failed: queue?.failedCount ?? 0, blockedClaimants: queue ? (await boss.getBlockedKeys(WRITE_BACK)).length : 0, notFound } };
 }
 
-export const WRITE_BACK: Job["name"] = "paperless.setTags";
+export const WRITE_BACK: Extract<Job["name"], "paperless.setTags"> = "paperless.setTags";
 /**
  * Backoff from 30 s, doubling (with jitter) to at most an hour between tries, 20 retries: about 15 hours of paperless
  * down before a job fails. Strict order per Claimant: a retag never lands before an earlier one for the same document,
@@ -93,7 +98,9 @@ export const enqueueTo = (boss: PgBoss) => async (tx: Tx, job: Job) => {
   // pg-boss sends positional SQL ($1, $2…); drizzle runs it on the transaction's connection.
   const executeSql = (text: string, values: unknown[] = []) =>
     tx.execute(sql.join(text.split(/\$(\d+)/).map((part, i) => (i % 2 ? sql.param(values[Number(part) - 1]) : sql.raw(part)))));
-  await boss.send(job.name, job.data, { singletonKey: await claimantOf(tx, job.data), db: { executeSql } });
+  // A document's intake job is keyed by the document, as sendIntake keys it (the intake queue must exist: createIntakeQueues).
+  const singletonKey = job.name === "intake" ? intakeKey(job.data.paperlessId) : await claimantOf(tx, job.data);
+  await boss.send(job.name, job.data, { singletonKey, db: { executeSql } });
 };
 
 /** Makes the queue, or brings an existing one's settings up to date (its policy never changes). */

@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { isNull, sql } from "drizzle-orm";
 import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
@@ -71,6 +71,8 @@ export const expenses = pgTable(
     // "Same payment as E-x?" (document-intake): logged from a confirmation with no readable reference within 10 minutes of
     // this one's. Only offered: nothing merges until the Claimant says so.
     samePaymentAs: uuid("same_payment_as").references((): AnyPgColumn => expenses.id),
+    // Deleted (DeleteExpense, owner H6): gone from every read and command until UndoDeleteExpense; the row and the audit stay.
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -92,6 +94,9 @@ export const expenses = pgTable(
     }),
   ],
 );
+
+/** Not deleted (DeleteExpense): the one filter on Expenses for it. Only the lock's owner read and UndoDeleteExpense go without. */
+export const live = isNull(expenses.deletedAt);
 
 // Every paperless document Intake has taken (document-intake, design D4): one row per document, so a repeated webhook
 // is a no-op. A Payment proof names the Expense it proves (expense_id, with its reference); a bill names its Bill

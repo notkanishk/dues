@@ -73,6 +73,10 @@ _Avoid_: Category, project, tag
 A personal amount on a Fund, off by default and never shared: money Finance credited to the Claimant's own bank account for that Fund's purchases, kept as one total the Claimant enters. What is left of it is the total minus the Claimant's money still out on that Fund's Expenses; below zero means the Claimant's own money is in.
 _Avoid_: Float, wallet, imprest
 
+**Delete** (an Expense):
+Taking out an Expense logged by mistake, so it is gone from every list, check and total, as if never logged. Its Bills come off any Draft Claim. Refused while any of its Bills is on a submitted or reimbursed Claim, or while it is in a Payback link or a Same thing, each of which is undone its own way first. The history keeps that it existed, and Undo brings it back. Different from closing, which keeps the Expense in the Claimant's history as written off or a duplicate.
+_Avoid_: Remove, discard, void
+
 ## Proof
 
 **Reference**:

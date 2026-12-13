@@ -115,7 +115,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     if (!e.amount || e.bills.some((b) => !b.cancelled && b.paperlessId !== null && (!b.amount || (!b.billDate && !b.fulfilledOn)))) items.push({ rule: "couldnt_read", title: "Couldn't read", expenseId: e.id });
     // Until answered: "different" clears it; "same" closes one of the two (AnswerSamePayment asks the same).
     const other = e.samePaymentAs ? snapshot.expenses.find((o) => o.id === e.samePaymentAs) : undefined;
-    if (e.samePaymentAs && !other?.closedReason && !other?.draft) items.push({ rule: "same_payment", title: "Same payment?", expenseId: e.id, otherId: e.samePaymentAs });
+    // Absent: the other one was deleted, so there is nothing to ask.
+    if (other && !other.closedReason && !other.draft) items.push({ rule: "same_payment", title: "Same payment?", expenseId: e.id, otherId: other.id });
     for (const b of e.bills) {
       if (openCheck(b) && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id });
       // Expected: goods not yet arrived. A Fulfilled Bill with no document is Invoice waiting's, never its own item.

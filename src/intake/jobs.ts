@@ -2,9 +2,10 @@
 // shared secret and enqueues the document; the worker takes one job at a time (PR #56: reads hold one lock per host).
 import { timingSafeEqual } from "node:crypto";
 import type { PgBoss } from "pg-boss";
+import type { Job } from "@/src/books/core";
 import type { createIntake } from "./intake";
 
-export const INTAKE_QUEUE = "intake";
+export const INTAKE_QUEUE = "intake" satisfies Job["name"]; // Books enqueues to it too (DeleteExpense)
 /** A job that threw past pg-boss's own retries: kept here 60 days, and noted for an admin (runDeadIntakeJob). */
 export const INTAKE_DEAD = "intake-dead";
 /** outages: how often paperless was unavailable for this document (PAPERLESS_RETRY); absent: none yet. */
@@ -25,11 +26,12 @@ export async function createIntakeQueues(boss: Boss) {
   await boss.createQueue(INTAKE_QUEUE, { policy: "short", deadLetter: INTAKE_DEAD });
 }
 
-const keyOf = (paperlessId: number) => `document:${paperlessId}`;
+/** One waiting intake job per document (the queue's `short` policy); Books' enqueue keys its intake jobs the same. */
+export const intakeKey = (paperlessId: number) => `document:${paperlessId}`;
 
 /** A document's first job; null when one already waits for it (a repeated webhook). */
 export const sendIntake = (boss: Boss, paperlessId: number) =>
-  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: keyOf(paperlessId) });
+  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId) });
 
 /**
  * One job: Intake takes the document; a retry or a deferral is the next job, `afterMs` later, carrying its attempt and
@@ -40,7 +42,7 @@ export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss
   const outcome = await intake.handleDocument(job.paperlessId, job.attempt, job.outages ?? 0);
   if (outcome.kind === "retry" || outcome.kind === "deferred") {
     const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.kind === "retry" ? outcome.outages : (job.outages ?? 0) };
-    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: keyOf(job.paperlessId) });
+    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: intakeKey(job.paperlessId) });
   }
   if (outcome.kind === "rejected" || outcome.kind === "parked") console.warn(`intake: document ${job.paperlessId} ${outcome.kind}: ${outcome.reason}`);
   return outcome;

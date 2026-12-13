@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills, type Seller } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
@@ -80,9 +80,13 @@ import {
 } from "./payment-methods";
 
 export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
-export type Result = { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[] } | Rejected;
-/** What preview lists (D1): the events and the follow-up jobs (as a paperless-ngx tag change) a command would make. */
-export type Preview = (Extract<Result, { ok: true }> & { readonly jobs: readonly Job[] }) | Rejected;
+/**
+ * What a command did, or would do (preview, D1): its events and its follow-up jobs (as a paperless-ngx tag change), so
+ * the result names every change, not only the preview (platform-foundations "Automatic changes are shown").
+ */
+export type Result =
+  | { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[]; readonly jobs: readonly Job[] }
+  | Rejected;
 export type Deps = {
   readonly db: NodePgDatabase;
   readonly now: () => Date;
@@ -115,14 +119,16 @@ const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
 /**
  * The one place Books loads rows. Scoped to the Actor's Claimant: another Claimant's Expense is
  * simply absent, so callers answer not_found and existence does not leak (design D6). An admin's scope is everyone's.
+ * everyones: unscoped, for paybackSide's gated read and its Claims only. withDocuments: each Expense's documents.
+ * withDeleted: a deleted Expense too, which is otherwise gone from every read and command; only its Undo loads it.
  */
-async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], everyones = false, withDocuments = false) {
+async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], { everyones = false, withDocuments = false, withDeleted = false } = {}) {
   const wanted = ids.filter(isUuid);
   if (wanted.length === 0) return [];
   const rows = await q
     .select()
     .from(expenses)
-    .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor))); // everyones: paybackSide's gated read and its Claims only
+    .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor), withDeleted ? undefined : live));
   if (rows.length === 0) return [];
   const found = rows.map((r) => r.id);
   // Each Bill with the status of the Claim it is on, if any: a Bill is claimed from the moment it is added, draft included.
@@ -203,6 +209,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateKeptPaid: money(row.duplicateKeptPaise, row.currency),
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
+      deleted: row.deletedAt !== null,
       vendor: row.vendor,
       orderRef: row.orderRef,
       proofs: proofRows.filter((d) => d.expenseId === row.id).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
@@ -310,6 +317,14 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const closed = await tx.select({ id: expenses.id }).from(expenses).where(inArray(expenses.duplicateOf, named));
       return [0, [...named, ...closed.map((r) => r.id)]];
     }
+    case "DeleteExpense": {
+      // And any Expense closed as its duplicate: a Same thing kept it, which refuses the delete.
+      if (!isUuid(command.expenseId)) return [0, []];
+      const closed = await tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.duplicateOf, command.expenseId));
+      return [0, [command.expenseId, ...closed.map((r) => r.id)]];
+    }
+    case "UndoDeleteExpense":
+      return [0, [command.expenseId]];
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
       // draft (C3).
@@ -354,12 +369,12 @@ async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ bi
 }
 
 /**
- * Slice.peers for these Bills: the other Claimants holding each (sharedBills), whether theirs is a Payback, and a
- * colleague's copy already merged into it. Nothing else of theirs (owner PB4).
+ * Slice.peers for these Bills: the other Claimants holding each (sharedBills), whether theirs is a Payback and offered to
+ * link, and a colleague's copy already merged into it. Nothing else of theirs (owner PB4).
  */
 async function peersOf(tx: NodePgDatabase | Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
   if (!billIds.length) return {};
-  const shared = (await sharedBills(tx)).filter((r) => billIds.includes(r.billId)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback }));
+  const shared = (await sharedBills(tx)).filter((r) => billIds.includes(r.billId)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered }));
   const merged = await tx
     .select({ billId: bills.paidBackInto, claimantId: expenses.claimantId })
     .from(bills)
@@ -421,18 +436,18 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 }
 
 /** The commands whose Bills' peers the core reads (Slice.peers): Payback links, and what would take a colleague's copy away. */
-const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach"]);
+const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich"]);
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
-  const loaded = await loadExpenses(tx, actor, expenseIds, false, NEEDS_DOCUMENTS.has(command.type));
+  const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: NEEDS_DOCUMENTS.has(command.type), withDeleted: command.type === "UndoDeleteExpense" });
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   const side = await paybackSide(tx, actor, command);
-  if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], true)) expenses[e.state.id] = e.state;
+  if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], { everyones: true })) expenses[e.state.id] = e.state;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
     NEEDS_PEERS.has(command.type)
@@ -455,7 +470,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // names (its lines). All are its owner's, so locked.
   const drafts = claimRows.filter((c) => c.status === "draft" || claimIds.includes(c.id)).map((c) => c.id);
   const rest = (await expensesOn(tx, drafts)).filter((id) => !own(expenses, id));
-  if (rest.length) for (const e of await loadExpenses(tx, actor, rest, !!side)) expenses[e.state.id] = e.state;
+  if (rest.length) for (const e of await loadExpenses(tx, actor, rest, { everyones: !!side })) expenses[e.state.id] = e.state;
   const claimStates = Object.fromEntries(
     claimRows.map((c): [string, ClaimState] => [c.id, claimStateOf(c)]),
   );
@@ -509,7 +524,15 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     command.type === "AcknowledgeNotice" && command.paperlessId !== undefined && isUuid(command.billId)
       ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(and(eq(documentProblems.billId, command.billId), documentProblems.notice))).map((r) => r.id)
       : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
+  // Delete: the documents Intake parked as the same file as one of its Bills, taken in once it is gone. Its Undo: a live Bill
+  // of its Claimant that holds one of its Bills' files now.
+  const deleting = command.type === "DeleteExpense" ? own(expenses, command.expenseId) : undefined;
+  const parked = deleting?.bills.length
+    ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(inArray(documentProblems.billId, deleting.bills.map((b) => b.id))).orderBy(documentProblems.paperlessId)).map((r) => r.id)
+    : undefined;
+  const restoring = command.type === "UndoDeleteExpense" ? own(expenses, command.expenseId) : undefined;
+  const sameFile = restoring ? await heldElsewhere(tx, restoring) : undefined;
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -554,7 +577,7 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
  * rule: not cancelled, not merged into another, its Expense neither paid back (a colleague's copy is the Payback's Bill
  * now, owner PB2) nor closed as a duplicate (a Bill left there is that duplicate's). Reads `bills` joined to `expenses`.
  */
-const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf));
+const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), live);
 
 /**
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
@@ -650,9 +673,12 @@ async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) 
 // ponytail: loads all of the Actor's open Expenses for each document; narrow by amount and date window if it slows.
 async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const [taken] = await tx.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
-  const mine = eq(expenses.claimantId, actor.claimantId);
+  const mine = and(eq(expenses.claimantId, actor.claimantId), live); // a deleted Expense matches nothing
   const named = command.read.expenseId?.trim();
-  const [namedRow] = named ? await tx.select({ id: expenses.id }).from(expenses).where(and(mine, isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named))) : [];
+  // Read deleted or not: the Claimant's own deleted Expense is named as absent, so neither matched nor "isn't one of yours".
+  const [namedRow] = named
+    ? await tx.select({ id: expenses.id, live: sql<boolean>`${live}` }).from(expenses).where(and(eq(expenses.claimantId, actor.claimantId), isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named)))
+    : [];
   const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
   // An Expense closed as a duplicate stands for the one kept (KeepWhich): the reference goes there.
   const referenced = ref
@@ -665,7 +691,8 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
     .select({ id: expenses.id })
     .from(expenses)
     .where(and(mine, isNull(expenses.closedReason), eq(expenses.draft, false), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf)));
-  const ids = [...new Set([...openIds, ...referenced, ...(namedRow ? [namedRow] : [])].map((r) => r.id))];
+  const namedLive = namedRow?.live ? namedRow : undefined;
+  const ids = [...new Set([...openIds, ...referenced, ...(namedLive ? [namedLive] : [])].map((r) => r.id))];
   const loaded = await loadExpenses(tx, actor, ids);
   const open = new Set(openIds.map((r) => r.id));
   const matchable = loaded.filter((e) => referenced.some((r) => r.id === e.state.id) || (open.has(e.state.id) && deriveExpense(e.state).status === "open"));
@@ -690,7 +717,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
     };
   });
   const sameFile = command.read.type === "bill" && command.checksum ? await fileHolder(tx, actor.claimantId, command.checksum) : undefined;
-  return { loaded, candidates, linked: !!taken, namedExpense: namedRow?.id ?? null, namedNotMine: !!named && !namedRow, sameFile };
+  return { loaded, candidates, linked: !!taken, namedExpense: namedLive?.id ?? null, namedNotMine: !!named && !namedRow, sameFile };
 }
 
 /**
@@ -706,6 +733,30 @@ async function fileHolder(q: NodePgDatabase | Tx, claimantId: string, checksum: 
     .where(and(eq(expenses.claimantId, claimantId), eq(documents.checksum, checksum.toLowerCase()), holdsItsFile))
     .limit(1);
   return row?.id;
+}
+
+/** A live Bill of this Expense's Claimant, none of its own, holding a file one of its Bills holds (UndoDeleteExpense). */
+async function heldElsewhere(tx: Tx, expense: ExpenseState) {
+  const ids = expense.bills.flatMap((b) => b.paperlessId ?? []);
+  if (!ids.length) return undefined;
+  const files = await tx.select({ checksum: documents.checksum }).from(documents).where(and(inArray(documents.paperlessId, ids), isNotNull(documents.checksum)));
+  for (const { checksum } of files) {
+    const holder = await fileHolder(tx, expense.claimantId, checksum!);
+    if (holder) return holder;
+  }
+  return undefined;
+}
+
+/** The jobs on this Claimant's own documents (each SetTags' Expense, Bill or Claim, as the state has it): what a colleague is shown. */
+export function ownJobs(state: Slice, jobs: readonly Job[], claimantId: string): Job[] {
+  const ownerOf = (job: Job) => {
+    if (job.name !== "paperless.setTags") return undefined;
+    const data = job.data;
+    if ("claimId" in data) return state.claims?.[data.claimId]?.claimantId;
+    if ("billId" in data) return Object.values(state.expenses).find((e) => e.bills.some((b) => b.id === data.billId))?.claimantId;
+    return state.expenses[data.expenseId]?.claimantId;
+  };
+  return jobs.filter((j) => ownerOf(j) === claimantId);
 }
 
 /** The Fund, Purpose and Payment method the command names, if the Expense's Claimant has them (else absent: not_found), and the default. */
@@ -824,6 +875,8 @@ function entityOf(event: Event): [Entity, string] {
     case "OrderRefSaved":
     case "ExpenseCorrected":
     case "ExpenseClosed":
+    case "ExpenseDeleted":
+    case "ExpenseRestored":
     case "ExpenseRemainderWrittenOff":
     case "PaybackLinked":
     case "PaybackLinkUndone":
@@ -1175,6 +1228,10 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "MarkedAsPayback":
       await tx.update(expenses).set({ payback: true }).where(eq(expenses.id, event.expenseId));
       return;
+    case "ExpenseDeleted":
+    case "ExpenseRestored":
+      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null }).where(eq(expenses.id, event.expenseId));
+      return;
     case "PaybackOffered":
     case "PaybackOfferCleared":
       await tx.update(bills).set({ paybackOffered: event.type === "PaybackOffered" }).where(eq(bills.id, event.billId));
@@ -1286,7 +1343,7 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
     ok: true,
     events: colleague ? decision.events.filter((_, i) => entries[i]!.ownerId === actor.claimantId) : decision.events,
     entries,
-    jobs: decision.jobs,
+    jobs: colleague ? ownJobs(state, decision.jobs, actor.claimantId) : decision.jobs,
     commit: async () => {
       const unlinked: Unlinked = new Map();
       for (const event of decision.events) await write(tx, event, at, unlinked);
@@ -1429,7 +1486,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
         const [seen] = await tx.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, key));
         if (seen) {
           const same = seen.claimantId === actor.claimantId && isDeepStrictEqual(seen.command, JSON.parse(JSON.stringify(command)));
-          return same ? (seen.result as Result) : conflict;
+          const stored = seen.result as Extract<Result, { ok: true }>; // only an Ok result is stored
+          return same ? { ...stored, jobs: stored.jobs ?? [] } : conflict; // one stored before results named their jobs named none
         }
       }
 
@@ -1442,7 +1500,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (entries.length) await tx.insert(auditLog).values(entries); // a command that changes nothing writes nothing
       await staged.commit();
 
-      const result: Result = { ok: true, events: staged.events };
+      const result: Result = { ok: true, events: staged.events, jobs: staged.jobs };
       if (key !== undefined) await tx.insert(idempotencyKeys).values({ key, claimantId: actor.claimantId, command, result, at });
       return result;
     });
@@ -1475,7 +1533,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * same decide over the same slice as execute, returning its events and jobs or its refusal. Writes nothing and audits nothing;
      * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.
      */
-    async preview(actor: Actor, command: AnyCommand): Promise<Preview> {
+    async preview(actor: Actor, command: AnyCommand): Promise<Result> {
       if (!mayEnter(actor)) return forbidden;
       return db.transaction(async (tx) => {
         const staged = await stage(tx, actor, command, await lockOwners(tx, actor, command), now());
@@ -1654,8 +1712,16 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ),
       );
       // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
-      const problems = isAdmin(viewer(actor, view)) ? await db.select().from(documentProblems).orderBy(documentProblems.paperlessId) : [];
-      const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.reason, since: p.updatedAt, claimantId: null }));
+      // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
+      const problems = isAdmin(viewer(actor, view))
+        ? await db
+            .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, released: isNotNull(expenses.deletedAt) })
+            .from(documentProblems)
+            .leftJoin(bills, eq(bills.id, documentProblems.billId))
+            .leftJoin(expenses, eq(expenses.id, bills.expenseId))
+            .orderBy(documentProblems.paperlessId)
+        : [];
+      const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.released ? `${p.reason}, whose Expense was deleted` : p.reason, since: p.since, claimantId: null }));
       return { ok: true as const, items: [...items, ...notTaken] };
     },
 
@@ -1674,7 +1740,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .where(and(ownExpenses(actor), sql`(${documents.autoAttach} ->> 'notice')::boolean`));
       const billIds = standing.map((r) => r.billId);
       const merging = billIds.length ? await db.selectDistinct({ expenseId: bills.expenseId }).from(bills).where(inArray(bills.mergedInto, billIds)) : [];
-      const loaded = await loadExpenses(db, actor, [...new Set([...standing, ...merging].map((r) => r.expenseId))], false, true);
+      const loaded = await loadExpenses(db, actor, [...new Set([...standing, ...merging].map((r) => r.expenseId))], { withDocuments: true });
       const reference = new Map(loaded.flatMap((e) => e.bills.map((b) => [b.id, b.reference])));
       const said = notices(loaded.map((e) => e.state), await peersOf(db, billIds));
       // The same file twice: the refused document, and the Bill of theirs that holds the file (document-intake).
@@ -1683,7 +1749,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .from(documentProblems)
         .innerJoin(bills, eq(bills.id, documentProblems.billId))
         .innerJoin(expenses, eq(expenses.id, bills.expenseId))
-        .where(and(ownExpenses(actor), documentProblems.notice))
+        .where(and(ownExpenses(actor), live, documentProblems.notice))
         .orderBy(documentProblems.paperlessId);
       return {
         ok: true as const,

@@ -262,7 +262,10 @@ describe("Intake's items (document-intake)", () => {
 
   it("Same payment as E-x?: offered on the second Expense, naming the first", () => {
     const second = expense({ id: "e-2", whatFor: "Solder", samePaymentAs: "e-1" });
-    expect(itemsFor({ expenses: [second] }).filter((i) => i.rule === "same_payment")).toEqual([{ rule: "same_payment", title: "Same payment?", expenseId: "e-2", otherId: "e-1" }]);
+    const first = expense({ id: "e-1", whatFor: "Solder" });
+    expect(itemsFor({ expenses: [first, second] }).filter((i) => i.rule === "same_payment")).toEqual([{ rule: "same_payment", title: "Same payment?", expenseId: "e-2", otherId: "e-1" }]);
+    // The first one deleted (DeleteExpense), so absent from the snapshot: nothing to ask.
+    expect(itemsFor({ expenses: [second] }).filter((i) => i.rule === "same_payment")).toEqual([]);
   });
 });
 
