@@ -371,8 +371,11 @@ export type UndoAttach = { readonly type: "UndoAttach"; readonly billId: string 
  * until put right. All or nothing.
  */
 export type MoveAttach = { readonly type: "MoveAttach"; readonly billId: string; readonly toExpenseId: string };
-/** The Claimant acknowledges a Notice (GLOSSARY): it is said once. Undo and Move stay open while attachRefusal allows them. */
-export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly billId: string };
+/**
+ * The Claimant acknowledges a Notice (GLOSSARY): it is said once. Undo and Move stay open while attachRefusal allows them.
+ * paperlessId: the same file twice's Notice on the Bill that holds the file, for that refused document.
+ */
+export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly billId: string; readonly paperlessId?: number };
 /**
  * What an automatic attach did, kept with its document (documents.auto_attach) so UndoAttach restores it exactly. onto: the
  * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's expected
@@ -666,7 +669,7 @@ export type Event =
   | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
   // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
-  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string }
+  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number }
   /**
    * The document leaves the Bill for toExpenseId: a new invoice-only Expense (Undo) or the one picked (Move). over: how much
    * more than its Payment that Expense's Bills show then, as KeepWhich reports it; null when they do not.
@@ -892,6 +895,8 @@ export type Slice = {
   readonly namedNotMine?: boolean;
   /** For LogDocument of a bill: the Actor's live Bill already holding a file with its checksum, if any. */
   readonly sameFile?: string;
+  /** For AcknowledgeNotice naming a document: the refused documents whose same file twice Notice on the Bill still stands. */
+  readonly sameFileNotices?: readonly number[];
 };
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
@@ -2119,6 +2124,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "AcknowledgeNotice": {
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
+      if (command.paperlessId !== undefined) {
+        if (!Number.isInteger(command.paperlessId)) return rejectField("paperlessId");
+        if (!slice.sameFileNotices?.includes(command.paperlessId)) return reject("invalid_transition");
+        return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id, paperlessId: command.paperlessId }]);
+      }
       if (!found.bill.autoAttach?.notice) return reject("invalid_transition");
       return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id }]);
     }
@@ -2627,6 +2637,7 @@ export function apply(slice: Slice, event: Event): Slice {
     case "AutoAttached":
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
     case "NoticeAcknowledged": {
+      if (event.paperlessId !== undefined) return { ...slice, sameFileNotices: slice.sameFileNotices?.filter((p) => p !== event.paperlessId) };
       const bill = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!;
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: { ...bill.autoAttach!, notice: false } });
     }

@@ -314,5 +314,17 @@ describe("ImportLedgerLines through Books", () => {
       expect(await blockOnHome(mine)).toEqual(claimed);
     });
 
+    it("Cross-Claimant Bill: a recalled Claim is a Draft again, so its Bill is held by its holder, no longer claimed", async () => {
+      const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+      const billNo = `SI-${randomUUID().slice(0, 8)}`;
+      const claimId = (ok(await books.execute(dexter, create(await invoice(dexter, 118000, billNo)))).events[0] as { claimId: string }).claimId;
+      const mine = await invoice(mickey, 118000, billNo);
+      await db.update(claims).set({ name: "2026/December2", nameMonth: "2026-12" }).where(eq(claims.id, claimId));
+      ok(await books.execute(dexter, { type: "SubmitClaim", claimId, submittedOn: "2026-12-05" }));
+      expect(await books.execute(mickey, create(mine))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Dexter" });
+      ok(await books.execute(dexter, { type: "RecallClaim", claimId }));
+      expect(await books.execute(mickey, create(mine))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
+    });
+
   });
 });

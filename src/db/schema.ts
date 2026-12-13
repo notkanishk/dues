@@ -127,10 +127,14 @@ export const documents = pgTable(
 
 // paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
 // its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+// bill_id: for the same file twice (document-intake), the Claimant's Bill that holds the file; notice: whether its Notice
+// to that Bill's Claimant still stands (acknowledged once, never raised again for the same Bill).
 export const documentProblems = pgTable("document_problems", {
   paperlessId: integer("paperless_id").primaryKey(),
   reason: text("reason").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+  notice: boolean("notice").notNull().default(false),
 });
 
 // Readings (design §3 "Readings", task 3.2b): one reader's account of a document, append-only. `extraction` is the

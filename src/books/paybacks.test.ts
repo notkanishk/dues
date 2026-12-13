@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims as claimsTable, expenses } from "@/src/db/schema";
+import { auditLog, bills, claimants, claims as claimsTable, documents, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, MAKERSPACE } from "./core";
 
@@ -44,6 +44,9 @@ const sharedBill = async ({ payback = true, mickeyDocument = 8 as number | null 
   const theirs = await holding(dexter, paise, billNo, false);
   return { mickey, dexter, paise, billNo, payback: mine, theirs };
 };
+/** Intake logs a bill from paperless document `paperlessId`, with this file checksum. */
+const fileArrives = (actor: Actor, paise: number, paperlessId: number, checksum: string) =>
+  books.execute({ ...actor, via: "intake" }, { type: "LogDocument", paperlessId, checksum, read: { type: "bill", total: rupees(paise), billDate: "2026-11-21", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null }, billKind: "invoice", billNo: `ST-${randomInt(10 ** 9)}` });
 const itemsOf = async (actor: Actor, rule: string) => {
   const read = await books.items(actor, NOW);
   if (!read.ok) throw new Error(`expected items, got ${JSON.stringify(read)}`);
@@ -207,6 +210,17 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     await linked(world);
     expect(await itemsOf(world.mickey, "possible_duplicate")).toEqual([]);
     expect(await itemsOf(world.dexter, "possible_duplicate")).toEqual([]);
+  });
+
+  it("a paid-back copy's file blocks nothing: Dexter's same file is refused while his copy is his, taken once it is paid back", async () => {
+    const world = await sharedBill();
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    await db.update(bills).set({ paperlessId }).where(eq(bills.id, world.theirs.billId));
+    await db.insert(documents).values({ paperlessId, claimantId: world.dexter.claimantId, billId: world.theirs.billId, checksum });
+    expect(await fileArrives(world.dexter, 45000, randomInt(10 ** 6, 2 ** 31 - 1), checksum)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [world.theirs.billId] });
+    await linked(world);
+    expect((await fileArrives(world.dexter, 45000, randomInt(10 ** 6, 2 ** 31 - 1), checksum)).ok).toBe(true);
   });
 
   it("the paid-back Expense leaves Dexter's Advance once linked (PB5)", async () => {

@@ -482,6 +482,25 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
     attachedBill(await invoice(mickey, again, 45000, { checksum: sum }));
   });
 
+  it("the file keeps its checksum through MoveAttach and UndoAttach: uploaded again after either, it is still refused, naming the Bill that holds it now", async () => {
+    const mickey = claimant();
+    await logged(mickey, "online", 487000);
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const sum = checksum();
+    const id = paperlessId();
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId: attachedBill(await invoice(mickey, id, 210000, { checksum: sum })), toExpenseId: other.expenseId })));
+    expect((await documentRow(id))?.checksum).toBe(sum);
+    expect(await invoice(mickey, paperlessId(), 210000, { checksum: sum })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [moved] });
+
+    const minnie = claimant();
+    await logged(minnie, "online", 377000);
+    const second = checksum();
+    const id2 = paperlessId();
+    const own = unmatched(await books.execute(minnie, { type: "UndoAttach", billId: attachedBill(await invoice(minnie, id2, 120000, { checksum: second })) }));
+    expect((await documentRow(id2))?.checksum).toBe(second);
+    expect(await invoice(minnie, paperlessId(), 120000, { checksum: second })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [own.billId] });
+  });
+
   it("a checksum that is not a SHA-256 is refused", async () => {
     expect(await invoice(claimant(), paperlessId(), 45000, { checksum: "not-a-sum" })).toEqual({ ok: false, reason: "validation", field: "checksum" });
   });

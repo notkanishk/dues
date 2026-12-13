@@ -36,7 +36,8 @@ const paperless: Paperless = {
 const answers = new Map<DocumentId, ExtractResult>();
 let reading: DocumentId = 0;
 const SCRIPTED = { name: "scripted", model: "none", version: "1" };
-const extractor = { source: SCRIPTED, extract: async () => answers.get(reading) ?? { status: "contract_mismatch" as const, reason: "invalid" as const } };
+let extracts = 0; // the reader's paid calls, as the recording fake counts them
+const extractor = { source: SCRIPTED, extract: async () => ((extracts++), answers.get(reading) ?? { status: "contract_mismatch" as const, reason: "invalid" as const }) };
 const claimantFor = (email: string | null) => claimantForPaperlessUser(db, email);
 const intake = createIntake({
   books,
@@ -79,6 +80,10 @@ const notTaken = async (id: DocumentId) => {
 };
 const expensesOf = (actor: Actor) => db.select().from(expenses).where(eq(expenses.claimantId, actor.claimantId)).orderBy(expenses.id);
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+const ok = <R extends { ok: boolean }>(result: R) => {
+  if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
+  return result;
+};
 
 beforeAll(() => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
@@ -275,15 +280,33 @@ describe("Intake: bills (3.7, 3.8)", () => {
 });
 
 describe("Intake: what a reader leaves for review", () => {
-  it("Same file twice: an identical re-upload is not attached to a second Bill, and an admin is told why", async () => {
-    const { username } = await claimant();
+  it("Same file twice: an identical re-upload is not read or attached; the Claimant is told once which Bill holds it, an admin why", async () => {
+    const { actor, username } = await claimant();
     const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "450" });
     const first = arrives(username, invoice, { type: "Invoice" });
-    expect(await handle(first)).toMatchObject({ kind: "logged" });
+    const logged = await handle(first);
+    expect(logged).toMatchObject({ kind: "logged" });
+    const holder = logged.kind === "logged" ? (logged.events.find((e) => e.type === "BillAdded") as { billId: string }).billId : "";
+    const [{ reference }] = (await db.select({ reference: bills.reference }).from(bills).where(eq(bills.id, holder))) as [{ reference: string }];
     expect(await db.select({ checksum: documents.checksum }).from(documents).where(eq(documents.paperlessId, first))).toEqual([{ checksum: docs.get(first)!.checksum }]);
     const again = arrives(username, invoice, { type: "Invoice", checksum: docs.get(first)!.checksum });
-    expect(await handle(again)).toEqual({ kind: "rejected", reason: "blocked_duplicate", field: "file" });
-    expect(await notTaken(again)).toMatchObject([{ reason: "blocked_duplicate: file" }]);
+    const before = extracts;
+    expect(await handle(again)).toEqual({ kind: "rejected", reason: "blocked_duplicate", blocker: "file", billIds: [holder] });
+    expect(extracts).toBe(before); // never a paid read
+    expect(await notTaken(again)).toMatchObject([{ reason: `same file as ${reference}` }]);
+    const noticesOf = async () => {
+      const r = await books.notices(actor);
+      if (!r.ok) throw new Error("notices");
+      return r.notices;
+    };
+    expect(await noticesOf()).toEqual([{ notice: "same_file", title: "Same file twice", paperlessId: again, billId: holder, reference }]);
+    expect(await books.notices((await claimant()).actor)).toEqual({ ok: true, notices: [] }); // the owner's alone
+    ok(await books.execute(actor, { type: "AcknowledgeNotice", billId: holder, paperlessId: again }));
+    expect(await noticesOf()).toEqual([]);
+    // Acknowledged once: the same document again does not bring it back.
+    await handle(again);
+    expect(await noticesOf()).toEqual([]);
+    expect(await books.execute(actor, { type: "AcknowledgeNotice", billId: holder, paperlessId: again })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
   it("an invoice whose total can't be read is a Bill stopped for review, never Payment proof; its number is no UPI reference", async () => {
