@@ -113,9 +113,9 @@ const ownExpenses = (actor: Actor) => eq(expenses.claimantId, actor.claimantId);
  * token carries its issuing Claimant's scope and nothing more, and Intake acts as the document owner's Claimant.
  */
 const scope = (actor: Actor) => (isAdmin(actor) ? undefined : ownExpenses(actor));
-/** The same ownership filter on Claims: the Actor's own, or every Claimant's for an admin by session. */
 /** A Fund's personal version is its Claimant's to read, and an admin's (D6). */
 const mayReadVersionOf = (actor: Actor, claimantId: string) => claimantId === actor.claimantId || isAdmin(actor);
+/** The same ownership filter on Claims: the Actor's own, or every Claimant's for an admin by session. */
 const claimScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(claims.claimantId, actor.claimantId));
 const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
 
@@ -1477,7 +1477,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
     await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: read.claimantId, command: query, event: "Read", entity, entityId: read.id });
   };
 
-  /** One Claim the Actor reaches, audited as read, with each line's Expense and Bill: `claim` and `claimForPackage` shape it. */
+  /**
+   * One Claim the Actor reaches, audited as read: each line with its kind, What for and Purpose, and its Expense and Bill,
+   * from which `claim` and `claimForPackage` add what each shows.
+   */
   const readClaim = async (actor: Actor, id: string) => {
     if (!mayEnter(actor)) return forbidden;
     if (!isUuid(id)) return notFound;
@@ -1499,7 +1502,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
       },
       lines: view.lines.map((line) => {
         const { state: expense, bills: expenseBills } = loaded.find((e) => e.state.id === line.expenseId)!;
-        return { line, expense, bill: expenseBills.find((b) => b.id === line.billId)! };
+        const bill = expenseBills.find((b) => b.id === line.billId)!;
+        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId }, expense, bill };
       }),
     };
   };
@@ -1667,7 +1671,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const read = await readClaim(actor, id);
       if (!read.ok) return read;
       const { claim, lines } = read;
-      return { ok: true as const, claim: { ...claim, lines: lines.map(({ line, expense, bill }) => ({ ...line, reference: bill.reference, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId })) } };
+      return { ok: true as const, claim: { ...claim, lines: lines.map(({ line, bill }) => ({ ...line, reference: bill.reference })) } };
     },
 
     /**
@@ -1690,9 +1694,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
           ...claim,
           lines: lines.map(({ line, expense, bill }) => ({
             ...line,
-            kind: bill.kind,
-            whatFor: expense.whatFor,
-            purposeId: expense.purposeId,
             description: bill.description ?? null,
             billNo: bill.billNo,
             billDate: bill.billDate,

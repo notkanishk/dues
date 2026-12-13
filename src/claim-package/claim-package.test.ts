@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import PizZip from "pizzip";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db } from "@/src/db/index";
@@ -14,6 +14,7 @@ import { bills, documents } from "@/src/db/schema";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
 import type { Paperless } from "@/src/paperless/paperless";
 import type { Page, PageDocument, PageTextSource } from "@/src/reading/page-text";
+import { pdfiumTextLayer, type TextLayer } from "@/src/reading/pdfium-text-layer";
 import { buildClaimPackage, type PackageDeps } from "./claim-package";
 
 let now = new Date("2026-11-20T10:00:00.000Z");
@@ -85,9 +86,9 @@ const converted: Uint8Array[] = [];
 const converter: PackageDeps["converter"] = { convert: async (docx) => (converted.push(docx), { ok: true, pdf: new TextEncoder().encode("%PDF-fake") }) };
 const noShrink: PackageDeps["shrinker"] = { shrink: async () => null };
 /** Words on every page: a text PDF; none: a scan. */
-const TEXT_LAYER = { name: "pdfium-text-layer", model: "", version: "fake" };
+const TEXT_LAYER = { name: "pdfium-text-layer" as const, model: "", version: "fake" };
 /** The text layer as a fake source: words on every page (a text PDF); none (a scan); each read's document kept in `read`. */
-const pagesWith = (words: number, read: PageDocument[] = []): PageTextSource => ({
+const pagesWith = (words: number, read: PageDocument[] = []): TextLayer => ({
   source: TEXT_LAYER,
   read: async (doc) => (read.push(doc), [{ width: 595, height: 842, source: TEXT_LAYER, words: Array(words).fill({ text: "x", quad: [[0, 0], [1, 0], [1, 1], [0, 1]] }) } as Page]),
 });
@@ -261,6 +262,9 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const dexter = claimant();
     expect(await books.fundTemplates(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
     expect(await books.formTemplateFile(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
+    // An id that is no Claimant's is not found, not a database error.
+    expect(await books.fundTemplates(minnie, fundId, "not-a-claimant")).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.formTemplateFile(minnie, fundId, "not-a-claimant")).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("a PDF with no words on any page goes to the shrinker as a scan; one with words never does", async () => {
@@ -286,11 +290,71 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(read.map((d) => d.checksum)).toEqual([sha256Of(read[0]!.bytes)]);
   });
 
-  it("only the text layer tells a scan: any other page source is a wiring mistake", async () => {
+  it("only the text layer tells a scan: another page source does not typecheck", () => {
+    const ocr: PageTextSource = { ...pagesWith(5), source: { name: "ppocr-onnx", model: "", version: "" } };
+    // @ts-expect-error an OCR source would find words on a scan and make it a text PDF
+    expect(deps({ textLayer: ocr }).textLayer).toBe(ocr);
+  });
+
+  it("over the target, a PDF whose text layer cannot be read is not known to be scanned: it goes out unshrunk, with a warning naming its Bill", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"), await billed(mickey, fundId, 20_000, "Wheels"));
+    const shrinker: PackageDeps["shrinker"] = { shrink: async () => ({ bytes: new Uint8Array(10), contentType: "application/pdf" }) };
+    let reads = 0;
+    // The first PDF's bytes do not open; the second is a scan.
+    const textLayer: TextLayer = { source: TEXT_LAYER, read: async () => (reads++ === 0 ? { status: "unavailable", reason: "unreadable" } : pagesWith(0).read({ bytes: new Uint8Array(), mime: "application/pdf", checksum: "" })) };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const built = must(await buildClaimPackage(deps({ shrinker, textLayer, target: 9 + 400 + 10 }), mickey, claimId));
+      expect(built.shrunk).toHaveLength(1);
+      const unshrunk = built.files.find((f) => f.billId !== built.shrunk[0]!.billId)!;
+      expect(unshrunk.bytes.length).toBe(400);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(unshrunk.billId));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("through the real PDF text layer, a malformed PDF is never shrunk as a scan", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const asked: string[] = [];
+    const shrinker: PackageDeps["shrinker"] = { shrink: async (_, kind) => (asked.push(kind), null) };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // fileOf's 400 bytes are no PDF at all: PDFium fails to open them.
+      expect(await buildClaimPackage(deps({ shrinker, textLayer: pdfiumTextLayer(), target: 100 }), mickey, await draft(mickey, solder))).toEqual({ ok: false, code: "too_big", billId: solder });
+      expect(asked).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a text layer that throws is a bug, thrown, never a refusal", async () => {
     const mickey = claimant();
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
-    const ocr = { ...pagesWith(5), source: { name: "ppocr-onnx", model: "", version: "" } };
-    await expect(buildClaimPackage(deps({ textLayer: ocr, target: 100 }), mickey, claimId)).rejects.toThrow("text layer");
+    const broken: TextLayer = { source: TEXT_LAYER, read: async () => { throw new Error("wiring: no pdfium"); } };
+    await expect(buildClaimPackage(deps({ textLayer: broken, target: 100 }), mickey, claimId)).rejects.toThrow("wiring: no pdfium");
+  });
+
+  it("a document taken with no checksum of its own is checked against Paperless's root checksum", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    await db.update(documents).set({ checksum: null }).where(eq(documents.billId, solder));
+    const claimId = await draft(mickey, solder);
+    const rootIs = (checksum: (id: number) => string): PackageDeps["paperless"] => ({
+      ...paperlessWith(),
+      getDocument: async (id) => {
+        const doc = await paperlessWith().getDocument(id);
+        return doc.status === "ok" ? { status: "ok", value: { ...doc.value, checksum: checksum(id) } } : doc;
+      },
+    });
+    expect(await buildClaimPackage(deps({ paperless: rootIs(() => "0".repeat(64)) }), mickey, claimId)).toEqual({ ok: false, code: "file_changed", lines: [solder] });
+    must(await buildClaimPackage(deps({ paperless: rootIs((id) => sha256Of(fileOf(id)).toUpperCase()) }), mickey, claimId));
   });
 
   describe("another build of the Claimant's takes the name in between", () => {
@@ -355,11 +419,9 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
       const changed: PackageDeps["paperless"] = { ...paperlessWith(), download: async (id) => ({ status: "ok", value: fileOf(id + 1) }) };
       expect(await refused({ paperless: changed })).toEqual({ ok: false, code: "file_changed", lines: [expect.any(String)] });
     });
-    it("over the target, a PDF's text layer cannot be read, or its reader fails", async () => {
-      const unreadable: PageTextSource = { source: TEXT_LAYER, read: async () => ({ status: "unavailable", reason: "unreadable" }) };
-      expect(await refused({ textLayer: unreadable, target: 100 })).toEqual({ ok: false, code: "file_unreadable", lines: [expect.any(String)] });
-      const broken: PageTextSource = { source: TEXT_LAYER, read: async () => { throw new Error("pdfium: bad xref"); } };
-      expect(await refused({ textLayer: broken, target: 100 })).toEqual({ ok: false, code: "file_unreadable", lines: [expect.any(String)] });
+    it("a Bill's file is over the size Dues downloads", async () => {
+      const huge: PackageDeps["paperless"] = { ...paperlessWith(), download: async () => ({ status: "too_big" }) };
+      expect(await refused({ paperless: huge })).toEqual({ ok: false, code: "file_too_big", lines: [expect.any(String)] });
     });
     it("Paperless is down", async () => {
       const down: PackageDeps["paperless"] = { getDocument: async () => ({ status: "unavailable", reason: "network" }), download: async () => ({ status: "unavailable", reason: "network" }) };

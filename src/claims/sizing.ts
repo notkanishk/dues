@@ -36,6 +36,9 @@ function kindOf(f: BillFile): SizeKind {
   const type = f.contentType.split(";")[0].trim().toLowerCase();
   return type.startsWith("image/") ? "image" : type === "application/pdf" && f.scanned === true ? "scanned_pdf" : "text_pdf";
 }
+const mailBytes = (formPdf: Uint8Array, files: readonly BillFile[]) => formPdf.length + files.reduce((sum, f) => sum + f.bytes.length, 0);
+/** The form PDF and the files fit one mail as they are: nothing needs shrinking (so no file need be read to choose). */
+export const fits = (formPdf: Uint8Array, files: readonly BillFile[], target = RAW_TARGET) => mailBytes(formPdf, files) <= target;
 const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** Still over the target after every shrink (owner Q21, 14 Dec 2026: one mail per form, never split): names the largest Bill file. */
@@ -50,7 +53,7 @@ export const tooBigMessage = (fileName: string) => `Still over 25 MB after makin
  * null when none); or, still over the target, `too_big` naming the largest file as it is after shrinking.
  */
 export async function fitMail(formPdf: Uint8Array, files: readonly BillFile[], shrinker: Shrinker, target = RAW_TARGET) {
-  let total = formPdf.length + files.reduce((sum, f) => sum + f.bytes.length, 0);
+  let total = mailBytes(formPdf, files);
   const out = [...files];
   const shrunk: Shrunk[] = [];
   const kinds = files.map(kindOf);

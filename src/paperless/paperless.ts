@@ -39,6 +39,8 @@ export type Failure =
   /** Network, timeout or a 5xx/429: try again later. */
   | { status: "unavailable"; reason: "network" | "timeout" | "server" }
   | { status: "not_found" }
+  /** download: the file is over the size Dues reads (MAX_BYTES), so it was refused unread. */
+  | { status: "too_big" }
   /** 401/403: the token is wrong or the service account lacks a permission. */
   | { status: "refused" }
   /** paperless answered something Dues does not understand, or is not set up as Dues expects. */

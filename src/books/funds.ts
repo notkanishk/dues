@@ -478,7 +478,7 @@ export async function writeFund(tx: Tx, event: FundEvent, at: Date, command: Fun
  */
 export type FundTemplates = Pick<TeamFields, "mail" | "formTemplate" | "fileNamePattern" | "claimNamePattern">;
 export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<FundTemplates | null> {
-  if (!isUuid(fundId)) return null;
+  if (!isUuid(fundId) || !isUuid(claimantId)) return null; // either id malformed: not found, never a database error
   const [row] = await q
     .select({
       team: { mail: funds.mail, formTemplate: funds.formTemplate, fileNamePattern: funds.fileNamePattern, claimNamePattern: funds.claimNamePattern },
