@@ -112,6 +112,15 @@ describe("Invoice added: a Notice (3.6a)", () => {
     ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
     expect(await noticesOf(mickey)).toEqual([]);
   });
+
+  it("said once: refused while the Order's remainder is closed out, it is spent, and reopening it does not bring it back", async () => {
+    const mickey = claimant();
+    const order = await logged(mickey, "online", 487000);
+    attachedBill(await invoice(mickey, paperlessId(), 210000));
+    ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "not_claiming" }));
+    ok(await books.execute(mickey, { type: "UndoCloseOrder", billId: order.billId }));
+    expect(await noticesOf(mickey)).toEqual([]);
+  });
 });
 
 describe("UndoAttach (3.6b)", () => {
@@ -260,8 +269,9 @@ describe("MoveAttach (3.6b)", () => {
     expect(result.events).toEqual([
       { type: "DocumentUnlinked", billId, expenseId: bought.expenseId, paperlessId: id, toExpenseId: e.expenseId, over: null },
       { type: "BillWithdrawn", billId, expenseId: bought.expenseId, amount: rupees(200000) },
-      expect.objectContaining({ type: "BillDocumentAttached", billId: b.billId, expenseId: e.expenseId, kind: "invoice", amount: rupees(200000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)", paperlessId: id }),
+      expect.objectContaining({ type: "BillDocumentAttached", billId: b.billId, expenseId: e.expenseId, kind: "invoice", amount: rupees(200000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)", paperlessId: id, movedFrom: bought.expenseId }),
     ]);
+    expect((await billRow(b.billId))?.movedFrom).toBe(bought.expenseId); // overCovered's mark, should it ever over-cover
   });
 
   it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {
@@ -282,7 +292,7 @@ describe("MoveAttach (3.6b)", () => {
 describe("Undo and Move refused where a Payback or a merge depends on the Bill; the Notice offers neither", () => {
   const bill = (b: Partial<BillState> & { id: string }): BillState => ({ kind: null, amount: rupees(30000), billNo: null, billDate: null, fulfilledOn: "2026-11-19", paperlessId: null, differs: false, remarks: null, cancelled: false, closedAs: null, fromBillId: null, claim: null, ...b });
   const expense = (e: Partial<ExpenseState> & { id: string; bills: BillState[] }): ExpenseState => ({ claimantId: MICKEY.claimantId, draft: false, closedReason: null, kind: "shop", amount: rupees(75000), payee: "Gizmo Parts Bazaar", paidOn: "2026-11-19", whatFor: "Solder", fundId: "f-1", purposeId: null, paymentMethodId: null, refunds: [], writtenOff: rupees(0), ...e });
-  const attached = bill({ id: "b-1", kind: "invoice", amount: rupees(45000), billNo: "SI-1", billDate: "2026-11-21", paperlessId: 41, autoAttach: { expenseId: "e-1", as: "added", unmatched: { kind: "shop", orderRef: null }, notice: true } });
+  const attached = bill({ id: "b-1", kind: "invoice", amount: rupees(45000), billNo: "SI-1", billDate: "2026-11-21", paperlessId: 41, autoAttach: { expenseId: "e-1", as: "added", total: rupees(45000), unmatched: { kind: "shop", orderRef: null }, notice: true } });
   // A Fulfilled Bill still waiting for its invoice counts as still expected.
   const bought = expense({ id: "e-1", bills: [attached, bill({ id: "b-2" })] });
   const refused = (slice: Omit<Slice, "newIds">) =>

@@ -130,12 +130,14 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
     .orderBy(bills.id);
   const refundRows = await q.select().from(refunds).where(inArray(refunds.expenseId, found)).orderBy(refunds.id);
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
-  // Their documents, only for what reads them (NEEDS_DOCUMENTS, notices): a Bill's auto-attach record (documents.auto_attach),
-  // and each Expense's Payment proofs. Absent otherwise: no Notice, no proofs.
+  // Their documents: always a Bill's auto-attach record (documents.auto_attach), so any command that leaves its Undo refused
+  // spends its Notice (decide); each Expense's Payment proofs only for what reads them (NEEDS_DOCUMENTS, notices).
   const billIds = billRows.map((r) => r.bill.id);
   const documentRows = withDocuments
     ? await q.select().from(documents).where(or(inArray(documents.expenseId, found), billIds.length ? inArray(documents.billId, billIds) : undefined))
-    : [];
+    : billIds.length
+      ? await q.select().from(documents).where(and(inArray(documents.billId, billIds), isNotNull(documents.autoAttach)))
+      : [];
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = billRows
@@ -851,11 +853,7 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "ClaimSubmitted":
       // The latest submission's date; the name was given at the package build and is frozen from here (claims "Claim naming").
       await tx.update(claims).set({ status: "submitted", submittedOn: event.submittedOn, totalPaise: event.total.paise }).where(eq(claims.id, event.claimId));
-      // A Notice is said once: sent, its Bill's "Invoice added" is spent, and a recall does not bring it back.
-      await tx
-        .update(documents)
-        .set({ autoAttach: sql`jsonb_set(${documents.autoAttach}, '{notice}', 'false')` })
-        .where(and(isNotNull(documents.autoAttach), inArray(documents.billId, tx.select({ id: bills.id }).from(bills).where(eq(bills.claimId, event.claimId)))));
+      // Its Bills' Notices are spent by decide (NoticeAcknowledged), so a recall does not bring them back.
       return;
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
@@ -921,7 +919,7 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
+        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.movedFrom && { movedFrom: event.movedFrom }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
       return;
