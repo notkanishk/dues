@@ -38,11 +38,16 @@ function kindOf(f: BillFile): SizeKind {
 }
 const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+/** Still over the target after every shrink (owner Q21, 14 Dec 2026: one mail per form, never split): names the largest Bill file. */
+export type TooBig = { readonly ok: false; readonly code: "too_big"; readonly billId: string };
+/** What the filing step shows for `too_big`, with the largest file's name in the package. */
+export const tooBigMessage = (fileName: string) => `Still over 25 MB after making files smaller: remove or replace the largest file, ${fileName}`;
+
 /**
  * The mail's files made to fit (claims "Mail attachments fit Gmail's limit"): with the form PDF, while over the target, files
  * are shrunk in `shrinkOrder`; a copy is kept only when smaller. Returns the form PDF and the files for the mail (originals
- * where nothing was shrunk) as `MailFiles`, each file shrunk, the filing review's line ("3 photos made smaller to fit 25 MB";
- * null when none), and `split`: still over the target, so Dues offers to split the Claim into two mails.
+ * where nothing was shrunk) as `MailFiles`, each file shrunk, and the filing review's line ("3 photos made smaller to fit 25 MB";
+ * null when none); or, still over the target, `too_big` naming the largest file as it is after shrinking.
  */
 export async function fitMail(formPdf: Uint8Array, files: readonly BillFile[], shrinker: Shrinker, target = RAW_TARGET) {
   let total = formPdf.length + files.reduce((sum, f) => sum + f.bytes.length, 0);
@@ -59,9 +64,11 @@ export async function fitMail(formPdf: Uint8Array, files: readonly BillFile[], s
     total -= original.bytes.length - copy.bytes.length;
     shrunk.push({ billId: original.billId, kind, from: original.bytes.length, to: copy.bytes.length });
   }
+  // ponytail: a form PDF over the target on its own (it is under 100 KB) with no Bill files would name nothing; it cannot happen.
+  if (total > target) return { ok: false, code: "too_big", billId: out.reduce((a, b) => (b.bytes.length > a.bytes.length ? b : a)).billId } as TooBig;
   const photos = shrunk.filter((s) => s.kind === "image").length;
   const scans = shrunk.length - photos;
   const what = [photos && counted(photos, "photo"), scans && counted(scans, "scanned PDF")].filter(Boolean).join(" and ");
   const mail = { formPdf, files: out } as unknown as MailFiles;
-  return { ...mail, shrunk, note: what ? `${what} made smaller to fit 25 MB` : null, split: total > target };
+  return { ok: true as const, ...mail, shrunk, note: what ? `${what} made smaller to fit 25 MB` : null };
 }

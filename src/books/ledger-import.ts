@@ -68,14 +68,16 @@ export function invalidRow(row: LedgerRow): Unparseable["reason"] | null {
 }
 
 /**
- * The history file (FUNCTIONAL "Ledger line (history)": date, bill_no, description, amount, claim, found by the header) as
+ * The history file (FUNCTIONAL "Ledger line (history)": date, bill_no, description, amount, claim (or `batch`), found by the header) as
  * rows: dates as review reads a printed one (ISO, 05/04/2025 day first, 5-Apr-2025), amounts as typed ones (₹, Rs and
  * grouping allowed), exact paise. If any numeric date (slash, dash or dot) reads only month first, every numeric date in
  * the file is refused (ambiguous_locale): 05/04 could then be either. A row it cannot read is named, never guessed at or dropped silently.
  */
 export function parseLedgerCsv(text: string): { rows: LedgerRow[]; unparseable: Unparseable[] } {
   const [header, ...body] = records(text.replace(/^﻿/, ""));
-  const at = COLUMNS.map((c) => header?.fields.findIndex((h) => h.trim().toLowerCase() === c) ?? -1);
+  const column = (name: string) => header?.fields.findIndex((h) => h.trim().toLowerCase() === name) ?? -1;
+  // The owner's history file names the claim column `batch` (owner, 14 Dec 2026).
+  const at = COLUMNS.map((c) => (c === "claim" && column(c) < 0 ? column("batch") : column(c)));
   if (at.includes(-1)) return { rows: [], unparseable: [{ line: header?.line ?? 1, reason: "header" }] };
   const [date, billNo, description, amount, claim] = at as [number, number, number, number, number];
   const rows: LedgerRow[] = [];

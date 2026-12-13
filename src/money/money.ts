@@ -62,6 +62,9 @@ export function formAmount(m: Money): string {
   return `${sign}${rupees}.${rest}/-`;
 }
 
+/** The form's Claim total as the filed forms print it: "69,524.00/-", Indian grouping, no ₹. */
+export const formTotal = (m: Money): string => `${formatRupees(m).replace("₹", "")}/-`;
+
 const ONES = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen".split(" ");
 const TENS = ",,Twenty,Thirty,Forty,Fifty,Sixty,Seventy,Eighty,Ninety".split(",");
 

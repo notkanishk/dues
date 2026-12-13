@@ -1,7 +1,7 @@
 // The Claim form: the Fund's .docx template filled from a built package, and its PDF (design §6 Claim package).
 import Docxtemplater from "docxtemplater";
 import PizZip from "pizzip";
-import { formAmount } from "@/src/money/money";
+import { formAmount, formTotal } from "@/src/money/money";
 import type { ClaimPackage, TemplateInvalid } from "./claims";
 
 /** design §6 `converter_unavailable`: the PDF converter could not be reached or failed; try again later. */
@@ -62,7 +62,7 @@ export function fillForm(pkg: ClaimPackage, template: Uint8Array): { readonly ok
         remark: l.remark ?? "",
       })),
     })),
-    total: formAmount(pkg.total),
+    total: formTotal(pkg.total),
     totalInWords: pkg.totalInWords,
   };
   const unknown = new Set<string>();

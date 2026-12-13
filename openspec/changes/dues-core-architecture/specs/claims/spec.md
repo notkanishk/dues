@@ -202,7 +202,7 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 
 #### Scenario: Breakdown
 - **WHEN** the body contains {breakdown}
-- **THEN** it lists the Claim's lines grouped by Purpose, one "- what: amount" line each, the lines of no Purpose first with no heading and each Purpose's lines under its name
+- **THEN** it has one line per run of form rows of one Purpose, numbered by the form's S.No and with no amounts, lines apart by a blank line: "Bills 3–4 – Servo, Wheels – for Robotics club."; each line of no Purpose is its own line, "Bill 1 – Solder." (owner H9, as the filed mails)
 
 #### Scenario: Date range
 - **WHEN** the body contains {date_range} and the Claim's Bills are dated 3 and 28 November 2026
@@ -218,7 +218,7 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 
 #### Scenario: No-bill line in the breakdown
 - **WHEN** the body contains {breakdown} and a line comes from a no-bill Bill
-- **THEN** that line is marked "no bill": "- Auto to hardware market: ₹60.00 (no bill)"
+- **THEN** that line is marked "no bill": "Bill 1 – Auto to hardware market (no bill)."
 
 #### Scenario: Edit before it is made
 - **WHEN** the Claimant changes a word in the draft body
@@ -297,7 +297,7 @@ The system SHALL put the original files in the claim mail and the package, untou
 - **THEN** the mail carries the photo as shared, without the boxes
 
 ### Requirement: Mail attachments fit Gmail's limit
-The system SHALL target about 18 MB of raw files per mail, because base64 in mail lines adds about 37% (18 MB becomes about 24.6 MB) and Gmail's 25 MB limit applies to the encoded mail. If the files are over, the system SHALL shrink the largest images first, then scanned PDFs (a PDF with no text layer), until they fit, MUST leave text PDFs alone (a PDF not known to be scanned is one), MUST list every shrunk file in the filing review (for example "3 photos made smaller to fit 25 MB"), and MUST NOT change the originals in paperless. If the files are still too big, the system SHALL offer to split the Claim into two mails. The limit is to be confirmed with one real draft of about 22 MB.
+The system SHALL target about 18 MB of raw files per mail, because base64 in mail lines adds about 37% (18 MB becomes about 24.6 MB) and Gmail's 25 MB limit applies to the encoded mail. If the files are over, the system SHALL shrink the largest images first, then scanned PDFs (a PDF with no text layer), until they fit, MUST leave text PDFs alone (a PDF not known to be scanned is one), MUST list every shrunk file in the filing review (for example "3 photos made smaller to fit 25 MB"), and MUST NOT change the originals in paperless. A scanned PDF SHALL be shrunk by rendering its pages as JPEGs at 150 dpi and rebuilding the PDF, and a copy MUST be kept only when smaller. If the files are still too big, the system MUST NOT split the Claim (one mail per form, owner Q21) and SHALL refuse, naming the largest file: "Still over 25 MB after making files smaller: remove or replace the largest file". The limit is to be confirmed with one real draft of about 22 MB.
 
 #### Scenario: Under the target
 - **WHEN** a Claim's files total 12 MB
@@ -318,7 +318,7 @@ The system SHALL target about 18 MB of raw files per mail, because base64 in mai
 
 #### Scenario: Still too big
 - **WHEN** the files are still over the target after shrinking
-- **THEN** Dues offers to split the Claim into two mails
+- **THEN** Dues refuses with "Still over 25 MB after making files smaller: remove or replace the largest file", naming it, and offers no split
 
 #### Scenario: Shrinking stops once the files fit
 - **WHEN** shrinking the largest photo brings the files to the target or under
