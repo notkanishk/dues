@@ -1,13 +1,15 @@
 // The duplicate guard's number rules (duplicate-guard "Block rules", "Warn rules", "No match"): pure, one pair at a time.
 
-/** A Bill or Ledger line as the number rules see it. seller: GSTIN or name; null when unknown (as on old Ledger lines). */
-export type BillSeen = { readonly billNo: string | null; readonly paise: number; readonly seller: string | null };
+/** A Bill's seller as written: its GSTIN and its name, either unknown (null or absent). */
+export type Seller = { readonly gstin?: string | null; readonly vendor?: string | null };
+/** A Bill or Ledger line as the number rules see it. seller: null when unknown (as on old Ledger lines). */
+export type BillSeen = { readonly billNo: string | null; readonly paise: number; readonly seller: Seller | null };
 export type BillNoMatch = "block" | "warn" | "none";
 
 /**
  * The characters a Bill number ignores, as the inside of a regex bracket expression that JavaScript and Postgres read
  * alike: every space JavaScript's \s matches (NBSP, U+202F and U+FEFF among them), the separators / . _ # and -, and the
- * dashes U+2010 to U+2015. One list for normaliseBillNo and the bills_on_claim_number index (schema.ts, migration 0020).
+ * dashes U+2010 to U+2015. One list for normaliseBillNo, billSeller and the bills_on_claim_number constraint (migration 0038).
  */
 export const BILL_NO_IGNORED = String.raw`\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-`;
 const IGNORED = new RegExp(`[${BILL_NO_IGNORED}]`, "g");
@@ -52,7 +54,42 @@ const meet = (na: string, nb: string) => {
   return [...forms(na)].some((f) => fb.has(f));
 };
 
-const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
+// Words a vendor's name may carry or drop without naming another vendor. A name of these words only is no name (owner
+// A2, 14 Dec 2026). Migration 0038 holds a copy, which bill-numbers.test.ts checks.
+export const SUFFIXES = new Set(["pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "and", "the"]);
+/** A vendor's name as compared: lower case, letters and digits only, the SUFFIXES words dropped, no spaces. */
+export const vendorKey = (vendor: string) =>
+  vendor
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w && !SUFFIXES.has(w))
+    .join("");
+/** A seller's fact read as a Bill number is; "" when unknown, as is a vendor of SUFFIXES words only. */
+const fact = (seller: Seller | null, f: "gstin" | "vendor") => {
+  const value = seller?.[f] ?? "";
+  return f === "vendor" && !vendorKey(value) ? "" : normaliseBillNo(value);
+};
+
+/**
+ * Who sold a Bill as the bills_on_claim_number constraint (migration 0038) reads it: its GSTIN, else its vendor, each read
+ * as a Bill number is; null when neither is known (a vendor of SUFFIXES words only is not known). The constraint is a
+ * looser backstop than the guard (design D5): a GSTIN on one side and only a name on the other are two sellers to it,
+ * though maySameSeller may find them one. Its test checks the guard blocks whatever the constraint refuses.
+ */
+export const billSeller = (seller: Seller) => fact(seller, "gstin") || fact(seller, "vendor") || null;
+
+/**
+ * duplicate-guard "Block rules": "the seller is the same (by GSTIN or name), or unknown on either side". Two sellers are
+ * known different only when a fact known on both sides differs (two GSTINs, or two names, each read as a Bill number is)
+ * and no fact known on both sides is the same; anything else may be one seller. A name of SUFFIXES words only is unknown.
+ */
+export function maySameSeller(a: Seller | null, b: Seller | null) {
+  const known = (["gstin", "vendor"] as const)
+    .map((f) => [fact(a, f), fact(b, f)])
+    .filter(([x, y]) => x && y);
+  return !known.length || known.some(([x, y]) => x === y);
+}
 
 /**
  * Whether two Bills are the same Bill by number: "block" only when near certain, "warn" when it may be, else "none".
@@ -62,8 +99,7 @@ const sellerOf = (s: string | null) => s?.trim().toLowerCase() || null;
 export function compareBills(a: BillSeen, b: BillSeen): BillNoMatch {
   const [na, nb] = [normaliseBillNo(a.billNo ?? ""), normaliseBillNo(b.billNo ?? "")];
   if (!na || !nb) return "none"; // an empty number, or one of separators only, is no number
-  const [sa, sb] = [sellerOf(a.seller), sellerOf(b.seller)];
-  const sameSeller = !sa || !sb || sa === sb; // unknown on either side counts as the same
+  const sameSeller = maySameSeller(a.seller, b.seller);
   if (na === nb) {
     if (a.paise === b.paise) return na.length < 4 ? "warn" : sameSeller ? "block" : "warn"; // two known sellers: owner, 10 Dec 2026
     return sameSeller ? "warn" : "none"; // a revised invoice or credit note

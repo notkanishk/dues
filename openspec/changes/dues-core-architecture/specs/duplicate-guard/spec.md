@@ -50,7 +50,7 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 - **THEN** its report opens with the Claimant's name and email and the database host and name (never its user or password), and it refuses to run when no database is configured
 
 ### Requirement: When the check runs
-The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, and when the number or amount of a Bill on a Claim is corrected.
+The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, when the number or amount of a Bill on a Claim is corrected, and when a Reading or an attach changes a Bill's number, amount or seller while it is on a Claim.
 
 #### Scenario: Run on attach
 - **WHEN** a Bill is attached
@@ -59,6 +59,10 @@ The system SHALL run the duplicate check across all Claimants when an Expense is
 #### Scenario: Run on Amazon pick
 - **WHEN** an Amazon order is picked
 - **THEN** the check runs
+
+#### Scenario: Run on a Reading or an attach to a Claim line
+- **WHEN** a Reading or an attached document gives a Bill on a draft Claim a new number, amount or seller
+- **THEN** the check runs, and a block refuses the change
 
 #### Scenario: Run on correction
 - **WHEN** a Claimant corrects the number or amount of a Bill on a draft Claim
@@ -73,6 +77,14 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 
 #### Scenario: Separators and case ignored
 - **WHEN** a Bill numbered INV/24-25/0173 from Duckburg Components meets one numbered inv 24-25-0173 from the same seller, both ₹1,180.00
+- **THEN** it is blocked
+
+#### Scenario: Same GSTIN, two names
+- **WHEN** a Bill numbered SI-0042 of ₹1,180.00 with GSTIN 29AAACD1234F1Z5 as Duckburg Components meets one with the same number, amount and GSTIN as Duckburg Traders
+- **THEN** it is blocked
+
+#### Scenario: GSTIN on one, same name on both
+- **WHEN** a Bill numbered SI-0042 of ₹1,180.00 with GSTIN 29AAACD1234F1Z5 as Duckburg Components meets one with the same number and amount as Duckburg Components, whose GSTIN was not read
 - **THEN** it is blocked
 
 #### Scenario: Same number, different amount

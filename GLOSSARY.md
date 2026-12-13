@@ -111,6 +111,10 @@ _Avoid_: Unverified total, guess, provisional
 A Bill issued by the vendor with a bill number, typically a GST tax invoice.
 _Avoid_: Tax receipt
 
+**Seller**:
+The business that issued a Bill, known by its GSTIN, else its name as printed ("Sold by"). Two Bills have the same seller when their GSTINs or their names match. A name made only of company-form words, such as "Pvt Ltd" or "& Co", counts as no name: the seller is unknown. Not the payee: the Payment may go to a marketplace or a colleague instead.
+_Avoid_: Merchant, payee
+
 **Informal bill**:
 A handwritten or unnumbered Bill from a shop, such as a cash memo or estimate slip.
 _Avoid_: Raw bill, kacha bill

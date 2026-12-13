@@ -1,5 +1,4 @@
 import { sql } from "drizzle-orm";
-import { BILL_NO_IGNORED } from "../books/bill-numbers";
 import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
@@ -166,6 +165,9 @@ export const billReferenceSeq = pgSequence("bill_reference_seq");
 
 // Status (expected, ready, claimed, reimbursed, cancelled) is derived from these facts (design D3).
 // Claim membership, review and file name arrive with Claims and Bill review.
+/** Postgres's SQLSTATE for an exclusion constraint refusing a row, as bills_on_claim_number does (migration 0038). */
+export const EXCLUSION_VIOLATION = "23P01";
+
 export const bills = pgTable(
   "bills",
   {
@@ -237,12 +239,10 @@ export const bills = pgTable(
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
     // Design D5: the duplicate guard's block, backed by the database, so two Claimants putting one Bill on a Claim at once
-    // fail closed. Its number normalised as normaliseBillNo does (bill-numbers.ts, BILL_NO_IGNORED), 4+ characters, the
-    // same amount. ponytail: no seller is stored yet, so every seller is unknown and this is the whole block rule; once
-    // sellers are, two known different sellers only warn, and the seller joins this key.
-    uniqueIndex("bills_on_claim_number")
-      .on(sql`lower(regexp_replace(${t.billNo}, ${sql.raw(`'[${BILL_NO_IGNORED}]'`)}, '', 'g'))`, t.amountPaise)
-      .where(sql`${t.claimId} is not null and ${t.cancelledAt} is null and length(regexp_replace(${t.billNo}, ${sql.raw(`'[${BILL_NO_IGNORED}]'`)}, '', 'g')) >= 4`),
+    // fail closed, is the exclusion constraint bills_on_claim_number (migration 0038), which drizzle cannot express: the
+    // same number as normaliseBillNo reads it, 4+ characters, the same amount, and sellers (billSeller) that may be one; a
+    // looser backstop than the guard (maySameSeller), which also finds one seller by name when a GSTIN is on one side only.
+    // A vendor of company-form words only (SUFFIXES) is an unknown seller in both.
   ],
 );
 

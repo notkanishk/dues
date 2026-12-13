@@ -4,7 +4,7 @@
 import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { bills, claims, duplicatePairs, expenses, ledgerLines } from "@/src/db/schema";
-import { billNoForms, compareBills, normaliseBillNo } from "./bill-numbers";
+import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
 import { isUuid } from "./funds";
@@ -32,6 +32,8 @@ export type Seen = {
   readonly date: string | null;
   /** Who was paid, as written (a Ledger line: its Bill's Expense's); null: unknown (as on imported Ledger lines). */
   readonly vendor: string | null;
+  /** A Bill's seller as stored, when it has a GSTIN or a name; absent or null: none stored (a Ledger line stores none). */
+  readonly seller?: Seller | null;
 };
 /** One Bill's Possible duplicate: the Bill it is about (always the Claimant's own) and the Bill or Ledger line it meets. */
 export type DuplicateWarning = { readonly billId: string; readonly claimantId: string; readonly otherId: string; readonly otherClaimantId: string };
@@ -39,16 +41,6 @@ export type DuplicateWarning = { readonly billId: string; readonly claimantId: s
 /** A pair stored once, whichever way round it is named: (a, b) and (b, a) are one key. */
 export const pairKey = (a: string, b: string) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 
-// Words a vendor's name may carry or drop without naming another vendor.
-const SUFFIXES = new Set(["pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "and", "the"]);
-/** A vendor's name as compared: lower case, letters and digits only, the SUFFIXES words dropped, no spaces. */
-const vendorKey = (vendor: string) =>
-  vendor
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((w) => w && !SUFFIXES.has(w))
-    .join("");
 /**
  * "Similar vendor" (duplicate-guard "Warn rules"; proposed 10 Dec 2026, for the owner to confirm): the two names are
  * the same once case, spaces, punctuation and the words in SUFFIXES (Pvt Ltd, & Co…) are dropped, or one contains the
@@ -61,28 +53,32 @@ export function similarVendor(a: string | null, b: string | null) {
   return x === y || (x.length >= 4 && y.includes(x));
 }
 
+/** A Bill's stored seller, its GSTIN and name, as one selection for every read of it. */
+export const sellerColumns = { vendor: bills.vendor, gstin: bills.gstin };
+
 /**
- * Who sold it, as the warn rules and the Paid you back? item read it: the vendor, else the payee, but a Payback's payee is
+ * Whom an Expense was paid to, the warn rules' stand-in for a seller where a Bill stores none, and the Paid you back?
+ * item's vendor: the vendor, else the payee, but a Payback's payee is
  * the colleague paid back, never the seller (paybacks "Payback Expense"), so its seller is unknown until a Bill names it.
  * Read as the colleague's seller, it made every Payback a known other seller of the shared Bill, so the pair warned as a
  * Possible duplicate and showed the payer the colleague's Bill id (owner PB4).
  */
-const sellerOf = sql<string | null>`coalesce(${expenses.vendor}, case when ${expenses.payback} then null else ${expenses.payee} end)`;
+const vendorOrPayee = sql<string | null>`coalesce(${expenses.vendor}, case when ${expenses.payback} then null else ${expenses.payee} end)`;
 
 const numbered = (s: Seen) => normaliseBillNo(s.billNo ?? "") !== "";
 const withinWindow = (a: string | null, b: string | null) => !!a && !!b && Math.abs(Date.parse(a) - Date.parse(b)) <= DUPLICATES.windowDays * DAY;
 /**
  * Whether two items warn: by the number rules when both have a number ("warn" only: a block refuses where the check
  * runs, never as an item), else by the ±7-day rule (an empty or separator-only number is no number).
- * ponytail: no seller is stored yet (Phase 2), so the vendor stands in for it: two known vendors are the same seller when
- * similar, else two different sellers ("No match" needs both known and different); an unknown vendor is an unknown
- * seller, which may be the same one, as in the block rules.
+ * A Bill's stored seller speaks for it; else its Expense's vendor stands in (vendorOrPayee). Two sellers may be one when
+ * the block rules say so (maySameSeller: the same GSTIN or name, or nothing known to compare) or their names are similar;
+ * else they are two different sellers ("No match" needs both known and different).
  */
 function warns(a: Seen, b: Seen) {
   if (numbered(a) && numbered(b)) {
-    const known = !!vendorKey(a.vendor ?? "") && !!vendorKey(b.vendor ?? "");
-    const same = similarVendor(a.vendor, b.vendor);
-    const sellerProxy = (s: Seen) => (!known ? null : same ? "same" : s.id);
+    const [sa, sb] = [a.seller ?? { vendor: a.vendor }, b.seller ?? { vendor: b.vendor }];
+    const same = maySameSeller(sa, sb) || similarVendor(sa.vendor ?? null, sb.vendor ?? null);
+    const sellerProxy = (s: Seen) => (same ? null : { vendor: s.id });
     return compareBills({ ...a, seller: sellerProxy(a) }, { ...b, seller: sellerProxy(b) }) === "warn";
   }
   return a.paise === b.paise && withinWindow(a.date, b.date) && similarVendor(a.vendor, b.vendor);
@@ -171,7 +167,8 @@ export async function openWarnings(q: Q) {
       billNo: bills.billNo,
       paise: bills.amountPaise,
       date: sql<string | null>`coalesce(${bills.billDate}, ${expenses.paidOn})::text`,
-      vendor: sellerOf,
+      vendor: vendorOrPayee,
+      stored: sellerColumns,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -200,14 +197,14 @@ export async function openWarnings(q: Q) {
       billNo: ledgerLines.billNo,
       paise: ledgerLines.amountPaise,
       date: sql<string | null>`coalesce(${ledgerLines.billDate}, ${expenses.paidOn})::text`,
-      vendor: sellerOf,
+      vendor: vendorOrPayee,
     })
     .from(ledgerLines)
     .leftJoin(bills, eq(ledgerLines.billId, bills.id))
     .leftJoin(expenses, eq(bills.expenseId, expenses.id));
   const pairs = await q.select({ a: duplicatePairs.a, b: duplicatePairs.b }).from(duplicatePairs);
   const seen: Seen[] = [
-    ...billRows.map(({ claimId: _, claimStatus: __, ...r }): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise! })),
+    ...billRows.map(({ claimId: _, claimStatus: __, stored, ...r }): Seen => ({ ...r, kind: "bill", of: r.id, paise: r.paise!, seller: billSeller(stored) ? stored : null })),
     ...lines.map(({ claimName: _, ...l }): Seen => ({ ...l, kind: "ledger" })),
   ];
   return {
@@ -239,7 +236,7 @@ export type SharedBill = DuplicateWarning & {
 /**
  * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
  * on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf: not cancelled, numbered, the same amount,
- * sellers unknown). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
+ * sellers as maySameSeller reads them). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
  * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's
  * merged copy, or a Bill left on the Expense it closed as a duplicate.
  */
@@ -253,7 +250,8 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
       paise: bills.amountPaise,
       payback: expenses.payback,
       offered: bills.paybackOffered,
-      vendor: sellerOf,
+      vendor: vendorOrPayee,
+      seller: sellerColumns,
       payment: expenses.amountPaise,
       currency: expenses.currency,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
@@ -265,7 +263,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)
       for (const b of same)
-        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: null }, { billNo: b.billNo!, paise: b.paise!, seller: null }) === "block")
+        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: a.seller }, { billNo: b.billNo!, paise: b.paise!, seller: b.seller }) === "block")
           pairs.push({
             billId: a.id,
             claimantId: a.claimantId,

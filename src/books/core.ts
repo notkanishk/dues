@@ -169,7 +169,7 @@ export type ReviseExtraction = {
  * only on an Invoice. Books' duplicate guard previews exactly this, so it asks about what would be applied.
  */
 export function revision(bill: BillState, command: ReviseExtraction): CorrectBill {
-  const open = (f: BillField) => command[f] != null && !bill.confirmed?.includes(f); // null is no value
+  const open = (f: BillField) => readsOpen(bill, command, f);
   return {
     type: "CorrectBill",
     billId: bill.id,
@@ -177,6 +177,16 @@ export function revision(bill: BillState, command: ReviseExtraction): CorrectBil
     ...(open("billNo") && bill.kind === "invoice" && { billNo: command.billNo }), // only an Invoice has one
     ...(open("date") && { billDate: command.date }),
   };
+}
+/** Whether a Reading gives this field a value the Claimant has not confirmed (null is no value). */
+const readsOpen = (bill: BillState, command: ReviseExtraction, f: BillField) => command[f] != null && !bill.confirmed?.includes(f);
+/**
+ * The seller and GSTIN a Reading sets on its Bill, for the duplicate guard's preview: those readsOpen gives, as text only
+ * (any other value is the core's to refuse).
+ */
+export function revisedSeller(bill: BillState, command: ReviseExtraction): Pick<BillState, "vendor" | "gstin"> {
+  const open = (f: "vendor" | "gstin") => readsOpen(bill, command, f) && typeof command[f] === "string";
+  return { ...(open("vendor") && { vendor: command.vendor }), ...(open("gstin") && { gstin: command.gstin }) };
 }
 /**
  * Closes a draft or open Expense as duplicate or written off (owner S5: a personal purchase is never logged) (expense-tracking "Closing an Expense" (D2);
@@ -1063,12 +1073,9 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   // (document-intake "Same file twice"), and the refusal names that Bill.
   if (slice.sameFile) return { ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [slice.sameFile] };
   const billDate = dated(read.billDate);
-  const kind = command.billKind ?? "invoice";
-  const billNo = kind === "invoice" ? command.billNo?.trim() || null : null;
+  const { kind, billNo, vendor, gstin } = documentBill(command);
   const remarks = kind === "informal" ? INFORMAL_REMARK : null;
-  const vendor = read.vendor?.trim() || null; // null shows "Unknown"; review asks for it
   const orderRef = read.orderRef?.trim() || null;
-  const gstin = typeof command.gstin === "string" ? command.gstin.trim() || null : null;
   // The Bill's seller and GSTIN as read, in this one transaction with it (never a second command a crash could lose).
   const doc = { kind, billNo, billDate, paperlessId, remarks, ...(vendor && { vendor }), ...(gstin && { gstin }) };
   // W4.5: once linked, the document leaves paperless's Inbox and shows ready (the write-back Reaction, set semantics).
@@ -1082,6 +1089,9 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   // logged as any other.
   const entry = namedOpen && entryBill(namedOpen);
   if (entry && !locked(entry)) {
+    // A number or seller given to a Bill on a Claim passes the guard, as a Reading's does (entryAttached).
+    const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
+    if (duplicate) return duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
     return ok([attached], attached.amount && !attached.differs && billDate ? [linkedJob(entry.id)] : []);
   }
@@ -1118,6 +1128,28 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     loggedBill(total, billDate),
     { type: "BillAdded", billId, expenseId: newId, amount: total, fulfilledOn: billDate, description: null, fromBillId: null, ...doc },
   ], [linkedJob(billId)]);
+}
+
+/** A bill document's kind, number and seller as its Bill takes them (LogDocument); a vendor null shows "Unknown", review asks for it. */
+function documentBill(command: LogDocument) {
+  const kind = command.billKind ?? "invoice";
+  return {
+    kind,
+    billNo: kind === "invoice" ? command.billNo?.trim() || null : null,
+    vendor: command.read.type === "bill" ? command.read.vendor?.trim() || null : null,
+    gstin: typeof command.gstin === "string" ? command.gstin.trim() || null : null,
+  };
+}
+
+/**
+ * The entry on a Draft Claim as "Add a bill" would leave it (ontoEntry: its number and seller from the document, its
+ * amount kept), for the duplicate guard's preview; undefined when the Expense has no such entry.
+ */
+export function entryAttached(expense: ExpenseState | undefined, command: LogDocument): BillState | undefined {
+  const entry = expense && entryBill(expense);
+  if (entry?.claim !== "draft") return undefined;
+  const { kind, billNo, vendor, gstin } = documentBill(command);
+  return { ...entry, kind, billNo, ...(vendor && { vendor }), ...(gstin && { gstin }) };
 }
 
 /** What attachDocument's events did to the Expense, for its Undo: onto the waiting Bill (its values before), a split, or a new Bill. */
@@ -1525,7 +1557,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const { expense, bill } = found;
       if (bill.cancelled || bill.paperlessId === null) return reject("invalid_transition");
       if (locked(bill)) return reject("locked");
-      const open = (f: BillField) => command[f] != null && !bill.confirmed?.includes(f); // null is no value
+      const open = (f: BillField) => readsOpen(bill, command, f);
       if (open("vendor") && typeof command.vendor !== "string") return rejectField("vendor");
       if (open("gstin") && typeof command.gstin !== "string") return rejectField("gstin");
       // The amount, number and date move as a correction does (the expected remainder, the duplicate guard), but are no edit.
@@ -1535,6 +1567,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const corrected = decideOne(slice, revised, actor, now);
       if (!corrected.ok) return corrected;
       const read = { ...(open("vendor") && changed("vendor", bill.vendor ?? null, command.vendor)), ...(open("gstin") && changed("gstin", bill.gstin ?? null, command.gstin)) };
+      // A new seller on a Bill on a Claim must pass the guard too: it may make two Claim lines' sellers one (revisedSeller).
+      const duplicate = bill.claim && Object.keys(read).length ? duplicateOf(slice, bill.id) : undefined;
+      if (duplicate) return duplicate;
       const events = corrected.events.filter((e) => e.type !== "FieldsConfirmed");
       // What it moved onto or off an expected Bill is kept with an automatic attach, so its Undo moves exactly that back.
       const attach = bill.autoAttach;

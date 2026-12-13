@@ -462,6 +462,19 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
     expect(ok(await unreadBill(mickey, unread.expenseId)).events).toEqual([expect.objectContaining({ type: "BillDocumentAttached", billId: unread.billId, amount: rupees(60000), differs: true })]);
     expect(jobs).toEqual([]);
   });
+
+  // duplicate-guard "When the check runs": an attach that gives a Bill on a Claim its number runs the guard, as a Reading does.
+  it("on a Draft Claim, an invoice whose number and amount another Claimant's Claim line holds is blocked cleanly, not retried", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const no = `SI-${randomInt(10 ** 6)}`;
+    const theirs = await entry(dexter);
+    await draft(dexter, [theirs.billId]);
+    ok(await invoice(dexter, paperlessId(), 60000, { expenseId: theirs.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no }));
+    const read = await entry(mickey);
+    await draft(mickey, [read.billId]);
+    expect(await invoice(mickey, paperlessId(), 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await billRow(read.billId)).toMatchObject({ kind: "no_bill", billNo: null });
+  });
 });
 
 describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same file twice\")", () => {

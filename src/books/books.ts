@@ -2,10 +2,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
-import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
+import { compareBills, type Seller } from "./bill-numbers";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
@@ -58,7 +58,9 @@ import {
   type RefundStatus,
   type Rejected,
   type ReviseExtraction,
+  entryAttached,
   revision,
+  revisedSeller,
   type Slice,
   type Whose,
 } from "./core";
@@ -460,7 +462,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const guard = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
     : command.type === "CorrectBill" || command.type === "ReviseExtraction"
-      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command.type === "CorrectBill" ? command : revisionOf(e, command))), [command.billId])
+      ? await duplicatesOf(tx, Object.values(expenses).map((e) => (command.type === "CorrectBill" ? corrected(e, command) : corrected(e, revisionOf(e, command), command))), [command.billId])
       : undefined;
   // What the Expense's Claimant may link it to: a new one is the Actor's, and goes where the Actor's prompt preselects
   // when it names neither; a corrected one stays its owner's (an admin's included).
@@ -469,7 +471,21 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const document = await documentSlice(tx, actor, command);
     for (const e of document.loaded) expenses[e.state.id] = e.state;
     links = await linksFor(tx, actor.claimantId, { paymentMethodId: command.paymentMethodId }, await preselectedOf(tx, actor));
-    return { newIds: rows.map((r) => r.id), expenses, links, candidates: document.candidates, linked: document.linked, namedExpense: document.namedExpense, namedNotMine: document.namedNotMine, ...(document.sameFile && { sameFile: document.sameFile }) };
+    // "Add a bill" on an entry on a Draft Claim gives a Claim line its number and seller: the guard runs on it (entryAttached).
+    const named = document.namedExpense ? own(expenses, document.namedExpense) : undefined;
+    const onto = entryAttached(named, command);
+    const entryGuard = named && onto ? await duplicatesOf(tx, [{ ...named, bills: named.bills.map((b) => (b.id === onto.id ? onto : b)) }], [onto.id]) : undefined;
+    return {
+      newIds: rows.map((r) => r.id),
+      expenses,
+      links,
+      candidates: document.candidates,
+      linked: document.linked,
+      namedExpense: document.namedExpense,
+      namedNotMine: document.namedNotMine,
+      ...(document.sameFile && { sameFile: document.sameFile }),
+      ...(entryGuard && { duplicates: entryGuard.duplicates, whose: entryGuard.whose }),
+    };
   }
   if (command.type === "LogExpense" || command.type === "LogNoBillEntry") {
     links = await linksFor(tx, actor.claimantId, command, await preselectedOf(tx, actor));
@@ -501,13 +517,13 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
  * Claim (off one, the guard runs when it goes on, so the Bill is given no number and skipped). A malformed value is the
  * core's to refuse, never a query's.
  */
-const corrected = (expense: ExpenseState, command: CorrectBill): ExpenseState => ({
+const corrected = (expense: ExpenseState, command: CorrectBill, reading?: ReviseExtraction): ExpenseState => ({
   ...expense,
   bills: expense.bills.map((b) => {
     if (b.id !== command.billId) return b;
     if (!b.claimId) return { ...b, billNo: null };
     const billNo = command.billNo === null || typeof command.billNo === "string" ? command.billNo : b.billNo;
-    return { ...b, billNo, amount: isPayment(command.amount) ? command.amount! : b.amount };
+    return { ...b, billNo, amount: isPayment(command.amount) ? command.amount! : b.amount, ...(reading && revisedSeller(b, reading)) };
   }),
 });
 
@@ -550,8 +566,10 @@ const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), is
  * blocked_duplicate{claimedBy}): already claimed (a Ledger line, or a Bill on a submitted Claim), else held.
  */
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
-// normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
-// unknown. The same-file rule runs at attach (documentSlice); the Amazon shipment rule (sameShipment) waits for Amazon picks (tasks 5.2). A colleague's copy merged into a
+// normalised number with an index if the Ledger outgrows that. A Bill's seller is its GSTIN and name (maySameSeller: the
+// same by either); a Ledger line's is unknown (it stores none). This guard is stricter than the bills_on_claim_number
+// constraint behind it (design D5), which reads one key per seller (billSeller) and so misses a GSTIN on one side only.
+// The same-file rule runs at attach (documentSlice); the Amazon shipment rule (sameShipment) waits for Amazon picks (tasks 5.2). A colleague's copy merged into a
 // Payback, a copy merged by "Same thing" and a Bill left on a closed duplicate block nothing (holdsItsFile).
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
@@ -559,8 +577,8 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
   for (const expense of loaded) {
     for (const bill of expense.bills) {
       if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
-      const seen = { billNo: bill.billNo, paise: bill.amount.paise, seller: null };
-      const blocks = (billNo: string | null) => compareBills(seen, { billNo, paise: seen.paise, seller: null }) === "block";
+      const seen = { billNo: bill.billNo, paise: bill.amount.paise, seller: { vendor: bill.vendor, gstin: bill.gstin } };
+      const blocks = (billNo: string | null, seller: Seller | null = null) => compareBills(seen, { billNo, paise: seen.paise, seller }) === "block";
       const ledger = (
         await q
           .select({ billNo: ledgerLines.billNo, claimantId: ledgerLines.claimantId, name: claimantsTable.name })
@@ -572,6 +590,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
         await q
           .select({
             billNo: bills.billNo,
+            seller: sellerColumns,
             claimantId: expenses.claimantId,
             onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}`,
             submitted: sql<boolean>`${claims.status} is distinct from 'draft' and ${claims.id} is not null`,
@@ -582,7 +601,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
           .leftJoin(claims, eq(claims.id, bills.claimId))
           .leftJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId))
           .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), holdsItsFile, ne(bills.id, bill.id)))
-      ).filter((o) => blocks(o.billNo));
+      ).filter((o) => blocks(o.billNo, o.seller));
       const found: Duplicate[] = [
         ...(ledger.length ? (["ledger"] as const) : []),
         ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
@@ -1214,11 +1233,12 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
 
 // The audit insert meets a racing key first (audit_log_idempotency_key); idempotency_keys_pkey is kept as the backstop.
 // bills_on_claim_number: two Claimants put one Bill on a Claim at once (D5); the rerun sees the other's and is refused.
+// It is an exclusion constraint (migration 0038), so it fails with EXCLUSION_VIOLATION, the others with 23505.
 // form_templates_sha256_unique: two admins store the same bytes at once; the rerun finds the other's file and stores nothing.
 const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number", "form_templates_sha256_unique"];
 const isKeyRace = (e: unknown) => {
   const cause = (e as { cause?: { code?: string; constraint?: string } })?.cause;
-  return cause?.code === "23505" && KEY_CONSTRAINTS.includes(cause.constraint ?? "");
+  return (cause?.code === "23505" || cause?.code === EXCLUSION_VIOLATION) && KEY_CONSTRAINTS.includes(cause.constraint ?? "");
 };
 
 /** What a command will do once its audit rows are in: the events, their audit entries and the writes, or a rejection. */
@@ -1843,8 +1863,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
               reference: b.reference,
               kind: b.kind,
               amount: b.amount,
-              // ponytail: a Bill has no seller yet; the "Sold by" a Reading gives arrives with Phase 2.
-              seller: null,
+              // Its "Sold by" as read or typed; null: unknown.
+              seller: b.vendor,
               description: b.description,
               remarks: b.remarks,
               billNo: b.billNo,

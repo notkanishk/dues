@@ -80,6 +80,23 @@ describe("Warn rules: the number rules", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173" }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000, vendor: "Duckburg Components" })], none)).toEqual([]);
   });
 
+  // task 2.13b-seller: a Bill's stored seller (GSTIN and name) speaks before its Expense's vendor.
+  it("Same number and amount from two known sellers on the Bills, under one payee: Possible duplicate, as the guard no longer blocks", () => {
+    const [a, b] = [bill("b-1", { billNo: "SI-0042", seller: { vendor: "Duckburg Components" } }), bill("b-2", { billNo: "SI-0042", seller: { vendor: "Gizmo Parts Bazaar" } })];
+    expect(possibleDuplicates([a, b], none)).toHaveLength(1);
+    expect(possibleDuplicates([a, { ...b, seller: { vendor: "duckburg components" } }], none)).toEqual([]); // one seller: the guard blocks it
+  });
+
+  it("Leading zeros from stored sellers of similar names (Pvt Ltd dropped) still raise Possible duplicate", () => {
+    const a = bill("b-1", { billNo: "SI-0042", seller: { vendor: "Duckburg Components" } });
+    expect(possibleDuplicates([a, bill("b-2", { billNo: "SI-42", seller: { vendor: "Duckburg Components Pvt Ltd" } })], none)).toHaveLength(1);
+  });
+
+  it("A seller known by GSTIN only and one known by name only may be one: leading zeros still raise Possible duplicate", () => {
+    const a = bill("b-1", { billNo: "SI-0042", seller: { gstin: "29AAACD1234F1Z5" }, vendor: "Duckburg Components" });
+    expect(possibleDuplicates([a, bill("b-2", { billNo: "SI-42", seller: { vendor: "Gizmo Parts Bazaar" } })], none)).toHaveLength(1);
+  });
+
   it("An unknown seller may be the same seller: number warns still fire when a vendor is unknown", () => {
     expect(possibleDuplicates([bill("b-1", { billNo: "INV/24-25/0173", vendor: null }), bill("b-2", { billNo: "INV/24-25/0173", paise: 118000 })], none)).toHaveLength(1);
     expect(possibleDuplicates([bill("b-1", { billNo: "SI-0042", vendor: null }), bill("b-2", { billNo: "SI-42", vendor: null })], none)).toHaveLength(1);

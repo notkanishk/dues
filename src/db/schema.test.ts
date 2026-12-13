@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
 import { db, pool } from "./index";
-import { auditLog, bills, claims, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
+import { auditLog, bills, claims, EXCLUSION_VIOLATION, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
 
 // Needs a real Postgres: DATABASE_URL (CI service container, or a scratch postgres:19.0).
 // Keys and References, platform-foundations spec and ADR 0005.
@@ -211,8 +211,36 @@ describe("One Bill number on live Claims", () => {
     expect(normaliseBillNo(first)).toBe(normaliseBillNo(second));
     const line = async (billNo: string) => db.insert(bills).values({ expenseId: expense.id, kind: "invoice", billNo, amountPaise: 118000, claimId: await claimOf(mickey) });
     await line(first);
-    await expect(line(second)).rejects.toMatchObject({ cause: { code: "23505", constraint: "bills_on_claim_number" } });
+    await expect(line(second)).rejects.toMatchObject({ cause: { code: EXCLUSION_VIOLATION, constraint: "bills_on_claim_number" } });
   });
+
+  // duplicate-guard D4 tiers, task 2.13b-seller: the seller is the GSTIN, else the vendor, read as billSeller reads it.
+  type Seller = { vendor?: string | null; gstin?: string | null };
+  const both = async (a: Seller, b: Seller) => {
+    const expense = await logExpense(mickey);
+    const billNo = `SI-${randomUUID().slice(0, 8)}`;
+    const line = async (seller: Seller) => db.insert(bills).values({ expenseId: expense.id, kind: "invoice", billNo, amountPaise: 118000, claimId: await claimOf(mickey), ...seller });
+    await line(a);
+    return line(b);
+  };
+  const refused = (query: Promise<unknown>) => expect(query).rejects.toMatchObject({ cause: { code: EXCLUSION_VIOLATION, constraint: "bills_on_claim_number" } });
+
+  it("lets two known different sellers' Bills of one number and amount both be on Claims (warned, not blocked)", async () => {
+    await both({ vendor: "Duckburg Components" }, { vendor: "Gizmo Parts Bazaar" });
+    await both({ gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, { gstin: "27AAACG5678K1Z2", vendor: "Duckburg Components" });
+    await both({ vendor: "Agrabah Pvt Ltd" }, { vendor: "Agrabah Traders Pvt Ltd" }); // real names keep their company-form words
+  });
+
+  it.each<[string, Seller, Seller]>([
+    ["the same vendor in another case and spacing", { vendor: "Duckburg Components" }, { vendor: " duckburg  COMPONENTS " }],
+    ["the same GSTIN under two names", { gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, { gstin: "29aaacd1234f1z5", vendor: "Duckburg Traders" }],
+    ["an unknown seller after a known one", { vendor: "Duckburg Components" }, {}],
+    ["a known seller after an unknown one", {}, { gstin: "29AAACD1234F1Z5" }],
+    ["two unknown sellers", { vendor: "  " }, {}],
+    ["a name of company-form words only (owner A2), after a known one", { vendor: "Agrabah Pvt Ltd" }, { vendor: "Pvt Ltd" }],
+    ["a name of company-form words only, before a known one", { vendor: "The Company & Co." }, { vendor: "Duckburg Components" }],
+    ["two names of company-form words only", { vendor: "Private Limited" }, { vendor: "LLP" }],
+  ])("still refuses one number and amount on two live Claims for %s", async (_, a, b) => refused(both(a, b)));
 });
 
 describe("Write-offs", () => {
