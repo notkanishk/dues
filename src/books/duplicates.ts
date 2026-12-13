@@ -123,10 +123,10 @@ export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet
 }
 
 /**
- * "Different" (duplicate-guard "Resolving a warning"): the pair never warns again, for either Claimant. "Same thing" has
- * no command of its own: closing one Expense with reason duplicate (CloseExpense) ends the warning, as that Expense's Bills
- * are no longer read, even one it leaves on its submitted Claim. Not CancelBill, which would expect a Refund; no merge of
- * Bills is built. billId: a Bill the Actor reaches; otherId:
+ * "Different" (duplicate-guard "Resolving a warning"): the pair never warns again, for either Claimant. "Same thing" is
+ * core's KeepWhich ("Keep which?", owner W3), which closes one Expense as a duplicate; any close as duplicate (CloseExpense
+ * too) ends the warning, as that Expense's Bills are no longer read, even one it leaves on its submitted Claim. billId: a
+ * Bill the Actor reaches; otherId:
  * the Bill or Ledger line it meets, anyone's.
  */
 export type ResolveDuplicate = { readonly type: "ResolveDuplicate"; readonly billId: string; readonly otherId: string; readonly as: "different" };
@@ -259,7 +259,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy)));
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(bills.mergedInto)));
   const pairs: Omit<SharedBill, "otherHolders">[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)

@@ -149,6 +149,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         leftOnClaim: b.leftOnClaim as CloseReason | null, // the bills_left_on_claim check keeps it one of these
         paidBackInto: b.paidBackInto,
         paybackOffered: b.paybackOffered,
+        movedFrom: b.movedFrom,
+        mergedInto: b.mergedInto,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -175,6 +177,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       closedReason: row.paidBackBy ? "paid_back" : (row.closedReason as CloseReason | null),
       payback: row.payback,
       paidBackBy: row.paidBackBy,
+      duplicateOf: row.duplicateOf,
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
@@ -241,6 +244,15 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "AnswerPaybackLink":
     case "UndoPaybackLink": // the other side's Expense joins through paybackSide, never here
       return [0, await expenseOf(tx, bills, command.billId)];
+    case "KeepWhich": // both Expenses under their owner's lock; a Ledger line has none
+      return [0, [...(await expenseOf(tx, bills, command.billId)), ...(await expenseOf(tx, bills, command.otherId))]];
+    case "UndoKeepWhich": {
+      // The kept Expense, and wherever a Bill it moved is now, so a Bill moved on since is seen (and refuses the undo).
+      if (!isUuid(command.expenseId)) return [0, []];
+      const [gone] = await tx.select({ keptId: expenses.duplicateOf }).from(expenses).where(eq(expenses.id, command.expenseId));
+      const moved = await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.movedFrom, command.expenseId));
+      return [0, [command.expenseId, ...(gone?.keptId ? [gone.keptId] : []), ...moved.map((r) => r.id)]];
+    }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
       // draft (C3).
@@ -448,6 +460,7 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
 // unknown; the other block rules (Amazon shipment, file checksum) arrive with task 5.2. A colleague's copy merged into a
 // Payback (paid-back Expense) is that Payback's Bill now, so it blocks nothing (owner PB2).
+// A copy merged by "Same thing" (KeepWhich) is the kept Bill already, so it blocks nothing either.
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   for (const expense of loaded) {
@@ -464,7 +477,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
           .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
           .from(bills)
           .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), ne(bills.id, bill.id)))
+          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), isNull(bills.mergedInto), ne(bills.id, bill.id)))
       ).filter((o) => blocks(o.billNo));
       const found: Duplicate[] = [
         ...(ledger.some((l) => blocks(l.billNo)) ? (["ledger"] as const) : []),
@@ -607,7 +620,14 @@ function entityOf(event: Event): [Entity, string] {
     case "PaybackLinked":
     case "PaybackLinkUndone":
     case "MarkedAsPayback":
+    case "ExpenseClosedAsDuplicate":
+    case "DuplicateReopened":
       return ["expense", event.expenseId];
+    case "BillMovedFromDuplicate":
+    case "BillMoveFromDuplicateUndone":
+    case "BillMergedAsDuplicate":
+    case "BillMergeAsDuplicateUndone":
+      return ["bill", event.billId];
     case "PaybackOffered":
     case "PaybackOfferCleared":
     case "BillMerged":
@@ -853,6 +873,20 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "PaybackLinkUndone":
       await tx.update(expenses).set({ paidBackBy: event.type === "PaybackLinked" ? event.paybackExpenseId : null }).where(eq(expenses.id, event.expenseId));
       return;
+    case "BillMovedFromDuplicate":
+    case "BillMoveFromDuplicateUndone":
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null }).where(eq(bills.id, event.billId));
+      return;
+    case "BillMergedAsDuplicate":
+    case "BillMergeAsDuplicateUndone":
+      await tx.update(bills).set({ mergedInto: event.type === "BillMergedAsDuplicate" ? event.intoBillId : null }).where(eq(bills.id, event.billId));
+      return;
+    case "ExpenseClosedAsDuplicate":
+    case "DuplicateReopened": {
+      const closed = event.type === "ExpenseClosedAsDuplicate";
+      await tx.update(expenses).set({ closedReason: closed ? "duplicate" : null, duplicateOf: closed ? event.keptExpenseId : null }).where(eq(expenses.id, event.expenseId));
+      return;
+    }
     case "ExpenseCorrected": {
       const { amount, payee, paidOn, fundId, purposeId, paymentMethodId, whatFor } = event.changes;
       await tx
@@ -1288,6 +1322,12 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const [paidBackBy] = row.paidBackBy
         ? await db.select({ name: claimantsTable.name }).from(expenses).innerJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId)).where(eq(expenses.id, row.paidBackBy))
         : [];
+      // "Same thing" moves no notes (owner W3): those of each Expense closed as a duplicate of this one are read here, marked as its.
+      const duplicateNotes = await db
+        .select({ expenseId: expenses.id, reference: expenses.reference, notes: sql<string>`${expenses.notes}` })
+        .from(expenses)
+        .where(and(eq(expenses.duplicateOf, row.id), isNotNull(expenses.notes)))
+        .orderBy(expenses.id);
       return {
         ok: true as const,
         expense: {
@@ -1311,6 +1351,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           paymentMethodId: row.paymentMethodId,
           upiRef: row.upiRef,
           notes: row.notes,
+          duplicateNotes,
           source: row.source,
           bills: billStates.map((b) => ({ b, line: claimable(state, b.id) })).map(({ b, line }) => ({
             id: b.id,

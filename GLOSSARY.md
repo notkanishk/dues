@@ -172,3 +172,7 @@ _Avoid_: Retro upload, reconciliation, import
 **Attention item**:
 Something in a Claimant's books that needs them now, such as goods late, a refund owed or a Claim unpaid. It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
 _Avoid_: Notification, alert, task, to-do
+
+**Same thing**:
+The answer to a Possible duplicate that says two payments of one Claimant are one. The Claimant is asked "Keep which?"; the other payment closes as a duplicate of the kept one. Its Bills with a document join the kept payment, except one whose document the kept payment already has, which is merged into that Bill so one invoice never shows twice; a Bill still waiting for its document stays behind. Its notes are not moved: the kept payment shows them, marked as the duplicate's. Undo puts everything back as it was. Across two Claimants the same answer is a Payback instead.
+_Avoid_: Merge payments, delete the duplicate

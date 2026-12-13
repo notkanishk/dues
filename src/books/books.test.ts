@@ -1249,6 +1249,8 @@ describe("Authorization at the Actor Seam", () => {
     WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
     AnswerPaybackLink: { type: "AnswerPaybackLink", billId: t.fulfilledBillId, answer: "yes" },
     UndoPaybackLink: { type: "UndoPaybackLink", billId: t.fulfilledBillId },
+    KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
+    UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
   });
   // A snapshot of a Claimant's books, read as that Claimant, to prove a refusal changed nothing.
   const snapshot = async (owner: Actor, t: Target) => ({
@@ -1635,8 +1637,9 @@ describe("Authorization at the Actor Seam", () => {
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
-    // commands, which need two Claimants holding one Bill (paybacks.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink"];
+    // commands, which need two Claimants holding one Bill (paybacks.test.ts); and UndoKeepWhich, which needs a KeepWhich first
+    // (keep-which.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "UndoKeepWhich"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 180_000); // every command, four Actors each, against a remote test database

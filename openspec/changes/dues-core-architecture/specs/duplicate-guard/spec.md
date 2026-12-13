@@ -123,11 +123,23 @@ The system MUST NOT block or warn on Bill numbers when the two sellers are both 
 - **THEN** neither a block nor a warning is raised, though the same pair from one seller would be warned about
 
 ### Requirement: Resolving a warning
-The system SHALL let the Claimant resolve a warning as "same thing" (merge or close one) or "different", and "different" MUST be remembered permanently for that pair so it never warns again.
+The system SHALL let the Claimant resolve a warning as "same thing" or "different", and "different" MUST be remembered permanently for that pair so it never warns again. "Same thing" on one Claimant's two Bills SHALL ask "Keep which?" and close the other Expense as a duplicate of the kept one: each of its Bills with a document moves to the kept Expense, except one whose document the kept Expense already has, which is merged into that Bill and stays so one invoice never appears twice; a Bill with no document stays, uncancelled. Its notes MUST NOT be copied: the kept Expense shows them, marked as the duplicate's. The preview and the result MUST list every change, and say when the kept Expense's Bills will show more than its Payment, replacing nothing. It MUST be refused, with a plain reason that says whether keeping the other one would work, while the Expense to close has a Bill on a submitted or reimbursed Claim, a Refund or a write-off. Undo MUST restore both Expenses exactly, and MUST be refused once anything done since depends on the result.
 
 #### Scenario: Same thing
-- **WHEN** the Claimant resolves a warning as the same thing
-- **THEN** one of the two is merged into the other or closed
+- **WHEN** the Claimant resolves a warning as the same thing and keeps E-12
+- **THEN** the other Expense closes as a duplicate of E-12, its Bills with a document move to E-12 or merge into the Bill holding the same document, and its notes show on E-12
+
+#### Scenario: Bills will exceed the Payment
+- **WHEN** E-12's waiting Bill of ₹450.00 stays and the moved Invoice of ₹450.00 joins it on a ₹450.00 Payment
+- **THEN** the preview and the result say E-12 will show ₹450.00 more than paid, and nothing is cancelled
+
+#### Scenario: Claimed Bill refuses
+- **WHEN** the Expense to close has a Bill on a submitted Claim
+- **THEN** the command is refused, saying keeping the other one would work if it would
+
+#### Scenario: Undo
+- **WHEN** the Claimant undoes it before anything depends on it
+- **THEN** the closed Expense reopens and its Bills are back where they were, unmerged
 
 #### Scenario: Different remembered
 - **WHEN** the Claimant resolves a pair as different
