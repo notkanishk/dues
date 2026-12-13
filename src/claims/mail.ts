@@ -5,7 +5,13 @@ import { type ClaimPackage, type FileNameClash, plainLine } from "./claims";
 import { ZIP_DATE } from "./form";
 
 /** One Bill's file as stored: what the Claimant uploaded or Paperless holds. */
-export type BillFile = { readonly billId: string; readonly bytes: Uint8Array; readonly contentType: string };
+export type BillFile = {
+  readonly billId: string;
+  readonly bytes: Uint8Array;
+  readonly contentType: string;
+  /** A PDF with no text layer (PageText found no words on any page, as intake decides): attachment sizing may shrink it. Absent: a text PDF, never shrunk. */
+  readonly scanned?: boolean;
+};
 /** design §6 `file_missing`: a Claim line that has a file is missing it; a package without it is never built. Names the lines. */
 export type FileMissing = { readonly ok: false; readonly code: "file_missing"; readonly lines: readonly string[] };
 /** The Fund has no mail template, so there is no To, Subject or body for an .eml. */

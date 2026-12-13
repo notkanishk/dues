@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseRupees, type Money } from "@/src/money/money";
 import { build, type ClaimLine, type ClaimPackage } from "./claims";
 import { mailEml, mailZip, type BillFile } from "./mail";
+import { fitMail } from "./sizing";
 
 const rupees = (text: string): Money => parseRupees(text) ?? (() => { throw new Error(text); })();
 const line = (billId: string, over: Partial<ClaimLine> = {}): ClaimLine => ({
@@ -36,6 +37,19 @@ const FILES: BillFile[] = [
 ];
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const must = <T extends { ok: boolean }>(r: T) => { if (!r.ok) throw new Error(JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
+
+describe("mail zip with attachment sizing (tasks 4.8g)", () => {
+  it("carries the shrunk copy under the extension of its new type; the originals stay as they were", async () => {
+    const before = FILES.map((f) => f.bytes.slice());
+    // 1,110 bytes over a target of 1,000: the largest photo (b2, 300) becomes a 150-byte PNG, and that fits.
+    const fit = await fitMail(FORM, FILES, { shrink: async ({ bytes }) => ({ bytes: bytes.slice(0, bytes.length / 2), contentType: "image/png" }) }, 1_000);
+    expect(fit.note).toBe("1 photo made smaller to fit 25 MB");
+    const zip = new PizZip(must(mailZip(packageOf(LINES), FORM, fit.files)).zip);
+    expect(Object.keys(zip.files)).toEqual(["November_Reimbursement_Form-1.pdf", "Café Invoice.pdf", "बिजली बिल.png", "Wheels Bill.png", "mail.txt"]);
+    expect(zip.file("बिजली बिल.png")!.asUint8Array()).toEqual(FILES[1].bytes.slice(0, 150));
+    expect(FILES.map((f) => f.bytes)).toEqual(before);
+  });
+});
 
 describe("mail zip", () => {
   const pkg = packageOf(LINES);

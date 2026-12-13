@@ -297,7 +297,7 @@ The system SHALL put the original files in the claim mail and the package, untou
 - **THEN** the mail carries the photo as shared, without the boxes
 
 ### Requirement: Mail attachments fit Gmail's limit
-The system SHALL target about 18 MB of raw files per mail, because base64 adds about a third and Gmail's 25 MB limit applies to the encoded mail. If the files are over, the system SHALL shrink the largest images first, then scanned PDFs, until they fit, MUST leave text PDFs alone, MUST list every shrunk file in the filing review (for example "3 photos made smaller to fit 25 MB"), and MUST NOT change the originals in paperless. If the files are still too big, the system SHALL offer to split the Claim into two mails. The limit is to be confirmed with one real draft of about 22 MB.
+The system SHALL target about 18 MB of raw files per mail, because base64 adds about a third and Gmail's 25 MB limit applies to the encoded mail. If the files are over, the system SHALL shrink the largest images first, then scanned PDFs (a PDF with no text layer), until they fit, MUST leave text PDFs alone (a PDF not known to be scanned is one), MUST list every shrunk file in the filing review (for example "3 photos made smaller to fit 25 MB"), and MUST NOT change the originals in paperless. If the files are still too big, the system SHALL offer to split the Claim into two mails. The limit is to be confirmed with one real draft of about 22 MB.
 
 #### Scenario: Under the target
 - **WHEN** a Claim's files total 12 MB
@@ -319,6 +319,14 @@ The system SHALL target about 18 MB of raw files per mail, because base64 adds a
 #### Scenario: Still too big
 - **WHEN** the files are still over the target after shrinking
 - **THEN** Dues offers to split the Claim into two mails
+
+#### Scenario: Shrinking stops once the files fit
+- **WHEN** shrinking the largest photo brings the files to the target or under
+- **THEN** no other file is shrunk
+
+#### Scenario: A file that cannot be made smaller
+- **WHEN** a file's smaller copy cannot be made, or is no smaller than the file
+- **THEN** the mail carries the original and the filing review does not list it
 
 ### Requirement: File names from the Fund's pattern
 The system SHALL name each Bill's file that has one in the package from the Fund's file-name pattern with the variables {purpose}, {what}, {vendor}, {person}, {n} and {kind}, where {what} is the Bill's description (which defaults to the Expense's "what for") and {kind} is "Invoice", "Bill", or "Payment" for a payment proof used as the Bill; SHALL drop an empty part with its separator; SHALL add {n} only when two names in one Claim would clash, in one numbering style; SHALL show every file name at the filing review and let the Claimant edit it for that one file; and MUST keep an edited name. The Makerspace default is "{purpose} - {what} {kind}".
