@@ -28,7 +28,7 @@ export type PackageDeps = {
   /**
    * The bundled generic form (src/claims/claim-form.docx), filled when the Fund has no form file of its own, so filing works
    * before the owner stores theirs (tasks 4.8's open question, answered: the generic template, not a refusal). The caller
-   * reads it: the production image ships no src/, so it must copy the file in when the caller is built.
+   * reads it from `src/claims/claim-form.docx` under its working directory, where the Dockerfile copies it in the image.
    */
   readonly genericForm: Uint8Array;
   /** Attachment sizing's raw target; tests only. */

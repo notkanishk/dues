@@ -26,4 +26,12 @@ describe(".dockerignore", () => {
       expect(inContext(path), path).toBe(false);
     }
   });
+
+  // The Claim package fills the bundled generic form when a Fund has none (src/claim-package); the standalone output does not
+  // carry src/, so the runtime stage copies it to the same path under its WORKDIR.
+  it("the image carries the generic Claim form at src/claims/claim-form.docx", () => {
+    expect(inContext("src/claims/claim-form.docx")).toBe(true);
+    const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+    expect(dockerfile).toMatch(/^COPY --from=build \/src\/src\/claims\/claim-form\.docx \.\/src\/claims\/claim-form\.docx$/m);
+  });
 });
