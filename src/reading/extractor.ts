@@ -47,4 +47,9 @@ export type ExtractResult =
   /** No usable reading. suspicious: the bill tried to make the reader do more than read; never use it. */
   | { status: "contract_mismatch"; reason: "invalid" | "model_refusal" | "suspicious" };
 
-export type Extractor = { extract(input: ExtractInput): Promise<ExtractResult> };
+/**
+ * Who reads (design §3 "Readings"): its name, model and version make one Reading per document; `family`, the model family,
+ * is one vote in the fold (claude-cli: "anthropic").
+ */
+export type ReaderSource = { name: string; model: string; version: string; family: string };
+export type Extractor = { readonly source: ReaderSource; extract(input: ExtractInput): Promise<ExtractResult> };

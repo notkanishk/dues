@@ -9,6 +9,7 @@ import { claudeCli } from "@/src/reading/claude-cli";
 import { defaultPageTextConfig, pageText, type PageText } from "@/src/reading/page-text";
 import { enqueueTo } from "@/src/reactions/paperless";
 import { reader } from "@/src/reading/read";
+import { createReadings } from "@/src/reading/store";
 
 /**
  * Books for Intake: LogDocument queues the write-back (paperless.setTags) for a linked Bill in its own transaction,
@@ -31,6 +32,7 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
     claimantFor: (email) => claimantForPaperlessUser(db, email),
     paperless: paperlessHttp({ baseUrl: env.PAPERLESS_URL, token: env.PAPERLESS_TOKEN }),
     reader: billReader,
+    readings: createReadings(db),
     pageText: await textLayers(),
     now,
   });

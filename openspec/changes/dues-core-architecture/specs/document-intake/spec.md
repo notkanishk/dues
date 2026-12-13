@@ -236,7 +236,7 @@ The system SHALL read every Claimant's documents with the Claude Code CLI on the
 - **THEN** new documents can be read by it with no change to the code that asks for a reading
 
 ### Requirement: Readings and proposals
-The system SHALL store each extractor's result for a document as an append-only Reading recording the extractor name, model, version, whether it was pulled or pushed and by whom, SHALL treat a repeated submission from the same extractor version as the same Reading, and SHALL build the proposal shown to the Claimant from all Readings of the document. Readings MUST only propose: a value the Claimant confirmed, or a Bill on a submitted Claim, MUST NOT change. A second Reading only adds care: it MUST NOT remove a stop or confirm anything. Where the provider could not read a field, a Claude Code Reading fills it like any single Reading.
+The system SHALL store each extractor's result for a document as an append-only Reading recording the extractor name, model, version, whether it was pulled or pushed and by whom, SHALL treat a repeated submission from the same extractor version as the same Reading, and SHALL build the proposal shown to the Claimant from all Readings of the document. Readings MUST only propose: a value the Claimant confirmed (in Bill review only, never by Intake or MCP), a Bill on a submitted Claim, or the amount of a Bill on a Draft Claim, MUST NOT change. A Reading is kept only for the document's own Claimant, and a pushed Reading only once Dues has taken the document; its printed values are kept clipped as Intake keeps them. The seller and GSTIN a document's Readings give land on its Bill in the same step that logs it. A second Reading only adds care: it MUST NOT remove a stop or confirm anything. Where the provider could not read a field, a Claude Code Reading fills it like any single Reading.
 
 #### Scenario: Two readers agree
 - **WHEN** a provider and the Claimant's Claude Code both read total 1180.25/- and Bill number SI-0042 for a document
@@ -283,6 +283,18 @@ The system SHALL store each extractor's result for a document as an append-only 
 #### Scenario: Late Reading never overwrites
 - **WHEN** a Reading arrives after the Claimant confirmed the total
 - **THEN** the confirmed total stays and the Reading is kept only as history
+
+#### Scenario: Reading on a Draft Claim's Bill
+- **WHEN** a Reading of a different total arrives for a Bill on the Claimant's Draft Claim
+- **THEN** it is refused and the Claim's money stays as the Claimant put it; a Reading that leaves the total alone still fills the other unconfirmed fields
+
+#### Scenario: Reading moves an Order's expected remainder
+- **WHEN** a Reading changes the total of an Order's delivered Bill, nothing confirmed
+- **THEN** the expected remainder moves by the difference, recorded as its own change in the audit log
+
+#### Scenario: Payback keeps the payer's own values
+- **WHEN** a Payback's Bill without a document takes the colleague's document on linking (document kept)
+- **THEN** every value the payer entered on it counts as confirmed, so no later Reading of that document changes it
 
 #### Scenario: Reading arrives while the Bill is open
 - **WHEN** a Reading arrives for a Bill the Claimant has open

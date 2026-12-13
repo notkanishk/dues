@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, writeFile } from "node:fs/promises";
-import { claudeCli } from "./claude-cli";
+import { CLI_VERSION, claudeCli, MODEL } from "./claude-cli";
 import { RawExtraction } from "./extractor";
 
 // The claude-cli Adapter, driven against a fake `claude` on PATH (test/fake-claude/claude).
@@ -83,6 +83,12 @@ const bill = {
 };
 
 describe("claude-cli Adapter", () => {
+  it("names itself by the CLI the image pins, so a new CLI's Reading is a new Reading (task 3.2b)", () => {
+    const pinned = /^ARG CLAUDE_CODE_VERSION=(.+)$/m.exec(readFileSync(new URL("../../Dockerfile", import.meta.url), "utf8"))?.[1];
+    expect(claudeCli().source).toEqual({ name: "claude-cli", model: MODEL, version: pinned, family: "anthropic" });
+    expect(CLI_VERSION).toBe(pinned);
+  });
+
   it("runs the CLI headless with exactly the read-only flags and returns what it read", async () => {
     const { reader, record } = fake({ stdout: success({ invoices: [nowhereHardware] }) });
 

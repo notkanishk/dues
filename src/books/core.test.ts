@@ -1749,9 +1749,13 @@ describe("CorrectBill and ConfirmDiffers", () => {
     expect(decision).toEqual({
       ok: true,
       jobs: [],
-      events: [{ type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { amount: { from: rupees(118000), to: rupees(110800) } }, differs: true }],
+      events: [
+        { type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { amount: { from: rupees(118000), to: rupees(110800) } }, differs: true },
+        // what the Claimant typed is confirmed: a later Reading never overwrites it (task 3.2b)
+        { type: "FieldsConfirmed", billId: "b-1", expenseId: "e-1", fields: ["total"] },
+      ],
     });
-    expect(bill(slice)).toMatchObject({ amount: rupees(110800), differs: true });
+    expect(bill(slice)).toMatchObject({ amount: rupees(110800), differs: true, confirmed: ["total"] });
     expect(derived(slice).openAmount).toEqual(rupees(7200));
   });
 
@@ -1766,7 +1770,7 @@ describe("CorrectBill and ConfirmDiffers", () => {
     const { decision, slice } = run(documented(), correct({ amount: rupees(118000), billNo: "GPB/2611/042", billDate: "2026-11-18" }));
     expect(decision).toMatchObject({
       ok: true,
-      events: [{ changes: { billNo: { from: null, to: "GPB/2611/042" }, billDate: { from: null, to: "2026-11-18" } }, differs: true }],
+      events: [{ changes: { billNo: { from: null, to: "GPB/2611/042" }, billDate: { from: null, to: "2026-11-18" } }, differs: true }, { type: "FieldsConfirmed", fields: ["billNo", "date"] }],
     });
     expect(decision.ok && Object.keys((decision.events[0] as { changes: object }).changes)).toEqual(["billNo", "billDate"]);
     expect(bill(slice)).toMatchObject({ billNo: "GPB/2611/042", billDate: "2026-11-18" });
@@ -1803,7 +1807,7 @@ describe("CorrectBill and ConfirmDiffers", () => {
   it("a Bill on a draft Claim stays editable", () => {
     const slice = documented();
     bill(slice).claim = "draft";
-    expect(run(slice, correct({ amount: rupees(110800) })).decision).toMatchObject({ ok: true, events: [{ type: "BillCorrected" }] });
+    expect(run(slice, correct({ amount: rupees(110800) })).decision).toMatchObject({ ok: true, events: [{ type: "BillCorrected" }, { type: "FieldsConfirmed" }] });
   });
 
   it("a No bill has no document: it is corrected and never differs", () => {

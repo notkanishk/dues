@@ -26,7 +26,7 @@ const readIt: ExtractResult = {
 function recording(...results: [ExtractResult, ...ExtractResult[]]) {
   const inner = canned(...results);
   const calls: ExtractInput[] = [];
-  const extractor: Extractor = { extract: (input) => (calls.push(input), inner.extract(input)) };
+  const extractor: Extractor = { source: inner.source, extract: (input) => (calls.push(input), inner.extract(input)) };
   return { extractor, calls };
 }
 

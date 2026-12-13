@@ -51,6 +51,8 @@ export function reader(extractor: Extractor) {
     get signedOut() {
       return signedOut;
     },
+    /** Who reads: stored with each Reading. */
+    source: extractor.source,
     async read(input: ReadInput, attempt: number): Promise<ReadOutcome> {
       if (!Number.isInteger(attempt) || attempt < 1) throw new RangeError(`attempt counts reads from 1, got ${attempt}`);
       if (signedOut) return { kind: "couldnt_read", reason: "signed_out" };

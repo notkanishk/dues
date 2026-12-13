@@ -12,6 +12,8 @@ import type { CandidateExpense } from "./matching";
 import {
   type Actor,
   apply,
+  type BillField,
+  billConfirmed,
   type BillKind,
   type BillState,
   type BillStatus,
@@ -54,6 +56,8 @@ import {
   type RefundReason,
   type RefundStatus,
   type Rejected,
+  type ReviseExtraction,
+  revision,
   type Slice,
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
@@ -141,6 +145,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         fulfilledOn: b.fulfilledOn,
         paperlessId: b.paperlessId,
         differs: b.differsFromDocument,
+        vendor: b.vendor,
+        gstin: b.gstin,
+        confirmed: b.confirmedFields as BillField[], // the bills_confirmed_fields check keeps them review fields
         remarks: b.remarks,
         cancelled: b.cancelledAt !== null,
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
@@ -232,6 +239,8 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [1, await expenseOf(tx, bills, command.billId)];
     case "CorrectBill":
     case "ConfirmDiffers":
+    case "ConfirmFields":
+    case "ReviseExtraction":
     case "UndoCloseOrder":
     case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
@@ -414,8 +423,8 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   );
   const duplicates = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
-    : command.type === "CorrectBill"
-      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command)), [command.billId])
+    : command.type === "CorrectBill" || command.type === "ReviseExtraction"
+      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command.type === "CorrectBill" ? command : revisionOf(e, command))), [command.billId])
       : undefined;
   // What the Expense's Claimant may link it to: a new one is the Actor's, and goes where the Actor's prompt preselects
   // when it names neither; a corrected one stays its owner's (an admin's included).
@@ -456,6 +465,12 @@ const corrected = (expense: ExpenseState, command: CorrectBill): ExpenseState =>
     return { ...b, billNo, amount: isPayment(command.amount) ? command.amount! : b.amount };
   }),
 });
+
+/** What a ReviseExtraction would apply to this Expense's Bill (none of it when the Bill is elsewhere). */
+const revisionOf = (expense: ExpenseState, command: ReviseExtraction): CorrectBill => {
+  const bill = expense.bills.find((b) => b.id === command.billId);
+  return bill ? revision(bill, command) : { type: "CorrectBill", billId: command.billId };
+};
 
 /** A Claim's figures as stored: submitted-on, reimbursed-on and the amount received; null until then. */
 const claimFigures = (row: typeof claims.$inferSelect) => ({
@@ -725,6 +740,7 @@ function entityOf(event: Event): [Entity, string] {
     case "BillCancelled":
     case "BillCorrected":
     case "DiffersConfirmed":
+    case "FieldsConfirmed":
     case "CheckRaised":
     case "CheckCleared":
     case "ExpectedBillClosedOut":
@@ -843,6 +859,8 @@ async function write(tx: Tx, event: Event, at: Date) {
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
+        vendor: event.vendor ?? null,
+        gstin: event.gstin ?? null,
         createdAt: at,
       });
       if (event.paperlessId !== undefined) await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
@@ -850,7 +868,7 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount.paise, billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks })
+        .set({ kind: event.kind, amountPaise: event.amount.paise, billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at);
       return;
@@ -911,7 +929,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.update(refunds).set({ refundedOn: event.refundedOn, receivedPaise: event.amount.paise }).where(eq(refunds.id, event.refundId));
       return;
     case "BillCorrected": {
-      const { amount, billNo, billDate, remarks, fulfilledOn } = event.changes;
+      const { amount, billNo, billDate, remarks, fulfilledOn, vendor, gstin } = event.changes;
       await tx
         .update(bills)
         .set({
@@ -920,6 +938,8 @@ async function write(tx: Tx, event: Event, at: Date) {
           ...(billDate && { billDate: billDate.to }),
           ...(remarks && { remarks: remarks.to }),
           ...(fulfilledOn && { fulfilledOn: fulfilledOn.to }),
+          ...(vendor && { vendor: vendor.to }),
+          ...(gstin && { gstin: gstin.to }),
           differsFromDocument: event.differs,
         })
         .where(eq(bills.id, event.billId));
@@ -927,6 +947,10 @@ async function write(tx: Tx, event: Event, at: Date) {
     }
     case "DiffersConfirmed":
       await tx.update(bills).set({ differsFromDocument: false }).where(eq(bills.id, event.billId));
+      return;
+    case "FieldsConfirmed":
+      // event.fields are review fields only, none confirmed yet (decide)
+      await tx.update(bills).set({ confirmedFields: sql`${bills.confirmedFields} || ${`{${event.fields.join(",")}}`}::text[]` }).where(eq(bills.id, event.billId));
       return;
     case "CheckRaised":
       await tx.update(bills).set({ couldAlsoBe: [...event.couldAlsoBe] }).where(eq(bills.id, event.billId));
@@ -1516,6 +1540,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
             billNo: b.billNo,
             billDate: b.billDate,
             differs: b.differs,
+            vendor: b.vendor ?? null,
+            gstin: b.gstin ?? null,
+            // Every review field confirmed (Bill review's Confirm bill); otherwise its amount is estimated when it has a document.
+            confirmed: billConfirmed(b),
             remarks: b.remarks, // the form's remarks column; a No bill always has one
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,

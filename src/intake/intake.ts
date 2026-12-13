@@ -4,10 +4,12 @@
 import type { createBooks, Result } from "@/src/books/books";
 import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, todayIn } from "@/src/books/core";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
+import type { Money } from "@/src/money/money";
 import type { RawExtraction } from "@/src/reading/extractor";
+import { fold, type InvoiceProposal } from "@/src/reading/fold";
 import type { PageText } from "@/src/reading/page-text";
-import { printedDate, printedRupees } from "@/src/reading/printed";
 import { READ_RETRY, type reader } from "@/src/reading/read";
+import { clip, type createReadings, MAX_ID, MAX_NAME } from "@/src/reading/store";
 
 export type IntakeOutcome =
   | { kind: "logged"; events: Extract<Result, { ok: true }>["events"] }
@@ -32,6 +34,8 @@ export type IntakeDeps = {
   paperless: Paperless;
   /** One per worker process (read.ts): it holds the signed-out state. */
   reader: ReturnType<typeof reader>;
+  /** The Readings store: each Reading is kept, and what is logged is the fold over all of a document's Readings. */
+  readings: Pick<ReturnType<typeof createReadings>, "add" | "of">;
   pageText: PageText;
   now: () => Date;
 };
@@ -48,11 +52,8 @@ const MARKETPLACES = ["amazon", "flipkart", "robu", "blinkit", "zepto", "swiggy 
 /** The longest side of an image sent to the reader, and how many pages of a PDF it sees (design §3 rendering). */
 const MAX_SIDE = 2048;
 const READER_PAGES = 4;
-/** The longest a name (vendor, payee) or an identifier (bill number, UPI reference) read from a document is kept. */
-const MAX_NAME = 200;
-const MAX_ID = 64;
 
-export function createIntake({ books, claimantFor, paperless, reader: billReader, pageText, now }: IntakeDeps) {
+export function createIntake({ books, claimantFor, paperless, reader: billReader, readings, pageText, now }: IntakeDeps) {
   return {
     /**
      * Takes one paperless document, safe to call any number of times for it. `attempt` counts this document's reads
@@ -95,8 +96,13 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: read once signed in
 
     const at = now();
-    const invoice = outcome.kind === "reading" ? outcome.extraction.invoices[0] : undefined; // ponytail: the first invoice of a file only
-    const command = await commandFor(doc, invoice, at, actor);
+    const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
+    if (outcome.kind === "reading") {
+      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, by: "provider", claimantId, extraction: outcome.extraction });
+    }
+    // ponytail: the first invoice of a file only
+    const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;
+    const command = await commandFor(doc, read, today, at, actor);
     const result = await books.execute(actor, outcome.kind === "couldnt_read" ? { ...command, couldntRead: outcome.reason } : command);
     return result.ok ? { kind: "logged", events: result.events } : { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }) };
   }
@@ -107,12 +113,11 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
    * blanks left for review; a payment confirmation is a payment (W1). A document the reader could not read at all is
    * what paperless's own type says: an Invoice or Informal bill is a bill, anything else a payment.
    */
-  async function commandFor(doc: PaperlessDocument, invoice: RawExtraction["invoices"][number] | undefined, at: Date, actor: Actor): Promise<LogDocument> {
-    const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
-    const amount = invoice?.grand_total ? printedRupees(invoice.grand_total) : null;
-    const read = dateOf(invoice?.bill_date ?? null, today);
+  async function commandFor(doc: PaperlessDocument, invoice: Values | undefined, today: string, at: Date, actor: Actor): Promise<LogDocument> {
+    const amount = invoice?.total ?? null;
+    const read = invoice?.date ?? null;
     const date = read && read <= today ? read : doc.created; // a misread future date is no date; Books refuses a future fallback
-    const name = clip(invoice?.vendor_name, MAX_NAME);
+    const name = invoice?.vendor ?? null;
     const field = doc.fields["Expense ID"];
     const expenseId = typeof field === "string" && field.trim() ? field.trim() : null;
     const base = { type: "LogDocument" as const, paperlessId: doc.id };
@@ -132,7 +137,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
           expenseId,
         },
         billKind: (invoice ? invoice.kind === "handwritten_bill" : doc.type === "Informal bill") ? "informal" : "invoice",
-        billNo: clip(invoice?.bill_number, MAX_ID),
+        billNo: invoice?.billNo ?? null,
+        gstin: invoice?.gstin ?? null,
       };
     }
     return {
@@ -143,7 +149,7 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
         paidOn: date,
         payee: name,
         payeeStandsFor: [],
-        upiRef: clip(invoice?.bill_number, MAX_ID), // on a payment confirmation the reader's bill number is its reference
+        upiRef: invoice?.billNo ?? null, // on a payment confirmation the reader's bill number is its reference
         // ponytail: when Dues took it, not when paperless did; a read retried for hours drifts out of the 10 minutes.
         receivedAt: at.toISOString(),
         expenseId,
@@ -167,14 +173,17 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
   }
 }
 
-/** Free text from the reader, trimmed and at most `max` characters; blank is null. */
-const clip = (s: string | null | undefined, max: number) => s?.trim().slice(0, max).trim() || null;
-
-/** A printed date's one reading, or null when it has none or two (03/04 is either; the fold chooses neither). */
-const dateOf = (printed: string | null, today: string) => {
-  const found = printed ? printedDate(printed, today) : [];
-  return found.length === 1 ? found[0]!.iso : null;
-};
+/** One invoice's values as the Readings fold them (null: none, or Readings that differ), clipped to what Dues keeps. */
+type Values = { kind: InvoiceProposal["kind"]; total: Money | null; date: string | null; billNo: string | null; vendor: string | null; gstin: string | null };
+const valuesOf = (p: InvoiceProposal | undefined): Values | undefined =>
+  p && {
+    kind: p.kind,
+    total: p.fields.grand_total.value && p.fields.grand_total.value.paise > 0 ? p.fields.grand_total.value : null,
+    date: p.fields.bill_date.value,
+    billNo: clip(p.fields.bill_number.value, MAX_ID),
+    vendor: clip(p.fields.vendor_name.value, MAX_NAME),
+    gstin: clip(p.fields.vendor_gstin.value, MAX_ID),
+  };
 
 const kindOf = (payee: string | null): LogExpense["kind"] => (payee && MARKETPLACES.some((m) => payee.toLowerCase().includes(m)) ? "online" : "shop");
 

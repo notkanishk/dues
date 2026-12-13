@@ -1,8 +1,8 @@
 // Reminders' rules (design §8, reminders spec): pure, a snapshot of one Claimant's books and the clock in, attention
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
-import { claimTotal, type Money } from "@/src/money/money";
+import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, todayIn } from "./core";
+import { awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, todayIn } from "./core";
 
 const DAY = 86_400_000;
 
@@ -154,7 +154,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
 export function homeLists(snapshot: AttentionSnapshot) {
   const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers };
   const drafts = new Map(snapshot.claims.filter((c) => c.status === "draft").map((c) => [c.id, c]));
-  type Line = { billId: string; block: FileBlock | null; amount: Money | null };
+  type Line = { billId: string; block: FileBlock | null; amount: Money | null; estimated: boolean };
   const files = new Map<string, { lines: Line[]; draft: { claimId: string; lines: Line[] } | null }>();
   const fileOf = (fundId: string) => files.get(fundId) ?? files.set(fundId, { lines: [], draft: null }).get(fundId)!;
   for (const e of snapshot.expenses) {
@@ -164,16 +164,19 @@ export function homeLists(snapshot: AttentionSnapshot) {
         // Its lines as claimView reads them; a Fund has at most one draft Claim (claims "One draft per Fund").
         const file = fileOf(draft.fundId);
         file.draft ??= { claimId: draft.id, lines: [] };
-        file.draft.lines.push({ billId: b.id, block: null, amount: claimable(e, b.id).amount });
+        file.draft.lines.push({ billId: b.id, block: null, amount: claimable(e, b.id).amount, estimated: estimated(b) });
         continue;
       }
       // Shown with its block, never dropped silently (duplicate-guard "Cross-Claimant disclosure"; claims "Default selection").
       const block = fileBlock(slice, b.id);
       if (block === undefined) continue;
-      fileOf(e.fundId).lines.push({ billId: b.id, block, amount: claimable(e, b.id).amount });
+      fileOf(e.fundId).lines.push({ billId: b.id, block, amount: claimable(e, b.id).amount, estimated: estimated(b) });
     }
   }
   const amounts = (lines: Line[]) => lines.flatMap((l) => (l.amount ? [l.amount] : []));
+  // Owner FL3: how much of a total is estimated (unverified) and how much not (a confirmed total, or the Claimant's own on a
+  // Bill with no document), each exact in paise; the total stays rounded up, so the parts may sum below it (the UI labels it).
+  const split = (lines: Line[]) => ({ notEstimated: sum(amounts(lines.filter((l) => !l.estimated))), estimated: sum(amounts(lines.filter((l) => l.estimated))) });
   return {
     waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
     // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). The draft Claim filing adds
@@ -182,12 +185,13 @@ export function homeLists(snapshot: AttentionSnapshot) {
       const fileable = lines.filter((l) => l.block === null && l.amount !== null);
       return {
         fundId,
-        bills: lines.map(({ billId, block }) => ({ billId, block })),
+        bills: lines.map(({ billId, block, estimated }) => ({ billId, block, estimated })),
         billIds: fileable.map((l) => l.billId),
         total: claimTotal(amounts(fileable)),
+        ...split(fileable),
         // Whether filing would take anything: a Fund with only a draft Claim has no ready Bills, and its File is refused (the draft is what to open).
         canFile: fileable.length > 0,
-        draft: draft && { claimId: draft.claimId, billIds: draft.lines.map((l) => l.billId), total: claimTotal(amounts(draft.lines)) },
+        draft: draft && { claimId: draft.claimId, billIds: draft.lines.map((l) => l.billId), total: claimTotal(amounts(draft.lines)), ...split(draft.lines) },
       };
     }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
