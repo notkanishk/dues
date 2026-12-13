@@ -52,9 +52,13 @@ const all = {
   "upi-reference": ({ invoice }) =>
     invoice.kind !== "payment_confirmation" || invoice.bill_number === null ? {} : { bill_number: verdict(/^\d{12}$/.test(invoice.bill_number.replace(/\s/g, ""))) },
 
-  /** Readers of two model families read the proposal's total, on a printed bill. Agreement only adds; it never fails. */
+  /**
+   * Readers of two model families read the proposal's total, on a printed bill: not handwritten, and no Reader calls it
+   * a Payment proof (decisions round 3.5). Agreement only adds; it never fails.
+   */
   "cross-family-agreement": ({ invoice, total }, readings) => {
-    if (invoice.kind === "handwritten_bill" || total === null) return {};
+    const kinds = [invoice, ...readings.map((r) => r.proposal.invoice)].map((i) => i.kind);
+    if (kinds.includes("handwritten_bill") || kinds.includes("payment_confirmation") || total === null) return {};
     const families = new Set(readings.filter((r) => r.proposal.total?.paise === total.paise && r.family !== "unknown").map((r) => r.family));
     return families.size >= 2 ? { grand_total: "pass" } : {};
   },

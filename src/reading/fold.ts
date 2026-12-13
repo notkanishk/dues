@@ -1,4 +1,3 @@
-import { normaliseBillNo } from "../books/bill-numbers";
 import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
 import { labelWords, locate, pageLabels, type Field, type Located } from "./locator";
@@ -95,8 +94,8 @@ const convert: { [F in FoldField]: (printed: string, today: string) => Read<Valu
     return money ? [{ value: money, key: String(money.paise).padStart(20, "0"), monthFirst: false }] : [];
   },
   bill_date: (p, today) => printedDate(p, today).map(({ iso, monthFirst }) => ({ value: iso, key: iso, monthFirst })),
-  // bill numbers compare as the duplicate guard does (case, spaces, separators dropped); GSTINs ignoring spaces and case
-  bill_number: (p) => (p.trim() ? [{ value: p.trim(), key: normaliseBillNo(p), monthFirst: false }] : []),
+  // bill numbers and GSTINs compare ignoring spaces and case only (decisions round 3.3): INV/1/23 is not INV/12/3
+  bill_number: (p) => (p.trim() ? [{ value: p.trim(), key: p.replace(/\s/g, "").toUpperCase(), monthFirst: false }] : []),
   vendor_gstin: (p) => (p.trim() ? [{ value: p.trim(), key: p.replace(/\s/g, "").toUpperCase(), monthFirst: false }] : []),
   vendor_name: (p) => (p.trim() ? [{ value: p.trim(), key: letters(p), monthFirst: false }] : []),
 };
@@ -159,19 +158,20 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
     const kind: Kind = kinds.has("handwritten_bill") ? "handwritten_bill" : kinds.size === 1 ? [...kinds][0] : "other";
     // any Reader calling it a Payment proof is enough: its Payment would be its own reading, no second witness
     const proof = kinds.has("payment_confirmation");
+    /** The total spends the matched Payment exactly, with the Expense's other Bills; never on a Payment proof. */
+    const pays = (paise: number) => {
+      const others = payment?.otherBills?.paise ?? 0;
+      return !!payment && !proof && others >= 0 && others + paise === payment.amount.paise;
+    };
     const onPage = (vendor: string) => (vendor.match(/[a-z]/gi)?.length ?? 0) >= 3 && pageText.some((t) => t.includes(wordsOf(vendor)));
     /**
      * Which candidate leads, lowest first (review design §2.6): the vendor found on the page; the total that equals the
-     * Payment or is found exactly on the page (task 6.5); the date nearest the Payment's; the bill number with an invoice label.
+     * Payment or is found exactly on the page under a total label (task 6.5); the date nearest the Payment's; the bill number with an invoice label.
      */
     const lead = (field: FoldField, value: unknown, label: string, located: Located, found: boolean) => {
       if (field === "vendor_name") return +!found;
-      if (field === "grand_total") {
-        const paise = (value as Money).paise;
-        const others = payment?.otherBills?.paise ?? 0;
-        const pays = !!payment && !proof && others >= 0 && others + paise === payment.amount.paise;
-        return +!(pays || (located.status === "located" && located.exact));
-      }
+      // a line item's amount found exactly is no total: the box must sit under the reader's total label
+      if (field === "grand_total") return +!(pays((value as Money).paise) || (located.status === "located" && located.exact && located.labelled && totalLabel(label)));
       if (field === "bill_date") return payment && validDate(payment.date) ? days(value as string, payment.date) : 0;
       if (field === "bill_number") return +!invoiceLabel(label);
       return 0;
@@ -277,10 +277,7 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
       if ((f === "grand_total" || f === "bill_date") && counts.some((n) => n > 1)) reasons.push("several_invoices");
       if (f === "grand_total") {
         if (!payment || proof) reasons.push("no_payment");
-        else if (single) {
-          const paise = (single.candidate.value as Money).paise, others = payment.otherBills?.paise ?? 0;
-          if (others < 0 || others + paise !== payment.amount.paise) reasons.push("conflict");
-        }
+        else if (single && !pays((single.candidate.value as Money).paise)) reasons.push("conflict");
       }
       if (f === "bill_date") {
         if (!payment || proof) reasons.push("no_payment");

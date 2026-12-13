@@ -63,6 +63,14 @@ describe("ReviseExtraction", () => {
     expect(await t.bill()).toMatchObject({ amount: rupees(118000), billNo: "GPB/2611/042", confirmed: false });
   });
 
+  it("a null field is no value: it neither blanks an unconfirmed field nor rejects the command", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised }));
+    const nulls = { total: null, date: null, billNo: null, vendor: null, gstin: null } as unknown as Partial<ReviseExtraction>;
+    ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...nulls }));
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), billDate: "2026-11-18", billNo: "GPB/2611/042", vendor: "Gizmo Parts Bazaar", gstin: "00AAKCD4821M1ZR" });
+  });
+
   it("a value the Claimant corrected counts as confirmed: a later Reading leaves it", async () => {
     const t = await billWithDocument();
     ok(await books.execute(t.mickey, { type: "CorrectBill", billId: t.billId, amount: rupees(110800), billNo: "GPB/2611/041" }));

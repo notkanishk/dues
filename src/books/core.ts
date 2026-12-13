@@ -169,7 +169,7 @@ export type ReviseExtraction = {
  * only on an Invoice. Books' duplicate guard previews exactly this, so it asks about what would be applied.
  */
 export function revision(bill: BillState, command: ReviseExtraction): CorrectBill {
-  const open = (f: BillField) => command[f] !== undefined && !bill.confirmed?.includes(f);
+  const open = (f: BillField) => command[f] != null && !bill.confirmed?.includes(f); // null is no value
   return {
     type: "CorrectBill",
     billId: bill.id,
@@ -1499,7 +1499,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const { expense, bill } = found;
       if (bill.cancelled || bill.paperlessId === null) return reject("invalid_transition");
       if (locked(bill)) return reject("locked");
-      const open = (f: BillField) => command[f] !== undefined && !bill.confirmed?.includes(f);
+      const open = (f: BillField) => command[f] != null && !bill.confirmed?.includes(f); // null is no value
       if (open("vendor") && typeof command.vendor !== "string") return rejectField("vendor");
       if (open("gstin") && typeof command.gstin !== "string") return rejectField("gstin");
       // The amount, number and date move as a correction does (the expected remainder, the duplicate guard), but are no edit.

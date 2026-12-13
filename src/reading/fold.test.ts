@@ -245,7 +245,7 @@ describe("several Readings", () => {
 describe("differing Readings (task 6.5)", () => {
   const provider = (inv: Invoice): Reading => ({ id: "claude-cli/opus/1", family: "anthropic", reader: "claude-cli", extraction: { invoices: [inv] } });
   const mine = (inv: Invoice): Reading => ({ id: "claude-code/gpt/1", family: "openai", reader: "your Claude Code", extraction: { invoices: [inv] } });
-  const sevenHundred = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Total", "₹700.00"))];
+  const sevenHundred = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Grand", "Total", "₹700.00"))];
 
   it("each candidate is named by who read it: the provider's name, 'your Claude Code' for the Claimant's own", () => {
     const total = open(one([provider(invoice({ grand_total: "₹700.00" })), mine(invoice({ grand_total: "₹7,000.00" }))], sevenHundred).fields.grand_total);
@@ -272,17 +272,26 @@ describe("differing Readings (task 6.5)", () => {
     expect(vendor.candidates.map((c) => c.value)).toEqual(["Courage Hardware", "Courage Hardwares Pvt"]);
   });
 
-  it("bill numbers compare as the duplicate guard does: case, spaces and separators dropped (SI-0042 = si 0042)", () => {
-    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "SI-0042"), line(80, "Date:", "12", "Nov", "2026"), line(100, "Grand", "Total", "₹4,331.00"))];
-    const n = open(one([provider(invoice({ bill_number: "SI-0042" })), mine(invoice({ bill_number: "si 0042" })), { ...mine(invoice({ bill_number: "SI/0042" })), id: "r3" }], pages).fields.bill_number);
+  it("bill numbers compare ignoring spaces and case only: SI 0042 = si0042, INV/1/23 ≠ INV/12/3 (decisions round 3.3)", () => {
+    const n = open(one([provider(invoice({ bill_number: "SI 0042" })), mine(invoice({ bill_number: "si0042" }))]).fields.bill_number);
     expect(n.reasons).not.toContain("readings_differ");
     expect(n.candidates).toHaveLength(1);
+    const m = open(one([provider(invoice({ bill_number: "INV/1/23" })), mine(invoice({ bill_number: "INV/12/3" }))]).fields.bill_number);
+    expect(m).toMatchObject({ status: "stop", value: null });
+    expect(m.reasons).toContain("readings_differ");
   });
 
   it("a differing total with one candidate on the page: it is choice 1 and Enter takes it", () => {
     const total = open(one([mine(invoice({ grand_total: "₹7,000.00" })), provider(invoice({ grand_total: "₹700.00" }))], sevenHundred).fields.grand_total);
     expect(total.candidates.map((c) => c.value.paise)).toEqual([70000, 700000]);
     expect(total.choose).toBe(false);
+  });
+
+  it("a total found on the page counts only under a total label: a line item's amount is no default", () => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(60, "Invoice", "No.", "CRG-0042"), line(80, "Date:", "12", "Nov", "2026"),
+      line(90, "Drill", "bits", "₹700.00"), line(100, "Grand", "Total", "₹7,000.00"))];
+    const total = open(one([provider(invoice({ grand_total: "₹700.00" })), mine(invoice({ grand_total: "₹7,100.00" }))], pages).fields.grand_total);
+    expect(total.choose).toBe(true);
   });
 
   it("a differing total with one candidate equal to the Payment: it is choice 1, though not on the page", () => {
@@ -319,6 +328,13 @@ describe("differing Readings (task 6.5)", () => {
     const p = one([provider(invoice({ bill_date: "12 Nov 2026" })), mine(invoice({ bill_date: "12-Nov-2026" }))]);
     expect(open(p.fields.grand_total).status).toBe("clean");
     expect(p.twoReadingsAgree).toBe(false);
+  });
+
+  it("'Two readings agree' never on a Payment proof, though two families read its total alike", () => {
+    const blank = [page(line(20, "Courage", "Hardware"))];
+    const proofOf = invoice({ kind: "payment_confirmation", bill_number: null, bill_number_label: null });
+    expect(one([provider(proofOf), mine(proofOf)], blank).twoReadingsAgree).toBe(false);
+    expect(one([provider(invoice({ kind: "payment_confirmation" })), mine(invoice())], blank).twoReadingsAgree).toBe(false);
   });
 
   it("'Two readings agree' needs two known families: an unknown model's Reading is no second vote", () => {
