@@ -3,7 +3,7 @@
 // Pure rules first, then the shell's loads, the ResolveDuplicate command and its write, as for Payment methods.
 import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { bills, claims, duplicatePairs, expenses, ledgerLines } from "@/src/db/schema";
+import { bills, claims, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
 import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
@@ -179,7 +179,7 @@ export async function openWarnings(q: Q) {
         isNotNull(bills.amountPaise),
         eq(expenses.draft, false),
         isNull(expenses.paidBackBy), // a colleague's copy merged into a Payback is that Payback's Bill now (owner PB2)
-        isNull(expenses.deletedAt), // a deleted Expense warns of nothing (DeleteExpense)
+        live, // a deleted Expense warns of nothing (DeleteExpense)
         // A Bill a close left on its submitted Claim is still claimed, so still checked; but not one closed as a duplicate:
         // that close is "same thing", which ends the warning (duplicate-guard "Resolving a warning").
         or(isNull(expenses.closedReason), and(isNotNull(bills.leftOnClaim), ne(bills.leftOnClaim, "duplicate"))),
@@ -259,7 +259,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), isNull(expenses.deletedAt)));
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), live));
   const pairs: Omit<SharedBill, "otherHolders">[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)

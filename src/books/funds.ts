@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { claims, expenses, FORM_TEMPLATE_MAX_BYTES, formTemplates, funds, fundSettings, fundVersions, refunds } from "@/src/db/schema";
+import { claims, expenses, FORM_TEMPLATE_MAX_BYTES, formTemplates, funds, fundSettings, fundVersions, refunds, live } from "@/src/db/schema";
 import { isDocx } from "@/src/claims/form";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { Tx } from "./books";
@@ -536,7 +536,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
               sql`${expenses.closedReason} is distinct from 'duplicate'`,
               // Paid back by a colleague's Payback, it counts in their Advance, not twice (owner PB5).
               isNull(expenses.paidBackBy),
-              isNull(expenses.deletedAt), // deleted: logged by mistake, never a Payment (DeleteExpense)
+              live, // deleted: logged by mistake, never a Payment (DeleteExpense)
             ),
           )
           .groupBy(expenses.fundId),
@@ -546,7 +546,7 @@ export async function advancesOf(q: Q, actor: Actor, mine: SQL) {
           .from(refunds)
           .innerJoin(expenses, eq(expenses.id, refunds.expenseId))
           // A duplicate counts for neither its Payment nor its Refunds (owner decision A4).
-          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`, isNull(expenses.paidBackBy), isNull(expenses.deletedAt)))
+          .where(and(mine, inArray(expenses.fundId, on), sql`${refunds.refundedOn} is not null`, sql`${expenses.closedReason} is distinct from 'duplicate'`, isNull(expenses.paidBackBy), live))
           .groupBy(expenses.fundId),
         q
           // Each Reimbursement at the amount actually received (claims "Amount received recorded"); a Claim is one Fund's.

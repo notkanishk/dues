@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { isNull, sql } from "drizzle-orm";
 import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
@@ -94,6 +94,9 @@ export const expenses = pgTable(
     }),
   ],
 );
+
+/** Not deleted (DeleteExpense): the one filter on Expenses for it. Only the lock's owner read and UndoDeleteExpense go without. */
+export const live = isNull(expenses.deletedAt);
 
 // Every paperless document Intake has taken (document-intake, design D4): one row per document, so a repeated webhook
 // is a no-op. A Payment proof names the Expense it proves (expense_id, with its reference); a bill names its Bill

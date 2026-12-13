@@ -639,8 +639,12 @@ export type Event =
   /** An expected Refund the Claimant will not get back: it leaves Σ Refunds and its amount joins Σ written off. */
   | { readonly type: "RefundWrittenOff"; readonly refundId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "ExpenseClosed"; readonly expenseId: string; readonly reason: CloseReason }
-  /** Delete and its Undo (owner H6): the Expense leaves, or comes back to, every list, read and check. */
-  | { readonly type: "ExpenseDeleted"; readonly expenseId: string }
+  /**
+   * Delete and its Undo (owner H6): the Expense leaves, or comes back to, every list, read and check. fromDocument: Intake
+   * logged it from a document, which stays taken after the delete, so the preview says so (Move or Undo attach puts that
+   * document elsewhere).
+   */
+  | { readonly type: "ExpenseDeleted"; readonly expenseId: string; readonly fromDocument?: true }
   | { readonly type: "ExpenseRestored"; readonly expenseId: string }
   /**
    * A close that keeps a Bill (D2): the Open amount left once the other Bills are cancelled or
@@ -748,10 +752,12 @@ export type Rejected = {
   readonly reason: RejectionReason;
   readonly field?: string;
   /**
-   * "future": a date after today in the Claimant's zone (S3); absent: malformed or missing. KeepWhich's refusals: "claimed",
-   * a Bill of the Expense to close on a submitted or reimbursed Claim; "money_back", it has a Refund or a write-off;
-   * "on_draft", a Bill that would stay on it, or move where its Draft Claim does not take it, is on a Draft Claim (billIds);
-   * "payback", it is a Payback or holds a Bill in a Payback link; "kept", an earlier Same thing kept it. Filing's
+   * "future": a date after today in the Claimant's zone (S3); absent: malformed or missing. KeepWhich's and DeleteExpense's
+   * refusals: "claimed", a Bill of the Expense to close or delete on a submitted or reimbursed Claim; "payback", it is in a
+   * Payback link (KeepWhich: it is a Payback or holds a Bill in a link; DeleteExpense: it was paid back, or holds a Bill
+   * offered to link, by either Claimant, or that a copy is merged into); "kept", an earlier Same thing kept it. KeepWhich's
+   * alone: "money_back", it has a Refund or a write-off; "on_draft", a Bill that would stay on it, or move where its Draft
+   * Claim does not take it, is on a Draft Claim (billIds). Filing's
    * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment. UndoAttach's and
    * MoveAttach's "expected_changed": an expected Bill can no longer take back exactly what the attach moved (movedBack).
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
@@ -866,6 +872,8 @@ export type ExpenseState = {
   samePaymentAs?: string | null;
   /** Deleted (DeleteExpense); absent or false: not. Only UndoDeleteExpense loads a deleted one. */
   deleted?: boolean;
+  /** Logged by Intake from a document (expenses.source); absent or false: not, or not loaded. */
+  fromDocument?: boolean;
   /** Its shop and saved order number; absent: not loaded. */
   vendor?: string | null;
   orderRef?: string | null;
@@ -905,11 +913,12 @@ export type Slice = {
   /** Per Bill whose first block is another Claimant's Ledger line or Bill: that Claimant's name, and nothing else of theirs. */
   readonly whose?: Readonly<Record<string, Whose>>;
   /**
-   * For MarkAsPayback, OfferPaybackLink, KeepWhich and UndoKeepWhich, per Bill of the Actor's, and for AnswerPaybackLink,
-   * the offered Bill: the other Claimants holding it too (the duplicate guard's shared block, and a colleague's copy already merged into it),
-   * whether theirs is a Payback, and nothing else of theirs (owner PB4; the shell's read, D6).
+   * For the commands that read it (books.ts NEEDS_PEERS: the Payback ones, KeepWhich, DeleteExpense…), per Bill of the
+   * Actor's, and for AnswerPaybackLink, the offered Bill: the other Claimants holding it too (the duplicate guard's shared
+   * block, and a colleague's copy already merged into it), whether theirs is a Payback and offered to link, and nothing
+   * else of theirs (owner PB4; the shell's read, D6).
    */
-  readonly peers?: Readonly<Record<string, readonly { readonly claimantId: string; readonly payback: boolean; /** their copy is merged into this Bill */ readonly merged?: true }[]>>;
+  readonly peers?: Readonly<Record<string, readonly { readonly claimantId: string; readonly payback: boolean; /** their copy is merged into this Bill */ readonly merged?: true; /** they offered to link theirs to this Bill */ readonly offered?: boolean }[]>>;
   /** For KeepWhich: its two Bills are an open Possible duplicate now (not answered "Different", still matching). */
   readonly warned?: boolean;
   /** For AnswerPaybackLink and UndoPaybackLink: the other side's Bill the shell matched, its Expense loaded across Claimants. */
@@ -2091,16 +2100,16 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       ]);
     }
     case "DeleteExpense": {
+      // A deleted Expense never reaches here: the loader leaves it out (not_found).
       const expense = own(slice.expenses, command.expenseId);
       if (!expense) return reject("not_found");
-      if (expense.deleted) return reject("invalid_transition");
-      const claimed = expense.bills.filter((b) => locked(b) || stillLeftOnClaim(b));
-      if (claimed.length) return { ok: false, reason: "locked", detail: "claimed", billIds: claimed.map((b) => b.id) };
-      if (expense.paidBackBy || expense.bills.some((b) => paybackLinked(slice, b))) return { ok: false, reason: "invalid_transition", detail: "payback" };
-      if (expense.bills.some((b) => b.movedFrom) || Object.values(slice.expenses).some((e) => e.duplicateOf === expense.id)) return { ok: false, reason: "invalid_transition", detail: "kept" };
+      // A Payback link either way: paid back into one, its own Bill offered or merged into, or a colleague's offer to it.
+      const payback = !!expense.paidBackBy || expense.bills.some((b) => slice.peers?.[b.id]?.some((p) => p.offered));
+      const tied = tiedUp(slice, expense, payback);
+      if (tied) return tied;
       if (expense.duplicateOf) return { ok: false, reason: "invalid_transition", detail: "same_thing" };
       return ok(
-        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id }],
+        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(expense.fromDocument && { fromDocument: true as const }) }],
         // Postgres keeps the document taken, so Intake never logs it again while the Expense could still be brought back.
         [{ name: "paperless.setTags", data: { expenseId: expense.id, addTags: ["inbox"], removeTags: CLOSE_TAGS.removeTags, clearFields: true } }],
       );
@@ -2551,12 +2560,10 @@ function keepWhich(slice: Slice, kept: ExpenseState, closing: ExpenseState): Dec
   const found = closable(slice, closing.id);
   if (!found.ok) return found;
   const live = closing.bills.filter((b) => !b.cancelled);
-  const claimed = closing.bills.filter((b) => locked(b) || stillLeftOnClaim(b));
-  if (claimed.length) return { ok: false, reason: "locked", detail: "claimed", billIds: claimed.map((b) => b.id) };
+  const tied = tiedUp(slice, closing, !!closing.payback);
+  if (tied?.detail === "claimed") return tied;
   if (closing.refunds.length || closing.writtenOff.paise) return { ok: false, reason: "invalid_transition", detail: "money_back" };
-  if (closing.payback || closing.bills.some((b) => paybackLinked(slice, b))) return { ok: false, reason: "invalid_transition", detail: "payback" };
-  // Kept by an earlier Same thing (a Bill moved to it, or an Expense closed as its duplicate): closing it would break that Undo.
-  if (closing.bills.some((b) => b.movedFrom) || Object.values(slice.expenses).some((e) => e.duplicateOf === closing.id)) return { ok: false, reason: "invalid_transition", detail: "kept" };
+  if (tied) return tied;
   const intoOf = (b: BillState) => (b.paperlessId === null ? undefined : kept.bills.find((k) => !k.cancelled && k.paperlessId === b.paperlessId));
   const moves = (b: BillState) => b.paperlessId !== null && !intoOf(b);
   const stuck = onDraftClaim(live).filter((b) => !moves(b) || draftMisfit(kept, draftFundOf(slice, b, kept)));
@@ -2570,6 +2577,19 @@ function keepWhich(slice: Slice, kept: ExpenseState, closing: ExpenseState): Dec
   const over = open && open.paise < 0 ? minus(zero, open) : null;
   const moved = events.filter((e) => e.type === "BillMovedFromDuplicate").length;
   return ok([...events, { type: "ExpenseClosedAsDuplicate", expenseId: closing.id, keptExpenseId: kept.id, over, keptPaid: kept.amount, moved }]);
+}
+/**
+ * The refusals KeepWhich and DeleteExpense share, in this order, or null: a Bill on a submitted or reimbursed Claim
+ * ("claimed", naming them); a part in a Payback (payback, as each reads it, or a Bill of its own offered to link or a
+ * colleague's copy merged into); kept by an earlier Same thing, a Bill moved to it or an Expense closed as its duplicate,
+ * whose Undo needs it ("kept").
+ */
+function tiedUp(slice: Slice, expense: ExpenseState, payback: boolean): Rejected | null {
+  const claimed = expense.bills.filter((b) => locked(b) || stillLeftOnClaim(b));
+  if (claimed.length) return { ok: false, reason: "locked", detail: "claimed", billIds: claimed.map((b) => b.id) };
+  if (payback || expense.bills.some((b) => paybackLinked(slice, b))) return { ok: false, reason: "invalid_transition", detail: "payback" };
+  if (expense.bills.some((b) => b.movedFrom) || Object.values(slice.expenses).some((e) => e.duplicateOf === expense.id)) return { ok: false, reason: "invalid_transition", detail: "kept" };
+  return null;
 }
 /** A Bill in a Payback link: offered to link, or a colleague's copy merged into it (Slice.peers). */
 const paybackLinked = (slice: Pick<Slice, "peers">, bill: BillState) => !!bill.paybackOffered || !!slice.peers?.[bill.id]?.some((p) => p.merged);

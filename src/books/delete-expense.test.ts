@@ -55,7 +55,8 @@ describe("DeleteExpense", () => {
     const job: Job = { name: "paperless.setTags", data: { expenseId: e.expenseId, ...DELETE_TAGS } };
     expect(preview).toEqual({ ok: true, events: [{ type: "ExpenseDeleted", expenseId: e.expenseId }], jobs: [job] });
     jobs.length = 0;
-    expect(ok(await books.execute(mickey, del(e.expenseId))).events).toEqual([{ type: "ExpenseDeleted", expenseId: e.expenseId }]);
+    // The result names every change, its paperless ones too (platform-foundations "Automatic changes are shown").
+    expect(await books.execute(mickey, del(e.expenseId))).toEqual(preview);
     expect(jobs).toEqual([job]);
     // Soft: the rows stay, the Bill untouched; the audit log says who deleted it and from what state.
     const [row] = await db.select().from(expenses).where(eq(expenses.id, e.expenseId));
@@ -131,6 +132,15 @@ describe("DeleteExpense", () => {
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [his.billId] }));
   });
 
+  it("an Expense Intake logged from a document says so: that document stays with Dues, so Move or Undo attach puts it elsewhere", async () => {
+    const mickey = claimant();
+    const e = await shop(mickey);
+    await db.update(expenses).set({ source: "document" }).where(eq(expenses.id, e.expenseId));
+    expect(await books.preview(mickey, del(e.expenseId))).toMatchObject({ ok: true, events: [{ type: "ExpenseDeleted", expenseId: e.expenseId, fromDocument: true }] });
+    const manual = await shop(mickey);
+    expect(ok(await books.preview(mickey, del(manual.expenseId))).events).toEqual([{ type: "ExpenseDeleted", expenseId: manual.expenseId }]);
+  });
+
   it("a Same payment? question naming it is no longer asked", async () => {
     const mickey = claimant();
     const gone = await shop(mickey);
@@ -166,6 +176,22 @@ describe("DeleteExpense refused", () => {
     await db.update(expenses).set({ paidBackBy: payer.expenseId }).where(eq(expenses.id, copy.expenseId));
     await db.update(bills).set({ paidBackInto: payer.billId }).where(eq(bills.id, copy.billId));
     expect(await books.execute(mickey, del(payer.expenseId))).toEqual({ ok: false, reason: "invalid_transition", detail: "payback" });
+  });
+
+  it("while a colleague has offered a Payback link to one of its Bills, which they withdraw or the Claimant answers first", async () => {
+    const minnie = claimant();
+    const mickey = claimant();
+    const paise = unique();
+    const billNo = `GP-${randomInt(10 ** 9)}`;
+    const hers = await shop(minnie, paise, billNo);
+    const his = await shop(mickey, paise, billNo);
+    await db.update(expenses).set({ payback: true }).where(eq(expenses.id, hers.expenseId));
+    await db.update(bills).set({ paybackOffered: true }).where(eq(bills.id, hers.billId));
+    const refused = { ok: false, reason: "invalid_transition", detail: "payback" };
+    expect(await books.preview(mickey, del(his.expenseId))).toEqual(refused);
+    expect(await books.execute(mickey, del(his.expenseId))).toEqual(refused);
+    await db.update(bills).set({ paybackOffered: false }).where(eq(bills.id, hers.billId));
+    ok(await books.execute(mickey, del(his.expenseId)));
   });
 
   it("while it is either side of a Same thing, which has its own undo", async () => {

@@ -242,13 +242,17 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** its status becomes closed
 
 ### Requirement: Deleting an Expense
-The system SHALL let a Claimant, or an admin by session for them, delete an Expense logged by mistake (owner H6, 14 Dec 2026), whatever its status, so that it is gone from every list, read and check: the Expense page, Home and Ready to file, attention items, Possible duplicates and the Claim guard's duplicate checks, Matching, and the Advance. A delete is soft: the Expense and its Bills keep their rows, the audit log records it (from its state to `deleted`), and "Undo" brings it back exactly as it was, but off any Claim. Each of its Bills on a Draft Claim comes off it first, and the draft goes if it empties. In paperless its documents go back to the `inbox` tag, lose their `reimb:*` tag, and have Dues' fields written empty; Dues keeps each document taken, so Intake does not log it again while the delete can still be undone. The preview and the result list every change.
+The system SHALL let a Claimant, or an admin by session for them, delete an Expense logged by mistake (owner H6, 14 Dec 2026), whatever its status, so that it is gone from every list, read and check: the Expense page, Home and Ready to file, attention items, Possible duplicates and the Claim guard's duplicate checks, Matching, and the Advance. A delete is soft: the Expense and its Bills keep their rows, the audit log records it (from its state to `deleted`), and "Undo" brings it back exactly as it was, but off any Claim. Each of its Bills on a Draft Claim comes off it first, and the draft goes if it empties. In paperless its documents go back to the `inbox` tag, lose their `reimb:*` tag, and have Dues' fields written empty; Dues keeps each document taken, so Intake does not log it again while the delete can still be undone; so when Intake logged the Expense from a document, the preview says so and points to Move or Undo attach for that document instead. A document Intake refused as the same file as one of its Bills is held by it no longer: an admin sees it named so, and Intake takes it the next time it sees it. A document whose Expense ID names the deleted Expense is matched as if that Expense did not exist. The preview and the result list every change, those in paperless included.
 
-The system MUST refuse a delete, and change nothing, while any of its Bills is on a submitted or reimbursed Claim (`locked`, naming those Bills; recall the Claim first, and the Ledger is never touched); while it is in a Payback link, offered or confirmed (undo or withdraw that first); or while it is either side of a Same thing (undo that first).
+The system MUST refuse a delete, and change nothing, while any of its Bills is on a submitted or reimbursed Claim (`locked`, naming those Bills; recall the Claim first, and the Ledger is never touched); while it is in a Payback link, offered by either Claimant or confirmed (undo, withdraw or answer that first); or while it is either side of a Same thing (undo that first).
 
 #### Scenario: Deleted from a Draft Claim
 - **WHEN** a Claimant deletes E-213, whose B-431 is the only Bill on their Draft Claim
 - **THEN** B-431 comes off the draft, the draft goes, E-213 is gone from every list, and its document is tagged `inbox` without Dues' fields
+
+#### Scenario: Refused while a colleague offers a Payback link
+- **WHEN** a Claimant deletes E-213 while a colleague has offered to link their Payback to B-431
+- **THEN** it is refused, and nothing changes
 
 #### Scenario: Refused on a sent Claim
 - **WHEN** a Claimant deletes E-213 while B-431 is on the submitted Claim 2026/December1

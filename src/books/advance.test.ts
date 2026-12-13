@@ -490,7 +490,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
           const paise = amount();
           const made = await pay(mickey, fundId, paise, kind);
           model.push({ ...made, fundId, paise, awaiting: kind === "online", entry: kind === "entry", closed: null, refunds: [] });
-          result = { ok: true, events: [] };
+          result = { ok: true, events: [], jobs: [] };
           kinds.add(kind === "entry" ? "LogNoBillEntry:true" : "LogExpense:true");
         } else if (roll === 3) {
           const fundId = pick(fundIds);

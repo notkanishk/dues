@@ -74,7 +74,7 @@ A personal amount on a Fund, off by default and never shared: money Finance cred
 _Avoid_: Float, wallet, imprest
 
 **Delete** (an Expense):
-Taking out an Expense logged by mistake, so it is gone from every list, check and total, as if never logged. Its Bills come off any Draft Claim, and its documents go back to paperless's inbox. Refused while any of its Bills is on a submitted or reimbursed Claim, or while it is in a Payback link or a Same thing, each of which is undone its own way first. The history keeps that it existed, and Undo brings it back. Different from closing, which keeps the Expense in the Claimant's history as written off or a duplicate.
+Taking out an Expense logged by mistake, so it is gone from every list, check and total, as if never logged. Its Bills come off any Draft Claim. Refused while any of its Bills is on a submitted or reimbursed Claim, or while it is in a Payback link or a Same thing, each of which is undone its own way first. The history keeps that it existed, and Undo brings it back. Different from closing, which keeps the Expense in the Claimant's history as written off or a duplicate.
 _Avoid_: Remove, discard, void
 
 ## Proof

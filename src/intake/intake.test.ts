@@ -170,7 +170,7 @@ describe("Intake: payment confirmations (3.7)", () => {
     expect(await expensesOf(actor)).toHaveLength(1);
     // And under the lock: the same LogDocument twice logs once.
     const command = { type: "LogDocument", paperlessId: id, read: { type: "payment", amount: rupees(25000), paidOn: "2026-12-10", payee: "X", payeeStandsFor: [], upiRef: null, receivedAt: clock.toISOString() } } as const;
-    expect(await books.execute({ ...actor, via: "intake" }, command)).toEqual({ ok: true, events: [] });
+    expect(await books.execute({ ...actor, via: "intake" }, command)).toEqual({ ok: true, events: [], jobs: [] });
     expect(await expensesOf(actor)).toHaveLength(1);
   });
 
@@ -307,6 +307,22 @@ describe("Intake: what a reader leaves for review", () => {
     await handle(again);
     expect(await noticesOf()).toEqual([]);
     expect(await books.execute(actor, { type: "AcknowledgeNotice", billId: holder, paperlessId: again })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("Same file twice whose holding Bill's Expense is then deleted: the admin's note says so, and the file is taken on its next intake", async () => {
+    const { actor, username } = await claimant();
+    const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "460" });
+    const first = arrives(username, invoice, { type: "Invoice" });
+    const logged = await handle(first);
+    if (logged.kind !== "logged") throw new Error("setup");
+    const holder = (logged.events.find((e) => e.type === "BillAdded") as { billId: string; expenseId: string });
+    const [{ reference }] = (await db.select({ reference: bills.reference }).from(bills).where(eq(bills.id, holder.billId))) as [{ reference: string }];
+    const again = arrives(username, invoice, { type: "Invoice", checksum: docs.get(first)!.checksum });
+    expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
+    ok(await books.execute(actor, { type: "DeleteExpense", expenseId: holder.expenseId }));
+    expect(await notTaken(again)).toMatchObject([{ reason: `same file as ${reference}, whose Expense was deleted` }]);
+    expect(await handle(again)).toMatchObject({ kind: "logged" });
+    expect(await notTaken(again)).toEqual([]);
   });
 
   it("an invoice whose total can't be read is a Bill stopped for review, never Payment proof; its number is no UPI reference", async () => {
@@ -539,6 +555,16 @@ describe("Intake: what an Expense ID or a reference names (review round 2)", () 
     const missing = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "5.00", bill_number: "923456789013" }), { fields: { "Expense ID": "E-99999999" } });
     expect(await handle(missing)).toMatchObject({ kind: "logged" });
     expect(await notTaken(missing)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+  });
+
+  it("an Expense ID naming the Claimant's own deleted Expense: matched as usual, with no admin note", async () => {
+    const { actor, username } = await claimant();
+    const gone = await logged(actor, { kind: "shop", amount: rupees(71000), paidOn: "2026-12-01", payee: "Sample Mart" });
+    ok(await books.execute(actor, { type: "DeleteExpense", expenseId: gone.id }));
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Mart", bill_number: "SM-3", bill_date: "2 Dec 2026", grand_total: "710.00" }), { type: "Invoice", fields: { "Expense ID": gone.reference } });
+    const out = await handle(id);
+    expect(out.kind === "logged" && out.events[0]?.type).toBe("ExpenseLogged"); // its own Expense, as a bill that matches nothing
+    expect(await notTaken(id)).toEqual([]);
   });
 
   it("a document already taken is never noted as not taken", async () => {

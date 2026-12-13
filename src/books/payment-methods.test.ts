@@ -87,7 +87,7 @@ describe("Claimant-defined Payment methods", () => {
     ]);
     expect(await methodsOf(mickey)).toEqual([{ id, claimantId: mickey.claimantId, label: "Travel credit card", hints: { bank: null, cardLast4: "5678", upiHandle: null }, archived: false }]);
     expect((await auditOf(id)).at(-1)).toMatchObject({ command: "EditPaymentMethod", event: "PaymentMethodEdited", fromState: "active", toState: "active" });
-    expect(await books.execute(mickey, { type: "EditPaymentMethod", paymentMethodId: id, label: "Travel credit card" })).toEqual({ ok: true, events: [] });
+    expect(await books.execute(mickey, { type: "EditPaymentMethod", paymentMethodId: id, label: "Travel credit card" })).toEqual({ ok: true, events: [], jobs: [] });
     expect(await auditOf(id)).toHaveLength(2);
   });
 

@@ -752,7 +752,7 @@ describe("Expense corrections", () => {
   it("keeping every value writes no audit entry; another Claimant's Expense is not_found", async () => {
     const mickey = claimant();
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
-    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(100000) })).toEqual({ ok: true, events: [] });
+    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(100000) })).toEqual({ ok: true, events: [], jobs: [] });
     expect(await books.execute(claimant(), { type: "CorrectExpense", expenseId, amount: rupees(1) })).toEqual({ ok: false, reason: "not_found" });
     expect(await auditRowsOf(mickey)).toHaveLength(2);
     expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(100000) });
