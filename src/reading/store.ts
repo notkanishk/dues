@@ -16,8 +16,6 @@ export type NewReading = {
   paperlessId: number;
   checksum: string;
   source: ReaderSource;
-  /** provider: Intake pulled it; claude_code: a Claimant's own Claude Code pushed it (MCP). */
-  by: "provider" | "claude_code";
   /** Whose document it is. */
   claimantId: string;
   extraction: RawExtraction;
@@ -35,17 +33,17 @@ const clipped = (e: RawExtraction): RawExtraction => ({
 export function createReadings(db: NodePgDatabase) {
   return {
     /**
-     * Keeps a Reading; false when the document is not this Claimant's: Dues took it for someone else, or (a pushed
-     * Reading) Dues has not taken it yet, so whose it is is not known. Intake reads before it takes a document.
+     * Keeps Intake's Reading; false when Dues took the document for someone else. Intake reads before it takes a
+     * document. Only the server's reader reads (owner Q15, 14 Dec 2026): no Claimant's Reading is accepted.
      */
     async add(r: NewReading): Promise<boolean> {
       const [taken] = await db.select({ claimantId: documents.claimantId }).from(documents).where(eq(documents.paperlessId, r.paperlessId));
-      if (taken ? taken.claimantId !== r.claimantId : r.by !== "provider") return false;
+      if (taken && taken.claimantId !== r.claimantId) return false;
       const { name: extractor, model, version } = r.source;
       await db
         .insert(readings)
         // ponytail: `family` is unused since one reader reads (owner, 14 Dec 2026); NOT NULL, so "". Dropping it is a migration.
-        .values({ paperlessId: r.paperlessId, checksum: r.checksum, extractor, model, version, family: "", by: r.by, claimantId: r.claimantId, extraction: clipped(RawExtraction.parse(r.extraction)) })
+        .values({ paperlessId: r.paperlessId, checksum: r.checksum, extractor, model, version, family: "", by: "provider", claimantId: r.claimantId, extraction: clipped(RawExtraction.parse(r.extraction)) })
         .onConflictDoNothing({ target: [readings.paperlessId, readings.extractor, readings.model, readings.version] });
       return true;
     },

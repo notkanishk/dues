@@ -29,9 +29,12 @@ export async function createIntakeQueues(boss: Boss) {
 /** One waiting intake job per document (the queue's `short` policy); Books' enqueue keys its intake jobs the same. */
 export const intakeKey = (paperlessId: number) => `document:${paperlessId}`;
 
+/** pg-boss priority (higher first) of a new document's job: a sweep backlog (priority 0) never delays a new bill. */
+export const NEW_BILL_PRIORITY = 1;
+
 /** A document's first job; null when one already waits for it (a repeated webhook). */
-export const sendIntake = (boss: Boss, paperlessId: number) =>
-  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId) });
+export const sendIntake = (boss: Boss, paperlessId: number, priority = NEW_BILL_PRIORITY) =>
+  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId), priority });
 
 /**
  * One job: Intake takes the document; a retry is the next job, `afterMs` later, carrying its attempt and outages
@@ -49,13 +52,15 @@ export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss
 }
 
 /**
- * The sweep (owner H4, 14 Dec 2026), run at worker start: a sign-in (dues-claude-login) recreates the worker, so every
- * document that waited on a signed-out reader is read again, once, as a first read. A document taken since is skipped by
- * Intake, so a confirmed Bill is never read again. Still signed out: the first read is refused and the rest wait again.
- * ponytail: attempt 1, so a document deferred mid-retry gets its full READ_RETRY again.
+ * The sweep (owner H4, 14 Dec 2026), run at worker start: a sign-in (dues-claude-login) recreates the worker, so the
+ * reader's signed-out mark is cleared and every document that waited on it is read again, once, as a first read, below new
+ * bills. A document taken since is skipped by Intake, so a confirmed Bill is never read again. Still signed out: the first
+ * read is refused, the mark is set again and the rest wait again. Accepted (owner, 14 Dec 2026): attempt 1, so a document's
+ * read retries (READ_RETRY) start over once per sign-in.
  */
-export async function sweepSignedOut(books: { awaitingReader(): Promise<number[]> }, boss: Boss) {
-  for (const paperlessId of await books.awaitingReader()) await sendIntake(boss, paperlessId);
+export async function sweepSignedOut(books: { setReaderSignedOut(signedOut: boolean): Promise<void>; queueAwaitingReader(): Promise<number[]> }, boss: Boss) {
+  await books.setReaderSignedOut(false);
+  for (const paperlessId of await books.queueAwaitingReader()) await sendIntake(boss, paperlessId, 0);
 }
 
 /** A job pg-boss gave up on (the dead letter): noted for an admin, never dropped; the worker log holds its error. */

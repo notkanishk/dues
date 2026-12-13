@@ -32,7 +32,7 @@ export type IntakeOutcome =
   | { kind: "rejected"; reason: string; field?: string; blocker?: string; billIds?: readonly string[] };
 
 export type IntakeDeps = {
-  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "fileHeldBy" | "documentHeldBy">;
+  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "documentSkipped" | "fileHeldBy" | "documentHeldBy" | "setReaderSignedOut">;
   /** Claimants' `claimantForPaperlessUser`: the one Claimant with exactly this email, else null. */
   claimantFor: (email: string | null) => Promise<string | null>;
   paperless: Paperless;
@@ -65,6 +65,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
      */
     async handleDocument(paperlessId: DocumentId, attempt = 1, outages = 0): Promise<IntakeOutcome> {
       const outcome = await take(paperlessId, attempt, outages);
+      if (outcome.kind === "skipped") await books.documentSkipped(paperlessId); // e.g. a Claim form that once waited on the reader
+      if (outcome.kind === "deferred") await books.setReaderSignedOut(true);
       // The same file twice: the admin's note names the Bill that holds it, and its Claimant is told (a Notice).
       if (outcome.kind === "rejected" && outcome.blocker === "file" && outcome.billIds?.[0]) await books.documentHeldBy(paperlessId, outcome.billIds[0]);
       else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred")
@@ -76,7 +78,6 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
   async function take(paperlessId: DocumentId, attempt: number, outages: number): Promise<IntakeOutcome> {
     if (await books.documentTaken(paperlessId)) return { kind: "skipped", reason: "linked" };
     const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out" };
-    if (billReader.signedOut) return signedOut;
     const down = (): IntakeOutcome =>
       outages + 1 >= PAPERLESS_RETRY.attempts ? { kind: "parked", reason: "paperless_unavailable" } : { kind: "retry", afterMs: PAPERLESS_RETRY.afterMs, attempt, outages: outages + 1 };
     const got = await paperless.getDocument(paperlessId);
@@ -93,6 +94,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     // again under the lock (LogDocument).
     const heldBy = await books.fileHeldBy(claimantId, doc.checksum);
     if (heldBy) return { kind: "rejected", reason: "blocked_duplicate", blocker: "file", billIds: [heldBy] };
+    // Only a document that would be read waits on a signed-out reader; a Claim form, an unowned or a held file never does.
+    if (billReader.signedOut) return signedOut;
 
     const file = await paperless.download(paperlessId, "original");
     if (file.status === "unavailable") return down();
@@ -106,7 +109,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     const at = now();
     const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
     if (outcome.kind === "reading") {
-      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, by: "provider", claimantId, extraction: outcome.extraction });
+      await books.setReaderSignedOut(false); // a read succeeded: the reader is signed in
+      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, claimantId, extraction: outcome.extraction });
     }
     // ponytail: the first invoice of a file only
     const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;

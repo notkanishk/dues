@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
@@ -1042,8 +1042,9 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
 
 /** The admin's one item while the bill reader is signed out (owner H3, 14 Dec 2026). */
 export const READER_SIGNED_OUT = "The bill reader is signed out: an admin runs dues-claude-login on the server";
-/** Intake's reason for a document that waits on a signed-out reader (read.ts couldnt_read). */
+/** Intake's reason for a document that waits on a signed-out reader (read.ts couldnt_read); the sweep marks it QUEUED. */
 const SIGNED_OUT = "signed_out";
+const QUEUED = "queued";
 
 /** The admin's note on a document whose Expense ID is not one of its Claimant's. */
 export const NAMED_NOT_MINE = "Expense ID on the bill isn't one of yours";
@@ -1845,9 +1846,23 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async documentNotTaken(paperlessId: number, reason: string) {
       await noteDocument(db, paperlessId, reason, now(), { unlessTaken: true });
     },
-    /** The documents waiting on a signed-out reader, for the sweep at the next sign-in (jobs.ts sweepSignedOut). */
-    async awaitingReader() {
-      return (await db.select({ id: documentProblems.paperlessId }).from(documentProblems).where(eq(documentProblems.reason, SIGNED_OUT)).orderBy(documentProblems.paperlessId)).map((r) => r.id);
+    /** Intake skipped the document (taken already, or Dues' own Claim form): nothing is left for an admin. */
+    async documentSkipped(paperlessId: number) {
+      await db.delete(documentProblems).where(eq(documentProblems.paperlessId, paperlessId));
+    },
+    /** The bill reader's sign-in (owner H3): set when a read is refused for it; cleared at worker start and on a read. */
+    async setReaderSignedOut(signedOut: boolean) {
+      if (signedOut) await db.insert(readerSignedOut).values({ since: now() }).onConflictDoNothing();
+      else await db.delete(readerSignedOut);
+    },
+    /**
+     * The sweep at sign-in (jobs.ts sweepSignedOut): takes the documents waiting on the reader and marks them queued in
+     * one statement, so a restart mid-sweep cannot queue a second job for one. ponytail: a crash between this and the
+     * sends leaves a document "queued", which an admin sees; re-sweeping "queued" would risk a second job.
+     */
+    async queueAwaitingReader() {
+      const rows = await db.update(documentProblems).set({ reason: QUEUED, updatedAt: now() }).where(eq(documentProblems.reason, SIGNED_OUT)).returning({ id: documentProblems.paperlessId });
+      return rows.map((r) => r.id).sort((a, b) => a - b);
     },
     /** The Claimant's Bill that already holds a file with this checksum (the same-file rule, before the reader is asked). */
     async fileHeldBy(claimantId: string, checksum: string) {
@@ -1911,8 +1926,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ),
       );
       // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
+      const everyone = isAdmin(viewer(actor, view));
       // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
-      const problems = isAdmin(viewer(actor, view))
+      const problems = everyone
         ? await db
             .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, released: isNotNull(expenses.deletedAt) })
             .from(documentProblems)
@@ -1920,11 +1936,12 @@ export function createBooks({ db, now, enqueue }: Deps) {
             .leftJoin(expenses, eq(expenses.id, bills.expenseId))
             .orderBy(documentProblems.paperlessId)
         : [];
-      const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.released ? `${p.reason}, whose Expense was deleted` : p.reason, since: p.since, claimantId: null }));
-      // One item while the reader is signed out: it holds while a document waits on it and clears once the sweep after
-      // sign-in has read them. ponytail: Dues learns of a sign-out only when a read is refused, so with nothing to read, no item.
-      const signedOut = problems.some((p) => p.reason === SIGNED_OUT) ? [{ rule: "reader_signed_out" as const, title: READER_SIGNED_OUT, claimantId: null }] : [];
-      return { ok: true as const, items: [...items, ...signedOut, ...notTaken] };
+      // One item while the reader is signed out (owner H3): it stands for every document waiting on it, which stay
+      // recorded for the sweep at sign-in but are not listed one by one.
+      const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
+      const notTaken = problems.filter((p) => !(signedOut && p.reason === SIGNED_OUT)).map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.released ? `${p.reason}, whose Expense was deleted` : p.reason, since: p.since, claimantId: null }));
+      const reader = signedOut ? [{ rule: "reader_signed_out" as const, title: READER_SIGNED_OUT, claimantId: null }] : [];
+      return { ok: true as const, items: [...items, ...reader, ...notTaken] };
     },
 
     /**

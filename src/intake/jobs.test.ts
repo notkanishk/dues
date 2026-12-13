@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { createIntake, IntakeOutcome } from "./intake";
-import { INTAKE_QUEUE, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sweepSignedOut, webhook } from "./jobs";
+import { INTAKE_QUEUE, NEW_BILL_PRIORITY, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, sweepSignedOut, webhook } from "./jobs";
 
 // The paperless webhook and the intake job (task 3.8; PR #56 "What 3.7 must wire"). No database: fakes only.
 
@@ -61,10 +61,19 @@ describe("intake job", () => {
     expect(sent).toEqual([]);
   });
 
-  it("the sweep queues each document waiting for the reader once, as a first read under its own key", async () => {
+  it("the sweep clears the signed-out mark, then queues each waiting document once, below new bills", async () => {
     const { sent, boss: b } = boss();
-    await sweepSignedOut({ awaitingReader: async () => [7, 9] }, b);
-    expect(sent).toEqual([7, 9].map((paperlessId) => ({ name: INTAKE_QUEUE, data: { paperlessId, attempt: 1 }, options: { singletonKey: `document:${paperlessId}` } })));
+    const calls: string[] = [];
+    await sweepSignedOut({ setReaderSignedOut: async (on) => void calls.push(`signedOut:${on}`), queueAwaitingReader: async () => (calls.push("queue"), [7, 9]) }, b);
+    expect(calls).toEqual(["signedOut:false", "queue"]);
+    expect(sent).toEqual([7, 9].map((paperlessId) => ({ name: INTAKE_QUEUE, data: { paperlessId, attempt: 1 }, options: { singletonKey: `document:${paperlessId}`, priority: 0 } })));
+  });
+
+  it("a new document (the webhook's) outranks the sweep", async () => {
+    const { sent, boss: b } = boss();
+    await sendIntake(b, 11);
+    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 11, attempt: 1 }, options: { singletonKey: "document:11", priority: NEW_BILL_PRIORITY } }]);
+    expect(NEW_BILL_PRIORITY).toBeGreaterThan(0);
   });
 
   it("a throw reaches pg-boss and queues no next attempt", async () => {
