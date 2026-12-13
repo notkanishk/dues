@@ -73,8 +73,8 @@ afterAll(() => pool.end());
 describe("Unlinked shared Bill blocks both Claimants", () => {
   it("Both blocked: neither can add it to a Claim; the Payback's Claimant is asked to offer the link, the colleague waits", async () => {
     const { mickey, dexter, payback, theirs } = await sharedBill();
-    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
-    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
+    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: payback.billId, heldBy: "Dexter", next: "offer" })]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, heldBy: "Mickey", next: "waiting" })]);
   });
@@ -144,7 +144,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     expect(await itemsOf(dexter, "paid_you_back")).toEqual([
       { rule: "paid_you_back", title: "Paid you back?", billId: theirs.billId, claimantId: dexter.claimantId, reference: expect.stringMatching(/^B-\d+$/), paidBackBy: "Mickey", amount: rupees(paise), vendor: "Sample Tools" },
     ]);
-    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
   });
 
   it("Never silent: the preview lists the offer and writes nothing", async () => {

@@ -105,7 +105,7 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;
     const command = await commandFor(doc, read, today, at, actor);
     const result = await books.execute(actor, outcome.kind === "couldnt_read" ? { ...command, couldntRead: outcome.reason } : command);
-    return result.ok ? { kind: "logged", events: result.events } : { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }) };
+    return result.ok ? { kind: "logged", events: result.events } : { kind: "rejected", reason: result.reason, ...((result.field ?? result.blocker) && { field: result.field ?? result.blocker }) };
   }
 
   /**
@@ -121,7 +121,7 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     const name = invoice?.vendor ?? null;
     const field = doc.fields["Expense ID"];
     const expenseId = typeof field === "string" && field.trim() ? field.trim() : null;
-    const base = { type: "LogDocument" as const, paperlessId: doc.id };
+    const base = { type: "LogDocument" as const, paperlessId: doc.id, checksum: doc.checksum };
     const isBill = invoice
       ? invoice.kind !== "payment_confirmation" && (invoice.kind !== "other" || doc.type !== "Payment proof")
       : doc.type === "Invoice" || doc.type === "Informal bill";

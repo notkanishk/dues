@@ -60,6 +60,7 @@ import {
   type ReviseExtraction,
   revision,
   type Slice,
+  type Whose,
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
 import { decideLedgerImport, type ImportLedgerLines, isLedgerImportCommand, type LedgerImported, ledgerImportEntries, ledgerImportOwners, loadLedgerImportSlice, writeLedgerImport } from "./ledger-import";
@@ -468,7 +469,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const document = await documentSlice(tx, actor, command);
     for (const e of document.loaded) expenses[e.state.id] = e.state;
     links = await linksFor(tx, actor.claimantId, { paymentMethodId: command.paymentMethodId }, await preselectedOf(tx, actor));
-    return { newIds: rows.map((r) => r.id), expenses, links, candidates: document.candidates, linked: document.linked, namedExpense: document.namedExpense, namedNotMine: document.namedNotMine };
+    return { newIds: rows.map((r) => r.id), expenses, links, candidates: document.candidates, linked: document.linked, namedExpense: document.namedExpense, namedNotMine: document.namedNotMine, ...(document.sameFile && { sameFile: document.sameFile }) };
   }
   if (command.type === "LogExpense" || command.type === "LogNoBillEntry") {
     links = await linksFor(tx, actor.claimantId, command, await preselectedOf(tx, actor));
@@ -487,7 +488,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // "Same thing" answers an open Possible duplicate only (duplicate-guard "Resolving a warning"): the pair must warn now.
   const warned =
     command.type === "KeepWhich" ? (await openWarnings(tx)).warnings.some((w) => pairKey(w.billId, w.otherId) === pairKey(command.billId, command.otherId)) : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, claimedBy: guard.claimedBy }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -533,17 +534,18 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
  * is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
  * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" is a
  * Possible duplicate attention item, read on its own (duplicates.ts). Unscoped on purpose (design D6); only which rule matched
- * leaves here, and, for a block on another Claimant's Ledger line only, that Claimant's name (claimedBy; design blocked_duplicate{claimedBy}).
+ * leaves here, and, when the first block is another Claimant's Ledger line or Bill, that Claimant's name only (whose; design
+ * blocked_duplicate{claimedBy}): already claimed (a Ledger line, or a Bill on a submitted Claim), else held.
  */
 // ponytail: a block needs the same amount, so candidates are read by amount and the number rules run here; a stored
 // normalised number with an index if the Ledger outgrows that. No seller is stored yet (Phase 2), so every seller is
-// unknown; the other block rules (Amazon shipment, file checksum) are still open (tasks 5.2). A colleague's copy merged into a
+// unknown. The same-file rule runs at attach (documentSlice); the Amazon shipment rule (sameShipment) waits for Amazon picks (tasks 5.2). A colleague's copy merged into a
 // Payback (paid-back Expense) is that Payback's Bill now, so it blocks nothing (owner PB2).
 // A copy merged by "Same thing" (KeepWhich) is the kept Bill already, and a Bill left on the Expense it closed is that
 // duplicate's, so neither blocks anything.
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
-  const claimedBy: Record<string, string> = {};
+  const whose: Record<string, Whose> = {};
   for (const expense of loaded) {
     for (const bill of expense.bills) {
       if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
@@ -558,9 +560,17 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
       ).filter((l) => blocks(l.billNo));
       const others = (
         await q
-          .select({ billNo: bills.billNo, claimantId: expenses.claimantId, onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}` })
+          .select({
+            billNo: bills.billNo,
+            claimantId: expenses.claimantId,
+            onClaim: sql<boolean>`${bills.claimId} is not null or ${inArray(bills.id, [...billIds])}`,
+            submitted: sql<boolean>`${claims.status} is distinct from 'draft' and ${claims.id} is not null`,
+            name: claimantsTable.name,
+          })
           .from(bills)
           .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+          .leftJoin(claims, eq(claims.id, bills.claimId))
+          .leftJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId))
           .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), isNull(bills.cancelledAt), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), ne(bills.id, bill.id)))
       ).filter((o) => blocks(o.billNo));
       const found: Duplicate[] = [
@@ -569,12 +579,18 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
         ...(others.some((o) => o.onClaim) ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[bill.id] = found;
-      // Another Claimant's line, imported history or a reimbursed Claim's, is named by whom only; the Claimant's own is theirs.
-      const name = ledger.some((l) => l.claimantId === expense.claimantId) ? null : ledger.find((l) => l.name)?.name;
-      if (name) claimedBy[bill.id] = name;
+      // The first block's other Claimant, by name only: their Ledger line (imported history or a reimbursed Claim's) is
+      // claimed; their Bill is claimed once on a submitted Claim, else held. The Claimant's own line names no one.
+      const theirs = others.filter((o) => o.claimantId !== expense.claimantId && o.name);
+      const claimed = theirs.find((o) => o.submitted);
+      if (ledger.length) {
+        const name = ledger.some((l) => l.claimantId === expense.claimantId) ? null : ledger.find((l) => l.name)?.name;
+        if (name) whose[bill.id] = { claimedBy: name };
+      } else if (claimed) whose[bill.id] = { claimedBy: claimed.name! };
+      else if (theirs[0]) whose[bill.id] = { heldBy: theirs[0].name! };
     }
   }
-  return { duplicates: out, claimedBy };
+  return { duplicates: out, whose };
 }
 
 /**
@@ -587,13 +603,13 @@ async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) 
   const slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.id, e])) };
   const ready = loaded.flatMap((e) => e.bills.filter((b) => fileBlock(slice, b.id) === null).map((b) => ({ fundId: e.fundId, billId: b.id })));
   const blockers: Record<string, Duplicate[]> = {};
-  const claimedBy: Record<string, string> = {};
+  const whose: Record<string, Whose> = {};
   for (const [, group] of Map.groupBy(ready, (r) => r.fundId)) {
     const found = await duplicatesOf(q, loaded, group.map((r) => r.billId));
     Object.assign(blockers, found.duplicates);
-    Object.assign(claimedBy, found.claimedBy);
+    Object.assign(whose, found.whose);
   }
-  return { blockers, claimedBy };
+  return { blockers, whose };
 }
 
 /**
@@ -644,7 +660,19 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       proofReceivedAt: noRef.length ? noRef[noRef.length - 1]!.createdAt.toISOString() : null,
     };
   });
-  return { loaded, candidates, linked: !!taken, namedExpense: namedRow?.id ?? null, namedNotMine: !!named && !namedRow };
+  // duplicate-guard "Same file": the Actor's live Bill whose document has this file's checksum. Only the Claimant's own:
+  // another Claimant's copy reaches the number rules' shared block and the Payback prompt (design, Open question 3).
+  const [same] =
+    command.read.type === "bill" && command.checksum
+      ? await tx
+          .select({ id: bills.id })
+          .from(documents)
+          .innerJoin(bills, eq(bills.paperlessId, documents.paperlessId))
+          .innerJoin(expenses, eq(expenses.id, bills.expenseId))
+          .where(and(mine, eq(documents.checksum, command.checksum.toLowerCase()), isNull(bills.cancelledAt), isNull(bills.mergedInto)))
+          .limit(1)
+      : [];
+  return { loaded, candidates, linked: !!taken, namedExpense: namedRow?.id ?? null, namedNotMine: !!named && !namedRow, sameFile: same?.id };
 }
 
 /** The Fund, Purpose and Payment method the command names, if the Expense's Claimant has them (else absent: not_found), and the default. */
@@ -1214,6 +1242,9 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
       for (const job of decision.jobs) await enqueue(tx, job);
       // The document is matched as if it named nothing; an admin is told, once it is taken (document-intake).
       if (command.type === "LogDocument" && slice.namedNotMine && !slice.linked) await noteDocument(tx, command.paperlessId, NAMED_NOT_MINE, at);
+      // The file's checksum on its record, for the same-file rule (a repeat of a taken document changes nothing).
+      if (command.type === "LogDocument" && command.checksum && !slice.linked)
+        await tx.update(documents).set({ checksum: command.checksum.toLowerCase() }).where(eq(documents.paperlessId, command.paperlessId));
     },
   };
 }

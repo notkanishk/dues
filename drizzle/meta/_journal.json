@@ -253,6 +253,13 @@
       "when": 1797161836737,
       "tag": "0035_ledger_import_key",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797166874275,
+      "tag": "0036_documents_checksum",
+      "breakpoints": true
     }
   ]
 }

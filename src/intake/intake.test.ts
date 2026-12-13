@@ -275,6 +275,17 @@ describe("Intake: bills (3.7, 3.8)", () => {
 });
 
 describe("Intake: what a reader leaves for review", () => {
+  it("Same file twice: an identical re-upload is not attached to a second Bill, and an admin is told why", async () => {
+    const { username } = await claimant();
+    const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "450" });
+    const first = arrives(username, invoice, { type: "Invoice" });
+    expect(await handle(first)).toMatchObject({ kind: "logged" });
+    expect(await db.select({ checksum: documents.checksum }).from(documents).where(eq(documents.paperlessId, first))).toEqual([{ checksum: docs.get(first)!.checksum }]);
+    const again = arrives(username, invoice, { type: "Invoice", checksum: docs.get(first)!.checksum });
+    expect(await handle(again)).toEqual({ kind: "rejected", reason: "blocked_duplicate", field: "file" });
+    expect(await notTaken(again)).toMatchObject([{ reason: "blocked_duplicate: file" }]);
+  });
+
   it("an invoice whose total can't be read is a Bill stopped for review, never Payment proof; its number is no UPI reference", async () => {
     const { actor, username } = await claimant();
     const before = jobs.length;

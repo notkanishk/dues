@@ -111,6 +111,9 @@ export const documents = pgTable(
     couldntRead: text("couldnt_read"),
     autoAttach: jsonb("auto_attach").$type<AutoAttach>(),
     movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),
+    // paperless's SHA-256 of the original file (ADR 0002), lower case, as Intake read it; null for documents taken before
+    // 0036. The duplicate guard's "same file" rule reads it.
+    checksum: text("checksum"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -118,6 +121,7 @@ export const documents = pgTable(
     index("documents_expense_id_idx").on(t.expenseId),
     index("documents_bill_id_idx").on(t.billId), // a Bill's auto-attach record, read by the commands and Notices that need it
     index("documents_created_at_idx").on(t.createdAt),
+    index("documents_checksum_idx").on(t.checksum),
   ],
 );
 

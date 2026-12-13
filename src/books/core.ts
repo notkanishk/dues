@@ -255,6 +255,8 @@ export type LogDocument = {
   readonly paymentMethodId?: string | null;
   /** Why the reader read nothing (read.ts couldnt_read's reason), kept on the document's record. */
   readonly couldntRead?: string;
+  /** paperless's SHA-256 of the file (ADR 0002), kept on the document's record for the duplicate guard's same-file rule. */
+  readonly checksum?: string;
 };
 /** A leftover under this is offered "₹1 left. Close the order?"; from it up, the three-way question (decision 55). */
 export const LEFTOVER_QUESTION_FROM: Money = { paise: 1000, currency: "INR" };
@@ -705,9 +707,10 @@ export type RejectionReason =
   | "validation";
 /**
  * What the duplicate guard matched (blocked_duplicate): a Ledger line, the same Bill held by another Claimant with no
- * Payback link, or the same Bill of the same Claimant already on a Claim (or going on one with it).
+ * Payback link, or the same Bill of the same Claimant already on a Claim (or going on one with it); file, LogDocument only:
+ * the same file already on another of the Claimant's live Bills (billIds names it).
  */
-export type Duplicate = "ledger" | "shared" | "on_claim";
+export type Duplicate = "ledger" | "shared" | "on_claim" | "file";
 /**
  * needs_choice: a close is missing a choice for these Bills (billIds, in the Expense's order), as nothing is preselected
  * (D2).
@@ -727,8 +730,9 @@ export type Rejected = {
    */
   readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment" | "expected_changed" | "partial_import";
   readonly blocker?: Duplicate;
-  /** blocked_duplicate on another Claimant's Ledger line: only their name (duplicate-guard "Cross-Claimant disclosure"). */
+  /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
+  readonly heldBy?: string;
   readonly billIds?: readonly string[];
   /** KeepWhich only: keeping the other Expense instead would be taken. */
   readonly keepOther?: true;
@@ -850,6 +854,12 @@ export type ExpenseState = {
   writtenOff: Money;
 };
 /**
+ * Who holds what blocks a Bill, when that is another Claimant (duplicate-guard "Cross-Claimant disclosure"): already claimed
+ * (their Ledger line, or their Bill on a submitted Claim) or held (their Bill on no Claim or a Draft Claim). Their name only.
+ */
+export type Whose = { readonly claimedBy: string } | { readonly heldBy: string };
+
+/**
  * What a command touches, loaded by the shell under the Claimant's lock. newIds are fresh UUIDv7 keys from Postgres.
  * links: for LogExpense and CorrectExpense, what the Expense's Claimant may link it to.
  */
@@ -861,8 +871,8 @@ export type Slice = {
   readonly claims?: Readonly<Record<string, ClaimState>>;
   /** For a Bill going onto a Claim: what the duplicate guard matched, across all Claimants (design D6: the shell's read). */
   readonly duplicates?: Readonly<Record<string, readonly Duplicate[]>>;
-  /** Per Bill blocked on the Ledger by another Claimant's line only: that Claimant's name, and nothing else of theirs. */
-  readonly claimedBy?: Readonly<Record<string, string>>;
+  /** Per Bill whose first block is another Claimant's Ledger line or Bill: that Claimant's name, and nothing else of theirs. */
+  readonly whose?: Readonly<Record<string, Whose>>;
   /**
    * For MarkAsPayback, OfferPaybackLink, KeepWhich and UndoKeepWhich, per Bill of the Actor's, and for AnswerPaybackLink,
    * the offered Bill: the other Claimants holding it too (the duplicate guard's shared block, and a colleague's copy already merged into it),
@@ -880,6 +890,8 @@ export type Slice = {
   readonly namedExpense?: string | null;
   /** For LogDocument: the document names an Expense ID that is none of the Actor's (another Claimant's, or none at all). */
   readonly namedNotMine?: boolean;
+  /** For LogDocument of a bill: the Actor's live Bill already holding a file with its checksum, if any. */
+  readonly sameFile?: string;
 };
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
@@ -973,6 +985,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   if (actor.via !== "intake") return reject("forbidden");
   if (slice.linked) return ok([]); // a repeated webhook: taken already
   if (!Number.isSafeInteger(command.paperlessId) || command.paperlessId <= 0) return rejectField("paperlessId");
+  if (command.checksum !== undefined && !/^[0-9a-f]{64}$/i.test(command.checksum)) return rejectField("checksum");
   const dated = (d: string | null) => (d !== null && !paidOnRefusal("date", d, slice.links, now) ? d : null);
   const read = command.read;
   const { paperlessId } = command;
@@ -1041,6 +1054,9 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   }
 
   if (read.total !== null && !isPayment(read.total)) return rejectField("total");
+  // duplicate-guard "Same file": a file already on another of the Claimant's live Bills is not attached again
+  // (document-intake "Same file twice"), and the refusal names that Bill.
+  if (slice.sameFile) return { ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [slice.sameFile] };
   const billDate = dated(read.billDate);
   const kind = command.billKind ?? "invoice";
   const billNo = kind === "invoice" ? command.billNo?.trim() || null : null;
@@ -2157,7 +2173,7 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
 
 /** Why filing would not take a ready Bill now (Home's Ready to file shows it beside the Bill). */
 export type FileBlock =
-  | { readonly reason: "blocked_duplicate"; readonly blocker: Duplicate; readonly claimedBy?: string }
+  | ({ readonly reason: "blocked_duplicate"; readonly blocker: Duplicate } & Partial<Whose>)
   | { readonly reason: "needs_description"; readonly field: "whatFor" }
   | { readonly reason: "no_amount" }
   /** A Same thing's kept Expense whose Bills show more than its Payment, by how much: corrected first (W3). */
@@ -2213,9 +2229,9 @@ function overCovered(expense: ExpenseState): Money | null {
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
 function duplicateOf(slice: Slice, billId: string) {
   const duplicates = own(slice.duplicates ?? {}, billId) ?? [];
-  const claimedBy = own(slice.claimedBy ?? {}, billId);
+  const whose = own(slice.whose ?? {}, billId);
   for (const blocker of ["ledger", "shared", "on_claim"] as const)
-    if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker === "ledger" && claimedBy && { claimedBy }) };
+    if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker !== "on_claim" && whose) };
   return undefined;
 }
 
