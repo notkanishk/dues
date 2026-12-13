@@ -50,7 +50,7 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 - **THEN** its report opens with the Claimant's name and email and the database host and name (never its user or password), and it refuses to run when no database is configured
 
 ### Requirement: When the check runs
-The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, and when the number or amount of a Bill on a Claim is corrected.
+The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, when the number or amount of a Bill on a Claim is corrected, and when a Reading or an attach changes a Bill's number, amount or seller while it is on a Claim.
 
 #### Scenario: Run on attach
 - **WHEN** a Bill is attached
@@ -60,12 +60,16 @@ The system SHALL run the duplicate check across all Claimants when an Expense is
 - **WHEN** an Amazon order is picked
 - **THEN** the check runs
 
+#### Scenario: Run on a Reading or an attach to a Claim line
+- **WHEN** a Reading or an attached document gives a Bill on a draft Claim a new number, amount or seller
+- **THEN** the check runs, and a block refuses the change
+
 #### Scenario: Run on correction
 - **WHEN** a Claimant corrects the number or amount of a Bill on a draft Claim
 - **THEN** the check runs, and a block refuses the correction
 
 ### Requirement: Block rules
-The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` and the dashes U+2010 to U+2015 (hyphen to horizontal bar, as en and em dashes) are ignored; the amounts are the same; the seller is the same, or unknown on either side (as on old Ledger lines), a Bill's seller being its GSTIN when it has one, else its vendor's name, each compared as Bill numbers are; and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill.
+The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` and the dashes U+2010 to U+2015 (hyphen to horizontal bar, as en and em dashes) are ignored; the amounts are the same; the seller is the same (by GSTIN or name), or unknown on either side (as on old Ledger lines); and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill.
 
 #### Scenario: Same number and amount
 - **WHEN** a Bill with number SI-0042 and amount ₹1,180.00 matches a Ledger line with the same number and amount
@@ -77,6 +81,10 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 
 #### Scenario: Same GSTIN, two names
 - **WHEN** a Bill numbered SI-0042 of ₹1,180.00 with GSTIN 29AAACD1234F1Z5 as Duckburg Components meets one with the same number, amount and GSTIN as Duckburg Traders
+- **THEN** it is blocked
+
+#### Scenario: GSTIN on one, same name on both
+- **WHEN** a Bill numbered SI-0042 of ₹1,180.00 with GSTIN 29AAACD1234F1Z5 as Duckburg Components meets one with the same number and amount as Duckburg Components, whose GSTIN was not read
 - **THEN** it is blocked
 
 #### Scenario: Same number, different amount

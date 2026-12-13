@@ -165,6 +165,9 @@ export const billReferenceSeq = pgSequence("bill_reference_seq");
 
 // Status (expected, ready, claimed, reimbursed, cancelled) is derived from these facts (design D3).
 // Claim membership, review and file name arrive with Claims and Bill review.
+/** Postgres's SQLSTATE for an exclusion constraint refusing a row, as bills_on_claim_number does (migration 0038). */
+export const EXCLUSION_VIOLATION = "23P01";
+
 export const bills = pgTable(
   "bills",
   {
@@ -237,7 +240,8 @@ export const bills = pgTable(
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
     // Design D5: the duplicate guard's block, backed by the database, so two Claimants putting one Bill on a Claim at once
     // fail closed, is the exclusion constraint bills_on_claim_number (migration 0038), which drizzle cannot express: the
-    // same number as normaliseBillNo reads it, 4+ characters, the same amount, and sellers (billSeller) that may be one.
+    // same number as normaliseBillNo reads it, 4+ characters, the same amount, and sellers (billSeller) that may be one; a
+    // looser backstop than the guard (maySameSeller), which also finds one seller by name when a GSTIN is on one side only.
   ],
 );
 

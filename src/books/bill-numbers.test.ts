@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BILL_NO_IGNORED, type BillSeen, billSeller, compareBills, normaliseBillNo, sameShipment } from "./bill-numbers";
+import { BILL_NO_IGNORED, type BillSeen, billSeller, compareBills, normaliseBillNo, sameShipment, type Seller } from "./bill-numbers";
 
 // duplicate-guard "Block rules", "Warn rules", "No match": every example in the spec, invented shops and numbers.
-const bill = (billNo: string | null, paise: number, seller: string | null = null): BillSeen => ({ billNo, paise, seller });
+// A seller given as a string is its name only.
+const bill = (billNo: string | null, paise: number, seller: string | Seller | null = null): BillSeen => ({ billNo, paise, seller: typeof seller === "string" ? { vendor: seller } : seller });
 const DUCKBURG = "Duckburg Components";
 const GIZMO = "Gizmo Parts Bazaar";
 
@@ -35,6 +36,11 @@ describe("compareBills", () => {
     ["Same number and amount, against a Ledger line (seller unknown)", bill("SI-0042", 118000), bill("SI-0042", 118000), "block"],
     ["Separators and case ignored, same seller", bill("INV/24-25/0173", 118000, DUCKBURG), bill("inv 24-25-0173", 118000, DUCKBURG), "block"],
     ["Same seller written in another case", bill("SI-0042", 118000, DUCKBURG), bill("SI-0042", 118000, " duckburg components"), "block"],
+    // "The seller is the same (by GSTIN or name)": either matching is the same seller; a fact unknown on one side proves nothing.
+    ["Same GSTIN, two names", bill("SI-0042", 118000, { gstin: "29AAACD1234F1Z5", vendor: DUCKBURG }), bill("SI-0042", 118000, { gstin: "29aaacd1234f1z5", vendor: "Duckburg Traders" }), "block"],
+    ["GSTIN on one, same name on both", bill("SI-0042", 118000, { gstin: "29AAACD1234F1Z5", vendor: DUCKBURG }), bill("SI-0042", 118000, DUCKBURG), "block"],
+    ["Two GSTINs, same name", bill("SI-0042", 118000, { gstin: "29AAACD1234F1Z5", vendor: DUCKBURG }), bill("SI-0042", 118000, { gstin: "27AAACG5678K1Z2", vendor: DUCKBURG }), "block"],
+    ["GSTIN only on one, name only on the other: unknown, may be one", bill("SI-0042", 118000, { gstin: "29AAACD1234F1Z5" }), bill("SI-0042", 118000, GIZMO), "block"],
     ["Same number, same seller, different amount: warned instead", bill("SI-0042", 118000, DUCKBURG), bill("SI-0042", 120000, DUCKBURG), "warn"],
     // Warn rules
     ["Leading zeros", bill("SI-0042", 118000), bill("SI-42", 118000), "warn"],
@@ -51,6 +57,8 @@ describe("compareBills", () => {
     ["Revised invoice: same seller and number, amounts differ", bill("INV-2201", 45000, DUCKBURG), bill("INV-2201", 40000, DUCKBURG), "warn"],
     // Owner (10 Dec 2026): two known sellers, same number and amount, 4+ characters.
     ["Same number and amount from two known sellers", bill("SI-0042", 118000, DUCKBURG), bill("SI-0042", 118000, GIZMO), "warn"],
+    ["Two GSTINs and two names, all known and different", bill("SI-0042", 118000, { gstin: "29AAACD1234F1Z5", vendor: DUCKBURG }), bill("SI-0042", 118000, { gstin: "27AAACG5678K1Z2", vendor: GIZMO }), "warn"],
+    ["Two GSTINs known and different, names unknown", bill("SI-0042", 118000, { gstin: "29AAACD1234F1Z5" }), bill("SI-0042", 118000, { gstin: "27AAACG5678K1Z2" }), "warn"],
     // No match
     ["Another financial year", bill("17/24-25", 118000), bill("17/25-26", 118000), "none"],
     ["Different known sellers, numbers differing by leading zeros", bill("SI-0042", 118000, DUCKBURG), bill("SI-42", 118000, GIZMO), "none"],
@@ -88,7 +96,7 @@ describe("sameShipment: an Amazon order and shipment already tracked", () => {
   });
 });
 
-// task 2.13b-seller: the seller the block tier reads, as the bills_on_claim_number constraint reads it (migration 0038).
+// task 2.13b-seller: the seller the bills_on_claim_number constraint reads (migration 0038), a looser backstop than the guard.
 describe("billSeller", () => {
   it.each([
     [{ gstin: "29AAACD1234F1Z5", vendor: "Duckburg Components" }, "29aaacd1234f1z5"], // the GSTIN first
@@ -97,4 +105,17 @@ describe("billSeller", () => {
     [{ vendor: "  " }, null], // unknown
     [{}, null],
   ])("%o → %s", (bill, seller) => expect(billSeller(bill)).toBe(seller));
+});
+
+// design D5: the guard may be stricter than the backstop, never looser. Whatever the constraint refuses (sellers whose
+// billSeller is the same, or unknown on either side), compareBills blocks too.
+it("compareBills blocks every pair of sellers the bills_on_claim_number constraint would refuse", () => {
+  const facts = [null, "29AAACD1234F1Z5", "27AAACG5678K1Z2", " "];
+  const names = [null, DUCKBURG, GIZMO, " duckburg COMPONENTS"];
+  const sellers = facts.flatMap((gstin) => names.map((vendor): Seller => ({ gstin, vendor })));
+  for (const a of sellers)
+    for (const b of sellers) {
+      const [sa, sb] = [billSeller(a), billSeller(b)];
+      if (!sa || !sb || sa === sb) expect(compareBills(bill("SI-0042", 118000, a), bill("SI-0042", 118000, b)), JSON.stringify([a, b])).toBe("block");
+    }
 });

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
 import { db, pool } from "./index";
-import { auditLog, bills, claims, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
+import { auditLog, bills, claims, EXCLUSION_VIOLATION, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
 
 // Needs a real Postgres: DATABASE_URL (CI service container, or a scratch postgres:19.0).
 // Keys and References, platform-foundations spec and ADR 0005.
@@ -32,7 +32,6 @@ const auditEntry = (entityId: string, idempotencyKey?: string) => ({
 });
 
 // Drizzle wraps the Postgres error; its SQLSTATE is on the cause.
-const EXCLUSION_VIOLATION = "23P01";
 const refusedWith = (code: string, query: Promise<unknown>) => expect(query).rejects.toMatchObject({ cause: { code } });
 const CHECK_VIOLATION = "23514";
 const GENERATED_ALWAYS = "428C9";
