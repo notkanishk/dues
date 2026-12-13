@@ -4115,18 +4115,20 @@ describe("auto-attach Undo and Move", () => {
   });
 
   // Owner Q6: a Move over files; the kept Expense of a Same thing still does not while it over-covers (a duplicate block, kept).
-  it("a Move ₹300.00 over files; its Expense closed by Same thing, the kept one is blocked; Undone, it files again", () => {
-    const wire = order({ id: "e-9", amount: rupees(100000), whatFor: "Wire", bills: [bill({ id: "w-9", amount: rupees(30000), fulfilledOn: "2026-11-20" }), bill({ id: "x-9", amount: rupees(70000) })] });
+  it("a Move ₹600.00 over files; its Expense closed by Same thing, the kept one is blocked; Undone, it files again", () => {
+    // Wire: ₹300.00 delivered and waiting, ₹700.00 invoiced. The ₹600.00 invoice fits no waiting Bill: an extra Bill (n-1).
+    const wire = order({ id: "e-9", amount: rupees(100000), whatFor: "Wire", bills: [bill({ id: "w-9", amount: rupees(30000), fulfilledOn: "2026-11-20" }), bill({ id: "x-9", kind: "invoice", amount: rupees(70000), billNo: "W-2", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 90 })] });
     const other = order({ id: "e-8", amount: rupees(100000), whatFor: "Wire", bills: [bill({ id: "b-8", amount: rupees(100000) })] });
     const small = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(427000) }), { ...split, amount: rupees(60000), autoAttach: { ...split.autoAttach!, moved: [{ billId: "b-0", paise: -60000 }] } }] });
     const moved = run({ expenses: { "e-1": small, "e-9": wire, "e-8": other }, newIds: ["n-1"] }, { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
-    expect(fileBlock(moved.after, "w-9")).toBeNull();
+    expect(moved.events.find((e) => e.type === "DocumentUnlinked")).toMatchObject({ over: rupees(60000) });
+    expect(fileBlock(moved.after, "n-1")).toBeNull();
     const kept = run({ ...moved.after, newIds: [], warned: true }, { type: "KeepWhich", billId: "x-9", otherId: "b-8", keep: "b-8" });
-    expect(kept.after.expenses["e-8"]!.bills.find((b) => b.id === "w-9")).toMatchObject({ movedFrom: "e-9" });
-    expect(fileBlock(kept.after, "w-9")).toEqual({ reason: "bills_exceed_payment", amount: rupees(60000) });
+    expect(kept.after.expenses["e-8"]!.bills.find((b) => b.id === "n-1")).toMatchObject({ movedFrom: "e-9" });
+    expect(fileBlock(kept.after, "n-1")).toEqual({ reason: "bills_exceed_payment", amount: rupees(130000) });
     const undone = run({ ...kept.after, newIds: [] }, { type: "UndoKeepWhich", expenseId: "e-9" });
-    expect(undone.after.expenses["e-9"]!.bills.find((b) => b.id === "w-9")).toMatchObject({ movedFrom: null });
-    expect(fileBlock(undone.after, "w-9")).toBeNull();
+    expect(undone.after.expenses["e-9"]!.bills.find((b) => b.id === "n-1")).toMatchObject({ movedFrom: null });
+    expect(fileBlock(undone.after, "n-1")).toBeNull();
   });
 
   // Round 3 (verify64b 3a): never a Move onto an Expense whose Open amount is unknown.

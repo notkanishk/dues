@@ -49,6 +49,12 @@ The system SHALL attach a bill of exactly the Open amount automatically as a Ful
 
 ### Requirement: A smaller invoice splits the Order
 The system SHALL attach a bill smaller than an online Expense's Open amount automatically, splitting the Order's expected Bill, when the date is within the window AND the order number or the shop matches. The shop includes the platform and learned aliases. Otherwise the bill MUST attach to the best candidate with a Check. An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split it.
+Where several Bills of the Order wait for their invoice, the bill SHALL go onto the one of exactly its amount; else, when it is smaller than a delivered Bill waiting for its invoice, it SHALL split that Bill the same way (the waiting Bill keeps the rest); else it splits the expected Bill. It MUST NOT be added as a new Bill beside a waiting Bill it could split, so one purchase never ends up split across two Expenses (owner Q5, 14 Dec 2026).
+
+#### Scenario: Several Bills waiting: a smaller invoice splits the delivered one
+- **WHEN** a ₹4,870.00 Order has ₹870.00 still expected and a delivered ₹4,000.00 Bill waiting for its invoice, and a ₹2,100.00 Invoice of it arrives
+- **THEN** a Fulfilled Bill of ₹2,100.00 is attached and the delivered Bill waits for ₹1,900.00
+- **AND** a later ₹1,900.00 Invoice goes onto that waiting Bill, and an ₹870.00 one onto the expected Bill, all on the one Expense
 
 #### Scenario: Order number matches
 - **WHEN** a ₹2,100.00 Invoice dated within the window carries the order number of a ₹4,870.00 online Expense with an expected Bill of ₹4,870.00

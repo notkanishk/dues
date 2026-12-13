@@ -1248,8 +1248,9 @@ export function attachRefusal(slice: Pick<Slice, "expenses" | "peers">, expense:
 }
 
 /**
- * What Undo moves back onto (or off) each expected Bill the attach moved (AutoAttach.moved), exactly; null when one can no
- * longer take it: gone, closed out, arrived, claimed, or it would reach zero or less.
+ * What Undo moves back onto (or off) each waiting Bill the attach moved (AutoAttach.moved), exactly: an expected one, or a
+ * delivered one its split took from (owner Q5); null when one can no longer take it: gone, closed out, arrived, claimed,
+ * or it would reach zero or less. A Bill's delivery is never recorded later, so a delivered one was delivered at the split.
  */
 function movedBack(expense: ExpenseState, moved: AutoAttach["moved"]): Event[] | null {
   const events: Event[] = [];
@@ -1257,7 +1258,7 @@ function movedBack(expense: ExpenseState, moved: AutoAttach["moved"]): Event[] |
     const by = -moves.reduce((t, m) => t + m.paise, 0);
     if (by === 0) continue;
     const expected = expense.bills.find((b) => b.id === billId);
-    if (!expected || !awaitsDocument(expected) || expected.fulfilledOn) return null;
+    if (!expected || !awaitsDocument(expected)) return null;
     const amount = sum([expected.amount!, { paise: by, currency: expected.amount!.currency }]);
     if (amount.paise <= 0) return null;
     events.push({ type: by < 0 ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId, expenseId: expense.id, amount });
@@ -1300,7 +1301,9 @@ export const awaitsDocument = (b: BillState) => !b.cancelled && !b.claim && b.pa
 /**
  * A bill's document onto its Expense: onto the Bill still waiting for one (a shop's Fulfilled Bill, whatever the amount,
  * or an Order's expected Bill of exactly this amount); splitting an Order's larger expected Bill (W2.2); else as a new
- * Fulfilled Bill. The attached Bill is the last event's.
+ * Fulfilled Bill. The attached Bill is the last event's. Several Bills waiting (owner Q5, 14 Dec 2026): onto the one of
+ * exactly this amount, else splitting a larger delivered one before the expected Bill, so one purchase is never spread
+ * over two Expenses.
  */
 function attachDocument(
   expense: ExpenseState,
@@ -1308,11 +1311,14 @@ function attachDocument(
   doc: AttachDoc & { billDate: string },
   newBillId: string,
 ): (Extract<Event, { type: "BillDocumentAttached" | "BillAdded" | "ExpectedBillReduced" }> & { billId: string })[] {
-  const waiting = expense.bills.find(awaitsDocument);
-  if (waiting && (waiting.fulfilledOn || waiting.amount!.paise === total.paise))
-    return [{ type: "BillDocumentAttached", billId: waiting.id, expenseId: expense.id, amount: total, fulfilledOn: waiting.fulfilledOn ?? doc.billDate, ...doc }];
+  const waiting = expense.bills.filter(awaitsDocument);
+  const several = waiting.length > 1;
+  const onto = waiting.find((b) => (b.fulfilledOn && !several) || b.amount!.paise === total.paise);
+  if (onto) return [{ type: "BillDocumentAttached", billId: onto.id, expenseId: expense.id, amount: total, fulfilledOn: onto.fulfilledOn ?? doc.billDate, ...doc }];
   const added = { type: "BillAdded" as const, billId: newBillId, expenseId: expense.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: null, ...doc };
-  if (waiting && waiting.amount!.paise > total.paise) return [{ type: "ExpectedBillReduced", billId: waiting.id, expenseId: expense.id, amount: minus(waiting.amount!, total) }, added];
+  const larger = (delivered: boolean) => waiting.find((b) => !!b.fulfilledOn === delivered && b.amount!.paise > total.paise);
+  const split = larger(true) ?? larger(false);
+  if (split) return [{ type: "ExpectedBillReduced", billId: split.id, expenseId: expense.id, amount: minus(split.amount!, total) }, added];
   return [added];
 }
 
