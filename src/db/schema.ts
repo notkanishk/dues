@@ -111,6 +111,9 @@ export const documents = pgTable(
     couldntRead: text("couldnt_read"),
     autoAttach: jsonb("auto_attach").$type<AutoAttach>(),
     movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),
+    // paperless's SHA-256 of the original file (ADR 0002), lower case, as Intake read it; null for documents taken before
+    // 0036. The duplicate guard's "same file" rule reads it.
+    checksum: text("checksum"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -118,15 +121,20 @@ export const documents = pgTable(
     index("documents_expense_id_idx").on(t.expenseId),
     index("documents_bill_id_idx").on(t.billId), // a Bill's auto-attach record, read by the commands and Notices that need it
     index("documents_created_at_idx").on(t.createdAt),
+    index("documents_checksum_idx").on(t.checksum),
   ],
 );
 
 // paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
 // its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+// bill_id: for the same file twice (document-intake), the Claimant's Bill that holds the file; notice: whether its Notice
+// to that Bill's Claimant still stands (acknowledged once, never raised again for the same Bill).
 export const documentProblems = pgTable("document_problems", {
   paperlessId: integer("paperless_id").primaryKey(),
   reason: text("reason").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
+  notice: boolean("notice").notNull().default(false),
 });
 
 // Readings (design §3 "Readings", task 3.2b): one reader's account of a document, append-only. `extraction` is the

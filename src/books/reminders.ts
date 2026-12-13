@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn } from "./core";
+import { attachRefusal, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -21,8 +21,8 @@ export type AttentionSnapshot = {
   readonly shared?: readonly SharedBill[];
   /** What the duplicate guard blocks each ready Bill on, as filing its File would read it (Slice.duplicates); absent: none. */
   readonly blockers?: Readonly<Record<string, readonly Duplicate[]>>;
-  /** Per blocked Bill, the other Claimant whose Ledger line blocks it (Slice.claimedBy). */
-  readonly claimedBy?: Readonly<Record<string, string>>;
+  /** Per blocked Bill, the other Claimant whose Ledger line or Bill blocks it (Slice.whose). */
+  readonly whose?: Readonly<Record<string, Whose>>;
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -185,7 +185,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
  * in (owner FL4); Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
  */
 export function homeLists(snapshot: AttentionSnapshot) {
-  const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers, claimedBy: snapshot.claimedBy };
+  const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers, whose: snapshot.whose };
   const drafts = new Map(snapshot.claims.filter((c) => c.status === "draft").map((c) => [c.id, c]));
   type Line = { billId: string; block: FileBlock | null; amount: Money | null; estimated: boolean };
   const files = new Map<string, { lines: Line[]; draft: { claimId: string; lines: Line[] } | null }>();

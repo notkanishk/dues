@@ -71,3 +71,21 @@ export function compareBills(a: BillSeen, b: BillSeen): BillNoMatch {
   if (meet(na, nb)) return sameSeller ? "warn" : "none";
   return "none";
 }
+
+/** An Amazon pick's order and shipment, as picked; null when unknown. */
+export type ShipmentSeen = { readonly order: string | null; readonly shipment: string | null };
+
+/**
+ * duplicate-guard "Block rules": the same Amazon order and shipment already tracked blocks. Both are compared as Bill
+ * numbers are (case, spaces and separators ignored); an order or shipment unknown on either side never blocks, as
+ * blocking wrongly is worse than warning.
+ */
+// ponytail: the rule alone. No Amazon pick (W5) stores an order or shipment yet; the pick's command calls this when it does.
+export function sameShipment(a: ShipmentSeen, b: ShipmentSeen): boolean {
+  const key = ({ order, shipment }: ShipmentSeen) => {
+    const [o, s] = [normaliseBillNo(order ?? ""), normaliseBillNo(shipment ?? "")];
+    return o && s ? `${o} ${s}` : null;
+  };
+  const ka = key(a);
+  return ka !== null && ka === key(b);
+}

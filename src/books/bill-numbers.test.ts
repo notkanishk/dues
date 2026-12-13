@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BILL_NO_IGNORED, type BillSeen, compareBills, normaliseBillNo } from "./bill-numbers";
+import { BILL_NO_IGNORED, type BillSeen, compareBills, normaliseBillNo, sameShipment } from "./bill-numbers";
 
 // duplicate-guard "Block rules", "Warn rules", "No match": every example in the spec, invented shops and numbers.
 const bill = (billNo: string | null, paise: number, seller: string | null = null): BillSeen => ({ billNo, paise, seller });
@@ -67,4 +67,22 @@ describe("compareBills", () => {
     expect(compareBills(b, a)).toBe(expected); // symmetric
   });
   // A "warn" becomes a Possible duplicate item, and the ±7-day rule covers Bills with no number: duplicates.test.ts.
+});
+
+// duplicate-guard "Same Amazon shipment": the rule alone. No Amazon pick stores an order or shipment yet, so nothing calls it.
+describe("sameShipment: an Amazon order and shipment already tracked", () => {
+  const ORDER = "402-1234567-7654321";
+  it.each([
+    ["the same order and shipment", { order: ORDER, shipment: "1" }, { order: ORDER, shipment: "1" }, true],
+    ["case, spaces and separators aside", { order: ORDER, shipment: "SHP-1" }, { order: " 402 1234567 7654321 ", shipment: "shp1" }, true],
+    ["another shipment of the order", { order: ORDER, shipment: "1" }, { order: ORDER, shipment: "2" }, false],
+    ["another order", { order: ORDER, shipment: "1" }, { order: "402-1234567-7654322", shipment: "1" }, false],
+    ["a shipment unknown on one side", { order: ORDER, shipment: null }, { order: ORDER, shipment: "1" }, false],
+    ["shipments unknown on both sides", { order: ORDER, shipment: null }, { order: ORDER, shipment: null }, false],
+    ["an order unknown on either side", { order: null, shipment: "1" }, { order: null, shipment: "1" }, false],
+    ["an order of separators only", { order: "-", shipment: "1" }, { order: "/", shipment: "1" }, false],
+  ])("%s → block %s", (_, a, b, block) => {
+    expect(sameShipment(a, b)).toBe(block);
+    expect(sameShipment(b, a)).toBe(block);
+  });
 });
