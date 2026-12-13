@@ -169,6 +169,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         confirmed: b.confirmedFields as BillField[], // the bills_confirmed_fields check keeps them review fields
         remarks: b.remarks,
         cancelled: b.cancelledAt !== null,
+        usedUp: b.cancelReason === "used_up",
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
         fromBillId: b.fromBillId,
         fromRefundId: b.fromRefundId,
@@ -180,8 +181,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         paybackOffered: b.paybackOffered,
         movedFrom: b.movedFrom,
         mergedInto: b.mergedInto,
+        movedOff: b.movedOff,
         autoAttach,
-        landedByMove: b.landedByMove,
       }));
     const ownRefunds = refundRows
       .filter((r) => r.expenseId === row.id)
@@ -1044,7 +1045,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         remarks: event.remarks,
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
-        landedByMove: event.landedByMove ?? false,
+        movedOff: event.movedOff ?? null,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -1057,7 +1058,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "BillDocumentAttached":
       await tx
         .update(bills)
-        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.landedByMove && { landedByMove: true }) })
+        .set({ kind: event.kind, amountPaise: event.amount?.paise ?? null, ...(event.differs && { differsFromDocument: true }), billNo: event.billNo, billDate: event.billDate, fulfilledOn: event.fulfilledOn, paperlessId: event.paperlessId, remarks: event.remarks, ...(event.vendor && { vendor: event.vendor }), ...(event.gstin && { gstin: event.gstin }), ...(event.movedOff && { movedOff: event.movedOff }) })
         .where(eq(bills.id, event.billId));
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at, unlinked);
       return;
@@ -1102,12 +1103,12 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       const r = event.restored;
       await tx
         .update(bills)
-        .set({ kind: r.kind, amountPaise: r.amount?.paise ?? null, billNo: r.billNo, billDate: r.billDate, fulfilledOn: r.fulfilledOn, remarks: r.remarks, vendor: r.vendor, gstin: r.gstin, paperlessId: null, differsFromDocument: false, confirmedFields: [] })
+        .set({ kind: r.kind, amountPaise: r.amount?.paise ?? null, billNo: r.billNo, billDate: r.billDate, fulfilledOn: r.fulfilledOn, remarks: r.remarks, vendor: r.vendor, gstin: r.gstin, paperlessId: null, differsFromDocument: false, confirmedFields: [], movedOff: null })
         .where(eq(bills.id, event.billId));
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, landedByMove: false }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":

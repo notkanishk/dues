@@ -95,6 +95,10 @@ _Avoid_: cap, threshold, ceiling
 A Bill whose goods have all arrived (or whose service is done). Only Fulfilled Bills can go on a Claim.
 _Avoid_: Delivered, complete
 
+**Used up** (of a Bill):
+A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or an Order's leftover No bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a leftover No bill, never more than it was.
+_Avoid_: Consumed, absorbed, fulfilled
+
 **Check**:
 A doubt Dues raises, only as it takes in a Bill, when the Bill fits more than one of the Claimant's Expenses: the Bill goes on the better fit, and the Check names the other Expenses it could also be. Until the Claimant confirms the match or moves the Bill to one of those, the Bill cannot go on a Claim.
 _Avoid_: Flag, ambiguity, review

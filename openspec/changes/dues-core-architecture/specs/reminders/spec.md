@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Needs-attention rules
-The system SHALL raise an attention item for each of these conditions: Draft waiting (an Expense draft for more than 24 hours since it was logged); Goods late (a Bill expected more than 7 days after the paid-on date); Refund owed (a Refund expected for more than 10 days); Mismatch (nothing expected but Bills plus Refunds plus the amount written off differ from the Payment, raised at once); Invoice waiting (an Expense in Waiting for invoice for more than 14 days after the paid-on date with a Fulfilled Bill that lacks a document, raised once; the only invoice reminder); Needs description (an Expense without "what for"); Couldn't read (a Payment proof whose amount could not be extracted); Check match (a Bill attached with another candidate Expense, not confirmed); Link as payback? (the same Bill held by two Claimants with no link); Paid you back? (the paying Claimant offered a link to the colleague, see paybacks); Claim unpaid (a Claim submitted more than 45 days); Possible duplicate (a duplicate-guard warning).
+The system SHALL raise an attention item for each of these conditions: Draft waiting (an Expense draft for more than 24 hours since it was logged); Goods late (a Bill expected more than 7 days after the paid-on date); Refund owed (a Refund Dues waits for, expected for more than 10 days, on an open Expense; on a closed one, only a partial Refund a Recall turned from claimed in full to claimed net on a Bill that close left on its Claim, owner H5); Mismatch (nothing expected but Bills plus Refunds plus the amount written off differ from the Payment, raised at once); Invoice waiting (an Expense in Waiting for invoice for more than 14 days after the paid-on date with a Fulfilled Bill that lacks a document, raised once; the only invoice reminder); Needs description (an Expense without "what for"); Couldn't read (a Payment proof whose amount could not be extracted); Check match (a Bill attached with another candidate Expense, not confirmed); Link as payback? (the same Bill held by two Claimants with no link); Paid you back? (the paying Claimant offered a link to the colleague, see paybacks); Claim unpaid (a Claim submitted more than 45 days); Possible duplicate (a duplicate-guard warning).
 
 #### Scenario: Draft waiting
 - **WHEN** a draft Expense is 25 hours old
@@ -26,6 +26,14 @@ The system SHALL raise an attention item for each of these conditions: Draft wai
 #### Scenario: Refund owed
 - **WHEN** a Refund has been expected for 11 days
 - **THEN** "Refund owed" is raised
+
+#### Scenario: Refund owed on a closed Expense after a Recall
+- **WHEN** an Expense closed with its Bill left on its submitted Claim, a partial Refund recorded on that Bill while it was sent, and the Claim is recalled, so the Bill is claimed net of that Refund, which has been expected for 11 days
+- **THEN** "Refund owed" is raised for it, as for any other expected Refund
+
+#### Scenario: No Refund owed for a Refund a close kept expected
+- **WHEN** an Expense closed with a Refund kept still expected, expected for 11 days
+- **THEN** "Refund owed" is not raised (nothing on a closed Expense clears it)
 
 #### Scenario: Mismatch fires at once
 - **WHEN** nothing is expected and Bills plus Refunds differ from the Payment

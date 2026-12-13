@@ -606,11 +606,13 @@ describe("Expense moved while its Bill is on a draft", () => {
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
   });
 
-  it("MoveBill into an Expense of another Fund: the Bill goes on that Fund's draft; a duplicate block refuses the move", async () => {
+  // Into an entry without a bill, the moved Bill's document goes onto the entry's No bill (owner money rule: never claimed
+  // beside it), and the draft follows on that Bill.
+  it("MoveBill into an entry of another Fund: the entry's Bill takes the document and goes on that Fund's draft; a duplicate block refuses the move", async () => {
     const mickey = claimant();
     const travel = await fund(mickey);
-    const t = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events[0];
-    if (t?.type !== "ExpenseLogged") throw new Error("expected ExpenseLogged");
+    const [t, tBill] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events;
+    if (t?.type !== "ExpenseLogged" || tBill?.type !== "BillAdded") throw new Error("expected an entry");
     const billNo = `SI-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 3000, billNo);
     const b = await invoice(mickey, 2000, `SI-${randomUUID().slice(0, 8)}`);
@@ -620,9 +622,10 @@ describe("Expense moved while its Bill is on a draft", () => {
     await refusedLeavesNoTrace(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: t.expenseId }, { ok: false, reason: "blocked_duplicate", blocker: "ledger" });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }, { billId: b.billId }] } });
     const events = ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: t.expenseId })).events;
-    expect(events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMoved", "ClaimCreated", "BillAddedToClaim"]);
-    const travelDraft = events[2]?.type === "ClaimCreated" ? events[2].claimId : "";
-    expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { fundId: travel, lines: [{ billId: b.billId, expenseId: t.expenseId }] } });
+    expect(events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "DocumentUnlinked", "BillWithdrawn", "BillDocumentAttached", "ClaimCreated", "BillAddedToClaim"]);
+    const created = events.find((e) => e.type === "ClaimCreated");
+    const travelDraft = created?.type === "ClaimCreated" ? created.claimId : "";
+    expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { fundId: travel, lines: [{ billId: tBill.billId, expenseId: t.expenseId }] } });
   });
 
   it("to another Fund, the duplicate guard runs as the Bill goes on that Fund's draft: a block refuses the correction", async () => {
@@ -734,19 +737,25 @@ describe("Closing per Bill with a document", () => {
   it("Move it to another payment: B-431 moves to E-209 under both locks and E-213 is closed; preview lists it first and moves nothing", async () => {
     const mickey = claimant();
     const a = await e213(mickey);
-    const e209 = (await entry(mickey, 6000)).expenseId;
+    // E-209 is an entry without a bill: the Move puts B-431's document onto its No bill (owner money rule: never claimed
+    // beside it), and the document's write-back follows it there.
+    const { expenseId: e209, billId: e209Bill } = await entry(mickey, 6000);
     const close = closeOf(a.expenseId, { [a.billId]: { choice: "move", toExpenseId: e209 } }, "duplicate");
     const listed = {
       ok: true,
       events: [
-        { type: "BillMoved", billId: a.billId, fromExpenseId: a.expenseId, toExpenseId: e209 },
+        { type: "DocumentUnlinked", billId: a.billId, expenseId: a.expenseId, paperlessId: 7, toExpenseId: e209, over: null },
+        { type: "BillWithdrawn", billId: a.billId, expenseId: a.expenseId, amount: rupees(73000) },
+        expect.objectContaining({ type: "BillDocumentAttached", billId: e209Bill, expenseId: e209, amount: rupees(73000), paperlessId: 7 }),
         { type: "ExpenseClosed", expenseId: a.expenseId, reason: "duplicate" },
       ],
+      jobs: [{ name: "paperless.setTags", data: { billId: e209Bill, paperlessId: 7, addTags: ["reimb:ready"], removeTags: ["inbox"] } }, retag(a.expenseId, [])],
     };
-    expect(await books.preview(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
+    expect(await books.preview(mickey, close)).toEqual(listed);
     expect(await statusOf(mickey, a.expenseId)).toEqual(["ready"]); // previewed, not moved
-    expect(await books.execute(mickey, close)).toEqual({ ...listed, jobs: [retag(a.expenseId, [])] });
-    expect(await books.expense(mickey, e209)).toMatchObject({ ok: true, expense: { bills: [{ id: a.billId, status: "ready" }, { status: "ready" }] } }); // in the order made
+    expect(await books.expense(mickey, e209)).toMatchObject({ ok: true, expense: { bills: [{ id: e209Bill, amount: rupees(6000) }] } }); // previewed, not moved
+    expect(await books.execute(mickey, close)).toEqual(listed);
+    expect(await books.expense(mickey, e209)).toMatchObject({ ok: true, expense: { bills: [{ id: e209Bill, status: "ready", amount: rupees(73000) }] } });
     expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "closed", bills: [] } });
     // Another Claimant's Expense is not a target: not_found, as MoveBill.
     const other = (await entry(claimant(), 6000)).expenseId;

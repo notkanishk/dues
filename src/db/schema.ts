@@ -199,7 +199,8 @@ export const bills = pgTable(
     confirmedFields: text("confirmed_fields").array().notNull().default(sql`'{}'`),
     remarks: text("remarks"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
-    // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d).
+    // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d);
+    // used_up, an invoice or a moved Bill covered it, so money given back reopens it.
     cancelReason: text("cancel_reason"),
     // "No more invoices" (W2.9): how an Order's expected Bill was closed out; set while closed out, cleared by undo.
     closedAs: text("closed_as"),
@@ -227,15 +228,18 @@ export const bills = pgTable(
     // "Same thing": this Bill's document is the kept Expense's Bill's, so it is merged into that Bill and stays on its closed
     // Expense, out of every guard, until Undo. Null: not merged.
     mergedInto: uuid("merged_into").references((): AnyPgColumn => bills.id),
-    // Landed on its Expense by an auto-attach's Move (MoveAttach), until it moves on: filing is blocked while that Expense's
-    // Bills show more than its Payment, as for a Same thing's (movedFrom), but Same thing and its Undo never read it.
+    // The Expense a Move (MoveAttach) took this Bill's document off: the duplicate guard warns it against that Expense's
+    // leftover No bill (Claim without a bill), one purchase perhaps claimed twice. Null: not moved there by a Move.
+    movedOff: uuid("moved_off").references((): AnyPgColumn => expenses.id),
+    // Unused since owner Q6 (14 Dec 2026): a Move over the Payment no longer blocks filing, so nothing reads or writes it.
+    // ponytail: column left in place (expand/contract); drop it in a follow-up migration once this build is on prod.
     landedByMove: boolean("landed_by_move").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
     check("bills_reference_format", referenceFormat("B")),
     check("bills_kind", sql`${t.kind} in ('invoice', 'informal', 'payment_proof', 'no_bill')`),
-    check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
+    check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned', 'used_up')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),

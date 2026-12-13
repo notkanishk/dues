@@ -102,6 +102,25 @@ describe("Refunds and Mismatch", () => {
     expect(itemsFor({ expenses: [cancelled({ received: true, receivedAmount: rupees(50000) })] })).toEqual([]);
   });
 
+  // Owner H5 (14 Dec 2026): on a closed Expense, only a Refund a Recall turned net raises Refund owed: its Bill
+  // was left on its Claim at the close and came off (cancelled) at the Recall.
+  const closedWith = (left: boolean) =>
+    expense({
+      paidOn: "2026-11-28",
+      closedReason: "written_off",
+      bills: [bill({ fulfilledOn: "2026-11-28", paperlessId: 7, cancelled: true, ...(left && { leftOnClaim: "written_off" as const }) })],
+      refunds: [{ id: "r-1", billId: "b-1", amount: rupees(20000), reason: "partial", claimAs: "net", received: false, writtenOff: false, expectedSince: new Date("2026-11-29T06:30:00Z") }],
+    });
+
+  it("closed Expense: a Refund a Recall turned net (its Bill left on the Claim, then recalled) raises Refund owed", () => {
+    expect(itemsFor({ expenses: [closedWith(true)] })).toEqual([{ rule: "refund_owed", title: "Refund owed", expenseId: "e-1", refundId: "r-1", days: 11 }]);
+  });
+
+  it("closed Expense: a Refund the close kept still expected raises nothing (nothing there clears it)", () => {
+    expect(itemsFor({ expenses: [closedWith(false)] })).toEqual([]);
+    expect(itemsFor({ expenses: [{ ...cancelled(), closedReason: "written_off" }] })).toEqual([]);
+  });
+
   it("Mismatch fires at once: nothing expected, a ₹450.00 Bill on a ₹500.00 Payment paid yesterday raises Mismatch of ₹50.00", () => {
     const short = expense({ kind: "shop", bills: [bill({ amount: rupees(45000), fulfilledOn: "2026-12-09", paperlessId: 7 })] });
     expect(itemsFor({ expenses: [short] })).toEqual([{ rule: "mismatch", title: "Mismatch", expenseId: "e-1", amount: rupees(5000) }]);

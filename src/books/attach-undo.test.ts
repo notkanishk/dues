@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { bills, claims, documents, expenses } from "@/src/db/schema";
+import { bills, claims, documents, expenses, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type BillState, type Command, decide, type ExpenseState, type Job, type Slice } from "./core";
 import { notices } from "./reminders";
@@ -214,8 +214,26 @@ describe("UndoAttach (3.6b)", () => {
   });
 });
 
+// Through Postgres: the expected Bill an invoice used up is cancelled, and its Undo reopens it.
+describe("an invoice that covers the expected Bill too (owner Q5, Q6)", () => {
+  it("₹4,000.00 delivered and ₹870.00 expected: a ₹4,870.00 invoice uses the expected Bill up; Undo reopens it and the delivered Bill waits again", async () => {
+    const mickey = claimant();
+    const order = await logged(mickey, "online", 487000);
+    const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: order.billId, amount: rupees(400000), fulfilledOn: "2026-11-20" })).events.find((e) => e.type === "BillAdded");
+    if (split?.type !== "BillAdded") throw new Error("expected the delivered Bill");
+    const id = paperlessId();
+    expect(attachedBill(await invoice(mickey, id, 487000))).toBe(split.billId);
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 87000, cancelReason: "used_up" });
+    expect(await billRow(split.billId)).toMatchObject({ amountPaise: 487000, paperlessId: id });
+    expect(await documentRow(id)).toMatchObject({ autoAttach: expect.objectContaining({ as: "onto", usedUp: [order.billId] }) });
+    ok(await books.execute(mickey, { type: "UndoAttach", billId: split.billId }));
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 87000, cancelledAt: null, cancelReason: null });
+    expect(await billRow(split.billId)).toMatchObject({ amountPaise: 400000, paperlessId: null, kind: null });
+  });
+});
+
 describe("MoveAttach (3.6b)", () => {
-  it("onto a Bill that does not fit (₹2,100.00 onto a ₹1,500.00 shop's): an extra Bill, its over-coverage reported, and filing it blocked until put right", async () => {
+  it("onto a Bill that does not fit (₹2,100.00 onto a ₹1,500.00 shop's): an extra Bill, its over-coverage reported, and it still files (owner Q6)", async () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
@@ -228,14 +246,14 @@ describe("MoveAttach (3.6b)", () => {
       { type: "DocumentUnlinked", billId, expenseId: order.expenseId, paperlessId: id, toExpenseId: other.expenseId, over: rupees(210000) },
       { type: "BillWithdrawn", billId, expenseId: order.expenseId, amount: rupees(210000) },
       { type: "ExpectedBillIncreased", billId: order.billId, expenseId: order.expenseId, amount: rupees(487000) },
-      expect.objectContaining({ type: "BillAdded", billId: extra, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000), fulfilledOn: "2026-11-21", landedByMove: true }),
+      expect.objectContaining({ type: "BillAdded", billId: extra, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000), fulfilledOn: "2026-11-21" }),
     ]);
     expect(extra).not.toBe(other.billId);
     expect(await billRow(other.billId)).toMatchObject({ paperlessId: null, amountPaise: 150000 }); // still waiting for its own invoice
     expect(jobs).toEqual([{ name: "paperless.setTags", data: { billId: extra, paperlessId: id, addTags: ["reimb:ready"], removeTags: ["inbox"] } }]);
     expect(await documentRow(id)).toMatchObject({ billId: extra, autoAttach: null });
-    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] })).toEqual({ ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" });
     expect(await noticesOf(mickey)).toEqual([]);
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] }));
   });
 
   it("onto a Bill waiting for it that fits as Intake would match it: attached there, and the order number moves with it", async () => {
@@ -270,12 +288,12 @@ describe("MoveAttach (3.6b)", () => {
     expect(result.events).toEqual([
       { type: "DocumentUnlinked", billId, expenseId: bought.expenseId, paperlessId: id, toExpenseId: e.expenseId, over: null },
       { type: "BillWithdrawn", billId, expenseId: bought.expenseId, amount: rupees(200000) },
-      expect.objectContaining({ type: "BillDocumentAttached", billId: b.billId, expenseId: e.expenseId, kind: "invoice", amount: rupees(200000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)", paperlessId: id, landedByMove: true }),
+      expect.objectContaining({ type: "BillDocumentAttached", billId: b.billId, expenseId: e.expenseId, kind: "invoice", amount: rupees(200000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)", paperlessId: id }),
     ]);
-    expect(await billRow(b.billId)).toMatchObject({ landedByMove: true, movedFrom: null }); // overCovered's mark, should it ever over-cover
+    expect(await billRow(b.billId)).toMatchObject({ movedFrom: null });
   });
 
-  it("a Bill a Move landed over, its Expense closed by Same thing and Undone: still the Move's, its filing still blocked", async () => {
+  it("a Bill a Move landed over files; its Expense closed by Same thing, the kept one is blocked; Undone, it files again", async () => {
     const mickey = claimant();
     await logged(mickey, "online", 487000);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
@@ -283,10 +301,61 @@ describe("MoveAttach (3.6b)", () => {
     const twin = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
     const extra = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
     ok(await books.execute(mickey, { type: "KeepWhich", billId: other.billId, otherId: twin.billId, keep: twin.billId }));
-    expect(await billRow(extra)).toMatchObject({ expenseId: twin.expenseId, movedFrom: other.expenseId, landedByMove: true });
-    ok(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId }));
-    expect(await billRow(extra)).toMatchObject({ expenseId: other.expenseId, movedFrom: null, landedByMove: true });
+    expect(await billRow(extra)).toMatchObject({ expenseId: twin.expenseId, movedFrom: other.expenseId });
     expect(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] })).toEqual({ ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" });
+    ok(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId }));
+    expect(await billRow(extra)).toMatchObject({ expenseId: other.expenseId, movedFrom: null });
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] }));
+  });
+
+  // Review residual risk: the Move gives the first Order its ₹2,100.00 back; claimed later as a No bill, the Order's remainder
+  // and the moved invoice could be one purchase claimed twice. The duplicate guard warns on the pair.
+  it("a Move gives the Order its expected Bill back; that remainder claimed as a No bill while the invoice files on the other Expense: a Possible duplicate", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000); // no other test's Bill of this amount warns with the leftover
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    // ₹1,500.00 paid there: the ₹2,100.00 invoice lands over its Payment, so it may still be the Order's (marked movedOff).
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    expect(await billRow(moved)).toMatchObject({ movedOff: order.expenseId });
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: paise });
+    const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
+    expect(await billRow(leftover)).toMatchObject({ kind: "no_bill", amountPaise: paise, expenseId: order.expenseId });
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([
+      expect.objectContaining({ rule: "possible_duplicate", billId: leftover, otherId: moved }),
+    ]);
+  });
+
+  // Reimbursed, the moved invoice is its Ledger line in the guard's read; the mark travels with it.
+  it("the moved invoice reimbursed on the other Expense, the Order's remainder claimed later as a No bill: still a Possible duplicate", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000);
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    const claimId = await draft(mickey, [moved]);
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-11-25" }));
+    const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
+    const [line] = await db.select().from(ledgerLines).where(eq(ledgerLines.billId, moved));
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([
+      expect.objectContaining({ rule: "possible_duplicate", billId: leftover, otherId: line!.id }),
+    ]);
+  });
+
+  // A Move onto the Expense the invoice was for, fitting it exactly, is not marked: its leftover never warns.
+  it("a Move that fits the other Expense exactly is not marked, so the Order's leftover claimed later does not warn", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000);
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = await logged(mickey, "shop", 210000, "Duckburg Components", "Wire");
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    expect(await billRow(moved)).toMatchObject({ movedOff: null });
+    const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([]);
   });
 
   it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {
@@ -379,7 +448,7 @@ describe("Same payment as E-x? (document-intake)", () => {
     expect(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "maybe" as "same" })).toEqual({ ok: false, reason: "validation", field: "answer" });
   });
 
-  it("same, closing the one a Move landed a Bill on over, then Undo: the Bill is still the Move's", async () => {
+  it("same, closing the one a Move landed a Bill on over, then Undo: the Bill is back where the Move landed it", async () => {
     const mickey = claimant();
     await logged(mickey, "online", 487000);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
@@ -388,9 +457,9 @@ describe("Same payment as E-x? (document-intake)", () => {
     expect(asker.samePaymentAs).toBe(other.expenseId);
     const extra = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: asker.expenseId })));
     ok(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "same" }));
-    expect(await billRow(extra)).toMatchObject({ expenseId: other.expenseId, movedFrom: asker.expenseId, landedByMove: true });
+    expect(await billRow(extra)).toMatchObject({ expenseId: other.expenseId, movedFrom: asker.expenseId });
     ok(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: asker.expenseId }));
-    expect(await billRow(extra)).toMatchObject({ expenseId: asker.expenseId, movedFrom: null, landedByMove: true });
+    expect(await billRow(extra)).toMatchObject({ expenseId: asker.expenseId, movedFrom: null });
   });
 
   it("different: the question is cleared and not asked again", async () => {

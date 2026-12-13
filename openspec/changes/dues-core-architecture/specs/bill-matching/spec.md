@@ -49,6 +49,52 @@ The system SHALL attach a bill of exactly the Open amount automatically as a Ful
 
 ### Requirement: A smaller invoice splits the Order
 The system SHALL attach a bill smaller than an online Expense's Open amount automatically, splitting the Order's expected Bill, when the date is within the window AND the order number or the shop matches. The shop includes the platform and learned aliases. Otherwise the bill MUST attach to the best candidate with a Check. An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split it.
+Where several Bills of the Order wait for their invoice, the bill SHALL go onto the one of exactly its amount; else, when it is smaller than a delivered Bill waiting for its invoice, it SHALL split that Bill the same way (the waiting Bill keeps the rest); else it splits the expected Bill; else, larger than every waiting Bill, it SHALL go onto the largest delivered one whatever the amount. It MUST NOT be added as a new Bill beside a waiting Bill, so one purchase never ends up split across two Expenses (owner Q5, 14 Dec 2026). What an invoice covers beyond the Bill it lands on and the Payment still uncovered is goods the Order still waits for: that much SHALL come off the expected Bill, which is used up (cancelled, no Refund) when it is all, so the Order no longer waits for goods an invoice covers; any further excess is a Mismatch that never blocks filing (owner Q6). A later Reading or correction of an invoice that split a delivered waiting Bill SHALL move its difference onto that Bill while it still waits, however the invoice was attached (automatically, by its Expense ID, or under a Check); otherwise onto the expected Bill. A Reading or correction that grows an invoice SHALL take off the Bills still waiting only what the Payment no longer leaves uncovered, as an attach does, using one up when it reaches ₹0, never refusing the Reading. Money given back (the invoice moved, detached or read smaller) when no Bill waits SHALL reopen the Bill it used up at exactly what came back, never its old amount plus it, so the money is never stranded; a leftover No bill takes back no more than it was. Undo SHALL give back exactly what was taken, reopening each Bill used up.
+
+#### Scenario: Several Bills waiting: a smaller invoice splits the delivered one
+- **WHEN** a ₹4,870.00 Order has ₹870.00 still expected and a delivered ₹4,000.00 Bill waiting for its invoice, and a ₹2,100.00 Invoice of it arrives
+- **THEN** a Fulfilled Bill of ₹2,100.00 is attached and the delivered Bill waits for ₹1,900.00
+- **AND** a later ₹1,900.00 Invoice goes onto that waiting Bill, and an ₹870.00 one onto the expected Bill, all on the one Expense
+
+#### Scenario: A Reading revises the invoice that split the delivered Bill
+- **WHEN** the ₹2,100.00 Invoice that split that delivered Bill to ₹1,900.00 is read again as ₹2,000.00
+- **THEN** the delivered Bill waits for ₹2,000.00, the expected Bill stays ₹870.00, and the Open amount is unchanged
+- **AND** a later ₹2,000.00 Invoice goes onto the delivered Bill exactly
+
+#### Scenario: Larger than every waiting Bill
+- **WHEN** that Order (₹4,000.00 delivered and waiting, ₹870.00 expected) meets a ₹4,100.00 Invoice
+- **THEN** it goes onto the delivered Bill, no Bill is added, and ₹770.00 is still expected; a later ₹770.00 Invoice goes onto the expected Bill
+- **AND** a ₹4,870.00 Invoice instead uses the expected Bill up: the Order is ready to file with no Mismatch; a ₹5,000.00 one leaves a ₹130.00 Mismatch that does not block filing
+
+#### Scenario: A Reading grows a split invoice to the whole delivery
+- **WHEN** the ₹2,100.00 Invoice that split the delivered ₹4,000.00 Bill is read again as ₹4,000.00
+- **THEN** the delivered Bill is used up, the Invoice is ₹4,000.00, ₹870.00 is still expected, and Undo restores the delivered Bill's ₹4,000.00
+
+#### Scenario: Money given back reopens the Bill an invoice used up
+- **WHEN** a ₹4,870.00 Invoice went onto the delivered ₹4,000.00 Bill and used the ₹870.00 expected Bill up, and it is then moved to another Expense, or detached
+- **THEN** the expected Bill waits again for ₹4,870.00 and the Order's Open amount stays ₹0.00
+- **AND** read again as ₹4,800.00 instead, the expected Bill waits again for ₹70.00, and Undo restores ₹870.00 expected and the delivered ₹4,000.00
+
+#### Scenario: A grown Reading takes what is uncovered first
+- **WHEN** a ₹1,000.00 Order has a ₹400.00 Invoice, ₹500.00 expected and ₹100.00 uncovered, and the Invoice is read again as ₹500.00
+- **THEN** ₹500.00 is still expected and the Open amount is ₹0.00
+- **AND** with the Payment's amount blank instead, nothing is known to be uncovered: the ₹100.00 it grew by comes off the expected Bill
+
+#### Scenario: A Bill moved into an entry without a bill
+- **WHEN** a ₹2,100.00 Invoice's Bill is moved into a ₹4,870.00 cash entry
+- **THEN** its document goes onto the entry's No bill, as "Add a bill" does: the entry holds one ₹2,100.00 Bill and ₹2,770.00 is open, never ₹6,970.00 claimed
+
+#### Scenario: Undo after a Reading reopened a Bill a moved Bill used up
+- **WHEN** an ₹870.00 Bill moved into the Order used its expected Bill up, a ₹4,000.00 Invoice went onto the delivered Bill, and it is read again as ₹3,950.00 (the expected Bill waits again for ₹50.00)
+- **THEN** Undo uses the expected Bill up again: nothing waits beside the moved ₹870.00 Bill
+
+#### Scenario: A Payment typo corrected back
+- **WHEN** an Invoice used the expected Bill up, and the Payment is corrected from ₹4,870.00 to ₹5,870.00 (the expected Bill waits again for ₹1,000.00) and back to ₹4,870.00
+- **THEN** the expected Bill is used up again, never refused
+
+#### Scenario: Closing an Expense whose Move gives money back
+- **WHEN** an Order whose ₹4,870.00 Invoice used its expected Bill up is closed, moving that Invoice to another Expense
+- **THEN** the expected Bill the Move reopens is not claimed, as every Bill without a document in a close, and nothing is left waiting on the closed Order
 
 #### Scenario: Order number matches
 - **WHEN** a ₹2,100.00 Invoice dated within the window carries the order number of a ₹4,870.00 online Expense with an expected Bill of ₹4,870.00
@@ -93,7 +139,7 @@ The system SHALL treat the platform of a marketplace invoice (for example Amazon
 - **THEN** it matches the Expense exactly
 
 ### Requirement: Dues says what an auto-attach did
-The system SHALL, after an automatic attach, say once "₹2,100 invoice added to <vendor> · <what for>. ₹2,770 still expected." with Undo and Move, as a Notice (not an Attention item): it stays until the Claimant acknowledges it, the Bill's Claim is submitted, or Undo would be refused, and it never comes back, a recall included. "Still expected" SHALL count every Bill of the Expense still waiting for its invoice, a Fulfilled one included. A bill attached by its Expense ID, or under a Check, is not an automatic attach. Undo SHALL leave the Expense exactly as it was before the attach (each expected Bill given back exactly what the attach and each later Reading of the Bill moved onto or off it, so a revised total loses nothing and nothing is given twice; a waiting Bill waiting again with its own values; an order number the attach saved cleared) and MUST NOT leave the document linked to nothing: it becomes its own invoice-only Expense, as a bill that matches nothing does, listed with the Undo. Move SHALL do the same on the first Expense and attach the document to another open Expense of the Claimant's whose Open amount is known (never one settled, nor one whose Payment or any live Bill's amount is blank) by intake's rules: onto an entry without a bill as "Add a bill" does; onto the Bill waiting for it only when the amount fits as matching would; else as an extra Bill. Whichever way it lands, Dues says how much the Expense's Bills then exceed its Payment, which blocks filing until the amounts are put right. The first invoice's order number SHALL be saved on the Expense it moves to. Move is all or nothing. Both MUST be refused once anything done since depends on the attach: the Bill on a submitted or reimbursed Claim (until recalled), a field confirmed or edited, money back on it, a Check, a Payback offer or link, a colleague's or a duplicate's copy merged into it, or an expected Bill that can no longer take back exactly what was moved off or onto it (gone, closed out, arrived, or it would reach zero); the Notice MUST NOT offer an Undo that would be refused. A Bill on a draft Claim comes off it first, listed.
+The system SHALL, after an automatic attach, say once "₹2,100 invoice added to <vendor> · <what for>. ₹2,770 still expected." with Undo and Move, as a Notice (not an Attention item): it stays until the Claimant acknowledges it, the Bill's Claim is submitted, or Undo would be refused, and it never comes back, a recall included. "Still expected" SHALL count every Bill of the Expense still waiting for its invoice, a Fulfilled one included. Every other waiting Bill the attach or a later Reading changed SHALL be named in the same Notice, one line each with its amount, so nothing about money changes silently: used up ("₹870 no longer expected: this bill covers it."), taken off in part ("₹100 less expected: this bill covers it."), or waiting again ("₹50 expected again: this bill no longer covers it."); a split's own amount is in "still expected". A bill attached by its Expense ID, or under a Check, is not an automatic attach. Undo SHALL leave the Expense exactly as it was before the attach (each expected Bill given back exactly what the attach and each later Reading of the Bill moved onto or off it, so a revised total loses nothing and nothing is given twice; a waiting Bill waiting again with its own values; an order number the attach saved cleared) and MUST NOT leave the document linked to nothing: it becomes its own invoice-only Expense, as a bill that matches nothing does, listed with the Undo. Move SHALL do the same on the first Expense and attach the document to another open Expense of the Claimant's whose Open amount is known (never one settled, nor one whose Payment or any live Bill's amount is blank) by intake's rules: onto an entry without a bill as "Add a bill" does; onto the Bill waiting for it only when the amount fits as matching would; else as an extra Bill. Whichever way it lands, Dues says how much the Expense's Bills then exceed its Payment; that is a Mismatch like any other over-covered Expense's and never blocks filing: each Bill is claimed at its own amount (owner Q6, 14 Dec 2026). The first invoice's order number SHALL be saved on the Expense it moves to. Move is all or nothing. Both MUST be refused once anything done since depends on the attach: the Bill on a submitted or reimbursed Claim (until recalled), a field confirmed or edited, money back on it, a Check, a Payback offer or link, a colleague's or a duplicate's copy merged into it, or an expected Bill that can no longer take back exactly what was moved off or onto it (gone, closed out, arrived, or it would reach zero); the Notice MUST NOT offer an Undo that would be refused. A Bill on a draft Claim comes off it first, listed.
 
 #### Scenario: Message after an auto-attach
 - **WHEN** a ₹2,100.00 Invoice attaches to a Sample Tools Expense "Solder" with ₹2,770.00 still expected
@@ -118,7 +164,7 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 
 #### Scenario: Move where it does not fit
 - **WHEN** the Claimant moves the ₹2,100.00 invoice to E-13, a ₹1,500.00 shop Expense
-- **THEN** it is an extra Bill on E-13, Dues says E-13's Bills now exceed its Payment by ₹2,100.00, and E-13's Bills are not filed until that is put right
+- **THEN** it is an extra Bill on E-13, Dues says E-13's Bills now exceed its Payment by ₹2,100.00, E-13 shows a Mismatch, and its Bills still file, each at its own amount
 
 #### Scenario: Undo after confirming
 - **WHEN** the Claimant has confirmed the Bill's total, or it is on a submitted Claim
