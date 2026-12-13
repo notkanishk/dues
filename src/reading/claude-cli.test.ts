@@ -85,7 +85,7 @@ const bill = {
 describe("claude-cli Adapter", () => {
   it("names itself by the CLI the image pins, so a new CLI's Reading is a new Reading (task 3.2b)", () => {
     const pinned = /^ARG CLAUDE_CODE_VERSION=(.+)$/m.exec(readFileSync(new URL("../../Dockerfile", import.meta.url), "utf8"))?.[1];
-    expect(claudeCli().source).toEqual({ name: "claude-cli", model: MODEL, version: pinned, family: "anthropic" });
+    expect(claudeCli().source).toEqual({ name: "claude-cli", model: MODEL, version: pinned });
     expect(CLI_VERSION).toBe(pinned);
   });
 

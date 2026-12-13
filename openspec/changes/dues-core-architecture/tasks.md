@@ -194,8 +194,8 @@ Commands (ADR 0007: Next.js 16 on Bun):
 - [ ] 6.2 Dues MCP server (OAuth via Zitadel, scope `extraction`, static or Metadata Document client)
 - [ ] 6.3 test: Disconnect records a cut-off time per Claimant; a token issued before it is refused on every computer, one issued after is accepted; Readings already made stay
 - [ ] 6.4 Connection, Disconnect and the consent page (Allow / Don't allow, the words in `docs/research/notes/Claude Code checks UX/decisions.md`); Settings shows connected since and last read (date, count); phone shows "Connect from your computer."
-- [ ] 6.5 test: differing Readings stop only total, date, bill number and GSTIN after conversion; no-default total ("Choose 1 or 2"); "Two readings agree" only on a printed bill's stopping total from different model families; a Reading arriving for an open Bill changes nothing under the hand
-- [ ] 6.6 Differing-Readings rules in Intake's fold
+- [x] 6.5 test: differing Readings stop only total, date, bill number and GSTIN after conversion; no-default total ("Choose 1 or 2"); "Two readings agree" only on a printed bill's stopping total from different model families; a Reading arriving for an open Bill changes nothing under the hand
+- [x] 6.6 Differing-Readings rules in Intake's fold. Done: candidates name their readers; bill numbers compare ignoring spaces and case only; a differing total's lone Payment-or-page candidate (on the page only under a total label) leads, else `choose`; dates and bill numbers order as Bill review UX §2.6; `familyOf` derives the family on store, `unknown` never a second vote. No UI (the review screen still reads fixtures).
 - [ ] 6.7 Claude Code plugin (remote MCP server + one skill, "read my bills"), the one-line install in Settings (`claude plugin install <plugin> --marketplace <repo> -y && claude "read my bills"`), and the run's terminal lines (results and failures; nothing in Dues)
 
 ## 7. Release

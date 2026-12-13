@@ -47,9 +47,19 @@ export type ExtractResult =
   /** No usable reading. suspicious: the bill tried to make the reader do more than read; never use it. */
   | { status: "contract_mismatch"; reason: "invalid" | "model_refusal" | "suspicious" };
 
+/** Who reads (design §3 "Readings"): its name, model and version make one Reading per document. */
+export type ReaderSource = { name: string; model: string; version: string };
+
 /**
- * Who reads (design §3 "Readings"): its name, model and version make one Reading per document; `family`, the model family,
- * is one vote in the fold (claude-cli: "anthropic").
+ * A reader's model family, one vote in the fold (design §3 "Readings"): the claude-cli Adapter is Anthropic's; otherwise
+ * the model's own name says, self-declared for a Claude Code Reading. "unknown" is never a second vote.
+ * ponytail: three families by name prefix; a new provider adds its row here.
  */
-export type ReaderSource = { name: string; model: string; version: string; family: string };
+export function familyOf({ name, model }: Pick<ReaderSource, "name" | "model">) {
+  const m = model.trim().toLowerCase();
+  if (name === "claude-cli" || /^claude\b/.test(m)) return "anthropic";
+  if (/^(gpt|chatgpt|o\d)\b/.test(m)) return "openai";
+  if (/^gemini\b/.test(m)) return "google";
+  return "unknown";
+}
 export type Extractor = { readonly source: ReaderSource; extract(input: ExtractInput): Promise<ExtractResult> };

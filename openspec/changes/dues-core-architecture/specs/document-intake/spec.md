@@ -256,7 +256,7 @@ The system SHALL store each extractor's result for a document as an append-only 
 
 #### Scenario: Two readers differ
 - **WHEN** they read totals of ₹700.00 and ₹7,000.00
-- **THEN** the total stops showing both values, each named by who read it ("your Claude Code" for the Claimant's own), and neither is accepted automatically
+- **THEN** the total stops showing both values, each named by who read it ("your Claude Code" for the Claimant's own, the provider's name otherwise), and neither is accepted automatically
 
 #### Scenario: Only four fields stop on a difference
 - **WHEN** two Readings differ on total, date, bill number or GSTIN
@@ -266,22 +266,22 @@ The system SHALL store each extractor's result for a document as an append-only 
 
 #### Scenario: Compared after conversion
 - **WHEN** one Reading has total "2270-00" and the other ₹2,270.00, or bill numbers "SI 0042" and "si0042"
-- **THEN** they are equal and nothing stops
+- **THEN** they are equal and nothing stops: bill numbers compare ignoring spaces and case only, so "INV/1/23" and "INV/12/3" differ
 
 #### Scenario: Differing total with a default
-- **WHEN** two totals differ and exactly one equals the Payment or is found on the page
+- **WHEN** two totals differ and exactly one equals the Payment or is found exactly on the page under a total label
 - **THEN** that value is choice 1 and Enter takes it
 
 #### Scenario: Differing total with no default
-- **WHEN** two totals differ and both or neither equal the Payment or are found on the page
+- **WHEN** two totals differ and both or neither equal the Payment or are found exactly on the page under a total label (a line item's amount is not)
 - **THEN** Enter chooses nothing, the line reads "Choose 1 or 2", and the Claimant presses 1 or 2 or types the value
 
 #### Scenario: Date and bill number ordering
 - **WHEN** two dates or two bill numbers differ
-- **THEN** the candidates are ordered as in the approved review design, with no new default rule
+- **THEN** the candidates are ordered as in the approved review design (Bill review UX §2.6), with no new default rule: the date nearest the Payment's first, the bill number printed under an invoice label first
 
 #### Scenario: Two readings agree, on a total that stops
-- **WHEN** a printed bill's total already stops and the two readers are of different model families and agree on it
+- **WHEN** a printed bill's total already stops and the two readers are of different known model families and agree on it
 - **THEN** the line "Two readings agree" shows beside the total
 
 #### Scenario: Two readings agree, nowhere else

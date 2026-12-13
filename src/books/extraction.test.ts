@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claims } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
-import { type Actor, BILL_FIELDS } from "./core";
+import { fold, type Confirmed, type Reading } from "@/src/reading/fold";
+import { type Actor, BILL_FIELDS, type ReviseExtraction } from "./core";
 
 // Readings fold into a Bill (task 3.2b; document-intake "Readings and proposals", "Late Reading never overwrites") through
 // Books' Interface against a real Postgres. Fictional shops; fresh Claimants in every test.
@@ -60,6 +61,14 @@ describe("ReviseExtraction", () => {
     ok(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["total"] }));
     ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised, total: rupees(700) }));
     expect(await t.bill()).toMatchObject({ amount: rupees(118000), billNo: "GPB/2611/042", confirmed: false });
+  });
+
+  it("a null field is no value: it neither blanks an unconfirmed field nor rejects the command", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...revised }));
+    const nulls = { total: null, date: null, billNo: null, vendor: null, gstin: null } as unknown as Partial<ReviseExtraction>;
+    ok(await books.execute(t.intake, { type: "ReviseExtraction", billId: t.billId, ...nulls }));
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), billDate: "2026-11-18", billNo: "GPB/2611/042", vendor: "Gizmo Parts Bazaar", gstin: "00AAKCD4821M1ZR" });
   });
 
   it("a value the Claimant corrected counts as confirmed: a later Reading leaves it", async () => {
@@ -136,5 +145,51 @@ describe("ReviseExtraction", () => {
     expect(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["remarks" as "total"] })).toEqual({ ok: false, reason: "validation", field: "fields" });
     await db.update(bills).set({ paperlessId: null }).where(eq(bills.id, t.billId));
     expect(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["total"] })).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+});
+
+// document-intake "Reading arrives while the Bill is open" (task 6.5): Readings that differ fold to no value, so nothing a
+// caller sends Books from the fold changes that field; the field stops in the fold instead.
+describe("a differing Reading arriving while the Bill is open", () => {
+  let billNo = "";
+  beforeEach(() => void (billNo = `GPB/${randomUUID().slice(0, 8)}`)); // each test its own: the duplicate guard sees every test's Bills
+  const printed = (grand_total: string, bill_date: string) => ({
+    kind: "tax_invoice" as const, vendor_name: "Gizmo Parts Bazaar", vendor_gstin: null, bill_number: billNo, bill_number_label: "Invoice No.",
+    bill_date, bill_date_label: "Date", grand_total, grand_total_label: "Grand Total",
+  });
+  const readings = (): Reading[] => [
+    { id: "claude-cli/opus/1", family: "anthropic", reader: "claude-cli", extraction: { invoices: [printed("₹1,180.00", "18 Nov 2026")] } },
+    { id: "claude-code/opus/1", family: "anthropic", reader: "your Claude Code", extraction: { invoices: [printed("₹1,108.00", "17 Nov 2026")] } },
+  ];
+  const folded = (confirmed?: Confirmed) => fold({ readings: readings(), pages: [], validators: [], today: "2026-11-20", confirmed: confirmed && [confirmed] })[0]!;
+  /** What a caller sends Books from the fold: each value the Readings give; a field they differ on gives none. */
+  const revise = (billId: string, confirmed?: Confirmed): ReviseExtraction => {
+    const { fields: f } = folded(confirmed);
+    const value = <T,>(p: { value: T | null }) => p.value ?? undefined;
+    return { type: "ReviseExtraction", billId, total: value(f.grand_total), date: value(f.bill_date), billNo: value(f.bill_number), vendor: value(f.vendor_name), gstin: value(f.vendor_gstin) };
+  };
+
+  it("nothing confirmed: the total and date on screen stay, they become stops, and what the Readings agree on fills in", async () => {
+    const t = await billWithDocument();
+    const { fields } = folded();
+    for (const f of [fields.grand_total, fields.bill_date]) expect(f).toMatchObject({ status: "stop", value: null, reasons: expect.arrayContaining(["readings_differ"]) });
+    const before = await t.bill();
+    ok(await books.execute(t.intake, revise(t.billId)));
+    expect(await t.bill()).toMatchObject({ amount: before.amount, billDate: before.billDate, billNo, vendor: "Gizmo Parts Bazaar", confirmed: false });
+  });
+
+  it("a confirmed total stays confirmed in the fold and on the Bill", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["total"] }));
+    expect(folded({ grand_total: rupees(118000) }).fields.grand_total).toEqual({ status: "confirmed", value: rupees(118000) });
+    ok(await books.execute(t.intake, revise(t.billId, { grand_total: rupees(118000) })));
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), billNo });
+  });
+
+  it("on a Draft Claim: the Claim's money stays and the other fields still fill", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.mickey, { type: "CreateClaim", billIds: [t.billId] }));
+    ok(await books.execute(t.intake, revise(t.billId)));
+    expect(await t.bill()).toMatchObject({ amount: rupees(118000), billNo, vendor: "Gizmo Parts Bazaar" });
   });
 });

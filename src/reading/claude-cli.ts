@@ -110,7 +110,7 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
     killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
     resultGraceMs: opts.resultGraceMs ?? RESULT_GRACE_MS,
   };
-  return { source: { name: "claude-cli", model: MODEL, version: CLI_VERSION, family: "anthropic" }, extract: read };
+  return { source: { name: "claude-cli", model: MODEL, version: CLI_VERSION }, extract: read };
 
   async function read(input: ExtractInput): Promise<ExtractResult> {
     const signIn = credential(env);
