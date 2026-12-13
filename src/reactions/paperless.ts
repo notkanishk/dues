@@ -32,13 +32,17 @@ export const writeBack = ({ db, paperless }: WriteBackDeps) =>
         removeTags: job.removeTags,
         ...(row.kind && TYPES[row.kind] && { type: TYPES[row.kind] }),
         ...(row.vendor && { correspondent: row.vendor }),
-        fields: {
-          "Expense ID": row.expenseRef,
-          "Bill ID": row.billRef,
-          Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!),
-          "Bill no": row.billNo,
-          ...("fields" in job && job.fields),
-        },
+        // A deleted Expense's documents lose Dues' fields (clearFields): each written empty.
+        fields:
+          "clearFields" in job && job.clearFields
+            ? { "Expense ID": null, "Bill ID": null, Amount: null, "Bill no": null }
+            : {
+                "Expense ID": row.expenseRef,
+                "Bill ID": row.billRef,
+                Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!),
+                "Bill no": row.billNo,
+                ...("fields" in job && job.fields),
+              },
       });
       // Deleted in paperless, or hidden from the service account (a missing object-level grant answers the same, task
       // 3.13): no retry brings it back, so the others go on, and the heartbeat counts it.

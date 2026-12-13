@@ -40,7 +40,7 @@ const submitted = async (actor: Actor, billIds: string[]) => {
 };
 const del = (expenseId: string) => ({ type: "DeleteExpense" as const, expenseId });
 const undo = (expenseId: string) => ({ type: "UndoDeleteExpense" as const, expenseId });
-const DELETE_TAGS = { addTags: ["inbox"], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], clearFields: true };
+const DELETE_TAGS = { addTags: ["inbox"], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], clearFields: true as const };
 
 beforeAll(() => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
@@ -171,9 +171,10 @@ describe("DeleteExpense refused", () => {
   it("while it is either side of a Same thing, which has its own undo", async () => {
     const mickey = claimant();
     const paise = unique();
-    const billNo = `GP-${randomInt(10 ** 9)}`;
-    const kept = await shop(mickey, paise, billNo);
-    const other = await shop(mickey, paise, billNo);
+    // A Possible duplicate: the kept one still waits for its document, the other has one (it moves to the kept one).
+    const kept = await shop(mickey, paise);
+    await db.update(bills).set({ kind: null, billNo: null, paperlessId: null, fulfilledOn: null }).where(eq(bills.id, kept.billId));
+    const other = await shop(mickey, paise);
     ok(await books.execute(mickey, { type: "KeepWhich", billId: other.billId, otherId: kept.billId, keep: kept.billId }));
     expect(await books.execute(mickey, del(kept.expenseId))).toEqual({ ok: false, reason: "invalid_transition", detail: "kept" });
     expect(await books.execute(mickey, del(other.expenseId))).toEqual({ ok: false, reason: "invalid_transition", detail: "same_thing" });

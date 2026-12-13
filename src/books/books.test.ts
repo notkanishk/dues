@@ -1279,6 +1279,9 @@ describe("Authorization at the Actor Seam", () => {
     KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
     UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
     AnswerSamePayment: { type: "AnswerSamePayment", expenseId: t.askerId ?? t.expenseId, answer: "different" },
+    // The other Order, which no Claim holds: Delete is accepted there, and its Undo right after.
+    DeleteExpense: { type: "DeleteExpense", expenseId: otherExpenseId },
+    UndoDeleteExpense: { type: "UndoDeleteExpense", expenseId: otherExpenseId },
     UndoAttach: { type: "UndoAttach", billId: t.attachedBillId ?? t.fulfilledBillId },
     MoveAttach: { type: "MoveAttach", billId: t.attachedBillId ?? t.fulfilledBillId, toExpenseId: otherExpenseId },
     AcknowledgeNotice: { type: "AcknowledgeNotice", billId: t.attachedBillId ?? t.fulfilledBillId },
@@ -1680,7 +1683,7 @@ describe("Authorization at the Actor Seam", () => {
     const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
-  }, 300_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39
+  }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();

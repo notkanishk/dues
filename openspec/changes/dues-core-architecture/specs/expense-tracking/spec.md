@@ -241,6 +241,23 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **WHEN** an Expense is closed from either draft or open
 - **THEN** its status becomes closed
 
+### Requirement: Deleting an Expense
+The system SHALL let a Claimant, or an admin by session for them, delete an Expense logged by mistake (owner H6, 14 Dec 2026), whatever its status, so that it is gone from every list, read and check: the Expense page, Home and Ready to file, attention items, Possible duplicates and the Claim guard's duplicate checks, Matching, and the Advance. A delete is soft: the Expense and its Bills keep their rows, the audit log records it (from its state to `deleted`), and "Undo" brings it back exactly as it was, but off any Claim. Each of its Bills on a Draft Claim comes off it first, and the draft goes if it empties. In paperless its documents go back to the `inbox` tag, lose their `reimb:*` tag, and have Dues' fields written empty; Dues keeps each document taken, so Intake does not log it again while the delete can still be undone. The preview and the result list every change.
+
+The system MUST refuse a delete, and change nothing, while any of its Bills is on a submitted or reimbursed Claim (`locked`, naming those Bills; recall the Claim first, and the Ledger is never touched); while it is in a Payback link, offered or confirmed (undo or withdraw that first); or while it is either side of a Same thing (undo that first).
+
+#### Scenario: Deleted from a Draft Claim
+- **WHEN** a Claimant deletes E-213, whose B-431 is the only Bill on their Draft Claim
+- **THEN** B-431 comes off the draft, the draft goes, E-213 is gone from every list, and its document is tagged `inbox` without Dues' fields
+
+#### Scenario: Refused on a sent Claim
+- **WHEN** a Claimant deletes E-213 while B-431 is on the submitted Claim 2026/December1
+- **THEN** it is refused as `locked` naming B-431, and nothing changes
+
+#### Scenario: Undo
+- **WHEN** the Claimant undoes the delete of E-213
+- **THEN** E-213 is back with its Bills, none of them on a Claim, and its documents leave the `inbox`
+
 ### Requirement: Bill lifecycle
 The system SHALL give each Bill one status of expected, ready, claimed, reimbursed or cancelled, and SHALL make a Bill ready only when it is Fulfilled and has a paperless-ngx document, except a Bill of kind no bill, which has none and is ready when created.
 

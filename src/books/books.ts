@@ -116,13 +116,14 @@ const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
  * The one place Books loads rows. Scoped to the Actor's Claimant: another Claimant's Expense is
  * simply absent, so callers answer not_found and existence does not leak (design D6). An admin's scope is everyone's.
  */
-async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], everyones = false, withDocuments = false) {
+async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], everyones = false, withDocuments = false, withDeleted = false) {
   const wanted = ids.filter(isUuid);
   if (wanted.length === 0) return [];
   const rows = await q
     .select()
     .from(expenses)
-    .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor))); // everyones: paybackSide's gated read and its Claims only
+    // A deleted Expense is gone from every read and command (DeleteExpense); only its Undo loads it (withDeleted).
+    .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor), withDeleted ? undefined : isNull(expenses.deletedAt))); // everyones: paybackSide's gated read and its Claims only
   if (rows.length === 0) return [];
   const found = rows.map((r) => r.id);
   // Each Bill with the status of the Claim it is on, if any: a Bill is claimed from the moment it is added, draft included.
@@ -203,6 +204,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateKeptPaid: money(row.duplicateKeptPaise, row.currency),
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
+      deleted: row.deletedAt !== null,
       vendor: row.vendor,
       orderRef: row.orderRef,
       proofs: proofRows.filter((d) => d.expenseId === row.id).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
@@ -310,6 +312,14 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const closed = await tx.select({ id: expenses.id }).from(expenses).where(inArray(expenses.duplicateOf, named));
       return [0, [...named, ...closed.map((r) => r.id)]];
     }
+    case "DeleteExpense": {
+      // And any Expense closed as its duplicate: a Same thing kept it, which refuses the delete.
+      if (!isUuid(command.expenseId)) return [0, []];
+      const closed = await tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.duplicateOf, command.expenseId));
+      return [0, [command.expenseId, ...closed.map((r) => r.id)]];
+    }
+    case "UndoDeleteExpense":
+      return [0, [command.expenseId]];
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
       // draft (C3).
@@ -421,7 +431,7 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 }
 
 /** The commands whose Bills' peers the core reads (Slice.peers): Payback links, and what would take a colleague's copy away. */
-const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach"]);
+const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
 const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich"]);
 
@@ -429,7 +439,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
-  const loaded = await loadExpenses(tx, actor, expenseIds, false, NEEDS_DOCUMENTS.has(command.type));
+  const loaded = await loadExpenses(tx, actor, expenseIds, false, NEEDS_DOCUMENTS.has(command.type), command.type === "UndoDeleteExpense");
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   const side = await paybackSide(tx, actor, command);
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], true)) expenses[e.state.id] = e.state;
@@ -554,11 +564,11 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
  * rule: not cancelled, not merged into another, its Expense neither paid back (a colleague's copy is the Payback's Bill
  * now, owner PB2) nor closed as a duplicate (a Bill left there is that duplicate's). Reads `bills` joined to `expenses`.
  */
-const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf));
+const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(expenses.deletedAt));
 
 /**
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
- * the number rules block on, another Claimant's live Bill they block on (no Payback link exists yet, so every such Bill
+ * the number rules block on, another Claimant's live Bill they block on (a deleted Expense's holds nothing: holdsItsFile) (no Payback link exists yet, so every such Bill
  * is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
  * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" is a
  * Possible duplicate attention item, read on its own (duplicates.ts). Unscoped on purpose (design D6); only which rule matched
@@ -650,7 +660,7 @@ async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) 
 // ponytail: loads all of the Actor's open Expenses for each document; narrow by amount and date window if it slows.
 async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const [taken] = await tx.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
-  const mine = eq(expenses.claimantId, actor.claimantId);
+  const mine = and(eq(expenses.claimantId, actor.claimantId), isNull(expenses.deletedAt)); // a deleted Expense matches nothing
   const named = command.read.expenseId?.trim();
   const [namedRow] = named ? await tx.select({ id: expenses.id }).from(expenses).where(and(mine, isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named))) : [];
   const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
@@ -824,6 +834,8 @@ function entityOf(event: Event): [Entity, string] {
     case "OrderRefSaved":
     case "ExpenseCorrected":
     case "ExpenseClosed":
+    case "ExpenseDeleted":
+    case "ExpenseRestored":
     case "ExpenseRemainderWrittenOff":
     case "PaybackLinked":
     case "PaybackLinkUndone":
@@ -1174,6 +1186,10 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "MarkedAsPayback":
       await tx.update(expenses).set({ payback: true }).where(eq(expenses.id, event.expenseId));
+      return;
+    case "ExpenseDeleted":
+    case "ExpenseRestored":
+      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null }).where(eq(expenses.id, event.expenseId));
       return;
     case "PaybackOffered":
     case "PaybackOfferCleared":
@@ -1683,7 +1699,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .from(documentProblems)
         .innerJoin(bills, eq(bills.id, documentProblems.billId))
         .innerJoin(expenses, eq(expenses.id, bills.expenseId))
-        .where(and(ownExpenses(actor), documentProblems.notice))
+        .where(and(ownExpenses(actor), isNull(expenses.deletedAt), documentProblems.notice))
         .orderBy(documentProblems.paperlessId);
       return {
         ok: true as const,

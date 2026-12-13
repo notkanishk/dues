@@ -179,6 +179,7 @@ export async function openWarnings(q: Q) {
         isNotNull(bills.amountPaise),
         eq(expenses.draft, false),
         isNull(expenses.paidBackBy), // a colleague's copy merged into a Payback is that Payback's Bill now (owner PB2)
+        isNull(expenses.deletedAt), // a deleted Expense warns of nothing (DeleteExpense)
         // A Bill a close left on its submitted Claim is still claimed, so still checked; but not one closed as a duplicate:
         // that close is "same thing", which ends the warning (duplicate-guard "Resolving a warning").
         or(isNull(expenses.closedReason), and(isNotNull(bills.leftOnClaim), ne(bills.leftOnClaim, "duplicate"))),
@@ -258,7 +259,7 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto)));
+    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), isNull(expenses.deletedAt)));
   const pairs: Omit<SharedBill, "otherHolders">[] = [];
   for (const same of Map.groupBy(rows, (r) => r.paise).values())
     for (const a of same)
