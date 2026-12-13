@@ -180,6 +180,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         paybackOffered: b.paybackOffered,
         movedFrom: b.movedFrom,
         mergedInto: b.mergedInto,
+        movedOff: b.movedOff,
         autoAttach,
       }));
     const ownRefunds = refundRows

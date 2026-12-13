@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { bills, claims, documents, expenses } from "@/src/db/schema";
+import { bills, claims, documents, expenses, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type BillState, type Command, decide, type ExpenseState, type Job, type Slice } from "./core";
 import { notices } from "./reminders";
@@ -214,6 +214,24 @@ describe("UndoAttach (3.6b)", () => {
   });
 });
 
+// Round 2 P1 on PR #71, through Postgres: the expected Bill an invoice used up is cancelled, and its Undo reopens it.
+describe("an invoice that covers the expected Bill too (owner Q5, Q6)", () => {
+  it("₹4,000.00 delivered and ₹870.00 expected: a ₹4,870.00 invoice uses the expected Bill up; Undo reopens it and the delivered Bill waits again", async () => {
+    const mickey = claimant();
+    const order = await logged(mickey, "online", 487000);
+    const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: order.billId, amount: rupees(400000), fulfilledOn: "2026-11-20" })).events.find((e) => e.type === "BillAdded");
+    if (split?.type !== "BillAdded") throw new Error("expected the delivered Bill");
+    const id = paperlessId();
+    expect(attachedBill(await invoice(mickey, id, 487000))).toBe(split.billId);
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 87000, cancelReason: "cancelled" });
+    expect(await billRow(split.billId)).toMatchObject({ amountPaise: 487000, paperlessId: id });
+    expect(await documentRow(id)).toMatchObject({ autoAttach: expect.objectContaining({ as: "onto", usedUp: [order.billId] }) });
+    ok(await books.execute(mickey, { type: "UndoAttach", billId: split.billId }));
+    expect(await billRow(order.billId)).toMatchObject({ amountPaise: 87000, cancelledAt: null, cancelReason: null });
+    expect(await billRow(split.billId)).toMatchObject({ amountPaise: 400000, paperlessId: null, kind: null });
+  });
+});
+
 describe("MoveAttach (3.6b)", () => {
   it("onto a Bill that does not fit (₹2,100.00 onto a ₹1,500.00 shop's): an extra Bill, its over-coverage reported, and it still files (owner Q6)", async () => {
     const mickey = claimant();
@@ -297,14 +315,47 @@ describe("MoveAttach (3.6b)", () => {
     const paise = randomInt(300000, 900000); // no other test's Bill of this amount warns with the leftover
     const order = await logged(mickey, "online", paise);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
-    const other = await logged(mickey, "shop", 210000, "Duckburg Components", "Wire");
+    // ₹1,500.00 paid there: the ₹2,100.00 invoice lands over its Payment, so it may still be the Order's (marked movedOff).
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
     const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    expect(await billRow(moved)).toMatchObject({ movedOff: order.expenseId });
     expect(await billRow(order.billId)).toMatchObject({ amountPaise: paise });
     const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
     expect(await billRow(leftover)).toMatchObject({ kind: "no_bill", amountPaise: paise, expenseId: order.expenseId });
     expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([
       expect.objectContaining({ rule: "possible_duplicate", billId: leftover, otherId: moved }),
     ]);
+  });
+
+  // Round 2 P2: reimbursed, the moved invoice is its Ledger line in the guard's read; the mark travels with it.
+  it("the moved invoice reimbursed on the other Expense, the Order's remainder claimed later as a No bill: still a Possible duplicate", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000);
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    const claimId = await draft(mickey, [moved]);
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-11-25" }));
+    const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
+    const [line] = await db.select().from(ledgerLines).where(eq(ledgerLines.billId, moved));
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([
+      expect.objectContaining({ rule: "possible_duplicate", billId: leftover, otherId: line!.id }),
+    ]);
+  });
+
+  // Round 2 P3: a Move onto the Expense the invoice was for, fitting it exactly, is not marked: its leftover never warns.
+  it("a Move that fits the other Expense exactly is not marked, so the Order's leftover claimed later does not warn", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000);
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = await logged(mickey, "shop", 210000, "Duckburg Components", "Wire");
+    const moved = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    expect(await billRow(moved)).toMatchObject({ movedOff: null });
+    const leftover = attachedBill(ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "claim_without_bill" })));
+    expect((await itemsOf(mickey)).filter((i) => i.rule === "possible_duplicate" && i.billId === leftover)).toEqual([]);
   });
 
   it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {

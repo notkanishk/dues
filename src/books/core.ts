@@ -400,7 +400,8 @@ export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly b
  * What an automatic attach did, kept with its document (documents.auto_attach) so UndoAttach restores it exactly. onto: the
  * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's waiting
  * Bill (expected or delivered); added: a new Bill. moved: each amount moved onto (+) or off (−) a waiting Bill for this
- * attach, as it happened: a split's own, then each later Reading's; Undo moves each back exactly (movedBack). orderRef: the order
+ * attach, as it happened: a split's own, then each later Reading's; Undo moves each back exactly (movedBack). usedUp: the
+ * waiting Bills (or the Order's leftover No bill) it or a Reading used up, cancelled; Undo reopens each. orderRef: the order
  * number it saved. unmatched: the Expense kind and order number Intake would have logged it with on no match. notice:
  * the Notice is still to be acknowledged.
  */
@@ -410,6 +411,7 @@ export type AutoAttach = {
   readonly unmatched: { readonly kind: LogExpense["kind"]; readonly orderRef: string | null };
   readonly notice: boolean;
   readonly moved: readonly { readonly billId: string; readonly paise: number }[];
+  readonly usedUp?: readonly string[];
 } & ({ readonly as: "onto"; readonly before: AttachedFields } | { readonly as: "split" } | { readonly as: "added" });
 /** The Bill fields an attach onto a waiting Bill writes over. */
 export type AttachedFields = {
@@ -768,10 +770,12 @@ export type Rejected = {
    * Claim does not take it, is on a Draft Claim (billIds). Filing's
    * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment (overCovered). UndoAttach's and
    * MoveAttach's "expected_changed": a waiting Bill can no longer take back exactly what the attach moved (movedBack).
+   * KeepWhich's "undo_close_out": the pair is a Move's invoice and the leftover No bill of the Order it left; undo that
+   * Order's close-out (UndoCloseOrder) instead.
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    * DeleteExpense's "same_thing": it was closed as a duplicate by a Same thing (UndoKeepWhich undoes that).
    */
-  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "expected_changed" | "partial_import";
+  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "expected_changed" | "undo_close_out" | "partial_import";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -804,7 +808,7 @@ export type BillState = {
   cancelled: boolean;
   /** How "No more invoices" closed out this expected Bill; null unless closed out (W2.9). */
   closedAs: CloseChoice | null;
-  /** The expected Bill a leftover's No bill came from. */
+  /** The expected Bill a leftover's No bill came from, or the delivered waiting Bill an invoice split off (owner Q5). */
   fromBillId: string | null;
   /** The Refund received short a shortfall's No bill came from (A3b); absent or null otherwise. */
   fromRefundId?: string | null;
@@ -832,6 +836,8 @@ export type BillState = {
   mergedInto?: string | null;
   /** What the automatic attach that gave it its document did (documents.auto_attach); absent or null: not auto-attached. */
   autoAttach?: AutoAttach | null;
+  /** The Expense a Move took its document off, when it landed over the Payment or as an extra Bill (bills.moved_off). */
+  movedOff?: string | null;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -1150,7 +1156,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     // An automatic attach is said once and can be undone (bill-matching "Dues says what an auto-attach did"): never one
     // its Expense ID named, nor one under a Check (its own item asks).
     const unmatched = { kind: read.platform ? ("online" as const) : (command.kind ?? "shop"), orderRef };
-    const auto = proposal.type === "attach" && !namedOpen ? autoAttached(expense, attached, total, savesRef, unmatched) : null;
+    const auto = proposal.type === "attach" && !namedOpen ? autoAttached(expense, attached, savesRef, unmatched) : null;
     return ok([
       ...attached,
       ...(proposal.type === "attachWithCheck" ? [{ type: "CheckRaised" as const, billId: attachedId, expenseId: expense.id, couldAlsoBe: [...proposal.others] }] : []),
@@ -1188,13 +1194,25 @@ export function entryAttached(expense: ExpenseState | undefined, command: LogDoc
   return { ...entry, kind, billNo, ...(vendor && { vendor }), ...(gstin && { gstin }) };
 }
 
-/** What attachDocument's events did to the Expense, for its Undo: onto the waiting Bill (its values before), a split, or a new Bill. */
-function autoAttached(expense: ExpenseState, attached: readonly Event[], total: Money, orderRef: string | null, unmatched: AutoAttach["unmatched"]): AutoAttach {
-  const [first] = attached;
-  const saved = { expenseId: expense.id, notice: true, unmatched, moved: [], ...(orderRef && { orderRef }) };
-  if (first?.type === "BillDocumentAttached") return { ...saved, as: "onto", before: attachedFields(expense.bills.find((b) => b.id === first.billId)!) };
-  if (first?.type === "ExpectedBillReduced") return { ...saved, as: "split", moved: [{ billId: first.billId, paise: -total.paise }] };
-  return { ...saved, as: "added" };
+/**
+ * What attachDocument's events did to the Expense, for its Undo: onto the waiting Bill (its values before), a split, or a new
+ * Bill; and what it moved off or used up of the Bills still waiting (movesOf).
+ */
+function autoAttached(expense: ExpenseState, attached: readonly Event[], orderRef: string | null, unmatched: AutoAttach["unmatched"]): AutoAttach {
+  const landed = attached.at(-1);
+  const saved = { expenseId: expense.id, notice: true, unmatched, ...movesOf(expense, attached), ...(orderRef && { orderRef }) };
+  if (landed?.type === "BillDocumentAttached") return { ...saved, as: "onto", before: attachedFields(expense.bills.find((b) => b.id === landed.billId)!) };
+  // A split: the one Bill it reduced gave exactly this invoice's amount.
+  const split = saved.moved.length === 1 && landed?.type === "BillAdded" && -saved.moved[0]!.paise === landed.amount?.paise;
+  return { ...saved, as: split ? "split" : "added" };
+}
+/** Each amount these events moved onto (+) or off (−) a Bill of the Expense, and each Bill they used up (cancelled). */
+function movesOf(expense: ExpenseState, events: readonly Event[]) {
+  const moved = events.flatMap((e) =>
+    e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased" ? [{ billId: e.billId, paise: e.amount.paise - expense.bills.find((b) => b.id === e.billId)!.amount!.paise }] : [],
+  );
+  const usedUp = events.flatMap((e) => (e.type === "BillCancelled" ? [e.billId] : []));
+  return { moved, ...(usedUp.length && { usedUp }) };
 }
 
 /**
@@ -1247,22 +1265,28 @@ export function attachRefusal(slice: Pick<Slice, "expenses" | "peers">, expense:
   if (bill.paidBackInto || bill.mergedInto || bill.movedFrom || bill.leftOnClaim || paybackLinked(slice, bill)) return reject("invalid_transition");
   if (Object.values(slice.expenses).some((e) => e.bills.some((b) => b.mergedInto === bill.id))) return reject("invalid_transition");
   if (!Array.isArray(attach.moved)) return reject("invalid_transition"); // a record from before its moves were kept
-  if (!movedBack(expense, attach.moved)) return { ...reject("invalid_transition"), detail: "expected_changed" };
+  if (!movedBack(expense, attach)) return { ...reject("invalid_transition"), detail: "expected_changed" };
   return null;
 }
 
 /**
- * What Undo moves back onto (or off) each waiting Bill the attach moved (AutoAttach.moved), exactly: an expected one, or a
- * delivered one its split took from (owner Q5); null when one can no longer take it: gone, closed out, given its document,
- * claimed, or it would reach zero or less. Goods arriving since does not refuse it: the Bill still waits for its invoice.
+ * What Undo moves back onto (or off) each waiting Bill the attach moved (AutoAttach.moved), exactly: an expected one, a
+ * delivered one its split took from (owner Q5), or the Order's leftover No bill; each it used up is reopened first (usedUp).
+ * Null when one can no longer take it: gone, closed out, given its document, claimed, or it would reach zero or less. Goods
+ * arriving since does not refuse it: the Bill still waits for its invoice.
  */
-function movedBack(expense: ExpenseState, moved: AutoAttach["moved"]): Event[] | null {
-  const events: Event[] = [];
-  for (const [billId, moves] of Map.groupBy(moved, (m) => m.billId)) {
+function movedBack(expense: ExpenseState, attach: Pick<AutoAttach, "moved" | "usedUp">): Event[] | null {
+  const usedUp = [...new Set(attach.usedUp)];
+  const reopened = expense.bills.filter((b) => usedUp.includes(b.id) && b.cancelled && !b.closedAs);
+  if (reopened.length !== usedUp.length) return null;
+  const bills = expense.bills.map((b) => (usedUp.includes(b.id) ? { ...b, cancelled: false } : b));
+  const events: Event[] = reopened.map((b) => ({ type: "ExpectedBillReopened", billId: b.id, expenseId: expense.id }));
+  if (!bills.filter((b) => usedUp.includes(b.id)).every(takesExcess)) return null;
+  for (const [billId, moves] of Map.groupBy(attach.moved, (m) => m.billId)) {
     const by = -moves.reduce((t, m) => t + m.paise, 0);
     if (by === 0) continue;
-    const waiting = expense.bills.find((b) => b.id === billId);
-    if (!waiting || !awaitsDocument(waiting)) return null;
+    const waiting = bills.find((b) => b.id === billId);
+    if (!waiting || !takesExcess(waiting)) return null;
     const amount = sum([waiting.amount!, { paise: by, currency: waiting.amount!.currency }]);
     if (amount.paise <= 0) return null;
     events.push({ type: by < 0 ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId, expenseId: expense.id, amount });
@@ -1281,7 +1305,7 @@ function attachUndone(expense: ExpenseState, bill: BillState, toExpenseId: strin
     ...offDraft(expense.id, [bill]),
     { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId, over },
     attach.as === "onto" ? { type: "BillDocumentDetached", ...at, restored: attach.before } : { type: "BillWithdrawn", ...at, amount: bill.amount! },
-    ...movedBack(expense, attach.moved)!,
+    ...movedBack(expense, attach)!,
     ...(attach.orderRef && expense.orderRef === attach.orderRef ? [{ type: "OrderRefCleared" as const, expenseId: expense.id, orderRef: attach.orderRef }] : []),
   ];
 }
@@ -1314,22 +1338,53 @@ function attachDocument(
   total: Money,
   doc: AttachDoc & { billDate: string },
   newBillId: string,
-): (Extract<Event, { type: "BillDocumentAttached" | "BillAdded" | "ExpectedBillReduced" }> & { billId: string })[] {
+): Extract<Event, { type: "BillDocumentAttached" | "BillAdded" | "ExpectedBillReduced" | "BillCancelled" }>[] {
   const waiting = expense.bills.filter(awaitsDocument);
   const several = waiting.length > 1;
-  const onto = waiting.find((b) => (b.fulfilledOn && !several) || b.amount!.paise === total.paise);
-  if (onto) return [{ type: "BillDocumentAttached", billId: onto.id, expenseId: expense.id, amount: total, fulfilledOn: onto.fulfilledOn ?? doc.billDate, ...doc }];
-  const added = { type: "BillAdded" as const, billId: newBillId, expenseId: expense.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: null, ...doc };
+  const exact = waiting.find((b) => (b.fulfilledOn && !several) || b.amount!.paise === total.paise);
   const delivered = waiting.filter((b) => b.fulfilledOn);
   const largerDelivered = delivered.find((b) => b.amount!.paise > total.paise);
   const largerExpected = waiting.find((b) => !b.fulfilledOn && b.amount!.paise > total.paise);
-  const split = largerDelivered ?? largerExpected;
+  const split = exact ? undefined : (largerDelivered ?? largerExpected);
+  // A delivered Bill it splits is its source, so a later Reading gives or takes there, auto-attached or not (review P2).
+  const added = { type: "BillAdded" as const, billId: newBillId, expenseId: expense.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: split?.fulfilledOn ? split.id : null, ...doc };
   if (split) return [{ type: "ExpectedBillReduced", billId: split.id, expenseId: expense.id, amount: minus(split.amount!, total) }, added];
-  // Larger than every waiting Bill: the largest delivered one takes it whatever the amount, the excess a Mismatch (owner Q6).
+  // Larger than every waiting Bill: the largest delivered one takes it whatever the amount.
   const largest = delivered.reduce<BillState | undefined>((top, b) => (top && top.amount!.paise >= b.amount!.paise ? top : b), undefined);
-  if (largest) return [{ type: "BillDocumentAttached", billId: largest.id, expenseId: expense.id, amount: total, fulfilledOn: largest.fulfilledOn!, ...doc }];
-  return [added];
+  const onto = exact ?? largest;
+  const landed = onto ? { type: "BillDocumentAttached" as const, billId: onto.id, expenseId: expense.id, amount: total, fulfilledOn: onto.fulfilledOn ?? doc.billDate, ...doc } : added;
+  // However far the Bills then exceed the Payment, the invoice covers goods the Order still waits for (it is more than the
+  // Bill it lands on and the Payment still uncovered): that much comes off the expected Bill, used up when it is all, so the
+  // Order no longer waits for them (review P1); any further excess is a Mismatch, the higher value (owner Q6).
+  const open = openAmount(expense);
+  const over = open && total.paise - (onto?.amount!.paise ?? 0) - open.paise;
+  return [...(over && over > 0 ? takeOff(expense, over) : []), landed];
 }
+
+/**
+ * `paise` more an invoice covers than its Bill held, off the Bills still waiting for it, in turn: `first` (the delivered Bill
+ * it split off), the expected Bill, then the Order's leftover No bill (not the one `grown`) while it is off every Claim. Each is reduced, or used
+ * up when it is all: cancelled with no Refund, as a Bill a moved one fulfils (MoveBill, W4.3). What is left after them is a
+ * Mismatch, never refused (owner Q6, Q9).
+ */
+function takeOff(expense: ExpenseState, paise: number, first?: BillState, grown?: string) {
+  const leftover = expense.bills.find((b) => b.id !== grown && isLeftover(b) && takesExcess(b) && !refundedOf(expense, b.id).paise);
+  const order = [first, expense.bills.find(isExpected), leftover];
+  const events: Extract<Event, { type: "ExpectedBillReduced" | "BillCancelled" }>[] = [];
+  let left = paise;
+  for (const b of new Set(order)) {
+    if (!b || left <= 0) continue;
+    const at = { billId: b.id, expenseId: expense.id };
+    if (b.amount!.paise > left) events.push({ type: "ExpectedBillReduced", ...at, amount: { ...b.amount!, paise: b.amount!.paise - left } });
+    else events.push({ type: "BillCancelled", ...at, reason: "cancelled" });
+    left -= b.amount!.paise;
+  }
+  return events;
+}
+/** An Order's leftover claimed as a No bill (Claim without a bill). */
+const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId !== null;
+/** A Bill an invoice's excess may come off, or its Undo give back to: still waiting for its document, or a leftover No bill off every Claim. */
+const takesExcess = (b: BillState) => awaitsDocument(b) || (isLeftover(b) && !b.cancelled && !b.claim && !!b.amount);
 
 /**
  * Decides a command. Whatever path took a draft Claim's last Bill, the draft is removed in the same command, named last
@@ -1579,9 +1634,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Only a value the document shows can differ from it; a remark is the Claimant's own.
       const differs = bill.differs || (bill.paperlessId !== null && Object.keys(read).length > 0);
       const { from, to } = changes.amount ?? {};
-      // An invoice that split a delivered waiting Bill gives or takes its difference there while that Bill waits (owner Q5).
-      const splitFrom = bill.autoAttach?.as === "split" ? expense.bills.find((b) => b.id === bill.autoAttach!.moved[0]?.billId && awaitsDocument(b)) : undefined;
-      const moved = bill.fulfilledOn && from && to ? moveExpected(expense, from.paise - to.paise, splitFrom) : [];
+      // An invoice that split a delivered waiting Bill gives or takes its difference there while that Bill waits (owner Q5),
+      // however it was attached (review P2). Grown, it takes what it covers more off the Bills still waiting, using them up
+      // rather than refusing (review P3); shrunk, it gives it back to its source, else the expected Bill.
+      const splitFrom = bill.kind !== "no_bill" && bill.fromBillId ? expense.bills.find((b) => b.id === bill.fromBillId && awaitsDocument(b)) : undefined;
+      const by = bill.fulfilledOn && from && to ? from.paise - to.paise : 0;
+      // Grown, it takes off as much as the Bills then exceed the Payment, at least its growth (as an attach does, attachDocument).
+      const over = -by - Math.min(0, openAmount(expense)?.paise ?? 0);
+      const moved = by < 0 ? takeOff(expense, over, splitFrom, bill.id) : moveExpected(expense, by, splitFrom);
       if (!Array.isArray(moved)) return moved;
       // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
       const typed = bill.paperlessId === null ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
@@ -1622,10 +1682,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const events = corrected.events.filter((e) => e.type !== "FieldsConfirmed");
       // What it moved onto or off a waiting Bill is kept with an automatic attach, so its Undo moves exactly that back.
       const attach = bill.autoAttach;
-      const moved = events.flatMap((e) =>
-        e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased" ? [{ billId: e.billId, paise: e.amount.paise - expense.bills.find((b) => b.id === e.billId)!.amount!.paise }] : [],
-      );
-      if (attach && Array.isArray(attach.moved) && moved.length) events.push({ type: "AutoAttached", billId: bill.id, expenseId: expense.id, paperlessId: bill.paperlessId, attach: { ...attach, moved: [...attach.moved, ...moved] } });
+      const { moved, usedUp } = movesOf(expense, events.filter((e) => !("billId" in e) || e.billId !== bill.id));
+      if (attach && Array.isArray(attach.moved) && (moved.length || usedUp))
+        events.push({ type: "AutoAttached", billId: bill.id, expenseId: expense.id, paperlessId: bill.paperlessId, attach: { ...attach, moved: [...attach.moved, ...moved], ...(usedUp && { usedUp: [...(attach.usedUp ?? []), ...usedUp] }) } });
       const mine = events.find((e) => e.type === "BillCorrected" && e.billId === bill.id);
       if (mine?.type === "BillCorrected") return ok(events.map((e) => (e === mine ? { ...mine, changes: { ...mine.changes, ...read }, differs: bill.differs } : e)));
       return ok(Object.keys(read).length ? [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes: read, differs: bill.differs }, ...events] : events);
@@ -1731,6 +1790,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!CLOSE_CHOICES.includes(command.choice)) return rejectField("choice");
       // A leftover under ₹10 is asked only "Close the order?", whose yes is Not claiming (decision 55).
       if (remainder.paise < LEFTOVER_QUESTION_FROM.paise && command.choice !== "not_claiming") return rejectField("choice");
+      // Claimed without a bill: only what the Payment leaves uncovered by everything else, so the Order never claims more
+      // than its Payment or its Bills' own total, whichever is higher (review P1, owner Q6); nothing uncovered, nothing to claim.
+      const open = openAmount(expense);
+      const uncovered = open ? Math.min(remainder.paise, Math.max(0, open.paise + remainder.paise)) : remainder.paise;
+      if (command.choice === "claim_without_bill" && uncovered === 0) return rejectField("choice");
       const [newId] = slice.newIds as [string];
       const at = { billId: bill.id, expenseId: expense.id };
       const made: Event =
@@ -1742,7 +1806,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
                 billId: newId,
                 expenseId: expense.id,
                 kind: "no_bill",
-                amount: remainder,
+                amount: { ...remainder, paise: uncovered },
                 // ponytail: the Payment's date; the spec names none for a leftover's No bill.
                 fulfilledOn: expense.paidOn,
                 description: expense.whatFor,
@@ -2086,6 +2150,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const closing = holderOf(slice, command.keep === command.billId ? command.otherId : command.billId);
       if (!kept || !closing) return reject("not_found"); // a Ledger line, or another Claimant's Bill the Actor does not reach
       if (!slice.warned) return reject("invalid_transition"); // no open Possible duplicate: answered "Different", or none
+      // A Move's invoice and the leftover No bill of the Order it left: closing either Expense would drop the other's purchase.
+      // The answer is on the Order: undo its close-out (UndoCloseOrder), so the leftover goes and the Order waits again.
+      const [a, b] = [command.billId, command.otherId].map((id) => holderOf(slice, id)?.bills.find((x) => x.id === id));
+      const movedOffLeftover = (m?: BillState, l?: BillState) => !!m?.movedOff && !!l && isLeftover(l) && holderOf(slice, l.id)?.id === m.movedOff;
+      if (movedOffLeftover(a, b) || movedOffLeftover(b, a)) return { ...reject("invalid_transition"), detail: "undo_close_out" };
       const decided = keepWhich(slice, kept, closing);
       // A refusal says whether keeping the other one would be taken.
       return decided.ok || !keepWhich(slice, closing, kept).ok ? decided : { ...decided, keepOther: true };
@@ -2243,12 +2312,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
             : [{ type: "BillAdded" as const, billId: slice.newIds[0]!, expenseId: target.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: null, ...doc }];
       // Any over it reports is a Mismatch, as for any over-covered Expense: filing is not blocked (owner Q6, 14 Dec 2026).
       const landed = placed.at(-1) as Extract<Event, { type: "BillAdded" | "BillDocumentAttached" }>;
-      // Marked with the Expense it left, so a leftover No bill claimed there later warns as a Possible duplicate.
-      const attached: Event[] = [...placed.slice(0, -1), { ...landed, movedOff: expense.id }];
       const orderRef = attach.unmatched.orderRef;
       const saves: Event[] = orderRef && !target.orderRef ? [{ type: "OrderRefSaved", expenseId: target.id, orderRef }] : [];
-      const after = [...attachUndone(expense, bill, target.id, null), ...attached, ...saves].reduce(apply, slice);
+      const after = [...attachUndone(expense, bill, target.id, null), ...placed, ...saves].reduce(apply, slice);
       const over = overOf(after.expenses[target.id]!);
+      // Landed over the Payment or as an extra Bill, it may still be the first Expense's purchase: marked with the Expense it
+      // left, so a leftover No bill claimed there later warns as a Possible duplicate. A Move that fits is not marked.
+      const extra = !entry && !fitsAmount(target, total);
+      const attached: Event[] = over || extra ? [...placed.slice(0, -1), { ...landed, movedOff: expense.id }] : placed;
       // An entry on a Draft Claim keeping its own amount stays in paperless's Inbox for review, as from Intake.
       const held = landed.type === "BillDocumentAttached" && landed.differs;
       return ok([...attachUndone(expense, bill, target.id, over), ...attached, ...saves], held ? [] : [linked(landed.billId)]);
@@ -2367,8 +2438,8 @@ function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBloc
 function overCovered(expense: ExpenseState): Money | null {
   const over = overOf(expense);
   // Only an excess as large as a moved Bill's claimable amount could be that Bill claimed twice; less is a Mismatch (review P2-3).
-  const double = over && expense.bills.some((b) => b.movedFrom && !b.cancelled && claimableOf(expense, b).amount!.paise <= over.paise);
-  return double ? over : null;
+  const excessCoversMovedBill = over && expense.bills.some((b) => b.movedFrom && !b.cancelled && claimableOf(expense, b).amount!.paise <= over.paise);
+  return excessCoversMovedBill ? over : null;
 }
 
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */

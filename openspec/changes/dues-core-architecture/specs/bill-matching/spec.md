@@ -49,7 +49,7 @@ The system SHALL attach a bill of exactly the Open amount automatically as a Ful
 
 ### Requirement: A smaller invoice splits the Order
 The system SHALL attach a bill smaller than an online Expense's Open amount automatically, splitting the Order's expected Bill, when the date is within the window AND the order number or the shop matches. The shop includes the platform and learned aliases. Otherwise the bill MUST attach to the best candidate with a Check. An invoice that could split an Order but exactly matches another candidate MUST raise a Check and MUST NOT split it.
-Where several Bills of the Order wait for their invoice, the bill SHALL go onto the one of exactly its amount; else, when it is smaller than a delivered Bill waiting for its invoice, it SHALL split that Bill the same way (the waiting Bill keeps the rest); else it splits the expected Bill; else, larger than every waiting Bill, it SHALL go onto the largest delivered one whatever the amount, the excess a Mismatch that never blocks filing (owner Q6). It MUST NOT be added as a new Bill beside a waiting Bill, so one purchase never ends up split across two Expenses (owner Q5, 14 Dec 2026). A later Reading or correction of an invoice that split a delivered waiting Bill SHALL move its difference onto that Bill while it still waits; otherwise onto the expected Bill.
+Where several Bills of the Order wait for their invoice, the bill SHALL go onto the one of exactly its amount; else, when it is smaller than a delivered Bill waiting for its invoice, it SHALL split that Bill the same way (the waiting Bill keeps the rest); else it splits the expected Bill; else, larger than every waiting Bill, it SHALL go onto the largest delivered one whatever the amount. It MUST NOT be added as a new Bill beside a waiting Bill, so one purchase never ends up split across two Expenses (owner Q5, 14 Dec 2026). What an invoice covers beyond the Bill it lands on and the Payment still uncovered is goods the Order still waits for: that much SHALL come off the expected Bill, which is used up (cancelled, no Refund) when it is all, so the Order no longer waits for goods an invoice covers; any further excess is a Mismatch that never blocks filing (owner Q6). A later Reading or correction of an invoice that split a delivered waiting Bill SHALL move its difference onto that Bill while it still waits, however the invoice was attached (automatically, by its Expense ID, or under a Check); otherwise onto the expected Bill. A Reading or correction that grows an invoice SHALL take the growth off the Bills still waiting in the same way, using one up when it reaches ₹0, never refusing the Reading. Undo SHALL give back exactly what was taken, reopening each Bill used up.
 
 #### Scenario: Several Bills waiting: a smaller invoice splits the delivered one
 - **WHEN** a ₹4,870.00 Order has ₹870.00 still expected and a delivered ₹4,000.00 Bill waiting for its invoice, and a ₹2,100.00 Invoice of it arrives
@@ -62,8 +62,13 @@ Where several Bills of the Order wait for their invoice, the bill SHALL go onto 
 - **AND** a later ₹2,000.00 Invoice goes onto the delivered Bill exactly
 
 #### Scenario: Larger than every waiting Bill
-- **WHEN** that Order (₹4,000.00 delivered and waiting, ₹870.00 expected) meets a ₹4,100.00 Invoice, or a ₹4,870.00 one covering both
-- **THEN** it goes onto the delivered Bill, no Bill is added, and the Bills then exceed the Payment: a Mismatch that does not block filing
+- **WHEN** that Order (₹4,000.00 delivered and waiting, ₹870.00 expected) meets a ₹4,100.00 Invoice
+- **THEN** it goes onto the delivered Bill, no Bill is added, and ₹770.00 is still expected; a later ₹770.00 Invoice goes onto the expected Bill
+- **AND** a ₹4,870.00 Invoice instead uses the expected Bill up: the Order is ready to file with no Mismatch; a ₹5,000.00 one leaves a ₹130.00 Mismatch that does not block filing
+
+#### Scenario: A Reading grows a split invoice to the whole delivery
+- **WHEN** the ₹2,100.00 Invoice that split the delivered ₹4,000.00 Bill is read again as ₹4,000.00
+- **THEN** the delivered Bill is used up, the Invoice is ₹4,000.00, ₹870.00 is still expected, and Undo restores the delivered Bill's ₹4,000.00
 
 #### Scenario: Order number matches
 - **WHEN** a ₹2,100.00 Invoice dated within the window carries the order number of a ₹4,870.00 online Expense with an expected Bill of ₹4,870.00

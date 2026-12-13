@@ -865,10 +865,12 @@ describe("Bill corrections", () => {
       bills: [{ amount: rupees(200000), status: "expected" }, { amount: rupees(100000), differs: true }],
     });
 
-    // ₹3,000.00 would leave nothing expected: refused, nothing changes.
-    expect(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(300000) })).toEqual({ ok: false, reason: "validation", field: "amount" });
     ok(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(150000) }));
     expect((await read(mickey, expenseId)).bills.map((b) => b.amount?.paise)).toEqual([150000, 150000]);
+    // ₹3,000.00 covers what was still expected: the expected Bill is used up (cancelled, no Refund), never refused (round 2 P3).
+    const whole = ok(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(300000) }));
+    expect(whole.events[1]).toEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "cancelled" });
+    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ status: "cancelled" }, { amount: rupees(300000) }] });
   });
 });
 

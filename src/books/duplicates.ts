@@ -37,7 +37,7 @@ export type Seen = {
   /** A Bill a Move (MoveAttach) brought here: the Expense it took the document off. */
   readonly movedOff?: string | null;
   /** A Bill that is an Order's leftover claimed as a No bill (Claim without a bill). */
-  readonly leftover?: boolean;
+  readonly leftover?: boolean | null;
 };
 /** One Bill's Possible duplicate: the Bill it is about (always the Claimant's own) and the Bill or Ledger line it meets. */
 export type DuplicateWarning = { readonly billId: string; readonly claimantId: string; readonly otherId: string; readonly otherClaimantId: string };
@@ -67,6 +67,8 @@ export const sellerColumns = { vendor: bills.vendor, gstin: bills.gstin };
  * Read as the colleague's seller, it made every Payback a known other seller of the shared Bill, so the pair warned as a
  * Possible duplicate and showed the payer the colleague's Bill id (owner PB4).
  */
+/** An Order's leftover claimed as a No bill (Claim without a bill); null on a Ledger line with no Bill behind it. */
+const leftover = sql<boolean | null>`${bills.kind} = 'no_bill' and ${bills.fromBillId} is not null`;
 const vendorOrPayee = sql<string | null>`coalesce(${expenses.vendor}, case when ${expenses.payback} then null else ${expenses.payee} end)`;
 
 const numbered = (s: Seen) => normaliseBillNo(s.billNo ?? "") !== "";
@@ -182,7 +184,7 @@ export async function openWarnings(q: Q) {
       vendor: vendorOrPayee,
       stored: sellerColumns,
       movedOff: bills.movedOff,
-      leftover: sql<boolean>`${bills.kind} = 'no_bill' and ${bills.fromBillId} is not null`,
+      leftover,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -213,6 +215,9 @@ export async function openWarnings(q: Q) {
       paise: ledgerLines.amountPaise,
       date: sql<string | null>`coalesce(${ledgerLines.billDate}, ${expenses.paidOn})::text`,
       vendor: vendorOrPayee,
+      // A reimbursed Bill is its Ledger line here, so a Move's mark and a leftover travel with it (review P2).
+      movedOff: bills.movedOff,
+      leftover,
     })
     .from(ledgerLines)
     .leftJoin(bills, eq(ledgerLines.billId, bills.id))
