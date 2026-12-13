@@ -181,14 +181,14 @@ describe("download", () => {
 
   it("refuses a declared length over the cap without reading it", async () => {
     // Bun.serve rewrites Content-Length, so a raw socket declares it, sends a few bytes and stalls: reading the body
-    // would time out, so contract_mismatch means it was refused unread.
+    // would time out, so too_big means it was refused unread.
     const raw = createServer((socket) =>
       socket.once("data", () => socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: ${MAX_BYTES + 1}\r\n\r\n%PDF-1.7`)),
     );
     await new Promise<void>((done) => raw.listen(0, "127.0.0.1", done));
     try {
       const { port } = raw.address() as { port: number };
-      expect(await adapter(`http://127.0.0.1:${port}`, { timeoutMs: 300 }).download(101, "original")).toMatchObject({ status: "contract_mismatch" });
+      expect(await adapter(`http://127.0.0.1:${port}`, { timeoutMs: 300 }).download(101, "original")).toEqual({ status: "too_big" });
     } finally {
       raw.close();
       raw.unref();
@@ -206,7 +206,7 @@ describe("download", () => {
       },
     });
     const { url } = fixtureServer({ "GET /api/documents/101/download/": { body, headers: { "content-type": "application/pdf" } } });
-    expect(await adapter(url, { timeoutMs: 10_000 }).download(101, "original")).toMatchObject({ status: "contract_mismatch" });
+    expect(await adapter(url, { timeoutMs: 10_000 }).download(101, "original")).toEqual({ status: "too_big" });
   });
 
   it("times out a body that stalls", async () => {

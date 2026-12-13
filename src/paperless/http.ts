@@ -181,7 +181,7 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       const sent = await send("GET", `api/documents/${id}/download/`, { query: kind === "original" ? { original: "true" } : {} });
       if (sent.status !== "ok") return sent;
       const { res, signal } = sent.value;
-      const tooBig = mismatch(`document ${id} is over ${MAX_BYTES} bytes`);
+      const tooBig: Failure = { status: "too_big" };
       if (Number(res.headers.get("content-length")) > MAX_BYTES) {
         await res.body?.cancel().catch(() => {});
         return tooBig;

@@ -1,0 +1,451 @@
+// The Claim package build through its one function, on a real Postgres with fake converter, Paperless and shrinker
+// (claims "Claim naming", "Claim form", "Mail attachments fit Gmail's limit"; tasks 4.5, 4.7, 4.8). Fresh Claimants in
+// every test; invented shops, numbers and amounts; cartoon names.
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { eq } from "drizzle-orm";
+import PizZip from "pizzip";
+import { describe, expect, it, vi } from "vitest";
+import { createBooks, type Result } from "@/src/books/books";
+import type { Actor } from "@/src/books/core";
+import { db } from "@/src/db/index";
+import { sha256Of } from "@/src/books/funds";
+import { bills, documents } from "@/src/db/schema";
+import { gotenberg } from "@/src/gotenberg/gotenberg";
+import type { Paperless } from "@/src/paperless/paperless";
+import type { Page, PageDocument, PageTextSource } from "@/src/reading/page-text";
+import { pdfiumTextLayer, type TextLayer } from "@/src/reading/pdfium-text-layer";
+import { buildClaimPackage, type PackageDeps } from "./claim-package";
+
+let now = new Date("2026-11-20T10:00:00.000Z");
+const books = createBooks({ db, now: () => now, enqueue: async () => {} });
+const GENERIC = new Uint8Array(readFileSync("src/claims/claim-form.docx"));
+const PROFILE = { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" };
+const MAIL = { to: ["accounts@example.org"], cc: [], subject: "Reimbursement {claim_name}", body: "Please find {claim_name} for {total}.\n{breakdown}" };
+const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
+const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
+const ok = (result: Result) => {
+  if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
+  return result;
+};
+const text = (b: Uint8Array) => new TextDecoder().decode(b);
+const documentXml = (docx: Uint8Array) => new PizZip(docx).file("word/document.xml")!.asText();
+
+/** A Fund of the Actor's own with the mail above, no form file and the default patterns unless given. */
+const fund = async (actor: Actor, fields: Record<string, unknown> = {}) => {
+  const event = ok(await books.execute(actor, { type: "CreateFund", name: `Toontown grant ${randomUUID().slice(0, 6)}`, mail: MAIL, ...fields })).events[0];
+  if (event?.type !== "FundCreated") throw new Error("expected FundCreated");
+  return event.fundId;
+};
+/** A paperless document id no other test or run has used: the same document on two Bills is a shared duplicate. */
+const newDoc = () => 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
+/** The fake Paperless's file for a document: 400 bytes of its own. */
+const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i + id) % 251);
+/**
+ * A shop Expense in this Fund whose Bill is a document in Paperless, taken by Dues for the Claimant with that file's
+ * checksum (no command attaches one yet: as claims.test.ts).
+ */
+const billed = async (actor: Actor, fundId: string, paise: number, whatFor: string, set: Partial<typeof bills.$inferInsert> = {}, log: { payee?: string; payback?: boolean } = {}) => {
+  const doc = newDoc();
+  const [logged, added] = ok(
+    await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-12", payee: "Gizmo Parts Bazaar", whatFor, fundId, ...log }),
+  ).events;
+  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
+  await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-11-12", paperlessId: doc, ...set }).where(eq(bills.id, added.billId));
+  await db.insert(documents).values({ paperlessId: doc, claimantId: actor.claimantId, billId: added.billId, checksum: sha256Of(fileOf(doc)) });
+  return added.billId;
+};
+const noBill = async (actor: Actor, fundId: string, paise: number) => {
+  const added = ok(await books.execute(actor, { type: "LogNoBillEntry", kind: "service", amount: rupees(paise), paidOn: "2026-11-13", whatFor: "Auto to hardware market", fundId })).events[1];
+  if (added?.type !== "BillAdded") throw new Error("expected a Bill");
+  return added.billId;
+};
+const draft = async (actor: Actor, ...billIds: string[]) => {
+  const created = ok(await books.execute(actor, { type: "CreateClaim", billIds })).events[0];
+  if (created?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
+  return created.claimId;
+};
+const labelOf = async (actor: Actor, claimId: string) => {
+  const read = await books.claim(actor, claimId);
+  if (!read.ok) throw new Error("expected the Claim");
+  return read.claim.label;
+};
+
+/** Paperless holding every document as a 400-byte PDF; none at all when `gone`. */
+const paperlessWith = (gone = false): PackageDeps["paperless"] => ({
+  async getDocument(id) {
+    return gone ? { status: "not_found" } : { status: "ok", value: { id, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12" } };
+  },
+  async download(id, kind) {
+    if (kind !== "original") throw new Error("the mail carries originals");
+    return gone ? { status: "not_found" } : { status: "ok", value: fileOf(id) };
+  },
+});
+const converted: Uint8Array[] = [];
+const converter: PackageDeps["converter"] = { convert: async (docx) => (converted.push(docx), { ok: true, pdf: new TextEncoder().encode("%PDF-fake") }) };
+const noShrink: PackageDeps["shrinker"] = { shrink: async () => null };
+/** Words on every page: a text PDF; none: a scan. */
+const TEXT_LAYER = { name: "pdfium-text-layer" as const, model: "", version: "fake" };
+/** The text layer as a fake source: words on every page (a text PDF); none (a scan); each read's document kept in `read`. */
+const pagesWith = (words: number, read: PageDocument[] = []): TextLayer => ({
+  source: TEXT_LAYER,
+  read: async (doc) => (read.push(doc), [{ width: 595, height: 842, source: TEXT_LAYER, words: Array(words).fill({ text: "x", quad: [[0, 0], [1, 0], [1, 1], [0, 1]] }) } as Page]),
+});
+const deps = (over: Partial<PackageDeps> = {}): PackageDeps => ({
+  books,
+  profile: async () => PROFILE,
+  paperless: paperlessWith(),
+  converter,
+  shrinker: noShrink,
+  textLayer: pagesWith(5),
+  genericForm: GENERIC,
+  ...over,
+});
+const must = <T extends { ok: boolean }>(r: T) => {
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  return r as Extract<T, { ok: true }>;
+};
+
+describe("Claim package build (tasks 4.5–4.8)", () => {
+  it("names the draft at build and returns the form PDF, the Bill files under their names, the filled mail, the zip and the .eml", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const solder = await billed(mickey, fundId, 18_050, "Solder");
+    const auto = await noBill(mickey, fundId, 6_000);
+    const claimId = await draft(mickey, solder, auto);
+    expect(await labelOf(mickey, claimId)).toBe("Draft");
+
+    const built = must(await buildClaimPackage(deps(), mickey, claimId));
+    expect(built.name).toBe("2026/November1");
+    expect(await labelOf(mickey, claimId)).toBe("2026/November1");
+    // No form file on the Fund: the bundled generic template, filled from the Claim.
+    expect(documentXml(converted.at(-1)!)).toContain("Solder");
+    expect(text(built.formPdf)).toBe("%PDF-fake");
+    expect(built.package.groups.flatMap((g) => g.lines.map((l) => [l.what, l.file, l.remark]))).toEqual([
+      ["Solder", "Solder Invoice", null],
+      ["Auto to hardware market", null, "No bill (cash)"],
+    ]);
+    expect(built.files.map((f) => [f.billId, f.bytes.length, f.contentType])).toEqual([[solder, 400, "application/pdf"]]);
+    expect(built.mail).toEqual({ ...MAIL, subject: "Reimbursement 2026/November1", body: expect.stringContaining("Please find 2026/November1 for ₹241.00.") });
+    expect(Object.keys(new PizZip(built.zip).files)).toEqual(["November_Reimbursement_Form-1.pdf", "Solder Invoice.pdf", "mail.txt"]);
+    expect(text(built.eml!)).toContain("Subject: Reimbursement 2026/November1");
+  });
+
+  it("numbers the Claimant's Claims of a month across Funds; another Claimant starts at 1", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const [mickey, dexter] = [claimant(), claimant()];
+    const first = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    const second = await draft(mickey, await billed(mickey, await fund(mickey), 20_000, "Wheels"));
+    const his = await draft(dexter, await billed(dexter, await fund(dexter), 30_000, "Servo"));
+    expect(must(await buildClaimPackage(deps(), mickey, first)).name).toBe("2026/November1");
+    expect(must(await buildClaimPackage(deps(), mickey, second)).name).toBe("2026/November2");
+    expect(must(await buildClaimPackage(deps(), dexter, his)).name).toBe("2026/November1");
+    // Rebuilt in the same month: the same name.
+    expect(must(await buildClaimPackage(deps(), mickey, second)).name).toBe("2026/November2");
+  });
+
+  it("renamed when rebuilt in a later month before submission; frozen once submitted, through a recall", async () => {
+    now = new Date("2026-11-30T10:00:00.000Z");
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).name).toBe("2026/November1");
+    now = new Date("2026-12-02T10:00:00.000Z");
+    const rebuilt = must(await buildClaimPackage(deps(), mickey, claimId));
+    expect(rebuilt.name).toBe("2026/December1");
+    expect(rebuilt.package.form).toBe("December_Reimbursement_Form-1");
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-12-02" }));
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    now = new Date("2027-01-05T10:00:00.000Z");
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).name).toBe("2026/December1");
+  });
+
+  it("an Informal bill's line carries \"Informal/raw bill attached\" unless the Claimant wrote its remark", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const raw = await billed(mickey, fundId, 10_000, "Wheels", { kind: "informal", billNo: null, remarks: null });
+    const own = await billed(mickey, fundId, 20_000, "Servo", { kind: "informal", billNo: null, remarks: "Handwritten, signed by the seller" });
+    const built = must(await buildClaimPackage(deps(), mickey, await draft(mickey, raw, own)));
+    expect(built.package.groups.flatMap((g) => g.lines.map((l) => l.remark))).toEqual(["Informal/raw bill attached", "Handwritten, signed by the seller"]);
+  });
+
+  it("fills the Fund's own form file when one is set", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    // The generic file's parts with a body of its own, so the form shows which file was filled.
+    const zip = new PizZip(GENERIC);
+    zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Duckburg form {fullName} {total}</w:t></w:r></w:p></w:body></w:document>`);
+    const stored = await books.storeFormTemplate(admin(), zip.generate({ type: "uint8array" }));
+    if (!stored.ok) throw new Error("expected a stored template");
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey, { formTemplate: stored.id }), 10_000, "Solder"));
+    must(await buildClaimPackage(deps(), mickey, claimId));
+    expect(documentXml(converted.at(-1)!)).toContain("Duckburg form Johnny Bravo 100.00/-");
+  });
+
+  it("the general Claim read keeps its lines as before: no payee, Payback or document, which only the package reads", async () => {
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    const read = await books.claim(mickey, claimId);
+    if (!read.ok) throw new Error("expected the Claim");
+    expect(Object.keys(read.claim.lines[0]!).sort()).toEqual(["amount", "billId", "expenseId", "kind", "purposeId", "reference", "remark", "whatFor"]);
+  });
+
+  it("returns a digest of the lines it read: the same on a rebuild, another once a line changes", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const claimId = await draft(mickey, solder);
+    const first = must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest;
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).toBe(first);
+    await db.update(bills).set({ remarks: "Signed by the seller" }).where(eq(bills.id, solder));
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).not.toBe(first);
+  });
+
+  it("a Bill on the Claim with no kind is a bug, thrown, never a form line", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const claimId = await draft(mickey, solder);
+    await db.update(bills).set({ kind: null }).where(eq(bills.id, solder));
+    await expect(buildClaimPackage(deps(), mickey, claimId)).rejects.toThrow(`Bill ${solder} is on a Claim without a kind`);
+    expect(await labelOf(mickey, claimId)).toBe("Draft");
+  });
+
+  it("a partial Refund claimed net puts the Bill on the form less the refund, with the refund's remark; claimed in full, at the whole amount", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const net = await billed(mickey, fundId, 100_000, "Solder");
+    const full = await billed(mickey, fundId, 50_000, "Wheels");
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: net, amount: rupees(20_000), reason: "partial" }));
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: full, amount: rupees(10_000), reason: "partial", claimAs: "full" }));
+    const built = must(await buildClaimPackage(deps(), mickey, await draft(mickey, net, full)));
+    expect(built.package.groups.flatMap((g) => g.lines.map((l) => [l.what, l.amount, l.remark]))).toEqual([
+      ["Solder", rupees(80_000), "₹200.00 refunded"],
+      ["Wheels", rupees(50_000), null],
+    ]);
+    expect(built.mail?.body).toContain("Please find 2026/November1 for ₹1,300.00.");
+  });
+
+  it("a Payback's Bill file is named with the colleague it paid ({person}); a Bill of the Claimant's own has none", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey, { fileNamePattern: "{what} {person} {kind}" });
+    const paidBack = await billed(mickey, fundId, 30_000, "Servo", {}, { payee: "Dexter", payback: true });
+    const own = await billed(mickey, fundId, 10_000, "Solder");
+    const built = must(await buildClaimPackage(deps(), mickey, await draft(mickey, paidBack, own)));
+    expect(built.package.groups.flatMap((g) => g.lines.map((l) => l.file))).toEqual(["Servo Dexter Invoice", "Solder Invoice"]);
+  });
+
+  it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const [mickey, minnie] = [claimant(), admin()];
+    const fundId = await fund(mickey);
+    ok(await books.execute(mickey, { type: "ShareFund", fundId }));
+    const formWith = async (words: string) => {
+      const zip = new PizZip(GENERIC);
+      zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${words} {total}</w:t></w:r></w:p></w:body></w:document>`);
+      const stored = await books.storeFormTemplate(minnie, zip.generate({ type: "uint8array" }));
+      if (!stored.ok) throw new Error("expected a stored template");
+      return stored.id;
+    };
+    ok(await books.execute(mickey, { type: "SetPersonalVersion", fundId, mail: { ...MAIL, subject: "Mickey's {claim_name}" }, formTemplate: await formWith("Mickey form") }));
+    ok(await books.execute(minnie, { type: "SetPersonalVersion", fundId, mail: { ...MAIL, subject: "Minnie's {claim_name}" }, formTemplate: await formWith("Minnie form") }));
+    const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    const built = must(await buildClaimPackage(deps(), minnie, claimId));
+    expect(built.mail?.subject).toBe("Mickey's 2026/November1");
+    expect(documentXml(converted.at(-1)!)).toContain("Mickey form");
+    // Only an admin reads another Claimant's version.
+    const dexter = claimant();
+    expect(await books.fundTemplates(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
+    expect(await books.formTemplateFile(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
+    // An id that is no Claimant's is not found, not a database error.
+    expect(await books.fundTemplates(minnie, fundId, "not-a-claimant")).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.formTemplateFile(minnie, fundId, "not-a-claimant")).toEqual({ ok: false, reason: "not_found" });
+  });
+
+  it("a PDF with no words on any page goes to the shrinker as a scan; one with words never does", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    const asked: string[] = [];
+    const shrinker: PackageDeps["shrinker"] = { shrink: async (_, kind) => (asked.push(kind), { bytes: new Uint8Array(10), contentType: "application/pdf" }) };
+    const scanned = must(await buildClaimPackage(deps({ shrinker, textLayer: pagesWith(0), target: 100 }), mickey, claimId));
+    expect(asked).toEqual(["scanned_pdf"]);
+    expect(scanned.note).toBe("1 scanned PDF made smaller to fit 25 MB");
+    expect(await buildClaimPackage(deps({ shrinker, textLayer: pagesWith(5), target: 100 }), mickey, claimId)).toMatchObject({ ok: false, code: "too_big" });
+  });
+
+  it("reads the text layer only when the mail is over the target, keyed by the file's own SHA-256", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    const read: PageDocument[] = [];
+    must(await buildClaimPackage(deps({ textLayer: pagesWith(5, read) }), mickey, claimId));
+    expect(read).toEqual([]);
+    await buildClaimPackage(deps({ textLayer: pagesWith(5, read), target: 100 }), mickey, claimId);
+    expect(read.map((d) => d.checksum)).toEqual([sha256Of(read[0]!.bytes)]);
+  });
+
+  it("only the text layer tells a scan: another page source does not typecheck", () => {
+    const ocr: PageTextSource = { ...pagesWith(5), source: { name: "ppocr-onnx", model: "", version: "" } };
+    // @ts-expect-error an OCR source would find words on a scan and make it a text PDF
+    expect(deps({ textLayer: ocr }).textLayer).toBe(ocr);
+  });
+
+  it("over the target, a PDF whose text layer cannot be read is not known to be scanned: it goes out unshrunk, with a warning naming its Bill", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"), await billed(mickey, fundId, 20_000, "Wheels"));
+    const shrinker: PackageDeps["shrinker"] = { shrink: async () => ({ bytes: new Uint8Array(10), contentType: "application/pdf" }) };
+    let reads = 0;
+    // The first PDF's bytes do not open; the second is a scan.
+    const textLayer: TextLayer = { source: TEXT_LAYER, read: async () => (reads++ === 0 ? { status: "unavailable", reason: "unreadable" } : pagesWith(0).read({ bytes: new Uint8Array(), mime: "application/pdf", checksum: "" })) };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const built = must(await buildClaimPackage(deps({ shrinker, textLayer, target: 9 + 400 + 10 }), mickey, claimId));
+      expect(built.shrunk).toHaveLength(1);
+      const unshrunk = built.files.find((f) => f.billId !== built.shrunk[0]!.billId)!;
+      expect(unshrunk.bytes.length).toBe(400);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(unshrunk.billId));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("through the real PDF text layer, a malformed PDF is never shrunk as a scan", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const asked: string[] = [];
+    const shrinker: PackageDeps["shrinker"] = { shrink: async (_, kind) => (asked.push(kind), null) };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // fileOf's 400 bytes are no PDF at all: PDFium fails to open them.
+      expect(await buildClaimPackage(deps({ shrinker, textLayer: pdfiumTextLayer(), target: 100 }), mickey, await draft(mickey, solder))).toEqual({ ok: false, code: "too_big", billId: solder });
+      expect(asked).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("a text layer that throws is a bug, thrown, never a refusal", async () => {
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    const broken: TextLayer = { source: TEXT_LAYER, read: async () => { throw new Error("wiring: no pdfium"); } };
+    await expect(buildClaimPackage(deps({ textLayer: broken, target: 100 }), mickey, claimId)).rejects.toThrow("wiring: no pdfium");
+  });
+
+  it("a document taken with no checksum of its own is checked against Paperless's root checksum", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    await db.update(documents).set({ checksum: null }).where(eq(documents.billId, solder));
+    const claimId = await draft(mickey, solder);
+    const rootIs = (checksum: (id: number) => string): PackageDeps["paperless"] => ({
+      ...paperlessWith(),
+      getDocument: async (id) => {
+        const doc = await paperlessWith().getDocument(id);
+        return doc.status === "ok" ? { status: "ok", value: { ...doc.value, checksum: checksum(id) } } : doc;
+      },
+    });
+    expect(await buildClaimPackage(deps({ paperless: rootIs(() => "0".repeat(64)) }), mickey, claimId)).toEqual({ ok: false, code: "file_changed", lines: [solder] });
+    must(await buildClaimPackage(deps({ paperless: rootIs((id) => sha256Of(fileOf(id)).toUpperCase()) }), mickey, claimId));
+  });
+
+  describe("another build of the Claimant's takes the name in between", () => {
+    /** Books where, before each NameClaim is stored, another of the Claimant's drafts (one per Fund) is named first. */
+    const racing = async (actor: Actor, rivals: number) => {
+      const others: string[] = [];
+      for (let i = 0; i < rivals; i++) others.push(await draft(actor, await billed(actor, await fund(actor), 5_000, "Servo")));
+      const raced: PackageDeps["books"] = {
+        ...books,
+        async execute(who, command) {
+          const other = command.type === "NameClaim" ? others.shift() : undefined;
+          if (other) ok(await books.execute(actor, { type: "NameClaim", claimId: other }));
+          return books.execute(who, command);
+        },
+      };
+      return raced;
+    };
+    it("rebuilt under the next name; a refusal on the rebuild names nothing", async () => {
+      now = new Date("2026-11-20T10:00:00.000Z");
+      const mickey = claimant();
+      const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+      let calls = 0;
+      const flaky: PackageDeps["converter"] = { convert: async (docx) => (++calls === 1 ? converter.convert(docx) : { ok: false, code: "converter_unavailable" }) };
+      expect(await buildClaimPackage(deps({ books: await racing(mickey, 1), converter: flaky }), mickey, claimId)).toEqual({ ok: false, code: "converter_unavailable" });
+      expect(await labelOf(mickey, claimId)).toBe("Draft");
+      expect(must(await buildClaimPackage(deps({ books: await racing(mickey, 1) }), mickey, claimId)).name).toBe("2026/November3");
+    });
+    it("still moving after 3 builds: refused, nothing named", async () => {
+      now = new Date("2026-11-20T10:00:00.000Z");
+      const mickey = claimant();
+      const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+      expect(await buildClaimPackage(deps({ books: await racing(mickey, 3) }), mickey, claimId)).toEqual({ ok: false, reason: "name_moved" });
+      expect(await labelOf(mickey, claimId)).toBe("Draft");
+    });
+  });
+
+  describe("refused: nothing is named, the Claim still shows \"Draft\"", () => {
+    const refused = async (over: Partial<PackageDeps>, before?: (billId: string) => Promise<void>) => {
+      now = new Date("2026-11-20T10:00:00.000Z");
+      const mickey = claimant();
+      const billId = await billed(mickey, await fund(mickey), 10_000, "Solder");
+      await before?.(billId);
+      const claimId = await draft(mickey, billId);
+      const result = await buildClaimPackage(deps(over), mickey, claimId);
+      expect(await labelOf(mickey, claimId)).toBe("Draft");
+      return result;
+    };
+    it("the converter is down", async () => {
+      expect(await refused({ converter: { convert: async () => ({ ok: false, code: "converter_unavailable" }) } })).toEqual({ ok: false, code: "converter_unavailable" });
+    });
+    it("a profile field the form prints is blank", async () => {
+      expect(await refused({ profile: async () => ({ ...PROFILE, designation: " " }) })).toEqual({ ok: false, code: "missing_profile_field", fields: ["designation"] });
+    });
+    it("a Bill's document is gone from Paperless", async () => {
+      expect(await refused({ paperless: paperlessWith(true) })).toEqual({ ok: false, code: "file_missing", lines: [expect.any(String)] });
+    });
+    it("a Bill's document was taken for another Claimant", async () => {
+      const result = await refused({}, async (billId) => void (await db.update(documents).set({ claimantId: randomUUID() }).where(eq(documents.billId, billId))));
+      expect(result).toEqual({ ok: false, code: "file_not_claimants", lines: [expect.any(String)] });
+    });
+    it("Paperless serves other bytes than the file Dues took (a new version, or changed)", async () => {
+      const changed: PackageDeps["paperless"] = { ...paperlessWith(), download: async (id) => ({ status: "ok", value: fileOf(id + 1) }) };
+      expect(await refused({ paperless: changed })).toEqual({ ok: false, code: "file_changed", lines: [expect.any(String)] });
+    });
+    it("a Bill's file is over the size Dues downloads", async () => {
+      const huge: PackageDeps["paperless"] = { ...paperlessWith(), download: async () => ({ status: "too_big" }) };
+      expect(await refused({ paperless: huge })).toEqual({ ok: false, code: "file_too_big", lines: [expect.any(String)] });
+    });
+    it("Paperless is down", async () => {
+      const down: PackageDeps["paperless"] = { getDocument: async () => ({ status: "unavailable", reason: "network" }), download: async () => ({ status: "unavailable", reason: "network" }) };
+      expect(await refused({ paperless: down })).toEqual({ ok: false, code: "paperless_unavailable" });
+    });
+  });
+
+  it("another Claimant's Claim is not found; a submitted one is not rebuilt", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const [mickey, dexter] = [claimant(), claimant()];
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    expect(await buildClaimPackage(deps(), dexter, claimId)).toEqual({ ok: false, reason: "not_found" });
+    must(await buildClaimPackage(deps(), mickey, claimId));
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-20" }));
+    expect(await buildClaimPackage(deps(), mickey, claimId)).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  // One build through real Gotenberg 9.9.1 on the dev stack: the form PDF is a PDF and rides in the zip.
+  it.skipIf(!process.env.GOTENBERG_URL)("through real Gotenberg", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 18_050, "Solder"));
+    const built = must(await buildClaimPackage(deps({ converter: gotenberg({ baseUrl: process.env.GOTENBERG_URL! }) }), mickey, claimId));
+    expect(text(built.formPdf.slice(0, 5))).toBe("%PDF-");
+    expect(new PizZip(built.zip).file("November_Reimbursement_Form-1.pdf")!.asUint8Array()).toEqual(built.formPdf);
+  }, 60_000);
+});

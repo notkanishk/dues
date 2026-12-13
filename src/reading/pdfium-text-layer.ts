@@ -33,6 +33,12 @@ export const MAX_PAGES = 200;
 // FPDF_PageToDevice gives whole device pixels: mapping onto a page this many times larger keeps 0.001 pt.
 const SCALE = 1000;
 
+/**
+ * The PDF's own text layer and nothing else: a source typed by its name, so a composite or OCR source (which finds words on
+ * a scan) cannot stand in where only the text layer may tell a scan (the Claim package's attachment sizing).
+ */
+export type TextLayer = PageTextSource & { readonly source: { readonly name: "pdfium-text-layer" } };
+
 const unreadable: Unavailable = { status: "unavailable", reason: "unreadable" };
 
 /**
@@ -42,8 +48,8 @@ const unreadable: Unavailable = { status: "unavailable", reason: "unreadable" };
  * (paperless's archive PDF), not a born-digital layer, so such a page falls to the next source. Text off the page is
  * left out and text over its edge is clipped.
  */
-export function pdfiumTextLayer(): PageTextSource {
-  const source = { name: "pdfium-text-layer", model: "pdfium", version: pdfiumVersion };
+export function pdfiumTextLayer(): TextLayer {
+  const source = { name: "pdfium-text-layer" as const, model: "pdfium", version: pdfiumVersion };
   return {
     source,
     async read({ bytes, mime }) {

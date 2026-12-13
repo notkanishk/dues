@@ -66,6 +66,7 @@ import {
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
 import { decideLedgerImport, type ImportLedgerLines, isLedgerImportCommand, type LedgerImported, ledgerImportEntries, ledgerImportOwners, loadLedgerImportSlice, writeLedgerImport } from "./ledger-import";
+import { claimNameEntries, claimNameOwners, type ClaimNamed, decideClaimName, isNameClaim, loadNameSlice, type NameClaim, writeClaimName } from "./claim-names";
 import { decidePurpose, isPurposeCommand, listPurposes, preselectedOf, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
 import {
   decidePaymentMethod,
@@ -85,7 +86,7 @@ export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
  * the result names every change, not only the preview (platform-foundations "Automatic changes are shown").
  */
 export type Result =
-  | { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[]; readonly jobs: readonly Job[] }
+  | { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported | ClaimNamed)[]; readonly jobs: readonly Job[] }
   | Rejected;
 export type Deps = {
   readonly db: NodePgDatabase;
@@ -112,6 +113,8 @@ const ownExpenses = (actor: Actor) => eq(expenses.claimantId, actor.claimantId);
  * token carries its issuing Claimant's scope and nothing more, and Intake acts as the document owner's Claimant.
  */
 const scope = (actor: Actor) => (isAdmin(actor) ? undefined : ownExpenses(actor));
+/** A Fund's personal version is its Claimant's to read, and an admin's (D6). */
+const mayReadVersionOf = (actor: Actor, claimantId: string) => claimantId === actor.claimantId || isAdmin(actor);
 /** The same ownership filter on Claims: the Actor's own, or every Claimant's for an admin by session. */
 const claimScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(claims.claimantId, actor.claimantId));
 const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
@@ -1302,7 +1305,7 @@ const isKeyRace = (e: unknown) => {
 type Staged =
   | {
       readonly ok: true;
-      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[];
+      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported | ClaimNamed)[];
       readonly entries: readonly Omit<typeof auditLog.$inferInsert, "at" | "actorId" | "command" | "idempotencyKey">[];
       readonly jobs: readonly Job[]; // only an Expense command makes any
       readonly commit: () => Promise<void>;
@@ -1417,6 +1420,20 @@ async function stageDuplicate(tx: Tx, actor: Actor, command: ResolveDuplicate, a
   };
 }
 
+async function stageClaimName(tx: Tx, actor: Actor, command: NameClaim, at: Date): Promise<Staged> {
+  const decision = decideClaimName(await loadNameSlice(tx, actor, command, (id) => zoneOf(tx, id)), at);
+  if (!decision.ok) return decision;
+  return {
+    ok: true,
+    events: decision.events,
+    entries: claimNameEntries(decision.events),
+    jobs: [],
+    commit: async () => {
+      for (const event of decision.events) await writeClaimName(tx, event);
+    },
+  };
+}
+
 async function stageLedgerImport(tx: Tx, actor: Actor, command: ImportLedgerLines, at: Date): Promise<Staged> {
   const slice = await loadLedgerImportSlice(tx, command);
   const decision = decideLedgerImport(slice, command, actor);
@@ -1430,10 +1447,12 @@ async function stageLedgerImport(tx: Tx, actor: Actor, command: ImportLedgerLine
   };
 }
 
-type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines;
+type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines | NameClaim;
 const ownersFor = async (tx: Tx, actor: Actor, command: AnyCommand) =>
   isLedgerImportCommand(command)
     ? ledgerImportOwners(command)
+    : isNameClaim(command)
+    ? claimNameOwners(tx, actor, command)
     : isDuplicateCommand(command)
     ? duplicateOwners(tx, actor, command)
     : isFundCommand(command)
@@ -1458,9 +1477,42 @@ export function createBooks({ db, now, enqueue }: Deps) {
     await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: read.claimantId, command: query, event: "Read", entity, entityId: read.id });
   };
 
+  /**
+   * One Claim the Actor reaches, audited as read: each line with its kind, What for and Purpose, and its Expense and Bill,
+   * from which `claim` and `claimForPackage` add what each shows.
+   */
+  const readClaim = async (actor: Actor, id: string) => {
+    if (!mayEnter(actor)) return forbidden;
+    if (!isUuid(id)) return notFound;
+    const [row] = await db.select().from(claims).where(and(eq(claims.id, id), claimScope(actor)));
+    if (!row) return notFound;
+    const loaded = await loadExpenses(db, actor, await expensesOn(db, [id]));
+    const state = claimStateOf(row);
+    const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
+    await auditRead(actor, "claim", row);
+    return {
+      ok: true as const,
+      claim: {
+        ...state,
+        ...claimFigures(row),
+        label: claimLabel(row.name),
+        sum: view.sum,
+        // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
+        total: money(row.totalPaise, row.currency) ?? view.total,
+      },
+      lines: view.lines.map((line) => {
+        const { state: expense, bills: expenseBills } = loaded.find((e) => e.state.id === line.expenseId)!;
+        const bill = expenseBills.find((b) => b.id === line.billId)!;
+        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId }, expense, bill };
+      }),
+    };
+  };
+
   const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
     isLedgerImportCommand(command)
       ? stageLedgerImport(tx, actor, command, at)
+      : isNameClaim(command)
+      ? stageClaimName(tx, actor, command, at)
       : isDuplicateCommand(command)
       ? stageDuplicate(tx, actor, command, at)
       : isFundCommand(command)
@@ -1579,10 +1631,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return { ok: true as const, paymentMethods: await listPaymentMethods(db, actor) };
     },
 
-    /** The Actor's effective templates for a Claim of this Fund (design §6); never its notes. */
-    async fundTemplates(actor: Actor, fundId: string) {
-      if (!mayEnter(actor)) return forbidden;
-      const templates = await templatesOf(db, actor, fundId);
+    /**
+     * The effective templates for a Claim of this Fund (design §6); never its notes. Whose version: the Actor's, or, for an
+     * admin building another Claimant's Claim, that Claimant's (`forClaimantId`; anyone else naming another is forbidden).
+     */
+    async fundTemplates(actor: Actor, fundId: string, forClaimantId = actor.claimantId) {
+      if (!mayEnter(actor) || !mayReadVersionOf(actor, forClaimantId)) return forbidden;
+      const templates = await templatesOf(db, actor, fundId, forClaimantId);
       return templates ? { ok: true as const, templates } : notFound;
     },
 
@@ -1594,10 +1649,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return { ok: true as const, id: row!.id };
     },
 
-    /** The Actor's effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. */
-    async formTemplateFile(actor: Actor, fundId: string) {
-      if (!mayEnter(actor)) return forbidden;
-      const read = await formTemplateOf(db, actor, fundId);
+    /** The effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. Whose: as fundTemplates. */
+    async formTemplateFile(actor: Actor, fundId: string, forClaimantId = actor.claimantId) {
+      if (!mayEnter(actor) || !mayReadVersionOf(actor, forClaimantId)) return forbidden;
+      const read = await formTemplateOf(db, actor, fundId, forClaimantId);
       return read ? { ok: true as const, ...read } : notFound;
     },
 
@@ -1613,29 +1668,41 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * Purpose; the exact sum and the total rounded up to the rupee, both derived on read while it is a draft (D3).
      */
     async claim(actor: Actor, id: string) {
-      if (!mayEnter(actor)) return forbidden;
-      if (!isUuid(id)) return notFound;
-      const [row] = await db.select().from(claims).where(and(eq(claims.id, id), claimScope(actor)));
-      if (!row) return notFound;
-      const loaded = await loadExpenses(db, actor, await expensesOn(db, [id]));
-      const state = claimStateOf(row);
-      const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
-      await auditRead(actor, "claim", row);
-      const lineExpense = (expenseId: string) => loaded.find((e) => e.state.id === expenseId)!;
+      const read = await readClaim(actor, id);
+      if (!read.ok) return read;
+      const { claim, lines } = read;
+      return { ok: true as const, claim: { ...claim, lines: lines.map(({ line, bill }) => ({ ...line, reference: bill.reference })) } };
+    },
+
+    /**
+     * The Claim as the package build reads it (design §6), and only it: `claim`'s lines plus the invoice data the form
+     * prints and file names use, the payee and Payback ({person}), and the Bill's document with the Claimant and checksum
+     * Dues took it with (null when no document is taken for the Bill), so a Bill file is checked before it is mailed.
+     */
+    async claimForPackage(actor: Actor, id: string) {
+      const read = await readClaim(actor, id);
+      if (!read.ok) return read;
+      const { claim, lines } = read;
+      const ids = lines.flatMap(({ bill }) => (bill.paperlessId === null ? [] : [bill.paperlessId]));
+      const taken = ids.length
+        ? await db.select({ paperlessId: documents.paperlessId, claimantId: documents.claimantId, checksum: documents.checksum }).from(documents).where(inArray(documents.paperlessId, ids))
+        : [];
+      const document = new Map(taken.map((d) => [d.paperlessId, d]));
       return {
         ok: true as const,
         claim: {
-          ...state,
-          ...claimFigures(row),
-          label: claimLabel(row.name),
-          lines: view.lines.map((line) => {
-            const { state: expense, bills: expenseBills } = lineExpense(line.expenseId);
-            const bill = expenseBills.find((b) => b.id === line.billId)!;
-            return { ...line, reference: bill.reference, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId };
-          }),
-          sum: view.sum,
-          // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
-          total: money(row.totalPaise, row.currency) ?? view.total,
+          ...claim,
+          lines: lines.map(({ line, expense, bill }) => ({
+            ...line,
+            description: bill.description ?? null,
+            billNo: bill.billNo,
+            billDate: bill.billDate,
+            paidOn: expense.paidOn,
+            vendor: bill.vendor ?? expense.vendor ?? null,
+            payee: expense.payee,
+            payback: expense.payback === true,
+            document: bill.paperlessId === null ? null : (document.get(bill.paperlessId) ?? null),
+          })),
         },
       };
     },

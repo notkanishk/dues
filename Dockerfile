@@ -45,6 +45,8 @@ COPY --from=build /src/dist/worker/index.js ./worker.js
 # PDFium for the worker's PDF text layer (src/reading/pdfium-text-layer.ts resolves its WASM from node_modules).
 COPY --from=build /src/node_modules/@embedpdf/pdfium ./node_modules/@embedpdf/pdfium
 COPY --from=build /src/drizzle ./drizzle
+# The generic Claim form the package build fills when a Fund has none (src/claim-package); its caller reads it from here.
+COPY --from=build /src/src/claims/claim-form.docx ./src/claims/claim-form.docx
 # ponytail: app files stay root-owned and read-only to the app; give .next/cache to the user if ISR or next/image arrive.
 USER 65532:65532
 EXPOSE 3000
