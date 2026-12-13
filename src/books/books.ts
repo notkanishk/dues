@@ -424,7 +424,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     const document = await documentSlice(tx, actor, command);
     for (const e of document.loaded) expenses[e.state.id] = e.state;
     links = await linksFor(tx, actor.claimantId, { paymentMethodId: command.paymentMethodId }, await preselectedOf(tx, actor));
-    return { newIds: rows.map((r) => r.id), expenses, links, candidates: document.candidates, linked: document.linked, namedExpense: document.namedExpense };
+    return { newIds: rows.map((r) => r.id), expenses, links, candidates: document.candidates, linked: document.linked, namedExpense: document.namedExpense, namedNotMine: document.namedNotMine };
   }
   if (command.type === "LogExpense" || command.type === "LogNoBillEntry") {
     links = await linksFor(tx, actor.claimantId, command, await preselectedOf(tx, actor));
@@ -542,9 +542,10 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const named = command.read.expenseId?.trim();
   const [namedRow] = named ? await tx.select({ id: expenses.id }).from(expenses).where(and(mine, isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named))) : [];
   const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
+  // An Expense closed as a duplicate stands for the one kept (KeepWhich): the reference goes there.
   const referenced = ref
     ? await tx
-        .select({ id: expenses.id })
+        .select({ id: sql<string>`coalesce(${expenses.duplicateOf}, ${expenses.id})` })
         .from(expenses)
         .where(and(mine, eq(expenses.draft, false), or(eq(expenses.upiRef, ref), inArray(expenses.id, tx.select({ id: documents.expenseId }).from(documents).where(eq(documents.upiRef, ref))))))
     : [];
@@ -573,11 +574,11 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       orderRef: row.orderRef,
       payback: row.payback,
       invoiceOnly: row.source === "document" && own.length === 0,
-      upiRefs: [...new Set([row.upiRef, ...own.map((p) => p.upiRef)].filter((r): r is string => !!r))],
+      upiRefs: [...new Set([row.upiRef, ...own.map((p) => p.upiRef), ...(referenced.some((r) => r.id === row.id) ? [ref] : [])].filter((r): r is string => !!r))],
       proofReceivedAt: noRef.length ? noRef[noRef.length - 1]!.createdAt.toISOString() : null,
     };
   });
-  return { loaded, candidates, linked: !!taken, namedExpense: namedRow?.id ?? null };
+  return { loaded, candidates, linked: !!taken, namedExpense: namedRow?.id ?? null, namedNotMine: !!named && !namedRow };
 }
 
 /** The Fund, Purpose and Payment method the command names, if the Expense's Claimant has them (else absent: not_found), and the default. */
@@ -758,6 +759,21 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
     if (bill) return deriveBill(bill);
   }
   return null;
+}
+
+/** The admin's note on a document whose Expense ID is not one of its Claimant's. */
+export const NAMED_NOT_MINE = "Expense ID on the bill isn't one of yours";
+
+/**
+ * A note on a paperless document for an admin (document_problems: its latest reason). unlessTaken: only while no Bill or
+ * Expense has it (a late job's note never lands on a document already logged).
+ */
+async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason: string, at: Date, { unlessTaken = false } = {}) {
+  await q.execute(sql`
+    insert into ${documentProblems} (paperless_id, reason, updated_at)
+    select ${paperlessId}, ${reason}, ${at.toISOString()}
+    where ${unlessTaken ? sql`not exists (select 1 from ${documents} where ${documents.paperlessId} = ${paperlessId})` : sql`true`}
+    on conflict (paperless_id) do update set reason = excluded.reason, updated_at = excluded.updated_at`);
 }
 
 /** The document is taken (documents): a repeat of it is a no-op from now on. Its Claimant is the Expense's. */
@@ -1084,6 +1100,8 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
     commit: async () => {
       for (const event of decision.events) await write(tx, event, at);
       for (const job of decision.jobs) await enqueue(tx, job);
+      // The document is matched as if it named nothing; an admin is told, once it is taken (document-intake).
+      if (command.type === "LogDocument" && slice.namedNotMine && !slice.linked) await noteDocument(tx, command.paperlessId, NAMED_NOT_MINE, at);
     },
   };
 }
@@ -1362,8 +1380,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return (await db.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, paperlessId))).length > 0;
     },
     async documentNotTaken(paperlessId: number, reason: string) {
-      const at = now();
-      await db.insert(documentProblems).values({ paperlessId, reason, updatedAt: at }).onConflictDoUpdate({ target: documentProblems.paperlessId, set: { reason, updatedAt: at } });
+      await noteDocument(db, paperlessId, reason, now(), { unlessTaken: true });
     },
 
     /**

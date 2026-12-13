@@ -97,7 +97,7 @@ export const expenses = pgTable(
 // Every paperless document Intake has taken (document-intake, design D4): one row per document, so a repeated webhook
 // is a no-op. A Payment proof names the Expense it proves (expense_id, with its reference); a bill names its Bill
 // (bill_id), which carries the document itself (bills.paperless_id). couldnt_read: the reader's reason when it read
-// nothing; the latest row tells whether the reader is signed out.
+// nothing (a signed-out reader writes no row: the document waits until it is signed in).
 export const documents = pgTable(
   "documents",
   {

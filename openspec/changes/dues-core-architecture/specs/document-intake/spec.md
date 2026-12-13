@@ -72,6 +72,10 @@ The system SHALL attach a second confirmation carrying the same transaction refe
 - **THEN** it is attached to that Expense as Payment proof
 - **AND** no new Expense is created
 
+#### Scenario: The reference's Expense was closed as a duplicate
+- **WHEN** the Expense holding that UPI reference was closed as a duplicate of another
+- **THEN** the confirmation is attached to the Expense that was kept
+
 ### Requirement: "Same payment as E-x?" without a reference
 The system SHALL, when neither of two confirmations from the same Claimant carries a readable reference and they arrive within 10 minutes of each other, offer "Same payment as E-x?" and merge only after the Claimant confirms with one tap, and MUST NOT merge automatically.
 
@@ -117,6 +121,10 @@ The system SHALL extract from a bill the vendor, Bill number, Bill date and tota
 #### Scenario: Total or date unreadable
 - **WHEN** a bill's total or Bill date cannot be read, or its date is after today
 - **THEN** it is still logged as a Bill of its kind, never as Payment proof, with the blank left for review ("Couldn't read") and no match tried
+
+#### Scenario: Nothing readable on a typed document
+- **WHEN** the reader reads nothing from a document paperless types as Invoice or Informal bill
+- **THEN** it is logged as a Bill of that kind with its total left for review, never as Payment proof
 - **AND** the Bill is not ready until the blank is entered
 
 ### Requirement: Duplicate files and bills at intake
@@ -150,6 +158,15 @@ The system SHALL attach a document carrying the Expense ID custom field directly
 #### Scenario: Exact Expense ID
 - **WHEN** an uploaded invoice carries Expense ID E-213
 - **THEN** it is attached to E-213 as a Fulfilled Bill with no Check
+
+#### Scenario: Expense ID of a settled or closed Expense
+- **WHEN** a bill carries the Expense ID of the Claimant's settled or closed Expense, whether or not its total and date were read
+- **THEN** that Expense is left as it is and the bill is matched or logged as if it named none
+
+#### Scenario: Expense ID that is not the Claimant's
+- **WHEN** a document carries an Expense ID that is another Claimant's or no Expense's
+- **THEN** it is matched as if it named none
+- **AND** an admin sees "Expense ID on the bill isn't one of yours" for it
 
 ### Requirement: Intake channels
 The system SHALL treat documents from the phone uploader share menu, web upload, a per-Claimant mail rule and the maintainer's folder drop identically once they reach paperless-ngx.

@@ -723,6 +723,8 @@ export type Slice = {
   readonly linked?: boolean;
   /** For LogDocument: the Actor's Expense the document's Expense ID (a Reference) names, if any. */
   readonly namedExpense?: string | null;
+  /** For LogDocument: the document names an Expense ID that is none of the Actor's (another Claimant's, or none at all). */
+  readonly namedNotMine?: boolean;
 };
 export type Links = {
   /** The Funds the command names that the Expense's Claimant has (their own and every team Fund). */
@@ -893,19 +895,21 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   const doc = { kind, billNo, billDate, paperlessId, remarks };
   // W4.5: once linked, the document leaves paperless's Inbox and shows ready (the write-back Reaction, set semantics).
   const linkedJob = (id: string): Job => ({ name: "paperless.setTags", data: { billId: id, paperlessId, ...READY_TAGS } });
+  // A bill goes on the Expense its Expense ID names only while that Expense is open (one of Matching's candidates): a
+  // settled or closed one is never reopened, nor given a second Bill to claim; the bill is then matched or logged anew.
+  const namedOpen = named && slice.candidates?.some((c) => c.id === named.id) ? named : undefined;
+  const loggedBill = (amount: Money | null, paidOn: string | null) =>
+    logged({ kind: read.platform ? "online" : (command.kind ?? "shop"), amount, paidOn, payee: null, vendor, orderRef, paymentMethodId: null, upiRef: null });
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review
     // (its blank shows "Couldn't read"; a blank date keeps it from Fulfilled), on the Expense its Expense ID names or a new
     // one. No match is tried on half a bill, and it stays in paperless's Inbox until it is ready.
     const bill = { type: "BillAdded" as const, billId, amount: read.total, fulfilledOn: billDate, description: null, fromBillId: null, ...doc };
-    if (named) return ok([{ ...bill, expenseId: named.id }]);
-    return ok([
-      logged({ kind: read.platform ? "online" : (command.kind ?? "shop"), amount: read.total, paidOn: billDate, payee: null, vendor, orderRef, paymentMethodId: null, upiRef: null }),
-      { ...bill, expenseId: newId },
-    ]);
+    if (namedOpen) return ok([{ ...bill, expenseId: namedOpen.id }]);
+    return ok([loggedBill(read.total, billDate), { ...bill, expenseId: newId }]);
   }
   const total = read.total;
-  const proposal = propose({ ...read, total, billDate, expenseId: named?.id ?? null }, slice.candidates ?? []);
+  const proposal = propose({ ...read, total, billDate, expenseId: namedOpen?.id ?? null }, slice.candidates ?? []);
   if (proposal.type === "attach" || proposal.type === "attachWithCheck") {
     const expense = slice.expenses[proposal.expenseId]!;
     const candidate = slice.candidates!.find((c) => c.id === expense.id)!;
@@ -920,7 +924,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   }
   // No match: an invoice-only Expense, Payment method "not recorded", its Bill Fulfilled and claimable at once (W4).
   return ok([
-    logged({ kind: read.platform ? "online" : (command.kind ?? "shop"), amount: total, paidOn: billDate, payee: null, vendor, orderRef, paymentMethodId: null, upiRef: null }),
+    loggedBill(total, billDate),
     { type: "BillAdded", billId, expenseId: newId, amount: total, fulfilledOn: billDate, description: null, fromBillId: null, ...doc },
   ], [linkedJob(billId)]);
 }

@@ -104,7 +104,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
   /**
    * What was read, as Books' LogDocument. The document's kind decides the path, never whether a total was read: a bill
    * (an invoice, receipt or handwritten bill; an "other" paperless does not call Payment proof) goes to matching, its
-   * blanks left for review; a payment confirmation, or a document the reader could not read at all, is a payment (W1).
+   * blanks left for review; a payment confirmation is a payment (W1). A document the reader could not read at all is
+   * what paperless's own type says: an Invoice or Informal bill is a bill, anything else a payment.
    */
   async function commandFor(doc: PaperlessDocument, invoice: RawExtraction["invoices"][number] | undefined, at: Date, actor: Actor): Promise<LogDocument> {
     const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
@@ -115,7 +116,9 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     const field = doc.fields["Expense ID"];
     const expenseId = typeof field === "string" && field.trim() ? field.trim() : null;
     const base = { type: "LogDocument" as const, paperlessId: doc.id };
-    const isBill = !!invoice && invoice.kind !== "payment_confirmation" && (invoice.kind !== "other" || doc.type !== "Payment proof");
+    const isBill = invoice
+      ? invoice.kind !== "payment_confirmation" && (invoice.kind !== "other" || doc.type !== "Payment proof")
+      : doc.type === "Invoice" || doc.type === "Informal bill";
     if (isBill) {
       return {
         ...base,
@@ -128,8 +131,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
           orderRef: orderRefIn(doc.text),
           expenseId,
         },
-        billKind: invoice.kind === "handwritten_bill" ? "informal" : "invoice",
-        billNo: clip(invoice.bill_number, MAX_ID),
+        billKind: (invoice ? invoice.kind === "handwritten_bill" : doc.type === "Informal bill") ? "informal" : "invoice",
+        billNo: clip(invoice?.bill_number, MAX_ID),
       };
     }
     return {
