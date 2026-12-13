@@ -203,6 +203,16 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).not.toBe(first);
   });
 
+  it("a Bill on the Claim with no kind is a bug, thrown, never a form line", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const claimId = await draft(mickey, solder);
+    await db.update(bills).set({ kind: null }).where(eq(bills.id, solder));
+    await expect(buildClaimPackage(deps(), mickey, claimId)).rejects.toThrow(`Bill ${solder} is on a Claim without a kind`);
+    expect(await labelOf(mickey, claimId)).toBe("Draft");
+  });
+
   it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
     const [mickey, minnie] = [claimant(), admin()];

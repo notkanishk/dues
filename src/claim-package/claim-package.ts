@@ -3,7 +3,7 @@
 // the Paperless port and fills through src/claims' pure parts; it lives outside src/claims because it reaches Postgres and
 // Paperless (src/claims stays pure: claims.test.ts "No send path"). Nothing here sends mail; nothing calls it yet.
 import type { createBooks } from "@/src/books/books";
-import type { Actor } from "@/src/books/core";
+import { type Actor, described } from "@/src/books/core";
 import { sha256Of } from "@/src/books/funds";
 import { build, type ClaimLine, type ClaimantProfile } from "@/src/claims/claims";
 import { type PdfConverter, renderForm } from "@/src/claims/form";
@@ -77,11 +77,14 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   if (!purposes.ok) return purposes;
   const purposeName = new Map(purposes.purposes.map((p) => [p.id, p.name]));
   const lines = claim.lines.map((l): ClaimLine => {
-    if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`); // as claimView's amount guard: never on a ready Bill
+    // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
+    if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
+    const what = [l.description, l.whatFor].find(described);
+    if (!what) throw new Error(`Bill ${l.billId} is on a Claim without a What for`);
     return {
       billId: l.billId,
       kind: l.kind,
-      what: l.description ?? l.whatFor ?? "", // filing blocks a Bill with no What for (needs_description)
+      what,
       amount: l.amount,
       remark: l.remark,
       billNo: l.billNo,
