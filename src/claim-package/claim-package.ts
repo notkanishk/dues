@@ -5,6 +5,7 @@
 import type { createBooks } from "@/src/books/books";
 import type { ClaimNamed } from "@/src/books/claim-names";
 import type { Actor } from "@/src/books/core";
+import { sha256Of } from "@/src/books/funds";
 import { build, type ClaimLine, type ClaimantProfile } from "@/src/claims/claims";
 import { type PdfConverter, renderForm } from "@/src/claims/form";
 import { type BillFile, mailEml, mailZip } from "@/src/claims/mail";
@@ -94,17 +95,17 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   const rendered = await renderForm(pkg, form.template ?? deps.genericForm, deps.converter);
   if (!rendered.ok) return rendered;
 
-  const documentOf = new Map(claim.lines.map((l) => [l.billId, l.document?.paperlessId ?? null]));
+  const lineOf = new Map(claim.lines.map((l) => [l.billId, l]));
   const files: BillFile[] = [];
-  const missing: string[] = [];
+  const refused = { file_missing: [] as string[], file_not_claimants: [] as string[], file_changed: [] as string[] };
   for (const line of pkg.groups.flatMap((g) => g.lines)) {
     if (line.file === null) continue; // a No bill has no file
-    const file = await billFile(deps, line.billId, documentOf.get(line.billId) ?? null);
-    if (file === "missing") missing.push(line.billId);
-    else if (file === "unavailable") return { ok: false, code: "paperless_unavailable" } as PaperlessUnavailable;
+    const file = await billFile(deps, line.billId, claim.claimantId, lineOf.get(line.billId)!.document);
+    if (file === "unavailable") return { ok: false, code: "paperless_unavailable" } as PaperlessUnavailable;
+    if (typeof file === "string") refused[file].push(line.billId);
     else files.push(file);
   }
-  if (missing.length) return { ok: false as const, code: "file_missing" as const, lines: missing };
+  for (const code of ["file_missing", "file_not_claimants", "file_changed"] as const) if (refused[code].length) return { ok: false as const, code, lines: refused[code] };
 
   const fit = await fitMail(rendered.pdf, files, deps.shrinker, deps.target);
   if (!fit.ok) return fit;
@@ -129,14 +130,24 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   };
 }
 
-/** One Bill's original from Paperless, its type, and whether it is a scan; or why not. */
-async function billFile(deps: PackageDeps, billId: string, paperlessId: number | null): Promise<BillFile | "missing" | "unavailable"> {
-  if (paperlessId === null) return "missing";
-  const [doc, bytes] = await Promise.all([deps.paperless.getDocument(paperlessId), deps.paperless.download(paperlessId, "original")]);
-  if (doc.status === "not_found" || bytes.status === "not_found") return "missing";
+type TakenDocument = { readonly paperlessId: number; readonly claimantId: string; readonly checksum: string | null };
+
+/**
+ * One Bill's original from Paperless, its type, and whether it is a scan; or why not. Only a document Dues took for the
+ * Claim's Claimant, and only the bytes Dues took: Paperless's original download is its newest version, while the checksum
+ * Dues keeps (Intake's, from `getDocument`) is the root version's, so a document given a new version since is `file_changed`.
+ */
+async function billFile(deps: PackageDeps, billId: string, claimantId: string, document: TakenDocument | null): Promise<BillFile | "file_missing" | "file_not_claimants" | "file_changed" | "unavailable"> {
+  if (document === null) return "file_missing";
+  if (document.claimantId !== claimantId) return "file_not_claimants";
+  const [doc, bytes] = await Promise.all([deps.paperless.getDocument(document.paperlessId), deps.paperless.download(document.paperlessId, "original")]);
+  if (doc.status === "not_found" || bytes.status === "not_found") return "file_missing";
   if (doc.status !== "ok" || bytes.status !== "ok") return "unavailable";
+  // ponytail: a document taken before 0036 has no checksum of its own; Paperless's root checksum stands in.
+  const checksum = sha256Of(bytes.value);
+  if (checksum !== (document.checksum ?? doc.value.checksum).toLowerCase()) return "file_changed";
   const contentType = doc.value.mime;
   if (contentType !== "application/pdf") return { billId, bytes: bytes.value, contentType };
-  const pages = await deps.pageText.read({ bytes: bytes.value, mime: contentType, checksum: doc.value.checksum });
+  const pages = await deps.pageText.read({ bytes: bytes.value, mime: contentType, checksum });
   return { billId, bytes: bytes.value, contentType, scanned: Array.isArray(pages) && pages.length > 0 && pages.every((p) => p.words.length === 0) };
 }

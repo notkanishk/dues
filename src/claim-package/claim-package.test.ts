@@ -223,10 +223,12 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
   });
 
   describe("refused: nothing is named, the Claim still shows \"Draft\"", () => {
-    const refused = async (over: Partial<PackageDeps>) => {
+    const refused = async (over: Partial<PackageDeps>, before?: (billId: string) => Promise<void>) => {
       now = new Date("2026-11-20T10:00:00.000Z");
       const mickey = claimant();
-      const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+      const billId = await billed(mickey, await fund(mickey), 10_000, "Solder");
+      await before?.(billId);
+      const claimId = await draft(mickey, billId);
       const result = await buildClaimPackage(deps(over), mickey, claimId);
       expect(await labelOf(mickey, claimId)).toBe("Draft");
       return result;
@@ -239,6 +241,14 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     });
     it("a Bill's document is gone from Paperless", async () => {
       expect(await refused({ paperless: paperlessWith(true) })).toEqual({ ok: false, code: "file_missing", lines: [expect.any(String)] });
+    });
+    it("a Bill's document was taken for another Claimant", async () => {
+      const result = await refused({}, async (billId) => void (await db.update(documents).set({ claimantId: randomUUID() }).where(eq(documents.billId, billId))));
+      expect(result).toEqual({ ok: false, code: "file_not_claimants", lines: [expect.any(String)] });
+    });
+    it("Paperless serves other bytes than the file Dues took (a new version, or changed)", async () => {
+      const changed: PackageDeps["paperless"] = { ...paperlessWith(), download: async (id) => ({ status: "ok", value: fileOf(id + 1) }) };
+      expect(await refused({ paperless: changed })).toEqual({ ok: false, code: "file_changed", lines: [expect.any(String)] });
     });
     it("Paperless is down", async () => {
       const down: PackageDeps["paperless"] = { getDocument: async () => ({ status: "unavailable", reason: "network" }), download: async () => ({ status: "unavailable", reason: "network" }) };
