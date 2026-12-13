@@ -603,6 +603,19 @@ describe("No send path", () => {
     expect(findings).toEqual([]);
   });
 
+  // The package build (src/claim-package) reaches Postgres and Paperless through their ports, so its imports are not held to
+  // the list above; it still names no network API, child process, runtime or send call of its own.
+  it("the Claim package build reaches no network, mailer or child process of its own", () => {
+    const dir = fileURLToPath(new URL("../claim-package/", import.meta.url));
+    const sources = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+    expect(sources.length).toBeGreaterThan(0);
+    const forbidden = /\bimport\s*\(|\brequire\s*\(|\bBun\.|\bfetch\b|\bWebSocket\b|\bXMLHttpRequest\b|["']node:|["'](net|http|https|child_process|dgram|tls|nodemailer)["']|\.send\s*\(|\bsmtp\b|sendmail|messages\/send|drafts\/send/i;
+    expect(sources.flatMap((file) => {
+      const hit = forbidden.exec(readFileSync(join(dir, file), "utf8"));
+      return hit ? [`${file}: ${hit[0]}`] : [];
+    })).toEqual([]);
+  });
+
   it.todo("Gmail draft: with the compose scope granted, a Gmail draft exists with the form PDF and Bill files attached and the body from the Fund's mail template, and nothing is sent");
   // Zip fallback files and Gmail blocked (.eml): src/claims/mail.test.ts; both are pure bytes-out and covered by the source scan above.
   it.todo("Zip fallback: a \"copy body\" button beside the zip download copies the body (UI)");
