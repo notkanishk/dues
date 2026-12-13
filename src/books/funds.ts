@@ -477,7 +477,7 @@ export async function writeFund(tx: Tx, event: FundEvent, at: Date, command: Fun
  * claim-name templates. Notes are not selected, so no Claim, mail or form built from this can carry them.
  */
 export type FundTemplates = Pick<TeamFields, "mail" | "formTemplate" | "fileNamePattern" | "claimNamePattern">;
-export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<FundTemplates | null> {
+export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<FundTemplates | null> {
   if (!isUuid(fundId)) return null;
   const [row] = await q
     .select({
@@ -486,7 +486,7 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<F
       mine: { basedOn: fundVersions.basedOn, mail: fundVersions.mail, formTemplate: fundVersions.formTemplate, fileNamePattern: fundVersions.fileNamePattern },
     })
     .from(funds)
-    .leftJoin(fundVersions, and(eq(fundVersions.fundId, funds.id), eq(fundVersions.claimantId, actor.claimantId)))
+    .leftJoin(fundVersions, and(eq(fundVersions.fundId, funds.id), eq(fundVersions.claimantId, claimantId)))
     .where(and(eq(funds.id, fundId), reachable(actor)));
   if (!row) return null;
   return {
@@ -498,8 +498,8 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string): Promise<F
 }
 
 /** The Actor's effective form template file for a Claim of this Fund, as the form builder fills it; null when none is set. */
-export async function formTemplateOf(q: Q, actor: Actor, fundId: string): Promise<{ readonly template: Uint8Array | null } | null> {
-  const templates = await templatesOf(q, actor, fundId);
+export async function formTemplateOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly template: Uint8Array | null } | null> {
+  const templates = await templatesOf(q, actor, fundId, claimantId);
   if (!templates) return null;
   if (!templates.formTemplate) return { template: null };
   const [row] = await q.select({ content: formTemplates.content }).from(formTemplates).where(eq(formTemplates.id, templates.formTemplate));

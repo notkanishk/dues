@@ -171,6 +171,30 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(documentXml(converted.at(-1)!)).toContain("Duckburg form Johnny Bravo 100.00/-");
   });
 
+  it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const [mickey, minnie] = [claimant(), admin()];
+    const fundId = await fund(mickey);
+    ok(await books.execute(mickey, { type: "ShareFund", fundId }));
+    const formWith = async (words: string) => {
+      const zip = new PizZip(GENERIC);
+      zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${words} {total}</w:t></w:r></w:p></w:body></w:document>`);
+      const stored = await books.storeFormTemplate(minnie, zip.generate({ type: "uint8array" }));
+      if (!stored.ok) throw new Error("expected a stored template");
+      return stored.id;
+    };
+    ok(await books.execute(mickey, { type: "SetPersonalVersion", fundId, mail: { ...MAIL, subject: "Mickey's {claim_name}" }, formTemplate: await formWith("Mickey form") }));
+    ok(await books.execute(minnie, { type: "SetPersonalVersion", fundId, mail: { ...MAIL, subject: "Minnie's {claim_name}" }, formTemplate: await formWith("Minnie form") }));
+    const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    const built = must(await buildClaimPackage(deps(), minnie, claimId));
+    expect(built.mail?.subject).toBe("Mickey's 2026/November1");
+    expect(documentXml(converted.at(-1)!)).toContain("Mickey form");
+    // Only an admin reads another Claimant's version.
+    const dexter = claimant();
+    expect(await books.fundTemplates(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
+    expect(await books.formTemplateFile(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
+  });
+
   it("a PDF with no words on any page goes to the shrinker as a scan; one with words never does", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
     const mickey = claimant();

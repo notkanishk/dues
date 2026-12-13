@@ -114,6 +114,8 @@ const ownExpenses = (actor: Actor) => eq(expenses.claimantId, actor.claimantId);
  */
 const scope = (actor: Actor) => (isAdmin(actor) ? undefined : ownExpenses(actor));
 /** The same ownership filter on Claims: the Actor's own, or every Claimant's for an admin by session. */
+/** A Fund's personal version is its Claimant's to read, and an admin's (D6). */
+const mayReadVersionOf = (actor: Actor, claimantId: string) => claimantId === actor.claimantId || isAdmin(actor);
 const claimScope = (actor: Actor) => (isAdmin(actor) ? undefined : eq(claims.claimantId, actor.claimantId));
 const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
 
@@ -1598,10 +1600,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return { ok: true as const, paymentMethods: await listPaymentMethods(db, actor) };
     },
 
-    /** The Actor's effective templates for a Claim of this Fund (design §6); never its notes. */
-    async fundTemplates(actor: Actor, fundId: string) {
-      if (!mayEnter(actor)) return forbidden;
-      const templates = await templatesOf(db, actor, fundId);
+    /**
+     * The effective templates for a Claim of this Fund (design §6); never its notes. Whose version: the Actor's, or, for an
+     * admin building another Claimant's Claim, that Claimant's (`forClaimantId`; anyone else naming another is forbidden).
+     */
+    async fundTemplates(actor: Actor, fundId: string, forClaimantId = actor.claimantId) {
+      if (!mayEnter(actor) || !mayReadVersionOf(actor, forClaimantId)) return forbidden;
+      const templates = await templatesOf(db, actor, fundId, forClaimantId);
       return templates ? { ok: true as const, templates } : notFound;
     },
 
@@ -1613,10 +1618,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return { ok: true as const, id: row!.id };
     },
 
-    /** The Actor's effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. */
-    async formTemplateFile(actor: Actor, fundId: string) {
-      if (!mayEnter(actor)) return forbidden;
-      const read = await formTemplateOf(db, actor, fundId);
+    /** The effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. Whose: as fundTemplates. */
+    async formTemplateFile(actor: Actor, fundId: string, forClaimantId = actor.claimantId) {
+      if (!mayEnter(actor) || !mayReadVersionOf(actor, forClaimantId)) return forbidden;
+      const read = await formTemplateOf(db, actor, fundId, forClaimantId);
       return read ? { ok: true as const, ...read } : notFound;
     },
 

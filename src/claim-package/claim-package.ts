@@ -61,8 +61,9 @@ type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claim"]>>, { o
 
 async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name: string) {
   const [templates, form, purposes, profile] = await Promise.all([
-    deps.books.fundTemplates(actor, claim.fundId),
-    deps.books.formTemplateFile(actor, claim.fundId),
+    // The Claim's Claimant's version of the Fund, whoever builds it (an admin builds another Claimant's Claim as theirs).
+    deps.books.fundTemplates(actor, claim.fundId, claim.claimantId),
+    deps.books.formTemplateFile(actor, claim.fundId, claim.claimantId),
     deps.books.purposes(actor),
     deps.profile(claim.claimantId),
   ]);
