@@ -199,7 +199,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const first = must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest;
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).toBe(first);
-    await db.update(bills).set({ billNo: "GPB-CHANGED" }).where(eq(bills.id, solder));
+    await db.update(bills).set({ remarks: "Signed by the seller" }).where(eq(bills.id, solder));
     expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).not.toBe(first);
   });
 
@@ -255,6 +255,40 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const ocr = { ...pagesWith(5), source: { name: "ppocr-onnx", model: "", version: "" } };
     await expect(buildClaimPackage(deps({ textLayer: ocr, target: 100 }), mickey, claimId)).rejects.toThrow("text layer");
+  });
+
+  describe("another build of the Claimant's takes the name in between", () => {
+    /** Books where, before each NameClaim is stored, another of the Claimant's drafts (one per Fund) is named first. */
+    const racing = async (actor: Actor, rivals: number) => {
+      const others: string[] = [];
+      for (let i = 0; i < rivals; i++) others.push(await draft(actor, await billed(actor, await fund(actor), 5_000, "Servo")));
+      const raced: PackageDeps["books"] = {
+        ...books,
+        async execute(who, command) {
+          const other = command.type === "NameClaim" ? others.shift() : undefined;
+          if (other) ok(await books.execute(actor, { type: "NameClaim", claimId: other }));
+          return books.execute(who, command);
+        },
+      };
+      return raced;
+    };
+    it("rebuilt under the next name; a refusal on the rebuild names nothing", async () => {
+      now = new Date("2026-11-20T10:00:00.000Z");
+      const mickey = claimant();
+      const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+      let calls = 0;
+      const flaky: PackageDeps["converter"] = { convert: async (docx) => (++calls === 1 ? converter.convert(docx) : { ok: false, code: "converter_unavailable" }) };
+      expect(await buildClaimPackage(deps({ books: await racing(mickey, 1), converter: flaky }), mickey, claimId)).toEqual({ ok: false, code: "converter_unavailable" });
+      expect(await labelOf(mickey, claimId)).toBe("Draft");
+      expect(must(await buildClaimPackage(deps({ books: await racing(mickey, 1) }), mickey, claimId)).name).toBe("2026/November3");
+    });
+    it("still moving after 3 builds: refused, nothing named", async () => {
+      now = new Date("2026-11-20T10:00:00.000Z");
+      const mickey = claimant();
+      const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+      expect(await buildClaimPackage(deps({ books: await racing(mickey, 3) }), mickey, claimId)).toEqual({ ok: false, reason: "name_moved" });
+      expect(await labelOf(mickey, claimId)).toBe("Draft");
+    });
   });
 
   describe("refused: nothing is named, the Claim still shows \"Draft\"", () => {

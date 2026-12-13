@@ -7,8 +7,12 @@ import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
 import { isUuid } from "./funds";
 
-/** Names a draft Claim as its package build does: kept in the same month, renamed in a later one, frozen once submitted. */
-export type NameClaim = { readonly type: "NameClaim"; readonly claimId: string };
+/**
+ * Names a draft Claim as its package build does: kept in the same month, renamed in a later one, frozen once submitted.
+ * `name`: the name the package was built under; another name now (another build took it in between) is `name_moved`
+ * and stores nothing, so the build is redone rather than stored under a name it does not carry.
+ */
+export type NameClaim = { readonly type: "NameClaim"; readonly claimId: string; readonly name?: string };
 export const isNameClaim = (command: { type: string }): command is NameClaim => command.type === "NameClaim";
 export type ClaimNamed = { readonly type: "ClaimNamed"; readonly claimId: string; readonly claimantId: string; readonly name: string; readonly month: string; readonly previous: string | null };
 
@@ -17,7 +21,7 @@ export const DEFAULT_CLAIM_NAME = "{Month}{n}";
 
 type ClaimRow = Pick<typeof claims.$inferSelect, "id" | "claimantId" | "status" | "name" | "nameMonth" | "submittedOn">;
 /** The Claim the Actor reaches (absent: not_found), its Fund's pattern, its Claimant's zone and other named Claims. */
-export type NameSlice = { readonly claim: ClaimRow | null; readonly pattern: string | null; readonly zone: string; readonly others: readonly Named[] };
+export type NameSlice = { readonly claim: ClaimRow | null; readonly pattern: string | null; readonly zone: string; readonly others: readonly Named[]; readonly expected?: string };
 
 /** Pure: the name a build gives, as an event; none when it keeps the name it has. */
 export function decideClaimName(slice: NameSlice, at: Date): { readonly ok: true; readonly events: readonly ClaimNamed[] } | Rejected {
@@ -28,6 +32,7 @@ export function decideClaimName(slice: NameSlice, at: Date): { readonly ok: true
   const named = claimName({ pattern: slice.pattern ?? DEFAULT_CLAIM_NAME, zone: slice.zone, builtAt: at, submittedOnce: claim.submittedOn !== null, previous, others: slice.others });
   // An unknown variable, or a pattern with no {n} whose name is taken: the Fund's pattern is at fault.
   if (!named.ok) return rejectField("claimNamePattern");
+  if (slice.expected !== undefined && named.name !== slice.expected) return reject("name_moved");
   if (named.name === previous?.name) return { ok: true, events: [] };
   return { ok: true, events: [{ type: "ClaimNamed", claimId: claim.id, claimantId: claim.claimantId, name: named.name, month: named.month, previous: claim.name }] };
 }
@@ -51,7 +56,7 @@ export async function loadNameSlice(tx: Tx, actor: Actor, command: NameClaim, zo
     .select({ name: claims.name, month: claims.nameMonth })
     .from(claims)
     .where(and(eq(claims.claimantId, claim.claimantId), ne(claims.id, claim.id), isNotNull(claims.name)));
-  return { claim, pattern: fund?.pattern ?? null, zone: await zoneOf(claim.claimantId), others: others as Named[] };
+  return { claim, pattern: fund?.pattern ?? null, zone: await zoneOf(claim.claimantId), others: others as Named[], expected: command.name };
 }
 
 /** Audit entries (D2): the Claim's Claimant owns it; from and to are its label before and after. */

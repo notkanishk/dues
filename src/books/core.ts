@@ -742,6 +742,8 @@ export type RejectionReason =
   | "needs_choice"
   | "stale_form"
   | "idempotency_conflict"
+  /** NameClaim{name}: the Claim would now be named otherwise (another build of the Claimant's took that name). */
+  | "name_moved"
   | "validation";
 /**
  * What the duplicate guard matched (blocked_duplicate): a Ledger line, the same Bill held by another Claimant with no

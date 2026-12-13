@@ -3,7 +3,6 @@
 // the Paperless port and fills through src/claims' pure parts; it lives outside src/claims because it reaches Postgres and
 // Paperless (src/claims stays pure: claims.test.ts "No send path"). Nothing here sends mail; nothing calls it yet.
 import type { createBooks } from "@/src/books/books";
-import type { ClaimNamed } from "@/src/books/claim-names";
 import type { Actor } from "@/src/books/core";
 import { sha256Of } from "@/src/books/funds";
 import { build, type ClaimLine, type ClaimantProfile } from "@/src/claims/claims";
@@ -45,20 +44,21 @@ export type PaperlessUnavailable = { readonly ok: false; readonly code: "paperle
  * The name is stored only once everything else is built, so a refused build leaves the Claim as it was ("Draft" if never named).
  */
 export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId: string) {
-  const command = { type: "NameClaim", claimId } as const;
-  // ponytail: preview, build, then store; a second build of the same Claimant naming in between moves {n}, so rebuild. 3 tries.
+  // ponytail: preview, build, then store under the name built; a build of the same Claimant's naming in between moves {n}
+  // (name_moved, nothing stored), so rebuild. 3 tries, then that refusal.
   for (let tries = 1; ; tries++) {
-    const naming = await deps.books.preview(actor, command);
+    const naming = await deps.books.preview(actor, { type: "NameClaim", claimId });
     if (!naming.ok) return naming;
     const read = await deps.books.claimForPackage(actor, claimId);
     if (!read.ok) return read;
-    const name = (naming.events[0] as ClaimNamed | undefined)?.name ?? read.claim.name!;
+    const event = naming.events[0];
+    const name = event?.type === "ClaimNamed" ? event.name : (read.claim.name ?? null);
+    if (name === null) throw new Error(`claim package: ${claimId} kept no name and was given none`); // decideClaimName names an unnamed draft
     const built = await assemble(deps, actor, read.claim, name);
     if (!built.ok) return built;
-    const stored = await deps.books.execute(actor, command);
-    if (!stored.ok) return stored;
-    if (((stored.events[0] as ClaimNamed | undefined)?.name ?? name) === name) return built;
-    if (tries === 3) throw new Error(`claim package: the name of ${claimId} kept moving`);
+    const stored = await deps.books.execute(actor, { type: "NameClaim", claimId, name });
+    if (stored.ok) return built;
+    if (stored.reason !== "name_moved" || tries === 3) return stored;
   }
 }
 
