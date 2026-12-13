@@ -9,9 +9,9 @@ import { sha256Of } from "@/src/books/funds";
 import { build, type ClaimLine, type ClaimantProfile } from "@/src/claims/claims";
 import { type PdfConverter, renderForm } from "@/src/claims/form";
 import { type BillFile, mailEml, mailZip } from "@/src/claims/mail";
-import { fitMail, type Shrinker } from "@/src/claims/sizing";
+import { fitMail, RAW_TARGET, type Shrinker } from "@/src/claims/sizing";
 import type { Paperless } from "@/src/paperless/paperless";
-import type { PageText } from "@/src/reading/page-text";
+import type { PageTextSource } from "@/src/reading/page-text";
 
 export type PackageDeps = {
   readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claimForPackage" | "fundTemplates" | "formTemplateFile" | "purposes">;
@@ -20,8 +20,12 @@ export type PackageDeps = {
   readonly paperless: Pick<Paperless, "getDocument" | "download">;
   readonly converter: PdfConverter;
   readonly shrinker: Shrinker;
-  /** Tells a scanned PDF (no words on any page) from a text PDF, for attachment sizing. */
-  readonly pageText: PageText;
+  /**
+   * The PDF text layer alone (`pdfiumTextLayer()`), never the composite `pageText`: an OCR source would find words on a scan
+   * and make it a text PDF, which sizing never shrinks. Tells a scanned PDF (no words on any page), read only when the mail
+   * is over the target.
+   */
+  readonly textLayer: PageTextSource;
   /**
    * The bundled generic form (src/claims/claim-form.docx), filled when the Fund has no form file of its own, so filing works
    * before the owner stores theirs (tasks 4.8's open question, answered: the generic template, not a refusal). The caller
@@ -106,8 +110,10 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
     else files.push(file);
   }
   for (const code of ["file_missing", "file_not_claimants", "file_changed"] as const) if (refused[code].length) return { ok: false as const, code, lines: refused[code] };
+  const scans = await markScans(deps, rendered.pdf, files);
+  if (!scans.ok) return scans;
 
-  const fit = await fitMail(rendered.pdf, files, deps.shrinker, deps.target);
+  const fit = await fitMail(rendered.pdf, scans.files, deps.shrinker, deps.target);
   if (!fit.ok) return fit;
   const zip = mailZip(pkg, fit);
   if (!zip.ok) return zip;
@@ -133,7 +139,7 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
 type TakenDocument = { readonly paperlessId: number; readonly claimantId: string; readonly checksum: string | null };
 
 /**
- * One Bill's original from Paperless, its type, and whether it is a scan; or why not. Only a document Dues took for the
+ * One Bill's original from Paperless and its type; or why not. Only a document Dues took for the
  * Claim's Claimant, and only the bytes Dues took: Paperless's original download is its newest version, while the checksum
  * Dues keeps (Intake's, from `getDocument`) is the root version's, so a document given a new version since is `file_changed`.
  */
@@ -146,8 +152,23 @@ async function billFile(deps: PackageDeps, billId: string, claimantId: string, d
   // ponytail: a document taken before 0036 has no checksum of its own; Paperless's root checksum stands in.
   const checksum = sha256Of(bytes.value);
   if (checksum !== (document.checksum ?? doc.value.checksum).toLowerCase()) return "file_changed";
-  const contentType = doc.value.mime;
-  if (contentType !== "application/pdf") return { billId, bytes: bytes.value, contentType };
-  const pages = await deps.pageText.read({ bytes: bytes.value, mime: contentType, checksum });
-  return { billId, bytes: bytes.value, contentType, scanned: Array.isArray(pages) && pages.length > 0 && pages.every((p) => p.words.length === 0) };
+  return { billId, bytes: bytes.value, contentType: doc.value.mime };
+}
+
+/**
+ * Marks each scanned PDF (no words on any page of its text layer) for sizing, only when the mail is over the target: under
+ * it nothing is shrunk, so no PDF is parsed. A PDF whose text layer cannot be read is `file_unreadable`, naming its line.
+ */
+async function markScans(deps: PackageDeps, formPdf: Uint8Array, files: readonly BillFile[]) {
+  if (formPdf.length + files.reduce((n, f) => n + f.bytes.length, 0) <= (deps.target ?? RAW_TARGET)) return { ok: true as const, files };
+  if (deps.textLayer.source.name !== "pdfium-text-layer") throw new Error(`claim package: scans are told by the PDF text layer only, not ${deps.textLayer.source.name}`);
+  const marked: BillFile[] = [];
+  const unreadable: string[] = [];
+  for (const f of files) {
+    if (f.contentType !== "application/pdf") { marked.push(f); continue; }
+    const pages = await deps.textLayer.read({ bytes: f.bytes, mime: f.contentType, checksum: sha256Of(f.bytes) }).catch(() => null);
+    if (!Array.isArray(pages)) unreadable.push(f.billId);
+    else marked.push({ ...f, scanned: pages.length > 0 && pages.every((p) => p.words.length === 0) });
+  }
+  return unreadable.length ? { ok: false as const, code: "file_unreadable" as const, lines: unreadable } : { ok: true as const, files: marked };
 }
