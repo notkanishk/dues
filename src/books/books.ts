@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, claims, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, isDuplicateCommand, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
@@ -31,6 +31,7 @@ import {
   decide,
   orderPage,
   deriveBill,
+  awaitsDocument,
   deriveExpense,
   deriveRefund,
   type Event,
@@ -531,21 +532,32 @@ async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) 
 /**
  * LogDocument's slice (design D5: Matching decides under the Claimant's lock): every open Expense of the Actor's, with
  * Matching's view of each (CandidateExpense), whether the document is taken already, and the Expense its Expense ID names.
+ * A payment's reference also finds the Actor's Expense that already holds it, open or not: the same reference is the same
+ * Payment (document-intake "Same reference means same Payment"), so a settled one takes the proof rather than a twin.
  */
 // ponytail: loads all of the Actor's open Expenses for each document; narrow by amount and date window if it slows.
 async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const [taken] = await tx.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
-  const named = command.read.type === "bill" ? command.read.expenseId?.trim() : undefined;
-  const [namedRow] = named
-    ? await tx.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, actor.claimantId), isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named)))
+  const mine = eq(expenses.claimantId, actor.claimantId);
+  const named = command.read.expenseId?.trim();
+  const [namedRow] = named ? await tx.select({ id: expenses.id }).from(expenses).where(and(mine, isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named))) : [];
+  const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
+  const referenced = ref
+    ? await tx
+        .select({ id: expenses.id })
+        .from(expenses)
+        .where(and(mine, eq(expenses.draft, false), or(eq(expenses.upiRef, ref), inArray(expenses.id, tx.select({ id: documents.expenseId }).from(documents).where(eq(documents.upiRef, ref))))))
     : [];
-  const ids = await tx
+  const openIds = await tx
     .select({ id: expenses.id })
     .from(expenses)
-    .where(and(eq(expenses.claimantId, actor.claimantId), isNull(expenses.closedReason), eq(expenses.draft, false), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf)));
-  const loaded = (await loadExpenses(tx, actor, ids.map((r) => r.id))).filter((e) => deriveExpense(e.state).status === "open");
-  const proofs = loaded.length ? await tx.select().from(documents).where(inArray(documents.expenseId, loaded.map((e) => e.state.id))).orderBy(documents.createdAt) : [];
-  const candidates = loaded.map(({ row, state }): CandidateExpense => {
+    .where(and(mine, isNull(expenses.closedReason), eq(expenses.draft, false), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf)));
+  const ids = [...new Set([...openIds, ...referenced, ...(namedRow ? [namedRow] : [])].map((r) => r.id))];
+  const loaded = await loadExpenses(tx, actor, ids);
+  const open = new Set(openIds.map((r) => r.id));
+  const matchable = loaded.filter((e) => referenced.some((r) => r.id === e.state.id) || (open.has(e.state.id) && deriveExpense(e.state).status === "open"));
+  const proofs = matchable.length ? await tx.select().from(documents).where(inArray(documents.expenseId, matchable.map((e) => e.state.id))).orderBy(documents.createdAt) : [];
+  const candidates = matchable.map(({ row, state }): CandidateExpense => {
     const own = proofs.filter((p) => p.expenseId === row.id);
     const noRef = own.filter((p) => !p.upiRef);
     return {
@@ -554,7 +566,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       paidOn: row.paidOn,
       payment: state.amount,
       // What a bill can still cover: the Bills waiting for a document, and any Open amount. A blank amount matches no bill.
-      openAmount: sum([deriveExpense(state).openAmount ?? zero, ...state.bills.filter((b) => !b.cancelled && !b.claim && b.paperlessId === null && b.kind === null && b.amount).map((b) => b.amount!)]),
+      openAmount: sum([deriveExpense(state).openAmount ?? zero, ...state.bills.filter(awaitsDocument).map((b) => b.amount!)]),
       payee: row.payee,
       vendor: row.vendor,
       payeeStandsFor: [], // ponytail: payee aliases arrive with payee memory (3.8b)
@@ -752,6 +764,7 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
 async function takeDocument(tx: Tx, paperlessId: number, expenseId: string, link: Omit<typeof documents.$inferInsert, "paperlessId" | "claimantId" | "createdAt">, at: Date) {
   const [{ claimantId }] = (await tx.select({ claimantId: expenses.claimantId }).from(expenses).where(eq(expenses.id, expenseId))) as [{ claimantId: string }];
   await tx.insert(documents).values({ paperlessId, claimantId, ...link, createdAt: at });
+  await tx.delete(documentProblems).where(eq(documentProblems.paperlessId, paperlessId)); // taken: no longer an admin's
 }
 
 async function write(tx: Tx, event: Event, at: Date) {
@@ -1341,6 +1354,19 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
+     * Intake's own reads and notes (design §5), before any Claimant is known, so with no Actor: whether a paperless
+     * document is taken already (a repeated webhook), and why one could not be taken, for an admin (`items`, Everyone view)
+     * until it is. Only Intake calls them.
+     */
+    async documentTaken(paperlessId: number) {
+      return (await db.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, paperlessId))).length > 0;
+    },
+    async documentNotTaken(paperlessId: number, reason: string) {
+      const at = now();
+      await db.insert(documentProblems).values({ paperlessId, reason, updatedAt: at }).onConflictDoUpdate({ target: documentProblems.paperlessId, set: { reason, updatedAt: at } });
+    },
+
+    /**
      * The attention list (reminders spec; design §8 `items(actor, now)`): every item whose condition holds at `now`, each
      * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
      * description: each Expense's). The viewer's own; an admin by session sees every Claimant's (D6) only on the Everyone view
@@ -1389,7 +1415,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
                     : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
-      return { ok: true as const, items };
+      // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
+      const problems = isAdmin(viewer(actor, view)) ? await db.select().from(documentProblems).orderBy(documentProblems.paperlessId) : [];
+      const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.reason, since: p.updatedAt, claimantId: null }));
+      return { ok: true as const, items: [...items, ...notTaken] };
     },
 
     /**

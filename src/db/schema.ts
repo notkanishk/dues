@@ -116,6 +116,14 @@ export const documents = pgTable(
   ],
 );
 
+// paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
+// its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+export const documentProblems = pgTable("document_problems", {
+  paperlessId: integer("paperless_id").primaryKey(),
+  reason: text("reason").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
+
 export const billReferenceSeq = pgSequence("bill_reference_seq");
 
 // Status (expected, ready, claimed, reimbursed, cancelled) is derived from these facts (design D3).

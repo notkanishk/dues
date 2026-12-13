@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { createIntake, IntakeOutcome } from "./intake";
-import { INTAKE_QUEUE, runIntakeJob, SECRET_HEADER, webhook } from "./jobs";
+import { INTAKE_QUEUE, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, webhook } from "./jobs";
 
 // The paperless webhook and the intake job (task 3.8; PR #56 "What 3.7 must wire"). No database: fakes only.
 
@@ -49,10 +49,16 @@ describe("intake job", () => {
   const intakeAnswering = (outcome: IntakeOutcome | Error) =>
     ({ handleDocument: async () => (outcome instanceof Error ? Promise.reject(outcome) : outcome) }) as unknown as ReturnType<typeof createIntake>;
 
-  it("a retry is the next attempt, queued after the reader's delay", async () => {
+  it("a retry is the next attempt, queued after the reader's delay, under the document's key", async () => {
     const { sent, boss: b } = boss();
-    await runIntakeJob(intakeAnswering({ kind: "retry", afterMs: 120_000, attempt: 2 }), b, { paperlessId: 7, attempt: 1 });
-    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 2 }, options: { startAfter: 120 } }]);
+    await runIntakeJob(intakeAnswering({ kind: "retry", afterMs: 120_000, attempt: 2, outages: 0 }), b, { paperlessId: 7, attempt: 1 });
+    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 2, outages: 0 }, options: { startAfter: 120, singletonKey: "document:7" } }]);
+  });
+
+  it("a deferral (the reader signed out) queues the same attempt again later", async () => {
+    const { sent, boss: b } = boss();
+    await runIntakeJob(intakeAnswering({ kind: "deferred", reason: "signed_out", afterMs: 900_000, attempt: 3 }), b, { paperlessId: 7, attempt: 3, outages: 2 });
+    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 3, outages: 2 }, options: { startAfter: 900, singletonKey: "document:7" } }]);
   });
 
   it("a throw reaches pg-boss and queues no next attempt", async () => {
@@ -65,5 +71,11 @@ describe("intake job", () => {
     const { sent, boss: b } = boss();
     await runIntakeJob(intakeAnswering({ kind: "logged", events: [] }), b, { paperlessId: 7, attempt: 1 });
     expect(sent).toEqual([]);
+  });
+
+  it("a job pg-boss gave up on is left for an admin, never dropped", async () => {
+    const noted: [number, string][] = [];
+    await runDeadIntakeJob({ documentNotTaken: async (id: number, reason: string) => void noted.push([id, reason]) }, { paperlessId: 7, attempt: 1 });
+    expect(noted).toEqual([[7, "failed"]]);
   });
 });

@@ -7,9 +7,19 @@ The system SHALL receive a webhook from paperless-ngx for every added document, 
 - **WHEN** a webhook announces a document owned by Claimant A
 - **THEN** any Expense or Bill created from it belongs to Claimant A
 
+#### Scenario: Owner matched by email only
+- **WHEN** the document's paperless-ngx owner has the email of exactly one Claimant, ignoring case
+- **THEN** that Claimant is the owner
+- **AND** an owner with no email, an email no Claimant has, or one several Claimants share is an unknown owner; the email's local part or a similar address never decides
+
 #### Scenario: Unknown owner
 - **WHEN** a webhook announces a document whose owner is not a Claimant
 - **THEN** the system creates nothing from it
+- **AND** an admin sees "Couldn't take in document" for it, with the reason, until it is taken
+
+#### Scenario: Never dropped
+- **WHEN** a document cannot be taken: Books refuses it, paperless-ngx stays unavailable past a bounded number of tries, or its job fails past its retries
+- **THEN** an admin sees "Couldn't take in document" for it, with the reason
 
 #### Scenario: Repeated webhook
 - **WHEN** the same document ID is announced twice
@@ -104,6 +114,11 @@ The system SHALL extract from a bill the vendor, Bill number, Bill date and tota
 - **THEN** the Expense's vendor shows "Unknown"
 - **AND** review asks for the vendor once
 
+#### Scenario: Total or date unreadable
+- **WHEN** a bill's total or Bill date cannot be read, or its date is after today
+- **THEN** it is still logged as a Bill of its kind, never as Payment proof, with the blank left for review ("Couldn't read") and no match tried
+- **AND** the Bill is not ready until the blank is entered
+
 ### Requirement: Duplicate files and bills at intake
 The system SHALL consult duplicate-guard before attaching a Bill, and a file already linked to another Bill MUST NOT be attached again.
 
@@ -193,6 +208,7 @@ The system SHALL read every Claimant's documents with the Claude Code CLI on the
 #### Scenario: Signed-out reader
 - **WHEN** the reader answers `refused`
 - **THEN** it is sent no more documents until someone signs it in again
+- **AND** nothing is logged from a document meanwhile: it waits, its read attempts unspent, and is read once the reader is signed in again; the worker heartbeat and an admin's "Couldn't take in document" say the reader is signed out
 
 #### Scenario: Reader unavailable
 - **WHEN** the reader answers `unavailable` for a document

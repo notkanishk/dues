@@ -5,34 +5,51 @@ import type { PgBoss } from "pg-boss";
 import type { createIntake } from "./intake";
 
 export const INTAKE_QUEUE = "intake";
-/** A job that threw past pg-boss's own retries: kept here, and logged, for an admin. */
+/** A job that threw past pg-boss's own retries: kept here 60 days, and noted for an admin (runDeadIntakeJob). */
 export const INTAKE_DEAD = "intake-dead";
-export type IntakeJob = { paperlessId: number; attempt: number };
+/** outages: how often paperless was unavailable for this document (PAPERLESS_RETRY); absent: none yet. */
+export type IntakeJob = { paperlessId: number; attempt: number; outages?: number };
 
 type Boss = Pick<PgBoss, "createQueue" | "send">;
 
-/** Both queues, idempotently (pg-boss's create_queue does nothing for one that exists). */
+const KEPT = 60 * 24 * 3600;
+/**
+ * Both queues, idempotently (pg-boss's create_queue does nothing for one that exists, so a queue's policy never changes).
+ * `short`: one waiting job per document key, so a repeated webhook's send is dropped while the first waits; a job running
+ * leaves room for one more, which Intake then skips as taken.
+ */
 export async function createIntakeQueues(boss: Boss) {
-  await boss.createQueue(INTAKE_DEAD);
+  await boss.createQueue(INTAKE_DEAD, { retentionSeconds: KEPT, deleteAfterSeconds: KEPT });
   // The default expiry (15 minutes) covers one read (3 minutes, READ_TIMEOUT_MS) and a status or canary call waiting on
   // its lock; the worker takes one job at a time, so no job waits on another's lock while active.
-  await boss.createQueue(INTAKE_QUEUE, { deadLetter: INTAKE_DEAD });
+  await boss.createQueue(INTAKE_QUEUE, { policy: "short", deadLetter: INTAKE_DEAD });
 }
 
-/** A document's first job; one queued per document (singletonKey), and Intake takes a document once whatever comes. */
+const keyOf = (paperlessId: number) => `document:${paperlessId}`;
+
+/** A document's first job; null when one already waits for it (a repeated webhook). */
 export const sendIntake = (boss: Boss, paperlessId: number) =>
-  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: `document:${paperlessId}` });
+  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: keyOf(paperlessId) });
 
 /**
- * One job: Intake takes the document; a retry is the next job, `afterMs` later, carrying its attempt (READ_RETRY). A throw
- * is not an attempt: it reaches pg-boss, which retries the job and then dead-letters it.
+ * One job: Intake takes the document; a retry or a deferral is the next job, `afterMs` later, carrying its attempt and
+ * outages (READ_RETRY, PAPERLESS_RETRY). A throw is not an attempt: it reaches pg-boss, which retries the job and then
+ * dead-letters it.
  */
 export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss: Boss, job: IntakeJob) {
-  const outcome = await intake.handleDocument(job.paperlessId, job.attempt);
-  if (outcome.kind === "retry")
-    await boss.send(INTAKE_QUEUE, { paperlessId: job.paperlessId, attempt: outcome.attempt } satisfies IntakeJob, { startAfter: Math.ceil(outcome.afterMs / 1000) });
+  const outcome = await intake.handleDocument(job.paperlessId, job.attempt, job.outages ?? 0);
+  if (outcome.kind === "retry" || outcome.kind === "deferred") {
+    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.kind === "retry" ? outcome.outages : (job.outages ?? 0) };
+    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: keyOf(job.paperlessId) });
+  }
   if (outcome.kind === "rejected" || outcome.kind === "parked") console.warn(`intake: document ${job.paperlessId} ${outcome.kind}: ${outcome.reason}`);
   return outcome;
+}
+
+/** A job pg-boss gave up on (the dead letter): noted for an admin, never dropped; the worker log holds its error. */
+export async function runDeadIntakeJob(books: { documentNotTaken(paperlessId: number, reason: string): Promise<void> }, job: IntakeJob) {
+  console.error(`intake: document ${job.paperlessId} failed past its retries; an admin sees it`);
+  await books.documentNotTaken(job.paperlessId, "failed");
 }
 
 /** The header paperless's webhook workflow sends the shared secret in (task 3.13 sets it up). */

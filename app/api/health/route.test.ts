@@ -19,7 +19,7 @@ describe("GET /api/health", () => {
     if (!realUrl) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
     const res = await getHealth(realUrl);
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ status: "ok", reader: expect.stringMatching(/^(ok|signed_out)$/) });
+    expect(await res.json()).toEqual({ status: "ok" });
   });
 
   it("is 503 when Postgres is not reachable", async () => {

@@ -29,7 +29,7 @@ export type AttentionItem =
   | { readonly rule: "invoice_waiting"; readonly title: "Invoice waiting"; readonly expenseId: string; readonly days: number }
   | { readonly rule: "mismatch"; readonly title: "Mismatch"; readonly expenseId: string; readonly amount: Money }
   | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string }
-  /** A Payment proof whose amount could not be read (document-intake "Couldn't read this payment"): until the amount is entered. */
+  /** A Payment proof whose amount, or a document's Bill whose total or date, could not be read (document-intake "Couldn't read this payment"): until entered. */
   | { readonly rule: "couldnt_read"; readonly title: "Couldn't read"; readonly expenseId: string }
   /** "Same payment as E-x?" (document-intake): offered, never merged. */
   | { readonly rule: "same_payment"; readonly title: "Same payment?"; readonly expenseId: string; readonly otherId: string }
@@ -80,7 +80,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     if (status !== "open") continue; // the other rules speak of open Expenses only
     const paidDays = e.paidOn ? daysFrom(e.paidOn, today) : null;
     if (!described(e.whatFor)) undescribed.push(e.id);
-    if (!e.amount) items.push({ rule: "couldnt_read", title: "Couldn't read", expenseId: e.id });
+    // A blank the reader left: the Payment's amount, or a document's Bill's total, or its date (no date, so not Fulfilled).
+    if (!e.amount || e.bills.some((b) => !b.cancelled && b.paperlessId !== null && (!b.amount || (!b.billDate && !b.fulfilledOn)))) items.push({ rule: "couldnt_read", title: "Couldn't read", expenseId: e.id });
     if (e.samePaymentAs) items.push({ rule: "same_payment", title: "Same payment?", expenseId: e.id, otherId: e.samePaymentAs });
     for (const b of e.bills) {
       if (openCheck(b) && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id });

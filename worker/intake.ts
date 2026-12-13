@@ -2,7 +2,8 @@ import type { PgBoss } from "pg-boss";
 import { createBooks, type Deps } from "@/src/books/books";
 import { db } from "@/src/db";
 import { createIntake } from "@/src/intake/intake";
-import { createIntakeQueues, INTAKE_QUEUE, type IntakeJob, runIntakeJob } from "@/src/intake/jobs";
+import { claimantForPaperlessUser } from "@/src/claimants/claimants";
+import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob } from "@/src/intake/jobs";
 import { paperlessHttp } from "@/src/paperless/http";
 import { claudeCli } from "@/src/reading/claude-cli";
 import { defaultPageTextConfig, pageText, type PageText } from "@/src/reading/page-text";
@@ -15,26 +16,30 @@ import { reader } from "@/src/reading/read";
  */
 export const intakeBooks = (boss: PgBoss, deps: Omit<Deps, "enqueue">) => createBooks({ ...deps, enqueue: enqueueTo(boss) });
 
-// The intake worker (tasks 3.7, 3.8; PR #56): one reader per process, one job at a time.
-export async function startIntake(boss: PgBoss, env = process.env) {
+// The intake worker (tasks 3.7, 3.8; PR #56): one reader per process, one job at a time. Returns the heartbeat's intake
+// health (the reader signed out, so documents wait for dues-claude-login), or null while intake is off.
+export async function startIntake(boss: PgBoss, env = process.env): Promise<(() => { reader: "ok" | "signed_out" }) | null> {
   if (!env.PAPERLESS_URL || !env.PAPERLESS_TOKEN) {
     console.warn("worker: intake off; set PAPERLESS_URL and PAPERLESS_TOKEN to read documents");
-    return;
+    return null;
   }
   const now = () => new Date();
   const books = intakeBooks(boss, { db, now });
+  const billReader = reader(claudeCli()); // signed out stays signed out in this process until dues-claude-login recreates it
   const intake = createIntake({
-    db,
     books,
+    claimantFor: (email) => claimantForPaperlessUser(db, email),
     paperless: paperlessHttp({ baseUrl: env.PAPERLESS_URL, token: env.PAPERLESS_TOKEN }),
-    reader: reader(claudeCli()), // signed out stays signed out in this process until dues-claude-login recreates it
+    reader: billReader,
     pageText: await textLayers(),
     now,
   });
   await createIntakeQueues(boss);
   // One job at a time: reads take a lock on the run base, and a job queued behind it must not expire waiting (PR #56).
   await boss.work<IntakeJob>(INTAKE_QUEUE, { localConcurrency: 1, batchSize: 1 }, async ([job]) => runIntakeJob(intake, boss, job!.data));
+  await boss.work<IntakeJob>(INTAKE_DEAD, { batchSize: 1 }, async ([job]) => runDeadIntakeJob(books, job!.data));
   console.log("worker: intake started");
+  return () => ({ reader: billReader.signedOut ? "signed_out" : "ok" });
 }
 
 /**

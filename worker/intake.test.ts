@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { claimants } from "@/src/db/schema";
+import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, sendIntake } from "@/src/intake/jobs";
 import { createWriteBackQueue, WRITE_BACK } from "@/src/reactions/paperless";
 import { intakeBooks } from "./intake";
 
@@ -50,5 +51,21 @@ describe("Intake's Books (worker)", () => {
     const jobs = await boss.findJobs(WRITE_BACK, { key: actor.claimantId });
     expect(jobs).toHaveLength(1);
     expect(jobs[0]!.data).toMatchObject({ paperlessId: logged.paperlessId, addTags: ["reimb:ready"], removeTags: ["inbox"] });
+  });
+});
+
+describe("the intake queue (pg-boss)", () => {
+  it("drops a repeated webhook's send while the document's job waits", async () => {
+    await createIntakeQueues(boss);
+    const id = nextId++;
+    expect(await sendIntake(boss, id)).not.toBeNull();
+    expect(await sendIntake(boss, id)).toBeNull();
+    expect(await boss.findJobs(INTAKE_QUEUE, { key: `document:${id}` })).toHaveLength(1);
+    expect(await sendIntake(boss, nextId++)).not.toBeNull(); // another document is its own
+  });
+
+  it("keeps dead jobs 60 days", async () => {
+    await createIntakeQueues(boss);
+    expect(await boss.getQueue(INTAKE_DEAD)).toMatchObject({ retentionSeconds: 60 * 24 * 3600, deleteAfterSeconds: 60 * 24 * 3600 });
   });
 });

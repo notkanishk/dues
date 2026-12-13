@@ -1,5 +1,5 @@
 {
-  "id": "6163b480-1299-40e7-9a21-9153f5144c81",
+  "id": "db6f2ee3-9b7d-4cc5-9ae1-754352bf3769",
   "prevId": "079702ad-34b7-467d-98de-dc4495dce875",
   "version": "7",
   "dialect": "postgresql",
@@ -694,6 +694,37 @@
           "value": "(\"claims\".\"name\" is null) = (\"claims\".\"name_month\" is null)"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.document_problems": {
+      "name": "document_problems",
+      "schema": "",
+      "columns": {
+        "paperless_id": {
+          "name": "paperless_id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.documents": {

@@ -1,3 +1,9 @@
+CREATE TABLE "document_problems" (
+	"paperless_id" integer PRIMARY KEY NOT NULL,
+	"reason" text NOT NULL,
+	"updated_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "documents" (
 	"paperless_id" integer PRIMARY KEY NOT NULL,
 	"claimant_id" uuid NOT NULL,

@@ -20,10 +20,11 @@ if (PAPERLESS_URL && PAPERLESS_TOKEN) {
   console.log("worker: paperless write-back started");
 } else console.warn("worker: paperless write-back off (PAPERLESS_URL or PAPERLESS_TOKEN unset)");
 // After the write-back queue exists: Intake's LogDocument enqueues to it.
-await startIntake(boss);
+const intakeHealth = await startIntake(boss);
 
-// The heartbeat file and log carry the write-back counts that need a person (failed, blocked Claimants, not found).
-const health = () => writeBackHealth(boss);
+// The heartbeat file and log carry what needs a person: write-back counts (failed, blocked Claimants, not found) and
+// whether the bill reader is signed out.
+const health = async () => ({ ...(await writeBackHealth(boss)), ...(intakeHealth && { intake: intakeHealth() }) });
 await beat(boss, undefined, health);
 const timer = setInterval(() => void beat(boss, undefined, health), 15_000);
 
