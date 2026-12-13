@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db } from "@/src/db/index";
-import { bills } from "@/src/db/schema";
+import { sha256Of } from "@/src/books/funds";
+import { bills, documents } from "@/src/db/schema";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
 import type { Paperless } from "@/src/paperless/paperless";
 import type { Page, PageText } from "@/src/reading/page-text";
@@ -36,9 +37,14 @@ const fund = async (actor: Actor, fields: Record<string, unknown> = {}) => {
   if (event?.type !== "FundCreated") throw new Error("expected FundCreated");
   return event.fundId;
 };
-/** A shop Expense in this Fund whose Bill is a document in Paperless (no command attaches one yet: as claims.test.ts). */
 /** A paperless document id no other test or run has used: the same document on two Bills is a shared duplicate. */
 const newDoc = () => 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
+/** The fake Paperless's file for a document: 400 bytes of its own. */
+const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i + id) % 251);
+/**
+ * A shop Expense in this Fund whose Bill is a document in Paperless, taken by Dues for the Claimant with that file's
+ * checksum (no command attaches one yet: as claims.test.ts).
+ */
 const billed = async (actor: Actor, fundId: string, paise: number, whatFor: string, set: Partial<typeof bills.$inferInsert> = {}) => {
   const doc = newDoc();
   const [logged, added] = ok(
@@ -46,6 +52,7 @@ const billed = async (actor: Actor, fundId: string, paise: number, whatFor: stri
   ).events;
   if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
   await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-11-12", paperlessId: doc, ...set }).where(eq(bills.id, added.billId));
+  await db.insert(documents).values({ paperlessId: doc, claimantId: actor.claimantId, billId: added.billId, checksum: sha256Of(fileOf(doc)) });
   return added.billId;
 };
 const noBill = async (actor: Actor, fundId: string, paise: number) => {
@@ -71,7 +78,7 @@ const paperlessWith = (gone = false): PackageDeps["paperless"] => ({
   },
   async download(id, kind) {
     if (kind !== "original") throw new Error("the mail carries originals");
-    return gone ? { status: "not_found" } : { status: "ok", value: Uint8Array.from({ length: 400 }, (_, i) => (i + id) % 251) };
+    return gone ? { status: "not_found" } : { status: "ok", value: fileOf(id) };
   },
 });
 const converted: Uint8Array[] = [];
@@ -169,6 +176,14 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey, { formTemplate: stored.id }), 10_000, "Solder"));
     must(await buildClaimPackage(deps(), mickey, claimId));
     expect(documentXml(converted.at(-1)!)).toContain("Duckburg form Johnny Bravo 100.00/-");
+  });
+
+  it("the general Claim read keeps its lines as before: no payee, Payback or document, which only the package reads", async () => {
+    const mickey = claimant();
+    const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
+    const read = await books.claim(mickey, claimId);
+    if (!read.ok) throw new Error("expected the Claim");
+    expect(Object.keys(read.claim.lines[0]!).sort()).toEqual(["amount", "billId", "expenseId", "kind", "purposeId", "reference", "remark", "whatFor"]);
   });
 
   it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {

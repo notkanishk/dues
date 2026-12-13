@@ -13,7 +13,7 @@ import type { Paperless } from "@/src/paperless/paperless";
 import type { PageText } from "@/src/reading/page-text";
 
 export type PackageDeps = {
-  readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claim" | "fundTemplates" | "formTemplateFile" | "purposes">;
+  readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claimForPackage" | "fundTemplates" | "formTemplateFile" | "purposes">;
   /** The Claim's Claimant's profile as the form prints it (Claimants' `profile`). */
   readonly profile: (claimantId: string) => Promise<ClaimantProfile>;
   readonly paperless: Pick<Paperless, "getDocument" | "download">;
@@ -45,7 +45,7 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
   for (let tries = 1; ; tries++) {
     const naming = await deps.books.preview(actor, command);
     if (!naming.ok) return naming;
-    const read = await deps.books.claim(actor, claimId);
+    const read = await deps.books.claimForPackage(actor, claimId);
     if (!read.ok) return read;
     const name = (naming.events[0] as ClaimNamed | undefined)?.name ?? read.claim.name!;
     const built = await assemble(deps, actor, read.claim, name);
@@ -57,7 +57,7 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
   }
 }
 
-type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claim"]>>, { ok: true }>["claim"];
+type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];
 
 async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name: string) {
   const [templates, form, purposes, profile] = await Promise.all([
@@ -94,7 +94,7 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   const rendered = await renderForm(pkg, form.template ?? deps.genericForm, deps.converter);
   if (!rendered.ok) return rendered;
 
-  const documentOf = new Map(claim.lines.map((l) => [l.billId, l.paperlessId]));
+  const documentOf = new Map(claim.lines.map((l) => [l.billId, l.document?.paperlessId ?? null]));
   const files: BillFile[] = [];
   const missing: string[] = [];
   for (const line of pkg.groups.flatMap((g) => g.lines)) {

@@ -1477,6 +1477,33 @@ export function createBooks({ db, now, enqueue }: Deps) {
     await db.insert(auditLog).values({ at: now(), actorId: actor.claimantId, ownerId: read.claimantId, command: query, event: "Read", entity, entityId: read.id });
   };
 
+  /** One Claim the Actor reaches, audited as read, with each line's Expense and Bill: `claim` and `claimForPackage` shape it. */
+  const readClaim = async (actor: Actor, id: string) => {
+    if (!mayEnter(actor)) return forbidden;
+    if (!isUuid(id)) return notFound;
+    const [row] = await db.select().from(claims).where(and(eq(claims.id, id), claimScope(actor)));
+    if (!row) return notFound;
+    const loaded = await loadExpenses(db, actor, await expensesOn(db, [id]));
+    const state = claimStateOf(row);
+    const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
+    await auditRead(actor, "claim", row);
+    return {
+      ok: true as const,
+      claim: {
+        ...state,
+        ...claimFigures(row),
+        label: claimLabel(row.name),
+        sum: view.sum,
+        // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
+        total: money(row.totalPaise, row.currency) ?? view.total,
+      },
+      lines: view.lines.map((line) => {
+        const { state: expense, bills: expenseBills } = loaded.find((e) => e.state.id === line.expenseId)!;
+        return { line, expense, bill: expenseBills.find((b) => b.id === line.billId)! };
+      }),
+    };
+  };
+
   const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
     isLedgerImportCommand(command)
       ? stageLedgerImport(tx, actor, command, at)
@@ -1637,44 +1664,44 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * Purpose; the exact sum and the total rounded up to the rupee, both derived on read while it is a draft (D3).
      */
     async claim(actor: Actor, id: string) {
-      if (!mayEnter(actor)) return forbidden;
-      if (!isUuid(id)) return notFound;
-      const [row] = await db.select().from(claims).where(and(eq(claims.id, id), claimScope(actor)));
-      if (!row) return notFound;
-      const loaded = await loadExpenses(db, actor, await expensesOn(db, [id]));
-      const state = claimStateOf(row);
-      const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
-      await auditRead(actor, "claim", row);
-      const lineExpense = (expenseId: string) => loaded.find((e) => e.state.id === expenseId)!;
+      const read = await readClaim(actor, id);
+      if (!read.ok) return read;
+      const { claim, lines } = read;
+      return { ok: true as const, claim: { ...claim, lines: lines.map(({ line, expense, bill }) => ({ ...line, reference: bill.reference, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId })) } };
+    },
+
+    /**
+     * The Claim as the package build reads it (design §6), and only it: `claim`'s lines plus the invoice data the form
+     * prints and file names use, the payee and Payback ({person}), and the Bill's document with the Claimant and checksum
+     * Dues took it with (null when no document is taken for the Bill), so a Bill file is checked before it is mailed.
+     */
+    async claimForPackage(actor: Actor, id: string) {
+      const read = await readClaim(actor, id);
+      if (!read.ok) return read;
+      const { claim, lines } = read;
+      const ids = lines.flatMap(({ bill }) => (bill.paperlessId === null ? [] : [bill.paperlessId]));
+      const taken = ids.length
+        ? await db.select({ paperlessId: documents.paperlessId, claimantId: documents.claimantId, checksum: documents.checksum }).from(documents).where(inArray(documents.paperlessId, ids))
+        : [];
+      const document = new Map(taken.map((d) => [d.paperlessId, d]));
       return {
         ok: true as const,
         claim: {
-          ...state,
-          ...claimFigures(row),
-          label: claimLabel(row.name),
-          lines: view.lines.map((line) => {
-            const { state: expense, bills: expenseBills } = lineExpense(line.expenseId);
-            const bill = expenseBills.find((b) => b.id === line.billId)!;
-            return {
-              ...line,
-              reference: bill.reference,
-              kind: bill.kind,
-              whatFor: expense.whatFor,
-              purposeId: expense.purposeId,
-              // What the package prints and names files by (design §6): invoice data, and the document the Bill file is.
-              description: bill.description ?? null,
-              billNo: bill.billNo,
-              billDate: bill.billDate,
-              paidOn: expense.paidOn,
-              vendor: bill.vendor ?? expense.vendor ?? null,
-              payee: expense.payee,
-              payback: expense.payback === true,
-              paperlessId: bill.paperlessId,
-            };
-          }),
-          sum: view.sum,
-          // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
-          total: money(row.totalPaise, row.currency) ?? view.total,
+          ...claim,
+          lines: lines.map(({ line, expense, bill }) => ({
+            ...line,
+            kind: bill.kind,
+            whatFor: expense.whatFor,
+            purposeId: expense.purposeId,
+            description: bill.description ?? null,
+            billNo: bill.billNo,
+            billDate: bill.billDate,
+            paidOn: expense.paidOn,
+            vendor: bill.vendor ?? expense.vendor ?? null,
+            payee: expense.payee,
+            payback: expense.payback === true,
+            document: bill.paperlessId === null ? null : (document.get(bill.paperlessId) ?? null),
+          })),
         },
       };
     },
