@@ -210,7 +210,6 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
       deleted: row.deletedAt !== null,
-      fromDocument: row.source === "document",
       vendor: row.vendor,
       orderRef: row.orderRef,
       proofs: proofRows.filter((d) => d.expenseId === row.id).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
@@ -439,7 +438,7 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 /** The commands whose Bills' peers the core reads (Slice.peers): Payback links, and what would take a colleague's copy away. */
 const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich"]);
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
@@ -525,7 +524,15 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     command.type === "AcknowledgeNotice" && command.paperlessId !== undefined && isUuid(command.billId)
       ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(and(eq(documentProblems.billId, command.billId), documentProblems.notice))).map((r) => r.id)
       : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
+  // Delete: the documents Intake parked as the same file as one of its Bills, taken in once it is gone. Its Undo: a live Bill
+  // of its Claimant that holds one of its Bills' files now.
+  const deleting = command.type === "DeleteExpense" ? own(expenses, command.expenseId) : undefined;
+  const parked = deleting?.bills.length
+    ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(inArray(documentProblems.billId, deleting.bills.map((b) => b.id))).orderBy(documentProblems.paperlessId)).map((r) => r.id)
+    : undefined;
+  const restoring = command.type === "UndoDeleteExpense" ? own(expenses, command.expenseId) : undefined;
+  const sameFile = restoring ? await heldElsewhere(tx, restoring) : undefined;
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -726,6 +733,30 @@ async function fileHolder(q: NodePgDatabase | Tx, claimantId: string, checksum: 
     .where(and(eq(expenses.claimantId, claimantId), eq(documents.checksum, checksum.toLowerCase()), holdsItsFile))
     .limit(1);
   return row?.id;
+}
+
+/** A live Bill of this Expense's Claimant, none of its own, holding a file one of its Bills holds (UndoDeleteExpense). */
+async function heldElsewhere(tx: Tx, expense: ExpenseState) {
+  const ids = expense.bills.flatMap((b) => b.paperlessId ?? []);
+  if (!ids.length) return undefined;
+  const files = await tx.select({ checksum: documents.checksum }).from(documents).where(and(inArray(documents.paperlessId, ids), isNotNull(documents.checksum)));
+  for (const { checksum } of files) {
+    const holder = await fileHolder(tx, expense.claimantId, checksum!);
+    if (holder) return holder;
+  }
+  return undefined;
+}
+
+/** The jobs on this Claimant's own documents (each SetTags' Expense, Bill or Claim, as the state has it): what a colleague is shown. */
+export function ownJobs(state: Slice, jobs: readonly Job[], claimantId: string): Job[] {
+  const ownerOf = (job: Job) => {
+    if (job.name !== "paperless.setTags") return undefined;
+    const data = job.data;
+    if ("claimId" in data) return state.claims?.[data.claimId]?.claimantId;
+    if ("billId" in data) return Object.values(state.expenses).find((e) => e.bills.some((b) => b.id === data.billId))?.claimantId;
+    return state.expenses[data.expenseId]?.claimantId;
+  };
+  return jobs.filter((j) => ownerOf(j) === claimantId);
 }
 
 /** The Fund, Purpose and Payment method the command names, if the Expense's Claimant has them (else absent: not_found), and the default. */
@@ -1312,7 +1343,7 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
     ok: true,
     events: colleague ? decision.events.filter((_, i) => entries[i]!.ownerId === actor.claimantId) : decision.events,
     entries,
-    jobs: decision.jobs,
+    jobs: colleague ? ownJobs(state, decision.jobs, actor.claimantId) : decision.jobs,
     commit: async () => {
       const unlinked: Unlinked = new Map();
       for (const event of decision.events) await write(tx, event, at, unlinked);
@@ -1455,7 +1486,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
         const [seen] = await tx.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, key));
         if (seen) {
           const same = seen.claimantId === actor.claimantId && isDeepStrictEqual(seen.command, JSON.parse(JSON.stringify(command)));
-          return same ? (seen.result as Result) : conflict;
+          const stored = seen.result as Extract<Result, { ok: true }>; // only an Ok result is stored
+          return same ? { ...stored, jobs: stored.jobs ?? [] } : conflict; // one stored before results named their jobs named none
         }
       }
 

@@ -242,7 +242,7 @@ The Expense closes when no Bill is kept. A close that keeps a Bill leaves the Ex
 - **THEN** its status becomes closed
 
 ### Requirement: Deleting an Expense
-The system SHALL let a Claimant, or an admin by session for them, delete an Expense logged by mistake (owner H6, 14 Dec 2026), whatever its status, so that it is gone from every list, read and check: the Expense page, Home and Ready to file, attention items, Possible duplicates and the Claim guard's duplicate checks, Matching, and the Advance. A delete is soft: the Expense and its Bills keep their rows, the audit log records it (from its state to `deleted`), and "Undo" brings it back exactly as it was, but off any Claim. Each of its Bills on a Draft Claim comes off it first, and the draft goes if it empties. In paperless its documents go back to the `inbox` tag, lose their `reimb:*` tag, and have Dues' fields written empty; Dues keeps each document taken, so Intake does not log it again while the delete can still be undone; so when Intake logged the Expense from a document, the preview says so and points to Move or Undo attach for that document instead. A document Intake refused as the same file as one of its Bills is held by it no longer: an admin sees it named so, and Intake takes it the next time it sees it. A document whose Expense ID names the deleted Expense is matched as if that Expense did not exist. The preview and the result list every change, those in paperless included.
+The system SHALL let a Claimant, or an admin by session for them, delete an Expense logged by mistake (owner H6, 14 Dec 2026), whatever its status, so that it is gone from every list, read and check: the Expense page, Home and Ready to file, attention items, Possible duplicates and the Claim guard's duplicate checks, Matching, and the Advance. A delete is soft: the Expense and its Bills keep their rows, the audit log records it (from its state to `deleted`), and "Undo" brings it back exactly as it was, but off any Claim. Each of its Bills on a Draft Claim comes off it first, and the draft goes if it empties. In paperless its documents go back to the `inbox` tag, lose their `reimb:*` tag, and have Dues' fields written empty; Dues keeps each document taken, so Intake does not log it again while the delete can still be undone; so the preview names each document the Expense holds, whoever logged it, with only what puts it elsewhere first and works now: "Move to another payment" for a Bill's document, "Undo attach" for a Bill Intake auto-attached, and otherwise that the document stays with Dues until the delete is undone (a Payment proof). A document Intake refused as the same file as one of its Bills is held by it no longer: the delete sends it to Intake again, which takes it, and an admin sees it named so until then. Undo refuses, naming the Bill, while a live Bill of the Claimant holds the same file as one of the deleted Expense's Bills, so one file never sits on two live Bills. A document whose Expense ID names the deleted Expense is matched as if that Expense did not exist. The preview and the result list every change, those in paperless included.
 
 The system MUST refuse a delete, and change nothing, while any of its Bills is on a submitted or reimbursed Claim (`locked`, naming those Bills; recall the Claim first, and the Ledger is never touched); while it is in a Payback link, offered by either Claimant or confirmed (undo, withdraw or answer that first); or while it is either side of a Same thing (undo that first).
 
@@ -261,6 +261,14 @@ The system MUST refuse a delete, and change nothing, while any of its Bills is o
 #### Scenario: Undo
 - **WHEN** the Claimant undoes the delete of E-213
 - **THEN** E-213 is back with its Bills, none of them on a Claim, and its documents leave the `inbox`
+
+#### Scenario: Preview names each document
+- **WHEN** a Claimant previews deleting E-213, whose B-431 holds a document Intake auto-attached and which holds a Payment proof
+- **THEN** the preview names B-431's document with "Move to another payment" and "Undo attach", and the proof as staying with Dues until the delete is undone
+
+#### Scenario: Undo refused when the file is taken again
+- **WHEN** a document refused as the same file as B-431 was taken by Intake after E-213 was deleted, onto B-440, and the Claimant undoes the delete
+- **THEN** it is refused naming B-440, and nothing changes
 
 ### Requirement: Bill lifecycle
 The system SHALL give each Bill one status of expected, ready, claimed, reimbursed or cancelled, and SHALL make a Bill ready only when it is Fulfilled and has a paperless-ngx document, except a Bill of kind no bill, which has none and is ready when created.

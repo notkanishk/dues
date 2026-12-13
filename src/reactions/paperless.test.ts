@@ -3,11 +3,12 @@ import { eq } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
-import type { Actor, Job } from "@/src/books/core";
+import type { Actor, Job, SetTags } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, claims, expenses } from "@/src/db/schema";
 import { paperlessHttp } from "@/src/paperless/http";
 import { fixture, fixtureServer, library, list, type Route, servers } from "@/test/paperless-fake";
+import { createIntakeQueues, INTAKE_QUEUE } from "@/src/intake/jobs";
 import { createWriteBackQueue, enqueueTo, startWriteBack, WRITE_BACK, writeBack, writeBackHealth } from "./paperless";
 
 // Paperless write-back (tasks 3.11, 3.12; document-intake "Write-back to paperless-ngx"): after Books commits, the
@@ -159,7 +160,7 @@ describe("a Payback's merged copy (paybacks, PB3)", () => {
     ok(await queued.execute(dexter, { type: "AnswerPaybackLink", billId: theirs.billId, answer: "yes" }));
     expect(jobs.map((j) => "expenseId" in j.data && j.data.expenseId)).toEqual([theirs.expenseId]);
     const { url, seen } = fixtureServer(routes());
-    await reaction(url)(jobs[0]!.data);
+    await reaction(url)(jobs[0]!.data as SetTags);
     expect(patches(seen)).toEqual([]);
     // The document is the Payback's Bill's now (DocumentKept): its own job writes Mickey's References.
     await reaction(url)({ expenseId: payback.expenseId, addTags: ["reimb:ready"], removeTags: [] });
@@ -241,6 +242,15 @@ describe("on the queue (pg-boss)", () => {
     expect(await boss.getQueue(WRITE_BACK)).toMatchObject({ policy: "key_strict_fifo", retryLimit: 20, retentionSeconds: 60 * 24 * 3600 });
     await boss.deleteAllJobs(WRITE_BACK);
   }, 20_000);
+
+  it("a document's intake job goes to the intake queue, keyed by the document as paperless's webhook keys it", async () => {
+    await createIntakeQueues(boss);
+    const paperlessId = 4242;
+    await db.transaction((tx) => enqueue(tx, { name: "intake", data: { paperlessId, attempt: 1 } }));
+    const [queued] = await boss.findJobs(INTAKE_QUEUE, { key: `document:${paperlessId}` });
+    expect(queued).toMatchObject({ data: { paperlessId, attempt: 1 }, state: "created" });
+    await boss.deleteAllJobs(INTAKE_QUEUE);
+  });
 
   it("is enqueued in the command's transaction: a rolled-back one leaves no job, a committed one does", async () => {
     await expect(db.transaction(async (tx) => {

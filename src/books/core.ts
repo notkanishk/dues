@@ -640,11 +640,12 @@ export type Event =
   | { readonly type: "RefundWrittenOff"; readonly refundId: string; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "ExpenseClosed"; readonly expenseId: string; readonly reason: CloseReason }
   /**
-   * Delete and its Undo (owner H6): the Expense leaves, or comes back to, every list, read and check. fromDocument: Intake
-   * logged it from a document, which stays taken after the delete, so the preview says so (Move or Undo attach puts that
-   * document elsewhere).
+   * Delete and its Undo (owner H6): the Expense leaves, or comes back to, every list, read and check. fromDocument: each
+   * document it holds (a Bill's, billId; or a Payment proof), which stays taken after the delete, so the preview names it
+   * with what puts it elsewhere first, only what works now: "move" (Move to another payment, MoveBill), "undo_attach" (an
+   * auto-attach's Undo); none: it stays with Dues until the delete is undone. Absent: it holds none.
    */
-  | { readonly type: "ExpenseDeleted"; readonly expenseId: string; readonly fromDocument?: true }
+  | { readonly type: "ExpenseDeleted"; readonly expenseId: string; readonly fromDocument?: readonly DeletedDocument[] }
   | { readonly type: "ExpenseRestored"; readonly expenseId: string }
   /**
    * A close that keeps a Bill (D2): the Open amount left once the other Bills are cancelled or
@@ -709,7 +710,12 @@ export type Event =
   | { readonly type: "OrderRefCleared"; readonly expenseId: string; readonly orderRef: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
-export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags };
+export type Job =
+  | { readonly name: "paperless.setTags"; readonly data: SetTags }
+  /** A document Intake parked, taken in again (the intake queue's first job, as paperless's webhook sends it). */
+  | { readonly name: "intake"; readonly data: { readonly paperlessId: number; readonly attempt: 1 } };
+/** A deleted Expense's document, and what puts it elsewhere before the delete (ExpenseDeleted.fromDocument). */
+export type DeletedDocument = { readonly paperlessId: number; readonly billId?: string; readonly ways: readonly ("move" | "undo_attach")[] };
 /**
  * Retag documents in paperless-ngx, with the port's Annotation names (addTags, removeTags): every document of an Expense
  * (expenseId; the Reaction finds them), or one Bill's (billId, paperlessId).
@@ -872,8 +878,6 @@ export type ExpenseState = {
   samePaymentAs?: string | null;
   /** Deleted (DeleteExpense); absent or false: not. Only UndoDeleteExpense loads a deleted one. */
   deleted?: boolean;
-  /** Logged by Intake from a document (expenses.source); absent or false: not, or not loaded. */
-  fromDocument?: boolean;
   /** Its shop and saved order number; absent: not loaded. */
   vendor?: string | null;
   orderRef?: string | null;
@@ -930,8 +934,13 @@ export type Slice = {
   readonly namedExpense?: string | null;
   /** For LogDocument: the document names an Expense ID that is none of the Actor's (another Claimant's, or none at all). */
   readonly namedNotMine?: boolean;
-  /** For LogDocument of a bill: the Actor's live Bill already holding a file with its checksum, if any. */
+  /**
+   * For LogDocument of a bill: the Actor's live Bill already holding a file with its checksum, if any. For
+   * UndoDeleteExpense: a live Bill of its Claimant now holding the file one of its Bills holds.
+   */
   readonly sameFile?: string;
+  /** For DeleteExpense: the documents Intake parked as the same file as one of its Bills (document_problems.bill_id). */
+  readonly parked?: readonly number[];
   /** For AcknowledgeNotice naming a document: the refused documents whose same file twice Notice on the Bill still stands. */
   readonly sameFileNotices?: readonly number[];
 };
@@ -2108,16 +2117,32 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const tied = tiedUp(slice, expense, payback);
       if (tied) return tied;
       if (expense.duplicateOf) return { ok: false, reason: "invalid_transition", detail: "same_thing" };
+      // Postgres keeps each of its documents taken, so Intake never logs one again while the Expense could still come back.
+      const documents: DeletedDocument[] = [
+        ...expense.bills
+          .filter((b) => b.paperlessId !== null)
+          .map((b): DeletedDocument => ({
+            paperlessId: b.paperlessId!,
+            billId: b.id,
+            ways: [...(movable(expense, b) ? (["move"] as const) : []), ...(b.autoAttach && !attachRefusal(slice, expense, b) ? (["undo_attach"] as const) : [])],
+          })),
+        ...(expense.proofs ?? []).map((p): DeletedDocument => ({ paperlessId: p.paperlessId, ways: [] })),
+      ];
       return ok(
-        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(expense.fromDocument && { fromDocument: true as const }) }],
-        // Postgres keeps the document taken, so Intake never logs it again while the Expense could still be brought back.
-        [{ name: "paperless.setTags", data: { expenseId: expense.id, addTags: ["inbox"], removeTags: CLOSE_TAGS.removeTags, clearFields: true } }],
+        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }) }],
+        [
+          { name: "paperless.setTags", data: { expenseId: expense.id, addTags: ["inbox"], removeTags: CLOSE_TAGS.removeTags, clearFields: true } },
+          // A document refused as the same file as one of its Bills is held no longer: Intake takes it in now.
+          ...(slice.parked ?? []).map((paperlessId): Job => ({ name: "intake", data: { paperlessId, attempt: 1 } })),
+        ],
       );
     }
     case "UndoDeleteExpense": {
       const expense = own(slice.expenses, command.expenseId);
       if (!expense) return reject("not_found");
       if (!expense.deleted) return reject("invalid_transition");
+      // One file never sits on two live Bills: another holds one of its files now (Intake took it after the delete).
+      if (slice.sameFile) return { ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [slice.sameFile] };
       // Out of the inbox, Dues' fields written again. A closed one's documents carry no reimb:* tag (CLOSE_TAGS); else each
       // live Bill's is reimb:ready again, as nothing of it is on a Claim, and a cancelled one's carries none.
       // ponytail: which reimb:* tag each document had before is not kept; a Claim's write-back sets it again when it goes on one.

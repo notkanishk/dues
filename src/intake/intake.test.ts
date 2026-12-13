@@ -309,7 +309,7 @@ describe("Intake: what a reader leaves for review", () => {
     expect(await books.execute(actor, { type: "AcknowledgeNotice", billId: holder, paperlessId: again })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
-  it("Same file twice whose holding Bill's Expense is then deleted: the admin's note says so, and the file is taken on its next intake", async () => {
+  it("Same file twice whose holding Bill's Expense is then deleted: the delete queues its intake again, and its Undo never takes it back", async () => {
     const { actor, username } = await claimant();
     const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "460" });
     const first = arrives(username, invoice, { type: "Invoice" });
@@ -319,10 +319,17 @@ describe("Intake: what a reader leaves for review", () => {
     const [{ reference }] = (await db.select({ reference: bills.reference }).from(bills).where(eq(bills.id, holder.billId))) as [{ reference: string }];
     const again = arrives(username, invoice, { type: "Invoice", checksum: docs.get(first)!.checksum });
     expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
-    ok(await books.execute(actor, { type: "DeleteExpense", expenseId: holder.expenseId }));
+    // The parked document is sent to Intake again, as paperless's webhook would, in the delete's own transaction.
+    expect((ok(await books.execute(actor, { type: "DeleteExpense", expenseId: holder.expenseId })) as { jobs: readonly unknown[] }).jobs).toContainEqual({ name: "intake", data: { paperlessId: again, attempt: 1 } });
     expect(await notTaken(again)).toMatchObject([{ reason: `same file as ${reference}, whose Expense was deleted` }]);
-    expect(await handle(again)).toMatchObject({ kind: "logged" });
+    const taken = await handle(again);
+    if (taken.kind !== "logged") throw new Error(`expected it taken, got ${JSON.stringify(taken)}`);
     expect(await notTaken(again)).toEqual([]);
+    // One file never sits on two live Bills: the Undo is refused, naming the Bill that holds it now, and nothing changes.
+    const nowHolder = (taken.events.find((e) => e.type === "BillAdded") as { billId: string }).billId;
+    expect(await books.execute(actor, { type: "UndoDeleteExpense", expenseId: holder.expenseId })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [nowHolder] });
+    expect(await db.select({ deletedAt: expenses.deletedAt }).from(expenses).where(eq(expenses.id, holder.expenseId))).toEqual([{ deletedAt: expect.any(Date) }]);
+    expect(await db.select({ billId: documents.billId }).from(documents).where(eq(documents.paperlessId, again))).toEqual([{ billId: nowHolder }]);
   });
 
   it("an invoice whose total can't be read is a Bill stopped for review, never Payment proof; its number is no UPI reference", async () => {

@@ -2,9 +2,9 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claims, expenses } from "@/src/db/schema";
-import { createBooks, type Result } from "./books";
-import { type Actor, type Job, MAKERSPACE } from "./core";
+import { auditLog, bills, claims, expenses, idempotencyKeys } from "@/src/db/schema";
+import { createBooks, ownJobs, type Result } from "./books";
+import { type Actor, type Job, MAKERSPACE, type Slice } from "./core";
 
 // Delete (owner, 14 Dec 2026: H6) through Books' Interface on a real Postgres: DeleteExpense and UndoDeleteExpense
 // (expense-tracking "Deleting an Expense"). Fresh Claimants and amounts in every test; invented shops.
@@ -53,7 +53,8 @@ describe("DeleteExpense", () => {
     const e = await shop(mickey);
     const preview = await books.preview(mickey, del(e.expenseId));
     const job: Job = { name: "paperless.setTags", data: { expenseId: e.expenseId, ...DELETE_TAGS } };
-    expect(preview).toEqual({ ok: true, events: [{ type: "ExpenseDeleted", expenseId: e.expenseId }], jobs: [job] });
+    const deleted = { type: "ExpenseDeleted", expenseId: e.expenseId, fromDocument: [{ paperlessId: e.paperlessId, billId: e.billId, ways: ["move"] }] };
+    expect(preview).toEqual({ ok: true, events: [deleted], jobs: [job] });
     jobs.length = 0;
     // The result names every change, its paperless ones too (platform-foundations "Automatic changes are shown").
     expect(await books.execute(mickey, del(e.expenseId))).toEqual(preview);
@@ -101,7 +102,7 @@ describe("DeleteExpense", () => {
     const claimId = await draftOf(mickey, [e.billId]);
     expect(ok(await books.execute(mickey, del(e.expenseId))).events).toEqual([
       { type: "BillRemovedFromClaim", billId: e.billId, expenseId: e.expenseId },
-      { type: "ExpenseDeleted", expenseId: e.expenseId },
+      { type: "ExpenseDeleted", expenseId: e.expenseId, fromDocument: [{ paperlessId: e.paperlessId, billId: e.billId, ways: ["move"] }] },
       { type: "DraftClaimRemoved", claimId, claimantId: mickey.claimantId, fundId: MAKERSPACE },
     ]);
     expect(await db.select().from(claims).where(eq(claims.id, claimId))).toEqual([]);
@@ -132,13 +133,41 @@ describe("DeleteExpense", () => {
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [his.billId] }));
   });
 
-  it("an Expense Intake logged from a document says so: that document stays with Dues, so Move or Undo attach puts it elsewhere", async () => {
-    const mickey = claimant();
-    const e = await shop(mickey);
-    await db.update(expenses).set({ source: "document" }).where(eq(expenses.id, e.expenseId));
-    expect(await books.preview(mickey, del(e.expenseId))).toMatchObject({ ok: true, events: [{ type: "ExpenseDeleted", expenseId: e.expenseId, fromDocument: true }] });
-    const manual = await shop(mickey);
-    expect(ok(await books.preview(mickey, del(manual.expenseId))).events).toEqual([{ type: "ExpenseDeleted", expenseId: manual.expenseId }]);
+  // Each document it holds stays taken after the delete, so the preview names it with what moves it elsewhere first, and
+  // only what works: Move for a Bill's document, Undo attach for an auto-attach; else it stays until the delete is undone.
+  describe("names each document it holds, and what moves it elsewhere first", () => {
+    const deleted = async (actor: Actor, expenseId: string) => ok(await books.preview(actor, del(expenseId))).events.find((e) => e.type === "ExpenseDeleted");
+
+    it("an Expense Intake logged from a bill: Move to another payment", async () => {
+      const mickey = claimant();
+      const paperlessId = randomInt(10 ** 6, 10 ** 9);
+      const read = { type: "bill" as const, total: rupees(unique()), billDate: "2026-12-10", vendor: "Gizmo Parts Bazaar", platform: null, orderRef: null, expenseId: null };
+      const [logged, added] = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId, read, billKind: "invoice", billNo: `GP-${randomInt(10 ** 9)}` })).events;
+      if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an invoice-only Expense");
+      expect(await deleted(mickey, logged.expenseId)).toEqual({ type: "ExpenseDeleted", expenseId: logged.expenseId, fromDocument: [{ paperlessId, billId: added.billId, ways: ["move"] }] });
+    });
+
+    it("an Expense Intake logged from a payment confirmation: its proof stays with Dues until the delete is undone", async () => {
+      const mickey = claimant();
+      const paperlessId = randomInt(10 ** 6, 10 ** 9);
+      const read = { type: "payment" as const, amount: rupees(unique()), paidOn: "2026-12-10", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() };
+      const [logged] = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId, read })).events;
+      if (logged?.type !== "ExpenseLogged") throw new Error("expected an Expense");
+      expect(await deleted(mickey, logged.expenseId)).toEqual({ type: "ExpenseDeleted", expenseId: logged.expenseId, fromDocument: [{ paperlessId, ways: [] }] });
+    });
+
+    it("a hand-logged Expense whose document Intake auto-attached: Move, or Undo attach; one with no document names none", async () => {
+      const mickey = claimant();
+      const paise = unique();
+      const [logged] = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-12-10", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
+      if (logged?.type !== "ExpenseLogged") throw new Error("expected an Expense");
+      expect(await deleted(mickey, logged.expenseId)).toEqual({ type: "ExpenseDeleted", expenseId: logged.expenseId });
+      const paperlessId = randomInt(10 ** 6, 10 ** 9);
+      const read = { type: "bill" as const, total: rupees(paise), billDate: "2026-12-11", vendor: "Gizmo Parts Bazaar", platform: null, orderRef: null, expenseId: null };
+      const attach = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId, read, billKind: "invoice", billNo: `GP-${randomInt(10 ** 9)}` })).events.find((e) => e.type === "AutoAttached");
+      if (attach?.type !== "AutoAttached" || attach.expenseId !== logged.expenseId) throw new Error("expected an auto-attach");
+      expect(await deleted(mickey, logged.expenseId)).toEqual({ type: "ExpenseDeleted", expenseId: logged.expenseId, fromDocument: [{ paperlessId, billId: attach.billId, ways: ["move", "undo_attach"] }] });
+    });
   });
 
   it("a Same payment? question naming it is no longer asked", async () => {
@@ -239,5 +268,29 @@ describe("UndoDeleteExpense", () => {
     expect(await books.execute(mickey, undo(e.expenseId))).toEqual({ ok: false, reason: "invalid_transition" });
     ok(await books.execute(mickey, del(e.expenseId)));
     expect(await books.execute(claimant(), undo(e.expenseId))).toEqual({ ok: false, reason: "not_found" });
+  });
+});
+
+describe("Books' shell", () => {
+  it("replays a result stored before results named their jobs as naming none", async () => {
+    const mickey = claimant();
+    const command = { type: "LogExpense" as const, kind: "shop" as const, amount: rupees(unique()), paidOn: "2026-12-10", payee: "Gizmo Parts Bazaar", whatFor: "Solder" };
+    const key = randomUUID();
+    await db.insert(idempotencyKeys).values({ key, claimantId: mickey.claimantId, command, result: { ok: true, events: [] }, at: NOW });
+    expect(await books.execute(mickey, command, { idempotencyKey: key })).toEqual({ ok: true, events: [], jobs: [] });
+  });
+
+  it("shows a colleague only the jobs on their own documents, as it shows them only their own events", () => {
+    const [mickey, minnie] = [randomUUID(), randomUUID()];
+    const expense = (id: string, claimantId: string, billIds: string[]) => ({ id, claimantId, bills: billIds.map((b) => ({ id: b })) });
+    const state = {
+      newIds: [],
+      expenses: { e1: expense("e1", mickey, ["b1"]), e2: expense("e2", minnie, ["b2"]) },
+      claims: { c1: { claimantId: mickey }, c2: { claimantId: minnie } },
+    } as unknown as Slice;
+    const job = (data: { expenseId: string } | { billId: string; paperlessId: number } | { claimId: string }): Job => ({ name: "paperless.setTags", data: { addTags: [], removeTags: [], ...data } });
+    const theirs = [job({ expenseId: "e1" }), job({ billId: "b1", paperlessId: 1 }), job({ claimId: "c1" })];
+    const mine = [job({ expenseId: "e2" }), job({ billId: "b2", paperlessId: 2 }), job({ claimId: "c2" })];
+    expect(ownJobs(state, [...theirs, ...mine], minnie)).toEqual(mine);
   });
 });
