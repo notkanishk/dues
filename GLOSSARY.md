@@ -181,6 +181,10 @@ _Avoid_: Retro upload, reconciliation, import
 Something in a Claimant's books that needs them now, such as goods late, a refund owed or a Claim unpaid. It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
 _Avoid_: Notification, alert, task, to-do
 
+**Notice**:
+A one-time message telling a Claimant what Dues did for them on its own, such as "Invoice added" after an automatic attach. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
+_Avoid_: Attention item, toast, notification
+
 **Same thing**:
 The answer to a Possible duplicate that says two Expenses of one Claimant are one. The Claimant is asked "Keep which?"; the other Expense closes as a duplicate of the kept one. Its Bills with a document join the kept Expense, except one whose document the kept Expense already has, which is merged into that Bill so one invoice never shows twice; a Bill still waiting for its document stays behind. Its notes are not moved: the kept Expense shows them, marked as the duplicate's. Undo puts everything back as it was. Across two Claimants the same answer is a Payback instead.
 _Avoid_: Merge Expenses, delete the duplicate

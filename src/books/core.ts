@@ -347,8 +347,56 @@ export type UndoPaybackLink = { readonly type: "UndoPaybackLink"; readonly billI
  * its notes are read on the kept Expense. One Claimant's pair only: across Claimants it is a Payback.
  */
 export type KeepWhich = { readonly type: "KeepWhich"; readonly billId: string; readonly otherId: string; readonly keep: string };
-/** Undoes KeepWhich exactly, by the Expense it closed: reopened, its Bills moved back and unmerged. */
+/** Undoes KeepWhich exactly, by the Expense it closed: reopened, its Bills moved back and unmerged, its Payment proofs moved back. */
 export type UndoKeepWhich = { readonly type: "UndoKeepWhich"; readonly expenseId: string };
+/**
+ * "Same payment as E-x?" answered (document-intake), on the Expense that asks it (samePaymentAs). different: the question
+ * is cleared. same: one Expense closes as a duplicate of the other by KeepWhich's rule, its Payment proofs moving with it:
+ * the one whose amount couldn't be read when only one couldn't, else the one asking. UndoKeepWhich undoes it, and asks again.
+ */
+export type AnswerSamePayment = { readonly type: "AnswerSamePayment"; readonly expenseId: string; readonly answer: "same" | "different" };
+/**
+ * Undo of an automatic attach (bill-matching "Dues says what an auto-attach did"), by the Bill it attached: the Expense is
+ * as it was before (a split taken back by the Bill's amount now, a waiting Bill waiting again, a saved order number
+ * cleared), and the document is never left linked to nothing: it becomes its own invoice-only Expense, as Intake logs a
+ * bill that matches nothing. Refused once anything later depends on it (attachRefusal).
+ */
+export type UndoAttach = { readonly type: "UndoAttach"; readonly billId: string };
+/**
+ * "Move" on the same Notice: undone where it is, then onto another open Expense of the Claimant's by Intake's rules: an
+ * entry's No bill takes it (AddBillToEntry's path); a Bill waiting for it takes it when it fits as Intake would match it;
+ * else it is an extra Bill, and how far the Expense's Bills then exceed its Payment is reported (over) and blocks filing
+ * until put right. All or nothing.
+ */
+export type MoveAttach = { readonly type: "MoveAttach"; readonly billId: string; readonly toExpenseId: string };
+/** The Claimant acknowledges a Notice (GLOSSARY): it is said once. Undo and Move stay open while attachRefusal allows them. */
+export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly billId: string };
+/**
+ * What an automatic attach did, kept with its document (documents.auto_attach) so UndoAttach restores it exactly. onto: the
+ * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's expected
+ * Bill; added: a new Bill. moved: each amount moved onto (+) or off (−) an Order's expected Bill for this attach, as it
+ * happened: a split's own, then each later Reading's; Undo moves each back exactly (movedBack). orderRef: the order
+ * number it saved. unmatched: the Expense kind and order number Intake would have logged it with on no match. notice:
+ * the Notice is still to be acknowledged.
+ */
+export type AutoAttach = {
+  readonly expenseId: string;
+  readonly orderRef?: string;
+  readonly unmatched: { readonly kind: LogExpense["kind"]; readonly orderRef: string | null };
+  readonly notice: boolean;
+  readonly moved: readonly { readonly billId: string; readonly paise: number }[];
+} & ({ readonly as: "onto"; readonly before: AttachedFields } | { readonly as: "split" } | { readonly as: "added" });
+/** The Bill fields an attach onto a waiting Bill writes over. */
+export type AttachedFields = {
+  readonly kind: BillKind | null;
+  readonly amount: Money | null;
+  readonly billNo: string | null;
+  readonly billDate: string | null;
+  readonly fulfilledOn: string | null;
+  readonly remarks: string | null;
+  readonly vendor: string | null;
+  readonly gstin: string | null;
+};
 export type Command =
   | LogExpense
   | LogNoBillEntry
@@ -385,6 +433,10 @@ export type Command =
   | UndoPaybackLink
   | KeepWhich
   | UndoKeepWhich
+  | AnswerSamePayment
+  | UndoAttach
+  | MoveAttach
+  | AcknowledgeNotice
   | LogDocument;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
@@ -448,6 +500,8 @@ export type Event =
       readonly paperlessId?: number;
       readonly vendor?: string;
       readonly gstin?: string;
+      /** Landed here by MoveAttach, as an extra Bill or a new split one: filing is blocked while its Expense over-covers (overCovered). */
+      readonly landedByMove?: true;
     }
   /** A document attached to a Bill still waiting for one (LogDocument): it takes the document's kind, values and amount. */
   | {
@@ -455,15 +509,21 @@ export type Event =
       readonly billId: string;
       readonly expenseId: string;
       readonly kind: BillKind;
-      readonly amount: Money;
+      /** null: an entry's total couldn't be read, stopped for review (AddBillToEntry). */
+      readonly amount: Money | null;
+      /** The amount kept is not the document's: an entry on a Draft Claim keeps its own (AddBillToEntry). */
+      readonly differs?: true;
       readonly billNo: string | null;
-      readonly billDate: string;
+      /** null: an entry's No bill took a document whose date couldn't be read (AddBillToEntry). */
+      readonly billDate: string | null;
       readonly fulfilledOn: string;
       readonly paperlessId: number;
       readonly remarks: string | null;
       /** The seller and GSTIN as read; absent: none read. */
       readonly vendor?: string;
       readonly gstin?: string;
+      /** Landed here by MoveAttach: filing is blocked while its Expense over-covers (overCovered). */
+      readonly landedByMove?: true;
     }
   /**
    * A payment confirmation attached to an Expense as Payment proof (LogDocument). changes: what it filled in (an invoice-only
@@ -596,7 +656,23 @@ export type Event =
    * keptPaid: the kept Expense's Payment, and moved: how many Bills moved to it, as Undo will need them unchanged.
    */
   | { readonly type: "ExpenseClosedAsDuplicate"; readonly expenseId: string; readonly keptExpenseId: string; readonly over: Money | null; readonly keptPaid: Money | null; readonly moved: number }
-  | { readonly type: "DuplicateReopened"; readonly expenseId: string; readonly keptExpenseId: string };
+  | { readonly type: "DuplicateReopened"; readonly expenseId: string; readonly keptExpenseId: string }
+  /** A Payment proof (a document, no Bill) moved with "Same payment" to the Expense kept, and back by its Undo. */
+  | { readonly type: "ProofMovedFromDuplicate"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
+  | { readonly type: "ProofMoveFromDuplicateUndone"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
+  /** "Same payment as E-x?" answered different: not asked again. */
+  | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
+  // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
+  | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
+  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string }
+  /**
+   * The document leaves the Bill for toExpenseId: a new invoice-only Expense (Undo) or the one picked (Move). over: how much
+   * more than its Payment that Expense's Bills show then, as KeepWhich reports it; null when they do not.
+   */
+  | { readonly type: "DocumentUnlinked"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly toExpenseId: string; readonly over: Money | null }
+  /** The Bill the document went onto waits for one again, with its values from before. */
+  | { readonly type: "BillDocumentDetached"; readonly billId: string; readonly expenseId: string; readonly restored: AttachedFields }
+  | { readonly type: "OrderRefCleared"; readonly expenseId: string; readonly orderRef: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
 export type Job = { readonly name: "paperless.setTags"; readonly data: SetTags };
@@ -645,9 +721,10 @@ export type Rejected = {
    * a Bill of the Expense to close on a submitted or reimbursed Claim; "money_back", it has a Refund or a write-off;
    * "on_draft", a Bill that would stay on it, or move where its Draft Claim does not take it, is on a Draft Claim (billIds);
    * "payback", it is a Payback or holds a Bill in a Payback link; "kept", an earlier Same thing kept it. Filing's
-   * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment.
+   * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment. UndoAttach's and
+   * MoveAttach's "expected_changed": an expected Bill can no longer take back exactly what the attach moved (movedBack).
    */
-  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment";
+  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment" | "expected_changed";
   readonly blocker?: Duplicate;
   readonly billIds?: readonly string[];
   /** KeepWhich only: keeping the other Expense instead would be taken. */
@@ -703,6 +780,10 @@ export type BillState = {
   movedFrom?: string | null;
   /** The kept Expense's Bill with the same document it is merged into (KeepWhich); absent or null: not merged. */
   mergedInto?: string | null;
+  /** What the automatic attach that gave it its document did (documents.auto_attach); absent or null: not auto-attached. */
+  autoAttach?: AutoAttach | null;
+  /** Landed on its Expense by MoveAttach, until it moves on; absent or false: not. Filing is blocked while that Expense over-covers. */
+  landedByMove?: boolean;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -747,6 +828,11 @@ export type ExpenseState = {
   duplicateMoved?: number | null;
   /** "Same payment as E-x?" offered against that Expense (LogDocument); absent or null: none. */
   samePaymentAs?: string | null;
+  /** Its shop and saved order number; absent: not loaded. */
+  vendor?: string | null;
+  orderRef?: string | null;
+  /** Its Payment proofs (documents with no Bill), each with the Expense "Same payment" moved it from; absent: none. */
+  proofs?: readonly { readonly paperlessId: number; readonly movedFrom: string | null }[];
   kind: LogExpense["kind"] | null;
   amount: Money | null;
   payee: string | null;
@@ -966,6 +1052,13 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   const namedOpen = named && slice.candidates?.some((c) => c.id === named.id) ? named : undefined;
   const loggedBill = (amount: Money | null, paidOn: string | null) =>
     logged({ kind: read.platform ? "online" : (command.kind ?? "shop"), amount, paidOn, payee: null, vendor, orderRef, paymentMethodId: null, upiRef: null });
+  // "Add a bill" on an entry without a bill (AddBillToEntry): never on a submitted Claim, where the bill is matched or
+  // logged as any other.
+  const entry = namedOpen && entryBill(namedOpen);
+  if (entry && !locked(entry)) {
+    const attached = ontoEntry(namedOpen, entry, read.total, doc);
+    return ok([attached], attached.amount && !attached.differs && billDate ? [linkedJob(entry.id)] : []);
+  }
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review
     // (its blank shows "Couldn't read"; a blank date keeps it from Fulfilled), on the Expense its Expense ID names or a new
@@ -981,11 +1074,17 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     const candidate = slice.candidates!.find((c) => c.id === expense.id)!;
     const attached = attachDocument(expense, total, { ...doc, billDate }, billId);
     const attachedId = attached[attached.length - 1]!.billId;
+    const savesRef = orderRef && !candidate.orderRef ? orderRef : null;
+    // An automatic attach is said once and can be undone (bill-matching "Dues says what an auto-attach did"): never one
+    // its Expense ID named, nor one under a Check (its own item asks).
+    const unmatched = { kind: read.platform ? ("online" as const) : (command.kind ?? "shop"), orderRef };
+    const auto = proposal.type === "attach" && !namedOpen ? autoAttached(expense, attached, total, savesRef, unmatched) : null;
     return ok([
       ...attached,
       ...(proposal.type === "attachWithCheck" ? [{ type: "CheckRaised" as const, billId: attachedId, expenseId: expense.id, couldAlsoBe: [...proposal.others] }] : []),
       // The first invoice's order number is saved, so later invoices match on it exactly (bill-matching, marketplaces).
-      ...(orderRef && !candidate.orderRef ? [{ type: "OrderRefSaved" as const, expenseId: expense.id, orderRef }] : []),
+      ...(savesRef ? [{ type: "OrderRefSaved" as const, expenseId: expense.id, orderRef: savesRef }] : []),
+      ...(auto ? [{ type: "AutoAttached" as const, billId: attachedId, expenseId: expense.id, paperlessId, attach: auto }] : []),
     ], [linkedJob(attachedId)]);
   }
   // No match: an invoice-only Expense, Payment method "not recorded", its Bill Fulfilled and claimable at once (W4).
@@ -994,6 +1093,113 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     { type: "BillAdded", billId, expenseId: newId, amount: total, fulfilledOn: billDate, description: null, fromBillId: null, ...doc },
   ], [linkedJob(billId)]);
 }
+
+/** What attachDocument's events did to the Expense, for its Undo: onto the waiting Bill (its values before), a split, or a new Bill. */
+function autoAttached(expense: ExpenseState, attached: readonly Event[], total: Money, orderRef: string | null, unmatched: AutoAttach["unmatched"]): AutoAttach {
+  const [first] = attached;
+  const saved = { expenseId: expense.id, notice: true, unmatched, moved: [], ...(orderRef && { orderRef }) };
+  if (first?.type === "BillDocumentAttached") return { ...saved, as: "onto", before: attachedFields(expense.bills.find((b) => b.id === first.billId)!) };
+  if (first?.type === "ExpectedBillReduced") return { ...saved, as: "split", moved: [{ billId: first.billId, paise: -total.paise }] };
+  return { ...saved, as: "added" };
+}
+
+/**
+ * "Add a bill" on an entry without a bill (AddBillToEntry, expense-tracking "Entry without a bill"): the document goes onto
+ * its No bill, which becomes a normal Bill in review (its values read, none confirmed), keeping the entry's remarks and
+ * date. A total that couldn't be read leaves the amount blank, stopped for review ("Couldn't read"). On a Draft Claim the
+ * money is what the Claimant put on it, so a document never changes it unseen (as ReviseExtraction's on_draft): the
+ * entry's amount stays, marked "differs from the document" for review when the total reads otherwise or not at all.
+ */
+function ontoEntry(expense: ExpenseState, entry: BillState, total: Money | null, doc: AttachDoc) {
+  const kept = entry.claim === "draft" ? entry.amount : total;
+  const differs = entry.claim === "draft" && total?.paise !== entry.amount!.paise;
+  return {
+    type: "BillDocumentAttached" as const,
+    billId: entry.id,
+    expenseId: expense.id,
+    ...doc,
+    amount: kept,
+    remarks: entry.remarks,
+    fulfilledOn: entry.fulfilledOn!,
+    ...(differs && { differs: true as const }),
+  };
+}
+type AttachDoc = { kind: BillKind; billNo: string | null; billDate: string | null; paperlessId: number; remarks: string | null; vendor?: string; gstin?: string };
+const attachedFields = (b: BillState): AttachedFields => ({
+  kind: b.kind,
+  amount: b.amount,
+  billNo: b.billNo,
+  billDate: b.billDate,
+  fulfilledOn: b.fulfilledOn,
+  remarks: b.remarks,
+  vendor: b.vendor ?? null,
+  gstin: b.gstin ?? null,
+});
+
+/**
+ * Why UndoAttach or MoveAttach would be refused now, on this Bill of this Expense, or null; the Notice asks the same, so
+ * it never offers an Undo the command would refuse. Refused once anything later depends on the attach, as UndoKeepWhich:
+ * the Bill on a submitted or reimbursed Claim (locked: recall it first); moved off that Expense, cancelled or returned,
+ * with money back, under a Check, a field confirmed or edited; in a Payback offer or link, or a colleague's copy or a
+ * duplicate's merged into it (slice.peers, and the Claimant's Expenses in the slice): theirs would lose it; a split's
+ * expected Bill no longer waiting (closed out, cancelled, claimed). A Draft Claim refuses nothing: the Bill comes off it,
+ * listed.
+ */
+export function attachRefusal(slice: Pick<Slice, "expenses" | "peers">, expense: ExpenseState, bill: BillState): Rejected | null {
+  const attach = bill.autoAttach;
+  if (!attach || attach.expenseId !== expense.id || bill.paperlessId === null || expense.draft || expense.closedReason) return reject("invalid_transition");
+  if (locked(bill)) return reject("locked");
+  if (bill.cancelled || bill.differs || bill.confirmed?.length || openCheck(bill) || stays(expense, bill)) return reject("invalid_transition");
+  if (bill.paidBackInto || bill.mergedInto || bill.movedFrom || bill.leftOnClaim || paybackLinked(slice, bill)) return reject("invalid_transition");
+  if (Object.values(slice.expenses).some((e) => e.bills.some((b) => b.mergedInto === bill.id))) return reject("invalid_transition");
+  if (!Array.isArray(attach.moved)) return reject("invalid_transition"); // a record from before its moves were kept
+  if (!movedBack(expense, attach.moved)) return { ...reject("invalid_transition"), detail: "expected_changed" };
+  return null;
+}
+
+/**
+ * What Undo moves back onto (or off) each expected Bill the attach moved (AutoAttach.moved), exactly; null when one can no
+ * longer take it: gone, closed out, arrived, claimed, or it would reach zero or less.
+ */
+function movedBack(expense: ExpenseState, moved: AutoAttach["moved"]): Event[] | null {
+  const events: Event[] = [];
+  for (const [billId, moves] of Map.groupBy(moved, (m) => m.billId)) {
+    const by = -moves.reduce((t, m) => t + m.paise, 0);
+    if (by === 0) continue;
+    const expected = expense.bills.find((b) => b.id === billId);
+    if (!expected || !awaitsDocument(expected) || expected.fulfilledOn) return null;
+    const amount = sum([expected.amount!, { paise: by, currency: expected.amount!.currency }]);
+    if (amount.paise <= 0) return null;
+    events.push({ type: by < 0 ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId, expenseId: expense.id, amount });
+  }
+  return events;
+}
+
+/**
+ * The events that take an automatic attach back on its Expense, the document leaving for toExpenseId: each expected Bill
+ * gets back exactly what the attach and its Readings moved (movedBack; attachRefusal has checked it can).
+ */
+function attachUndone(expense: ExpenseState, bill: BillState, toExpenseId: string, over: Money | null): Event[] {
+  const attach = bill.autoAttach!;
+  const at = { billId: bill.id, expenseId: expense.id };
+  return [
+    ...offDraft(expense.id, [bill]),
+    { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId, over },
+    attach.as === "onto" ? { type: "BillDocumentDetached", ...at, restored: attach.before } : { type: "BillWithdrawn", ...at, amount: bill.amount! },
+    ...movedBack(expense, attach.moved)!,
+    ...(attach.orderRef && expense.orderRef === attach.orderRef ? [{ type: "OrderRefCleared" as const, expenseId: expense.id, orderRef: attach.orderRef }] : []),
+  ];
+}
+
+/** What a bill can still cover on an Expense, as Matching reads it: its Open amount and the Bills waiting for a document. */
+export const coverable = (expense: ExpenseState) => sum([deriveExpense(expense).openAmount ?? zero, ...expense.bills.filter(awaitsDocument).map((b) => b.amount!)]);
+/** Matching's amount rule for a bill (proposeForBill): exactly what the Expense can still cover, or less on an online Order. */
+const fitsAmount = (expense: ExpenseState, total: Money) => coverable(expense).paise === total.paise || (expense.kind === "online" && coverable(expense).paise > total.paise);
+/** How much more than its Payment an Expense's Bills show, as KeepWhich reports it; null when they do not. */
+const overOf = (expense: ExpenseState) => {
+  const open = openAmount(expense);
+  return open && open.paise < 0 ? minus(zero, open) : null;
+};
 
 /** The documents a linked Bill's write-back moves: out of paperless's Inbox, and ready (W4.5). */
 const READY_TAGS = { addTags: ["reimb:ready"], removeTags: ["inbox"] };
@@ -1009,7 +1215,7 @@ export const awaitsDocument = (b: BillState) => !b.cancelled && !b.claim && b.pa
 function attachDocument(
   expense: ExpenseState,
   total: Money,
-  doc: { kind: BillKind; billNo: string | null; billDate: string; paperlessId: number; remarks: string | null; vendor?: string; gstin?: string },
+  doc: AttachDoc & { billDate: string },
   newBillId: string,
 ): (Extract<Event, { type: "BillDocumentAttached" | "BillAdded" | "ExpectedBillReduced" }> & { billId: string })[] {
   const waiting = expense.bills.find(awaitsDocument);
@@ -1028,11 +1234,15 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const decision = decideOne(slice, command, actor, now);
   if (!decision.ok) return decision;
   const after = decision.events.reduce(apply, slice);
+  // A Notice is said once: whatever leaves its Undo refused spends it, so it never comes back when the refusal ends.
+  const spent = Object.values(after.expenses).flatMap((e) =>
+    e.bills.filter((b) => b.autoAttach?.notice && attachRefusal(after, e, b)).map((b): Event => ({ type: "NoticeAcknowledged", billId: b.id, expenseId: e.id })),
+  );
   const held = new Set(Object.values(after.expenses).flatMap((e) => e.bills.map((b) => b.claimId)));
   const emptied = Object.values(after.claims ?? {})
     .filter((c) => c.status === "draft" && !held.has(c.id))
     .map((c): Event => ({ type: "DraftClaimRemoved", ...claimRef(c) }));
-  return emptied.length ? ok([...decision.events, ...emptied], [...decision.jobs]) : decision;
+  return emptied.length || spent.length ? ok([...decision.events, ...spent, ...emptied], [...decision.jobs]) : decision;
 }
 
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
@@ -1300,6 +1510,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!corrected.ok) return corrected;
       const read = { ...(open("vendor") && changed("vendor", bill.vendor ?? null, command.vendor)), ...(open("gstin") && changed("gstin", bill.gstin ?? null, command.gstin)) };
       const events = corrected.events.filter((e) => e.type !== "FieldsConfirmed");
+      // What it moved onto or off an expected Bill is kept with an automatic attach, so its Undo moves exactly that back.
+      const attach = bill.autoAttach;
+      const moved = events.flatMap((e) =>
+        e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased" ? [{ billId: e.billId, paise: e.amount.paise - expense.bills.find((b) => b.id === e.billId)!.amount!.paise }] : [],
+      );
+      if (attach && Array.isArray(attach.moved) && moved.length) events.push({ type: "AutoAttached", billId: bill.id, expenseId: expense.id, paperlessId: bill.paperlessId, attach: { ...attach, moved: [...attach.moved, ...moved] } });
       const mine = events.find((e) => e.type === "BillCorrected" && e.billId === bill.id);
       if (mine?.type === "BillCorrected") return ok(events.map((e) => (e === mine ? { ...mine, changes: { ...mine.changes, ...read }, differs: bill.differs } : e)));
       return ok(Object.keys(read).length ? [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes: read, differs: bill.differs }, ...events] : events);
@@ -1790,8 +2006,100 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           { type: "BillMoveFromDuplicateUndone", billId: b.id, fromExpenseId: kept.id, toExpenseId: closed.id },
         ]),
         ...merged.map((b): Event => ({ type: "BillMergeAsDuplicateUndone", billId: b.id, expenseId: closed.id, intoBillId: b.mergedInto! })),
+        // "Same payment"'s Payment proofs go back with it.
+        ...(kept.proofs ?? []).filter((p) => p.movedFrom === closed.id).map((p): Event => ({ type: "ProofMoveFromDuplicateUndone", paperlessId: p.paperlessId, fromExpenseId: kept.id, toExpenseId: closed.id })),
         { type: "DuplicateReopened", expenseId: closed.id, keptExpenseId: kept.id },
       ]);
+    }
+    case "AnswerSamePayment": {
+      const asker = own(slice.expenses, command.expenseId);
+      if (!asker) return reject("not_found");
+      const other = asker.samePaymentAs ? own(slice.expenses, asker.samePaymentAs) : undefined;
+      // Asked only while both are open: an earlier "same" closed one of them (its Undo asks again).
+      if (!other || asker.draft || asker.closedReason || other.draft || other.closedReason) return reject("invalid_transition");
+      if (command.answer === "different") return ok([{ type: "SamePaymentDeclined", expenseId: asker.id, otherId: other.id }]);
+      if (command.answer !== "same") return rejectField("answer");
+      // The one whose amount couldn't be read closes when only one couldn't; else the one asking.
+      const closing = !other.amount && asker.amount ? other : asker;
+      const kept = closing === asker ? other : asker;
+      const decided = keepWhich(slice, kept, closing);
+      // A refusal says whether keeping the other one would be taken, as KeepWhich's does.
+      if (!decided.ok) return keepWhich(slice, closing, kept).ok ? { ...decided, keepOther: true } : decided;
+      const proofs = (closing.proofs ?? []).map((p): Event => ({ type: "ProofMovedFromDuplicate", paperlessId: p.paperlessId, fromExpenseId: closing.id, toExpenseId: kept.id }));
+      return ok([...proofs, ...decided.events]);
+    }
+    case "UndoAttach":
+    case "MoveAttach": {
+      const expense = holderOf(slice, command.billId);
+      const bill = expense?.bills.find((b) => b.id === command.billId);
+      if (!expense || !bill) return reject("not_found");
+      const refused = attachRefusal(slice, expense, bill);
+      if (refused) return refused;
+      const attach = bill.autoAttach!;
+      const paperlessId = bill.paperlessId!;
+      // The document with the values the Bill holds now.
+      const doc = { kind: bill.kind!, billNo: bill.billNo, billDate: bill.billDate!, paperlessId, remarks: bill.remarks, ...(bill.vendor && { vendor: bill.vendor }), ...(bill.gstin && { gstin: bill.gstin }) };
+      const linked = (billId: string): Job => ({ name: "paperless.setTags", data: { billId, paperlessId, ...READY_TAGS } });
+      if (command.type === "UndoAttach") {
+        // Never linked to nothing: its own invoice-only Expense, as Intake logs a bill that matches nothing (W4).
+        const [expenseId, billId] = slice.newIds as [string, string];
+        return ok(
+          [
+            ...attachUndone(expense, bill, expenseId, null),
+            {
+              type: "ExpenseLogged",
+              expenseId,
+              claimantId: expense.claimantId, // the Expense's owner, whoever undoes it (an admin included)
+              kind: attach.unmatched.kind,
+              amount: bill.amount,
+              paidOn: bill.billDate,
+              payee: null,
+              vendor: bill.vendor ?? null,
+              payback: false,
+              orderRef: attach.unmatched.orderRef,
+              whatFor: null,
+              fundId: (slice.links ?? NO_LINKS).fallback.fundId,
+              purposeId: (slice.links ?? NO_LINKS).fallback.purposeId,
+              paymentMethodId: null,
+              upiRef: null,
+              notes: null,
+              source: "document",
+            },
+            { type: "BillAdded", billId, expenseId, amount: bill.amount, fulfilledOn: bill.billDate, description: null, fromBillId: null, ...doc },
+          ],
+          [linked(billId)],
+        );
+      }
+      const target = moveTarget(slice, expense, command.toExpenseId);
+      if ("ok" in target) return target;
+      // Another open Expense whose Open amount is known (a Payment, every live Bill's amount), so any over is reported.
+      const derived = deriveExpense(target);
+      if (!derived.openAmount || derived.status !== "open") return reject("invalid_transition");
+      const total = bill.amount!;
+      // By Intake's rules (AddBillToEntry, attachDocument), else an extra Bill.
+      const entry = entryBill(target);
+      const placed =
+        entry && !locked(entry)
+          ? [ontoEntry(target, entry, total, doc)]
+          : fitsAmount(target, total)
+            ? attachDocument(target, total, doc, slice.newIds[0]!)
+            : [{ type: "BillAdded" as const, billId: slice.newIds[0]!, expenseId: target.id, amount: total, fulfilledOn: doc.billDate, description: null, fromBillId: null, ...doc }];
+      // Whichever way it lands, the Bill is marked: any over this Move reports blocks filing by one rule (overCovered).
+      const landed = placed.at(-1) as Extract<Event, { type: "BillAdded" | "BillDocumentAttached" }>;
+      const attached: Event[] = [...placed.slice(0, -1), { ...landed, landedByMove: true }];
+      const orderRef = attach.unmatched.orderRef;
+      const saves: Event[] = orderRef && !target.orderRef ? [{ type: "OrderRefSaved", expenseId: target.id, orderRef }] : [];
+      const after = [...attachUndone(expense, bill, target.id, null), ...attached, ...saves].reduce(apply, slice);
+      const over = overOf(after.expenses[target.id]!);
+      // An entry on a Draft Claim keeping its own amount stays in paperless's Inbox for review, as from Intake.
+      const held = landed.type === "BillDocumentAttached" && landed.differs;
+      return ok([...attachUndone(expense, bill, target.id, over), ...attached, ...saves], held ? [] : [linked(landed.billId)]);
+    }
+    case "AcknowledgeNotice": {
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      if (!found.bill.autoAttach?.notice) return reject("invalid_transition");
+      return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id }]);
     }
     case "ClaimRefundShortfall":
     case "UndoClaimRefundShortfall": {
@@ -1884,13 +2192,13 @@ function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBloc
 }
 
 /**
- * How much more than its Payment a Same thing's kept Expense shows in Bills, or null. Its Bills could be claimed twice for
+ * How much more than its Payment a Same thing's kept Expense, or one a Move landed a Bill on, shows in Bills, or null. Its Bills could be claimed twice for
  * one Payment, so none is filed or sent until the amounts are put right (blockOf, SubmitClaim).
  */
-// ponytail: only an Expense a Same thing moved a Bill to; any other whose Bills exceed its Payment is a Mismatch item and
+// ponytail: only an Expense a Same thing or a Move moved a Bill to; any other whose Bills exceed its Payment is a Mismatch item and
 // still files (no rule blocks it).
 function overCovered(expense: ExpenseState): Money | null {
-  const open = expense.bills.some((b) => b.movedFrom) ? openAmount(expense) : null;
+  const open = expense.bills.some((b) => b.movedFrom || b.landedByMove) ? openAmount(expense) : null;
   return open && open.paise < 0 ? minus(zero, open) : null;
 }
 
@@ -2144,7 +2452,7 @@ function keepWhich(slice: Slice, kept: ExpenseState, closing: ExpenseState): Dec
   return ok([...events, { type: "ExpenseClosedAsDuplicate", expenseId: closing.id, keptExpenseId: kept.id, over, keptPaid: kept.amount, moved }]);
 }
 /** A Bill in a Payback link: offered to link, or a colleague's copy merged into it (Slice.peers). */
-const paybackLinked = (slice: Slice, bill: BillState) => !!bill.paybackOffered || !!slice.peers?.[bill.id]?.some((p) => p.merged);
+const paybackLinked = (slice: Pick<Slice, "peers">, bill: BillState) => !!bill.paybackOffered || !!slice.peers?.[bill.id]?.some((p) => p.merged);
 /** The Fund of the Draft Claim a Bill is on, as the slice has it; else this Expense's (the Bill's own draft is of its Fund). */
 const draftFundOf = (slice: Slice, bill: BillState, expense: ExpenseState) => slice.claims?.[bill.claimId!]?.fundId ?? expense.fundId;
 /** Exactly one other Claimant holds the Bill (Slice.peers): three Claimants holding one Bill are refused (owner, 12 Dec 2026). */
@@ -2181,7 +2489,7 @@ function entryBill(expense: ExpenseState) {
 }
 
 /** An Order's expected Bill: not cancelled, goods not yet arrived, not on a draft Claim, with an amount. */
-const isExpected = (bill: BillState) => !bill.cancelled && !bill.fulfilledOn && !bill.claim && !!bill.amount;
+export const isExpected = (bill: BillState) => !bill.cancelled && !bill.fulfilledOn && !bill.claim && !!bill.amount;
 
 function expectedBill(slice: Slice, billId: string) {
   const found = findBill(slice, billId);
@@ -2251,6 +2559,7 @@ export function apply(slice: Slice, event: Event): Slice {
         fromBillId: event.fromBillId,
         claim: null,
         ...(event.fromRefundId && { fromRefundId: event.fromRefundId }),
+        ...(event.landedByMove && { landedByMove: true }),
       };
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, bills: [...expense.bills, bill] } } };
     }
@@ -2267,7 +2576,38 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(changes) } } };
     }
     case "OrderRefSaved":
-      return slice; // not part of the core's Expense state
+    case "OrderRefCleared": {
+      const expense = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, orderRef: event.type === "OrderRefSaved" ? event.orderRef : null } } };
+    }
+    case "SamePaymentDeclined": {
+      const expense = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, samePaymentAs: null } } };
+    }
+    case "ProofMovedFromDuplicate":
+    case "ProofMoveFromDuplicateUndone": {
+      const from = slice.expenses[event.fromExpenseId]!;
+      const to = slice.expenses[event.toExpenseId]!;
+      const proof = { paperlessId: event.paperlessId, movedFrom: event.type === "ProofMovedFromDuplicate" ? event.fromExpenseId : null };
+      return {
+        ...slice,
+        expenses: {
+          ...slice.expenses,
+          [from.id]: { ...from, proofs: (from.proofs ?? []).filter((p) => p.paperlessId !== event.paperlessId) },
+          [to.id]: { ...to, proofs: [...(to.proofs ?? []), proof] },
+        },
+      };
+    }
+    case "AutoAttached":
+      return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
+    case "NoticeAcknowledged": {
+      const bill = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!;
+      return updateBill(slice, event.expenseId, event.billId, { autoAttach: { ...bill.autoAttach!, notice: false } });
+    }
+    case "DocumentUnlinked":
+      return updateBill(slice, event.expenseId, event.billId, { autoAttach: null });
+    case "BillDocumentDetached":
+      return updateBill(slice, event.expenseId, event.billId, { ...event.restored, paperlessId: null, differs: false, confirmed: [], autoAttach: null });
     case "BillRemovedFromClaim":
       return updateBill(slice, event.expenseId, event.billId, { claim: null, claimId: null });
     case "BillAddedToClaim":
@@ -2379,7 +2719,8 @@ export function apply(slice: Slice, event: Event): Slice {
       const to = slice.expenses[event.toExpenseId]!;
       const found = from.bills.find((b) => b.id === event.billId)!;
       // Moved on, it is no longer the kept Expense's by a Same thing (its Undo counts one fewer, and refuses).
-      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null };
+      // Moved by hand, it is no longer where a Move landed it (overCovered); through Same thing and its Undo the mark travels with it.
+      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, ...(event.type === "BillMoved" && found.landedByMove && { landedByMove: false }) };
       return {
         ...slice,
         expenses: {

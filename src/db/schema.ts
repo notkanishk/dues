@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
-import { BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
+import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -97,7 +97,9 @@ export const expenses = pgTable(
 // Every paperless document Intake has taken (document-intake, design D4): one row per document, so a repeated webhook
 // is a no-op. A Payment proof names the Expense it proves (expense_id, with its reference); a bill names its Bill
 // (bill_id), which carries the document itself (bills.paperless_id). couldnt_read: the reader's reason when it read
-// nothing (a signed-out reader writes no row: the document waits until it is signed in).
+// nothing (a signed-out reader writes no row: the document waits until it is signed in). auto_attach: what an automatic
+// attach did, so UndoAttach restores it exactly, and whether its Notice still stands (tasks 3.6a/3.6b). moved_from: a
+// Payment proof moved here by "Same payment" from the Expense it closed, which its Undo moves back.
 export const documents = pgTable(
   "documents",
   {
@@ -107,11 +109,14 @@ export const documents = pgTable(
     billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
     upiRef: text("upi_ref"),
     couldntRead: text("couldnt_read"),
+    autoAttach: jsonb("auto_attach").$type<AutoAttach>(),
+    movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),
     createdAt: createdAt(),
   },
   (t) => [
     check("documents_names_one", sql`num_nonnulls(${t.expenseId}, ${t.billId}) = 1`),
     index("documents_expense_id_idx").on(t.expenseId),
+    index("documents_bill_id_idx").on(t.billId), // a Bill's auto-attach record, read by the commands and Notices that need it
     index("documents_created_at_idx").on(t.createdAt),
   ],
 );
@@ -207,6 +212,9 @@ export const bills = pgTable(
     // "Same thing": this Bill's document is the kept Expense's Bill's, so it is merged into that Bill and stays on its closed
     // Expense, out of every guard, until Undo. Null: not merged.
     mergedInto: uuid("merged_into").references((): AnyPgColumn => bills.id),
+    // Landed on its Expense by an auto-attach's Move (MoveAttach), until it moves on: filing is blocked while that Expense's
+    // Bills show more than its Payment, as for a Same thing's (movedFrom), but Same thing and its Undo never read it.
+    landedByMove: boolean("landed_by_move").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
