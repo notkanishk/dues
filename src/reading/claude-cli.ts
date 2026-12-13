@@ -7,6 +7,8 @@ import type { ExtractInput, ExtractResult, Extractor, RawExtraction } from "./ex
 // The claude-cli Adapter (ADR 0006 as amended 3 Dec 2026): the Claude Code CLI, headless, reads one bill.
 
 export const MODEL = "claude-opus-5-5";
+/** The pinned CLI: the Dockerfile's CLAUDE_CODE_VERSION (claude-cli.test.ts keeps them equal). */
+export const CLI_VERSION = "2.1.332";
 const MAX_TURNS = 8;
 /** One bill, at most 4 pages, read by Opus; past this the run is stopped and the read is `unavailable`. */
 export const READ_TIMEOUT_MS = 180_000;
@@ -108,7 +110,7 @@ export function claudeCli(opts: { env?: Env; runBase?: string } & Partial<Timing
     killGraceMs: opts.killGraceMs ?? KILL_GRACE_MS,
     resultGraceMs: opts.resultGraceMs ?? RESULT_GRACE_MS,
   };
-  return { extract: read };
+  return { source: { name: "claude-cli", model: MODEL, version: CLI_VERSION, family: "anthropic" }, extract: read };
 
   async function read(input: ExtractInput): Promise<ExtractResult> {
     const signIn = credential(env);

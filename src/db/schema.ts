@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { BILL_NO_IGNORED } from "../books/bill-numbers";
-import { CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
+import { BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -124,6 +124,31 @@ export const documentProblems = pgTable("document_problems", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 });
 
+// Readings (design §3 "Readings", task 3.2b): one reader's account of a document, append-only. `extraction` is the
+// RawExtraction (contract 2) as read: values and labels as printed, never page text or the prompt. A repeat by the same
+// reader (name, model, version) is the same Reading. `family`: the model family the fold counts one vote for. `by`:
+// provider (Intake pulled it) or claude_code (a Claimant's own pushed it); `claimant_id`: whose document it is.
+export const readings = pgTable(
+  "readings",
+  {
+    id: key(),
+    paperlessId: integer("paperless_id").notNull(),
+    checksum: text("checksum").notNull(),
+    extractor: text("extractor").notNull(),
+    model: text("model").notNull(),
+    version: text("version").notNull(),
+    family: text("family").notNull(),
+    by: text("by").notNull(),
+    claimantId: uuid("claimant_id").notNull(),
+    extraction: jsonb("extraction").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("readings_by", sql`${t.by} in ('provider', 'claude_code')`),
+    unique("readings_one_per_reader").on(t.paperlessId, t.extractor, t.model, t.version),
+  ],
+);
+
 export const billReferenceSeq = pgSequence("bill_reference_seq");
 
 // Status (expected, ready, claimed, reimbursed, cancelled) is derived from these facts (design D3).
@@ -146,6 +171,12 @@ export const bills = pgTable(
     paperlessId: integer("paperless_id"),
     // "differs from the document": edited after its document was attached, until the Claimant confirms it (expense-tracking).
     differsFromDocument: boolean("differs_from_document").notNull().default(false),
+    // The seller and GSTIN as read or confirmed (Bill review's vendor and GSTIN fields); null: none.
+    vendor: text("vendor"),
+    gstin: text("gstin"),
+    // The review fields the Claimant confirmed (BILL_FIELDS): a Reading never changes these (document-intake "Late Reading
+    // never overwrites"). All of them: the Bill is confirmed; otherwise its amount is estimated.
+    confirmedFields: text("confirmed_fields").array().notNull().default(sql`'{}'`),
     remarks: text("remarks"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d).
@@ -184,6 +215,7 @@ export const bills = pgTable(
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
+    check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),

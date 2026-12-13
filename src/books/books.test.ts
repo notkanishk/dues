@@ -31,6 +31,7 @@ const expenseIdOf = (result: Awaited<ReturnType<typeof books.execute>>) => {
 };
 const expensesOf = async (actor: Actor) =>
   (await db.select({ n: count() }).from(expenses).where(eq(expenses.claimantId, actor.claimantId)))[0]!.n;
+type AuditRow = typeof auditLog.$inferSelect;
 const auditRowsOf = (actor: Actor) => db.select().from(auditLog).where(eq(auditLog.actorId, actor.claimantId)).orderBy(auditLog.id);
 /** Read entries (decision X2) the Actor wrote: an admin opening another Claimant's Expense or Order. */
 const readsBy = async (actor: Actor) =>
@@ -826,7 +827,9 @@ describe("Bill corrections", () => {
     expect((await read(mickey, expenseId)).bills).toMatchObject([
       { amount: rupees(110800), billNo: "GPB/2611/042", billDate: "2026-11-18", differs: true, status: "ready" },
     ]);
-    const corrected = (await auditRowsOf(mickey)).at(-1)!;
+    const [corrected, confirmed] = (await auditRowsOf(mickey)).slice(-2) as [AuditRow, AuditRow];
+    // what the Claimant typed counts as confirmed (task 3.2b): a later Reading never overwrites it
+    expect(confirmed).toMatchObject({ command: "CorrectBill", event: "FieldsConfirmed", entityId: billId, payload: { fields: ["total", "billNo", "date"] } });
     expect(corrected).toMatchObject({ command: "CorrectBill", event: "BillCorrected", entity: "bill", entityId: billId, fromState: "ready", toState: "ready" });
     expect(corrected.payload).toMatchObject({ changes: { amount: { from: rupees(118000), to: rupees(110800) } }, differs: true });
 
@@ -1231,6 +1234,8 @@ describe("Authorization at the Actor Seam", () => {
     CorrectExpense: { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000), purposeId: t.purposeId, whatFor: "PLA filament" },
     CorrectBill: { type: "CorrectBill", billId: t.fulfilledBillId, remarks: "Edited" },
     ConfirmDiffers: { type: "ConfirmDiffers", billId: t.fulfilledBillId },
+    ConfirmFields: { type: "ConfirmFields", billId: t.fulfilledBillId, fields: ["total"] },
+    ReviseExtraction: { type: "ReviseExtraction", billId: t.fulfilledBillId, total: rupees(110000) },
     CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "written_off", refunds: { [t.refundId]: "expected" } },
     CloseOrder: { type: "CloseOrder", billId: t.expectedBillId, choice: "not_claiming" },
     UndoCloseOrder: { type: "UndoCloseOrder", billId: t.expectedBillId },
@@ -1289,7 +1294,7 @@ describe("Authorization at the Actor Seam", () => {
     const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
     for (const command of Object.values(touching)) {
       // Only Intake raises a Check (owner C2), checked first: as Intake, Dexter still finds nothing of Mickey's.
-      expect(await books.execute(command.type === "RaiseCheck" ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
+      expect(await books.execute((command.type === "RaiseCheck" || command.type === "ReviseExtraction") ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
     }
     // Dexter's own Bill into Mickey's Expense, and Mickey's Order read as Dexter.
     expect(await books.execute(dexter, everyCommand(own, t.expenseId).MoveBill)).toEqual({ ok: false, reason: "not_found" });
@@ -1307,7 +1312,7 @@ describe("Authorization at the Actor Seam", () => {
       const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
       for (const command of Object.values(touching)) {
         // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's.
-        const refused = command.type === "RaiseCheck" && via === "mcp" ? "forbidden" : "not_found";
+        const refused = (command.type === "RaiseCheck" || command.type === "ReviseExtraction") && via === "mcp" ? "forbidden" : "not_found";
         expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: refused });
       }
       expect(await books.expense(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
@@ -1610,7 +1615,7 @@ describe("Authorization at the Actor Seam", () => {
           const name = names[(start + k) % names.length]!;
           // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
           // LogDocument likewise: Intake logs a document as its owner's Claimant.
-          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "LogDocument" ? { ...owner, via: "intake" } : actor);
+          const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "ReviseExtraction" || name === "LogDocument" ? { ...owner, via: "intake" } : actor);
           // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
           const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
           const rows = await ownerRows(mickey);
@@ -1640,10 +1645,10 @@ describe("Authorization at the Actor Seam", () => {
       }),
     );
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
-    // ConfirmDiffers, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
+    // ConfirmDiffers, ConfirmFields and ReviseExtraction, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 180_000); // every command, four Actors each, against a remote test database
@@ -1682,7 +1687,7 @@ describe("Authorization at the Actor Seam", () => {
         // LogExpense and LogNoBillEntry with every id real are the commands here that may go through.
         if (command.type === "LogDocument") continue; // names no id; Intake's alone (intake.test.ts)
         if ((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !("fundId" in command) && !("purposeId" in command) && !("paymentMethodId" in command)) continue;
-        const result = await books.execute(command.type === "RaiseCheck" ? { ...mickey, via: "intake" } : mickey, command); // only Intake raises a Check (C2)
+        const result = await books.execute((command.type === "RaiseCheck" || command.type === "ReviseExtraction") ? { ...mickey, via: "intake" } : mickey, command); // only Intake raises a Check (C2)
         expect(result.ok ? "ok" : result.reason, `${command.type} ${JSON.stringify(command)}`).toMatch(/^(not_found|validation)$/);
       }
     }

@@ -268,7 +268,9 @@ describe("Intake's items (document-intake)", () => {
 
 describe("Home lists", () => {
   const FUND = "00000000-0000-7000-8000-0000000000f1";
-  const fileable = (billId: string) => ({ billId, block: null });
+  const fileable = (billId: string) => ({ billId, block: null, estimated: false });
+  // Owner FL3: a File's confirmed and estimated parts, exact; entries without a bill are never estimated.
+  const parts = (confirmed: number, estimated = 0) => ({ confirmed: rupees(confirmed), estimated: rupees(estimated) });
   const entry = (id: string, fundId = MAKERSPACE) => expense({ id, kind: "shop", fundId, bills: [bill({ id: `b-${id}`, kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)" })] });
 
   it("Waiting for invoice lists open Expenses with no Bill document yet, but never an entry without a bill or a draft", () => {
@@ -288,8 +290,8 @@ describe("Home lists", () => {
   it("Ready to file lists ready Bills with one File per Fund, in the order first met", () => {
     const lists = homeLists(snapshot({ expenses: [entry("e-1"), entry("e-2", FUND), entry("e-3"), expense({ id: "e-4" })] }));
     expect(lists.readyToFile).toEqual([
-      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), fileable("b-e-3")], billIds: ["b-e-1", "b-e-3"], total: rupees(100000), draft: null, canFile: true },
-      { fundId: FUND, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(50000), draft: null, canFile: true },
+      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), fileable("b-e-3")], billIds: ["b-e-1", "b-e-3"], total: rupees(100000), ...parts(100000), draft: null, canFile: true },
+      { fundId: FUND, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(50000), ...parts(50000), draft: null, canFile: true },
     ]);
   });
 
@@ -300,19 +302,19 @@ describe("Home lists", () => {
     };
     // ₹2,360.00 + ₹0.25 = ₹2,360.25 → ₹2,361.00; the other Fund's ₹410.40 → ₹411.00, never summed with it.
     expect(homeLists(snapshot({ expenses: [of("e-1", 236000), of("e-2", 41040, FUND), of("e-3", 25)] })).readyToFile).toEqual([
-      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), fileable("b-e-3")], billIds: ["b-e-1", "b-e-3"], total: rupees(236100), draft: null, canFile: true },
-      { fundId: FUND, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(41100), draft: null, canFile: true },
+      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), fileable("b-e-3")], billIds: ["b-e-1", "b-e-3"], total: rupees(236100), ...parts(236025), draft: null, canFile: true },
+      { fundId: FUND, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(41100), ...parts(41040), draft: null, canFile: true },
     ]);
     // A ready Bill whose amount could not be read stays listed, saying so, and is not in the total filing would make.
     const blank = { ...entry("e-4"), bills: [{ ...entry("e-4").bills[0]!, amount: null }] };
     expect(homeLists(snapshot({ expenses: [of("e-1", 236000), blank] })).readyToFile).toEqual([
-      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), { billId: "b-e-4", block: { reason: "no_amount" } }], billIds: ["b-e-1"], total: rupees(236000), draft: null, canFile: true },
+      { fundId: MAKERSPACE, bills: [fileable("b-e-1"), { billId: "b-e-4", block: { reason: "no_amount" }, estimated: false }], billIds: ["b-e-1"], total: rupees(236000), ...parts(236000), draft: null, canFile: true },
     ]);
   });
 
   it("Ready to file leaves out a Bill with an open Check: filing it would refuse the whole File (claims \"Open Check\")", () => {
     const checked = expense({ id: "e-2", kind: "shop", bills: [bill({ id: "b-e-2", kind: "no_bill", fulfilledOn: "2026-12-09", remarks: "No bill (cash)", couldAlsoBe: ["e-1"] })] });
-    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, bills: [fileable("b-e-1")], billIds: ["b-e-1"], total: rupees(50000), draft: null, canFile: true }]);
+    expect(homeLists(snapshot({ expenses: [entry("e-1"), checked] })).readyToFile).toEqual([{ fundId: MAKERSPACE, bills: [fileable("b-e-1")], billIds: ["b-e-1"], total: rupees(50000), ...parts(50000), draft: null, canFile: true }]);
   });
 
   it("Ready to file keeps every ready Bill, each saying why filing would not take it now; the File's Bills and total are only those it would (claims \"Default selection\", duplicate-guard \"Cross-Claimant disclosure\")", () => {
@@ -323,13 +325,14 @@ describe("Home lists", () => {
         fundId: MAKERSPACE,
         bills: [
           fileable("b-e-1"),
-          { billId: "b-e-2", block: { reason: "blocked_duplicate", blocker: "ledger" } },
-          { billId: "b-e-3", block: { reason: "needs_description", field: "whatFor" } },
+          { billId: "b-e-2", block: { reason: "blocked_duplicate", blocker: "ledger" }, estimated: false },
+          { billId: "b-e-3", block: { reason: "needs_description", field: "whatFor" }, estimated: false },
           // The guard's first match in the spec's order, as filing would refuse it: only the rule, nothing of the other Bill.
-          { billId: "b-e-4", block: { reason: "blocked_duplicate", blocker: "shared" } },
+          { billId: "b-e-4", block: { reason: "blocked_duplicate", blocker: "shared" }, estimated: false },
         ],
         billIds: ["b-e-1"],
         total: rupees(50000),
+        ...parts(50000),
         canFile: true,
         draft: null,
       },
@@ -348,8 +351,8 @@ describe("Home lists", () => {
     // c-1 holds ₹100.00 + ₹0.50 = ₹100.50 → ₹101.00; c-2 alone makes the other Fund's File.
     const lists = homeLists(snapshot({ claims, expenses: [onDraft("e-1", "c-1", 10000), entry("e-2"), onDraft("e-3", "c-1", 50), onDraft("e-4", "c-2", 41040, FUND)] }));
     expect(lists.readyToFile).toEqual([
-      { fundId: MAKERSPACE, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(50000), canFile: true, draft: { claimId: "c-1", billIds: ["b-e-1", "b-e-3"], total: rupees(10100) } },
-      { fundId: FUND, bills: [], billIds: [], total: rupees(0), canFile: false, draft: { claimId: "c-2", billIds: ["b-e-4"], total: rupees(41100) } },
+      { fundId: MAKERSPACE, bills: [fileable("b-e-2")], billIds: ["b-e-2"], total: rupees(50000), ...parts(50000), canFile: true, draft: { claimId: "c-1", billIds: ["b-e-1", "b-e-3"], total: rupees(10100), ...parts(10050) } },
+      { fundId: FUND, bills: [], billIds: [], total: rupees(0), ...parts(0), canFile: false, draft: { claimId: "c-2", billIds: ["b-e-4"], total: rupees(41100), ...parts(41040) } },
     ]);
   });
 

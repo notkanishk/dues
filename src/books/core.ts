@@ -133,6 +133,36 @@ export type CorrectBill = {
 };
 /** The Claimant confirms the document shows the edited values: the "differs from the document" mark is cleared. */
 export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId: string };
+/** Bill review's fields (the review screen's FieldKey). A Bill with a document is confirmed once all of them are. */
+export const BILL_FIELDS = ["total", "date", "billNo", "vendor", "gstin"] as const;
+export type BillField = (typeof BILL_FIELDS)[number];
+/** Confirmed: the Claimant confirmed every review field (Bill review's "Confirm bill"). */
+export const billConfirmed = (bill: BillState) => BILL_FIELDS.every((f) => bill.confirmed?.includes(f));
+/**
+ * Estimated (unverified): a Bill whose amount came from reading its document and is not yet confirmed. A Bill with no
+ * document (a No bill, an entry) carries the Claimant's own amount, so it is never estimated.
+ */
+export const estimated = (bill: BillState) => bill.paperlessId !== null && !billConfirmed(bill);
+/**
+ * The Claimant confirms these review fields of a Bill with a document as they stand (Bill review: a field's confirm, or
+ * "Confirm bill" with every field). A Reading never changes a confirmed field again.
+ */
+export type ConfirmFields = { readonly type: "ConfirmFields"; readonly billId: string; readonly fields: readonly BillField[] };
+/**
+ * The values the Readings of a Bill's document fold to (task 3.2b; document-intake "Readings and proposals"): each field
+ * given and not confirmed takes it; a confirmed field keeps its value ("Late Reading never overwrites"). Not the
+ * Claimant's edit, so it never marks "differs from the document". Only Intake issues it; a Bill on a submitted or
+ * reimbursed Claim never changes.
+ */
+export type ReviseExtraction = {
+  readonly type: "ReviseExtraction";
+  readonly billId: string;
+  readonly total?: Money;
+  readonly date?: string;
+  readonly billNo?: string;
+  readonly vendor?: string;
+  readonly gstin?: string;
+};
 /**
  * Closes a draft or open Expense as duplicate or written off (owner S5: a personal purchase is never logged) (expense-tracking "Closing an Expense" (D2);
  * the close code below cites it as "(D2)"). The Claimant answers for each expected Refund: it stays expected, or it is
@@ -315,6 +345,8 @@ export type Command =
   | CorrectExpense
   | CorrectBill
   | ConfirmDiffers
+  | ConfirmFields
+  | ReviseExtraction
   | CloseExpense
   | CloseOrder
   | UndoCloseOrder
@@ -482,11 +514,16 @@ export type Event =
         readonly remarks?: Change<string | null>;
         /** Only as an entry's No bill follows its corrected date, or a document's Bill takes its first date. */
         readonly fulfilledOn?: Change<string | null>;
+        /** Only from its document's Readings (ReviseExtraction). */
+        readonly vendor?: Change<string | null>;
+        readonly gstin?: Change<string | null>;
       };
       /** "differs from the document" after this edit: set by an edit to a Bill with a document, kept until confirmed. */
       readonly differs: boolean;
     }
   | { readonly type: "DiffersConfirmed"; readonly billId: string; readonly expenseId: string }
+  /** Review fields the Claimant confirmed, by ConfirmFields or by correcting them (CorrectBill). */
+  | { readonly type: "FieldsConfirmed"; readonly billId: string; readonly expenseId: string; readonly fields: readonly BillField[] }
   | { readonly type: "CheckRaised"; readonly billId: string; readonly expenseId: string; readonly couldAlsoBe: readonly string[] }
   /** Confirmed where it is, or moved to an Expense the Check named. */
   | { readonly type: "CheckCleared"; readonly billId: string; readonly expenseId: string; readonly by: "confirmed" | "moved" }
@@ -609,6 +646,11 @@ export type BillState = {
   paperlessId: number | null;
   /** "differs from the document": edited after its document was attached, not yet confirmed against it. */
   differs: boolean;
+  /** The seller and GSTIN its document's Readings give, or as confirmed; absent or null: none. */
+  vendor?: string | null;
+  gstin?: string | null;
+  /** The review fields the Claimant confirmed; absent: none. */
+  confirmed?: readonly BillField[];
   remarks: string | null;
   cancelled: boolean;
   /** How "No more invoices" closed out this expected Bill; null unless closed out (W2.9). */
@@ -1200,7 +1242,45 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const { from, to } = changes.amount ?? {};
       const moved = bill.fulfilledOn && from && to ? moveExpected(expense, from.paise - to.paise) : [];
       if (!Array.isArray(moved)) return moved;
-      return ok([{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved]);
+      // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
+      const typed = bill.paperlessId === null ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
+      const confirms: Event[] = typed.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }] : [];
+      return ok([{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms]);
+    }
+    case "ConfirmFields": {
+      const fields = command.fields;
+      if (!Array.isArray(fields) || !fields.length || !fields.every((f) => (BILL_FIELDS as readonly unknown[]).includes(f))) return rejectField("fields");
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      const { expense, bill } = found;
+      if (bill.cancelled || bill.paperlessId === null) return reject("invalid_transition");
+      const fresh = BILL_FIELDS.filter((f) => fields.includes(f) && !bill.confirmed?.includes(f));
+      return ok(fresh.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: fresh }] : []);
+    }
+    case "ReviseExtraction": {
+      if (actor.via !== "intake") return reject("forbidden");
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      const { expense, bill } = found;
+      if (bill.cancelled || bill.paperlessId === null) return reject("invalid_transition");
+      if (locked(bill)) return reject("locked");
+      const open = (f: BillField) => command[f] !== undefined && !bill.confirmed?.includes(f);
+      if (open("vendor") && typeof command.vendor !== "string") return rejectField("vendor");
+      if (open("gstin") && typeof command.gstin !== "string") return rejectField("gstin");
+      // The amount, number and date move as a correction does (the expected remainder, the duplicate guard), but are no edit.
+      const corrected = decideOne(slice, {
+        type: "CorrectBill",
+        billId: bill.id,
+        ...(open("total") && { amount: command.total }),
+        ...(open("billNo") && bill.kind === "invoice" && { billNo: command.billNo }), // only an Invoice has one
+        ...(open("date") && { billDate: command.date }),
+      }, actor, now);
+      if (!corrected.ok) return corrected;
+      const read = { ...(open("vendor") && changed("vendor", bill.vendor ?? null, command.vendor)), ...(open("gstin") && changed("gstin", bill.gstin ?? null, command.gstin)) };
+      const events = corrected.events.filter((e) => e.type !== "FieldsConfirmed");
+      const mine = events.find((e) => e.type === "BillCorrected" && e.billId === bill.id);
+      if (mine?.type === "BillCorrected") return ok(events.map((e) => (e === mine ? { ...mine, changes: { ...mine.changes, ...read }, differs: bill.differs } : e)));
+      return ok(Object.keys(read).length ? [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes: read, differs: bill.differs }, ...events] : events);
     }
     case "ConfirmDiffers": {
       const found = findBill(slice, command.billId);
@@ -2210,6 +2290,10 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { ...after(event.changes), differs: event.differs });
     case "DiffersConfirmed":
       return updateBill(slice, event.expenseId, event.billId, { differs: false });
+    case "FieldsConfirmed": {
+      const bill = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!;
+      return updateBill(slice, event.expenseId, event.billId, { confirmed: [...(bill.confirmed ?? []), ...event.fields] });
+    }
     case "CheckRaised":
       return updateBill(slice, event.expenseId, event.billId, { couldAlsoBe: event.couldAlsoBe });
     case "CheckCleared":
@@ -2307,6 +2391,9 @@ function claimMoved(slice: Slice, claimId: string, status: ClaimStatus): Slice {
   );
   return { ...slice, claims, expenses };
 }
+
+/** CorrectBill's fields as Bill review names them. */
+const FIELD_OF = [["amount", "total"], ["billNo", "billNo"], ["billDate", "date"]] as const;
 
 /** Each corrected field's value after the change. */
 const after = (changes: Readonly<Record<string, Change<unknown>>>) =>

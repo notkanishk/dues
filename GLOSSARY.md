@@ -99,6 +99,14 @@ _Avoid_: Flag, ambiguity, review
 One reader's account of what a document says, as printed: from a provider Dues calls, or from a Claimant's own Claude Code. Readings only propose; the Claimant confirms.
 _Avoid_: OCR result, parse, extraction
 
+**Confirmed** (of a Bill):
+A Bill with a document whose values the Claimant has confirmed in bill review, field by field or all at once with "Confirm bill". A value the Claimant typed counts as confirmed. A later Reading never changes a confirmed value.
+_Avoid_: Verified, approved, reviewed
+
+**Estimated**:
+A Bill's amount as read from its document and not yet confirmed by the Claimant (unverified). Ready to file shows how much of a File is confirmed and how much is estimated. A Bill with no document carries the Claimant's own amount and is never estimated.
+_Avoid_: Unverified total, guess, provisional
+
 **Invoice**:
 A Bill issued by the vendor with a bill number, typically a GST tax invoice.
 _Avoid_: Tax receipt

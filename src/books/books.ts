@@ -12,6 +12,8 @@ import type { CandidateExpense } from "./matching";
 import {
   type Actor,
   apply,
+  type BillField,
+  billConfirmed,
   type BillKind,
   type BillState,
   type BillStatus,
@@ -141,6 +143,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         fulfilledOn: b.fulfilledOn,
         paperlessId: b.paperlessId,
         differs: b.differsFromDocument,
+        vendor: b.vendor,
+        gstin: b.gstin,
+        confirmed: b.confirmedFields as BillField[], // the bills_confirmed_fields check keeps them review fields
         remarks: b.remarks,
         cancelled: b.cancelledAt !== null,
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
@@ -232,6 +237,8 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [1, await expenseOf(tx, bills, command.billId)];
     case "CorrectBill":
     case "ConfirmDiffers":
+    case "ConfirmFields":
+    case "ReviseExtraction":
     case "UndoCloseOrder":
     case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
@@ -414,8 +421,8 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   );
   const duplicates = adding?.length
     ? await duplicatesOf(tx, Object.values(expenses), adding)
-    : command.type === "CorrectBill"
-      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command)), [command.billId])
+    : command.type === "CorrectBill" || command.type === "ReviseExtraction"
+      ? await duplicatesOf(tx, Object.values(expenses).map((e) => corrected(e, command.type === "CorrectBill" ? command : { type: "CorrectBill", billId: command.billId, amount: command.total, billNo: command.billNo })), [command.billId])
       : undefined;
   // What the Expense's Claimant may link it to: a new one is the Actor's, and goes where the Actor's prompt preselects
   // when it names neither; a corrected one stays its owner's (an admin's included).
@@ -725,6 +732,7 @@ function entityOf(event: Event): [Entity, string] {
     case "BillCancelled":
     case "BillCorrected":
     case "DiffersConfirmed":
+    case "FieldsConfirmed":
     case "CheckRaised":
     case "CheckCleared":
     case "ExpectedBillClosedOut":
@@ -911,7 +919,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       await tx.update(refunds).set({ refundedOn: event.refundedOn, receivedPaise: event.amount.paise }).where(eq(refunds.id, event.refundId));
       return;
     case "BillCorrected": {
-      const { amount, billNo, billDate, remarks, fulfilledOn } = event.changes;
+      const { amount, billNo, billDate, remarks, fulfilledOn, vendor, gstin } = event.changes;
       await tx
         .update(bills)
         .set({
@@ -920,6 +928,8 @@ async function write(tx: Tx, event: Event, at: Date) {
           ...(billDate && { billDate: billDate.to }),
           ...(remarks && { remarks: remarks.to }),
           ...(fulfilledOn && { fulfilledOn: fulfilledOn.to }),
+          ...(vendor && { vendor: vendor.to }),
+          ...(gstin && { gstin: gstin.to }),
           differsFromDocument: event.differs,
         })
         .where(eq(bills.id, event.billId));
@@ -927,6 +937,10 @@ async function write(tx: Tx, event: Event, at: Date) {
     }
     case "DiffersConfirmed":
       await tx.update(bills).set({ differsFromDocument: false }).where(eq(bills.id, event.billId));
+      return;
+    case "FieldsConfirmed":
+      // event.fields are review fields only, none confirmed yet (decide)
+      await tx.update(bills).set({ confirmedFields: sql`${bills.confirmedFields} || ${`{${event.fields.join(",")}}`}::text[]` }).where(eq(bills.id, event.billId));
       return;
     case "CheckRaised":
       await tx.update(bills).set({ couldAlsoBe: [...event.couldAlsoBe] }).where(eq(bills.id, event.billId));
@@ -1516,6 +1530,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
             billNo: b.billNo,
             billDate: b.billDate,
             differs: b.differs,
+            vendor: b.vendor ?? null,
+            gstin: b.gstin ?? null,
+            // Every review field confirmed (Bill review's Confirm bill); otherwise its amount is estimated when it has a document.
+            confirmed: billConfirmed(b),
             remarks: b.remarks, // the form's remarks column; a No bill always has one
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,

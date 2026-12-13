@@ -269,11 +269,13 @@ describe("Filing by Fund", () => {
       fundId: MAKERSPACE_ID,
       claimantId: mickey.claimantId,
       bills: [
-        { billId: clean, block: null, reference: expect.stringMatching(/^B-\d+$/) },
-        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: clean, block: null, estimated: false, reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, estimated: true, reference: expect.stringMatching(/^B-\d+$/) },
       ],
       billIds: [clean],
       total: rupees(25000),
+      confirmed: rupees(25000), // the blocked Bill, estimated, is out of the File and its parts too (owner FL3)
+      estimated: rupees(0),
       canFile: true,
       draft: null,
     });
