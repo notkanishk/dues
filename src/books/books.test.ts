@@ -799,19 +799,19 @@ describe("Expense corrections", () => {
     expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ amount: rupees(125000), status: "expected" }] });
   });
 
-  it("refuses a Payment correction that leaves nothing expected: ₹3,000.00 with ₹1,200.00 Fulfilled, to ₹1,200.00 or ₹1,000.00", async () => {
+  // Round 4 (owner money rule, never block): to exactly what is Fulfilled, nothing is expected any more, so the expected Bill
+  // is used up; below that it would be less than nothing, and is still refused.
+  it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,000.00 is refused; to ₹1,200.00 uses the expected Bill up", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }));
     const before = await auditRowsOf(mickey);
-    for (const paise of [120000, 100000])
-      expect(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(paise) })).toEqual({
-        ok: false,
-        reason: "validation",
-        field: "amount",
-      });
+    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(100000) })).toEqual({ ok: false, reason: "validation", field: "amount" });
     expect(await auditRowsOf(mickey)).toEqual(before);
     expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(300000), bills: [{ amount: rupees(180000) }, { amount: rupees(120000) }] });
+    const events = ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(120000) })).events;
+    expect(events).toContainEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "used_up" });
+    expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(120000), openAmount: rupees(0) });
   });
 });
 

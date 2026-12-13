@@ -4315,6 +4315,31 @@ describe("auto-attach Undo and Move", () => {
     expect(after.expenses["e-1"]!.bills.map((b) => [b.id, b.amount!.paise])).toEqual([["b-0", 487000]]);
     expect(events.find((e) => e.type === "BillMoved")).toBeUndefined();
   });
+  // Its Claim follows as a moved Bill's does (C3): another Fund's draft takes the entry's Bill, past the duplicate guard.
+  const onDraft = (fundId: string) => {
+    const drafted = { ...split, autoAttach: undefined, claim: "draft" as const, claimId: "c-1" };
+    const cash = order({ id: "e-8", kind: "shop", amount: rupees(5000), fundId, whatFor: "Bus", bills: [bill({ id: "b-8", kind: "no_bill", amount: rupees(5000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)" })] });
+    return { expenses: { "e-1": { ...solder, bills: [solder.bills[0]!, drafted] }, "e-8": cash }, claims: { "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: "f-1", status: "draft" } }, newIds: ["c-2"] } as Slice;
+  };
+  it("MoveBill of an invoice on a draft into another Fund's entry: the entry's Bill goes on that Fund's draft; a duplicate block refuses it", () => {
+    expect(decide({ ...onDraft("f-2"), duplicates: { "b-1": ["ledger"] } }, { type: "MoveBill", billId: "b-1", toExpenseId: "e-8" }, mickey, now)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    const { events } = run(onDraft("f-2"), { type: "MoveBill", billId: "b-1", toExpenseId: "e-8" });
+    expect(events.slice(-3)).toEqual([
+      { type: "ClaimCreated", claimId: "c-2", claimantId: mickey.claimantId, fundId: "f-2" },
+      { type: "BillAddedToClaim", billId: "b-8", expenseId: "e-8", claimId: "c-2" },
+      { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: "f-1" }, // its last Bill left (D3)
+    ]);
+  });
+  it("a close that moves an invoice into an entry keeps the Move's own write-back: the document is ready on the entry's Bill", () => {
+    const cash = order({ id: "e-8", kind: "shop", amount: rupees(210000), bills: [bill({ id: "b-8", kind: "no_bill", amount: rupees(210000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)" })] });
+    const d = decide({ expenses: { "e-1": solder, "e-8": cash }, newIds: [] }, { type: "CloseExpense", expenseId: "e-1", reason: "written_off", refunds: {}, bills: { "b-1": { choice: "move", toExpenseId: "e-8" } } }, mickey, now);
+    expect(d.ok && d.jobs).toContainEqual({ name: "paperless.setTags", data: { billId: "b-8", paperlessId: 41, addTags: ["reimb:ready"], removeTags: ["inbox"] } });
+  });
+  it("MoveBill of an invoice on a draft into an entry of the same Fund: the entry's Bill takes its place on that draft", () => {
+    const { after } = run(onDraft("f-1"), { type: "MoveBill", billId: "b-1", toExpenseId: "e-8" });
+    expect(after.expenses["e-8"]!.bills[0]).toMatchObject({ id: "b-8", claim: "draft", claimId: "c-1", paperlessId: 41 });
+    expect(after.claims!["c-1"]).toBeDefined();
+  });
   it("₹4,870.00 used the ₹870.00 expected up; a Reading of ₹4,800.00 reopens it at ₹70.00; Undo restores both exactly", () => {
     const read = run(usedUp(), { type: "ReviseExtraction", billId: "w-1", total: rupees(480000) } as Command, intake);
     expect(live(read.after)).toEqual([["b-0", 7000, false], ["w-1", 480000, true]]);

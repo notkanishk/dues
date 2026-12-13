@@ -1786,6 +1786,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         after = more.reduce(apply, after);
       };
       let used = 0; // new ids the moves took for the Fund drafts they made
+      const moveJobs: Job[] = []; // a Move into an entry's write-back (MoveBill), kept with the close's
       // One an earlier close left on its Claim stays as left: undoing that is a recall, so it is not touched here.
       for (const { id } of expense.bills.filter((b) => !b.cancelled && !stillLeftOnClaim(b))) {
         const choice = own(choices, id);
@@ -1800,6 +1801,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           if (!moved.ok) return moved;
           used += moved.events.filter((e) => e.type === "ClaimCreated").length;
           take(moved.events);
+          moveJobs.push(...moved.jobs);
           continue;
         }
         // Don't claim it, and every Bill without a document: off any draft Claim first, as a return does (O3), then cancelled.
@@ -1830,13 +1832,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (kept.length) {
         const cancelledHere = expense.bills.filter(({ id }) => events.some((e) => e.type === "BillCancelled" && e.billId === id));
         const writeOff = writtenOffAndRetagged(after.expenses[expense.id]!, [{ reason: command.reason, bills: cancelledHere }]);
-        return ok([...events, ...writeOff.events], writeOff.jobs);
+        return ok([...events, ...writeOff.events], [...moveJobs, ...writeOff.jobs]);
       }
       return ok(
         [...events, { type: "ExpenseClosed", expenseId: expense.id, reason: command.reason }],
         // Documents lose their reimb:* tag and gain none (FUNCTIONAL §3.1). The Reaction finds them by Expense ID,
         // but a Bill an earlier close left on its Claim keeps the tags that close gave it.
-        [{ name: "paperless.setTags", data: { expenseId: expense.id, ...CLOSE_TAGS, ...(leftBefore.length && { exceptBillIds: leftBefore }) } }],
+        [...moveJobs, { name: "paperless.setTags", data: { expenseId: expense.id, ...CLOSE_TAGS, ...(leftBefore.length && { exceptBillIds: leftBefore }) } }],
       );
     }
     case "CloseOrder": {
@@ -1946,6 +1948,18 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (entry) {
         const landed = ontoEntry(target, entry, bill.amount, docOf(bill));
         const at = { billId: bill.id, expenseId: expense.id };
+        // Its draft Claim follows as a moved Bill's would, on the entry's Bill: the same draft in the same Fund; another
+        // Fund's (made if none) past the duplicate guard on the moved Bill (C3); none into an Expense with no What for.
+        const misfit = draftMisfit(target, expense.fundId);
+        const rejoin: Event[] | Rejected =
+          bill.claim !== "draft" || entry.claim
+            ? []
+            : misfit === null
+              ? [{ type: "BillAddedToClaim", billId: entry.id, expenseId: target.id, claimId: bill.claimId! }]
+              : misfit === "fund"
+                ? moveOntoDraft(slice, target.claimantId, target.fundId, target.id, [bill])
+                : [];
+        if (!Array.isArray(rejoin)) return rejoin;
         return ok(
           [
             ...offDraft(expense.id, [bill]),
@@ -1953,6 +1967,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
             { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId: target.id, over: null },
             { type: "BillWithdrawn", ...at, amount: bill.amount },
             landed,
+            ...rejoin.map((e) => (e.type === "BillAddedToClaim" && e.billId === bill.id ? { ...e, billId: entry.id } : e)),
           ],
           landed.differs ? [] : [{ name: "paperless.setTags", data: { billId: entry.id, paperlessId: bill.paperlessId!, ...READY_TAGS } }],
         );
