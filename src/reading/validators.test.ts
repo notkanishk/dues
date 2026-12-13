@@ -4,10 +4,10 @@ import type { RawExtraction } from "./extractor";
 import type { Field, Located } from "./locator";
 import {
   defaultValidatorConfig, validate, ValidatorConfig, validatorsFrom, validators,
-  type Proposal, type ReadingView, type Signal,
+  type Proposal, type Signal,
 } from "./validators";
 
-// Validators (design §3a, task 3.2i): named pure functions (proposal, readings, located) → Signal, one table each.
+// Validators (design §3a, task 3.2i): named pure functions (proposal, located) → Signal, one table each.
 
 type Invoice = RawExtraction["invoices"][number];
 const rupees = (paise: number): Money => ({ paise, currency: "INR" });
@@ -24,7 +24,6 @@ const box = boxed(true), fuzzy = boxed(false);
 const no: Located = { status: "not_located" };
 const located = (found: Partial<Record<Field, Located>> = {}): Record<Field, Located> =>
   ({ grand_total: no, bill_date: no, bill_number: no, vendor_gstin: no, ...found });
-const reading = (family: string, paise: number | null): ReadingView => ({ family, proposal: proposal({}, paise === null ? null : rupees(paise)) });
 
 describe("grounded-in-text", () => {
   const grounded = validators["grounded-in-text"];
@@ -44,7 +43,7 @@ describe("grounded-in-text", () => {
     ["a printed total with no converted total is not grounded, even when located",
       proposal({ grand_total: "4,331.00" }, null), located({ grand_total: box }), { grand_total: "fail" }],
   ])("%s", (_, p, l, expected) => {
-    expect(grounded(p, [], l)).toEqual(expected);
+    expect(grounded(p, l)).toEqual(expected);
   });
   it.todo('label risk: "a bill number carries label risk (a \'Reference Number\' read as the bill number)" (design §3, grounding rules); how it is judged is not in the design; owner to decide');
 });
@@ -62,7 +61,7 @@ describe("gstin-check-digit", () => {
     ["not 15 characters fails", "29ABCDE1234F1Z", { vendor_gstin: "fail" }],
     ["no GSTIN says nothing", null, {}],
   ])("%s", (_, value, expected) => {
-    expect(gstin(proposal({ vendor_gstin: value }), [], located())).toEqual(expected);
+    expect(gstin(proposal({ vendor_gstin: value }), located())).toEqual(expected);
   });
 });
 
@@ -77,23 +76,7 @@ describe("upi-reference", () => {
     ["not a payment confirmation says nothing", { kind: "tax_invoice", bill_number: "CRG-42" }, {}],
     ["no number says nothing", { kind: "payment_confirmation", bill_number: null }, {}],
   ])("%s", (_, fields, expected) => {
-    expect(upi(proposal(fields), [], located())).toEqual(expected);
-  });
-});
-
-describe("cross-family-agreement", () => {
-  // Raises confidence on a printed bill's total when readers of different model families read the same total.
-  const agree = validators["cross-family-agreement"];
-  it.each<[string, Proposal, ReadingView[], Signal]>([
-    ["two families, same total", proposal(), [reading("claude", 433100), reading("glm", 433100)], { grand_total: "pass" }],
-    ["one family twice is one vote", proposal(), [reading("claude", 433100), reading("claude", 433100)], {}],
-    ["two families, different totals", proposal(), [reading("claude", 433100), reading("glm", 433000)], {}],
-    ["they agree on a total other than the proposal's", proposal(), [reading("claude", 99), reading("glm", 99)], {}],
-    ["never on a handwritten bill", proposal({ kind: "handwritten_bill" }), [reading("claude", 433100), reading("glm", 433100)], {}],
-    ["one reading", proposal(), [reading("claude", 433100)], {}],
-    ["no total", proposal({}, null), [reading("claude", null), reading("glm", null)], {}],
-  ])("%s", (_, p, readings, expected) => {
-    expect(agree(p, readings, located())).toEqual(expected);
+    expect(upi(proposal(fields), located())).toEqual(expected);
   });
 });
 
@@ -106,7 +89,7 @@ describe("plausibility", () => {
     ["a day that does not exist", proposal({}, rupees(100), "2026-02-30"), { grand_total: "pass", bill_date: "fail" }],
     ["nothing to judge", proposal({}, null, null), {}],
   ])("%s", (_, p, expected) => {
-    expect(plausible(p, [], located())).toEqual(expected);
+    expect(plausible(p, located())).toEqual(expected);
   });
   it.todo("date bounds (how far in the future or past is implausible): not in the design; owner to decide");
 });
@@ -117,24 +100,22 @@ describe("arithmetic", () => {
 
 describe("the configured list", () => {
   const p = proposal({ vendor_gstin: "29ABCDE1234F1ZV", grand_total: "4,331.00" });
-  const readings = [reading("claude", 433100), reading("glm", 433100)];
   const l = located({ grand_total: box, vendor_gstin: box });
 
   it("runs every validator by default, each signal under its name", () => {
-    expect(validate(validatorsFrom(defaultValidatorConfig), p, readings, l)).toEqual({
+    expect(validate(validatorsFrom(defaultValidatorConfig), p, l)).toEqual({
       "grounded-in-text": { grand_total: "pass", vendor_gstin: "pass" },
       "gstin-check-digit": { vendor_gstin: "fail" },
       "upi-reference": {},
-      "cross-family-agreement": { grand_total: "pass" },
       plausibility: { grand_total: "pass", bill_date: "pass" },
     });
   });
 
   it("config removes one, and adds it back", () => {
     const without = ValidatorConfig.parse(["grounded-in-text", "plausibility"]);
-    expect(Object.keys(validate(validatorsFrom(without), p, readings, l))).toEqual(["grounded-in-text", "plausibility"]);
+    expect(Object.keys(validate(validatorsFrom(without), p, l))).toEqual(["grounded-in-text", "plausibility"]);
     const withGstin = ValidatorConfig.parse([...without, "gstin-check-digit"]);
-    expect(validate(validatorsFrom(withGstin), p, readings, l)["gstin-check-digit"]).toEqual({ vendor_gstin: "fail" });
+    expect(validate(validatorsFrom(withGstin), p, l)["gstin-check-digit"]).toEqual({ vendor_gstin: "fail" });
   });
 
   it("rejects a validator that does not exist", () => {

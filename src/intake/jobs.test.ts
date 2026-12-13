@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { createIntake, IntakeOutcome } from "./intake";
-import { INTAKE_QUEUE, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, webhook } from "./jobs";
+import { INTAKE_QUEUE, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sweepSignedOut, webhook } from "./jobs";
 
 // The paperless webhook and the intake job (task 3.8; PR #56 "What 3.7 must wire"). No database: fakes only.
 
@@ -55,10 +55,16 @@ describe("intake job", () => {
     expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 2, outages: 0 }, options: { startAfter: 120, singletonKey: "document:7" } }]);
   });
 
-  it("a deferral (the reader signed out) queues the same attempt again later", async () => {
+  it("a deferral (the reader signed out) queues nothing: the sweep at the next sign-in reads it", async () => {
     const { sent, boss: b } = boss();
-    await runIntakeJob(intakeAnswering({ kind: "deferred", reason: "signed_out", afterMs: 900_000, attempt: 3 }), b, { paperlessId: 7, attempt: 3, outages: 2 });
-    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 7, attempt: 3, outages: 2 }, options: { startAfter: 900, singletonKey: "document:7" } }]);
+    await runIntakeJob(intakeAnswering({ kind: "deferred", reason: "signed_out" }), b, { paperlessId: 7, attempt: 3, outages: 2 });
+    expect(sent).toEqual([]);
+  });
+
+  it("the sweep queues each document waiting for the reader once, as a first read under its own key", async () => {
+    const { sent, boss: b } = boss();
+    await sweepSignedOut({ awaitingReader: async () => [7, 9] }, b);
+    expect(sent).toEqual([7, 9].map((paperlessId) => ({ name: INTAKE_QUEUE, data: { paperlessId, attempt: 1 }, options: { singletonKey: `document:${paperlessId}` } })));
   });
 
   it("a throw reaches pg-boss and queues no next attempt", async () => {
