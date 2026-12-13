@@ -122,6 +122,11 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   return {
     ok: true as const,
     name,
+    /**
+     * SHA-256 of the lines this package was built from (design §6 `AttachClaimForm{paperlessId, linesDigest}`), for the
+     * caller to record with the form, so a later change to the lines can be told (`stale_form`, not enforced yet).
+     */
+    linesDigest: sha256Of(new TextEncoder().encode(JSON.stringify(lines))),
     package: pkg,
     docx: rendered.docx,
     formPdf: rendered.pdf,

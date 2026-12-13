@@ -191,6 +191,18 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(Object.keys(read.claim.lines[0]!).sort()).toEqual(["amount", "billId", "expenseId", "kind", "purposeId", "reference", "remark", "whatFor"]);
   });
 
+  it("returns a digest of the lines it read: the same on a rebuild, another once a line changes", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const claimId = await draft(mickey, solder);
+    const first = must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest;
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).toBe(first);
+    await db.update(bills).set({ billNo: "GPB-CHANGED" }).where(eq(bills.id, solder));
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest).not.toBe(first);
+  });
+
   it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
     const [mickey, minnie] = [claimant(), admin()];
