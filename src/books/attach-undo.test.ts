@@ -274,6 +274,20 @@ describe("MoveAttach (3.6b)", () => {
     expect(await billRow(b.billId)).toMatchObject({ landedByMove: true, movedFrom: null }); // overCovered's mark, should it ever over-cover
   });
 
+  it("a Bill a Move landed over, its Expense closed by Same thing and Undone: still the Move's, its filing still blocked", async () => {
+    const mickey = claimant();
+    await logged(mickey, "online", 487000);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const twin = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const extra = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    ok(await books.execute(mickey, { type: "KeepWhich", billId: other.billId, otherId: twin.billId, keep: twin.billId }));
+    expect(await billRow(extra)).toMatchObject({ expenseId: twin.expenseId, movedFrom: other.expenseId, landedByMove: true });
+    ok(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId }));
+    expect(await billRow(extra)).toMatchObject({ expenseId: other.expenseId, movedFrom: null, landedByMove: true });
+    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [extra] })).toEqual({ ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" });
+  });
+
   it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {
     const mickey = claimant();
     const order = await logged(mickey, "online", 487100);
@@ -362,6 +376,20 @@ describe("Same payment as E-x? (document-intake)", () => {
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: bill.id, amount: rupees(10000), reason: "partial" }));
     expect(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "same" })).toEqual({ ok: false, reason: "invalid_transition", detail: "money_back", keepOther: true });
     expect(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "maybe" as "same" })).toEqual({ ok: false, reason: "validation", field: "answer" });
+  });
+
+  it("same, closing the one a Move landed a Bill on over, then Undo: the Bill is still the Move's", async () => {
+    const mickey = claimant();
+    await logged(mickey, "online", 487000);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const other = newExpense(await confirmation(mickey, paperlessId(), 50000));
+    const asker = newExpense(await confirmation(mickey, paperlessId(), 50000));
+    expect(asker.samePaymentAs).toBe(other.expenseId);
+    const extra = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: asker.expenseId })));
+    ok(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: asker.expenseId, answer: "same" }));
+    expect(await billRow(extra)).toMatchObject({ expenseId: other.expenseId, movedFrom: asker.expenseId, landedByMove: true });
+    ok(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: asker.expenseId }));
+    expect(await billRow(extra)).toMatchObject({ expenseId: asker.expenseId, movedFrom: null, landedByMove: true });
   });
 
   it("different: the question is cleared and not asked again", async () => {

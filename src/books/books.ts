@@ -1102,7 +1102,7 @@ async function write(tx: Tx, event: Event, at: Date) {
       return;
     case "BillMovedFromDuplicate":
     case "BillMoveFromDuplicateUndone":
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, landedByMove: false }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null }).where(eq(bills.id, event.billId));
       return;
     case "BillMergedAsDuplicate":
     case "BillMergeAsDuplicateUndone":

@@ -4051,6 +4051,20 @@ describe("auto-attach Undo and Move", () => {
     expect(decide({ ...kept.after, newIds: [] }, { type: "UndoKeepWhich", expenseId: "e-1" }, mickey, now).ok).toBe(true);
   });
 
+  // Round 4 (verify64c L1): the Move's mark travels with its Bill through Same thing and its Undo.
+  it("a Move ₹300.00 over, its Expense closed by Same thing and Undone: the Bill is still the Move's, filing still blocked", () => {
+    const wire = order({ id: "e-9", amount: rupees(100000), whatFor: "Wire", bills: [bill({ id: "w-9", amount: rupees(30000), fulfilledOn: "2026-11-20" }), bill({ id: "x-9", amount: rupees(70000) })] });
+    const other = order({ id: "e-8", amount: rupees(100000), whatFor: "Wire", bills: [bill({ id: "b-8", amount: rupees(100000) })] });
+    const small = order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(427000) }), { ...split, amount: rupees(60000), autoAttach: { ...split.autoAttach!, moved: [{ billId: "b-0", paise: -60000 }] } }] });
+    const moved = run({ expenses: { "e-1": small, "e-9": wire, "e-8": other }, newIds: ["n-1"] }, { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
+    expect(fileBlock(moved.after, "w-9")).toEqual({ reason: "bills_exceed_payment", amount: rupees(30000) });
+    const kept = run({ ...moved.after, newIds: [], warned: true }, { type: "KeepWhich", billId: "x-9", otherId: "b-8", keep: "b-8" });
+    expect(kept.after.expenses["e-8"]!.bills.find((b) => b.id === "w-9")).toMatchObject({ landedByMove: true, movedFrom: "e-9" });
+    const undone = run({ ...kept.after, newIds: [] }, { type: "UndoKeepWhich", expenseId: "e-9" });
+    expect(undone.after.expenses["e-9"]!.bills.find((b) => b.id === "w-9")).toMatchObject({ landedByMove: true, movedFrom: null });
+    expect(fileBlock(undone.after, "w-9")).toEqual({ reason: "bills_exceed_payment", amount: rupees(30000) });
+  });
+
   // Round 3 (verify64b 3a): never a Move onto an Expense whose Open amount is unknown.
   it("Move is refused onto an Expense with a Bill whose total couldn't be read", () => {
     const wire = order({ id: "e-9", kind: "shop", amount: rupees(100000), whatFor: "Wire", bills: [

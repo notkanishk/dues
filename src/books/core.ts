@@ -2719,8 +2719,8 @@ export function apply(slice: Slice, event: Event): Slice {
       const to = slice.expenses[event.toExpenseId]!;
       const found = from.bills.find((b) => b.id === event.billId)!;
       // Moved on, it is no longer the kept Expense's by a Same thing (its Undo counts one fewer, and refuses).
-      // Nor is it where a Move landed it (overCovered).
-      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, ...(found.landedByMove && { landedByMove: false }) };
+      // Moved by hand, it is no longer where a Move landed it (overCovered); through Same thing and its Undo the mark travels with it.
+      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, ...(event.type === "BillMoved" && found.landedByMove && { landedByMove: false }) };
       return {
         ...slice,
         expenses: {
