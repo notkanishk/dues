@@ -3,6 +3,7 @@
 // hints; Books decides under the Claimant's lock what the document means (LogDocument, design D5).
 import type { createBooks, Result } from "@/src/books/books";
 import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, todayIn } from "@/src/books/core";
+import { jpegWithin } from "@/src/images/jpeg";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { Money } from "@/src/money/money";
 import type { RawExtraction } from "@/src/reading/extractor";
@@ -209,11 +210,9 @@ export async function imagesOf(bytes: Uint8Array, mime: string, textLayer: boole
     return pages;
   }
   if (!mime.startsWith("image/")) return [];
-  try {
-    return [await new Bun.Image(bytes).resize(MAX_SIDE, MAX_SIDE, { fit: "inside" }).jpeg().bytes()];
-  } catch {
-    return mime === "image/jpeg" ? [bytes] : []; // not an image Bun can decode: the reader gets what it can use
-  }
+  const jpeg = await jpegWithin(bytes, MAX_SIDE, true);
+  if (jpeg) return [jpeg];
+  return mime === "image/jpeg" ? [bytes] : []; // not an image Bun can decode: the reader gets what it can use
 }
 
 /** A poppler tool's stdout for these bytes on stdin; null when it fails or is not installed. */
