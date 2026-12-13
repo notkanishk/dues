@@ -414,7 +414,12 @@ The system SHALL show an online Expense as an Order page: at the top the Payment
 
 #### Scenario: Move of a Bill larger than the target's remainder
 - **WHEN** the Claimant moves a Bill of ₹2,100.00 to an Expense with ₹1,500.00 still to cover
-- **THEN** the system refuses, with a hint to correct the amount first
+- **THEN** the Bill moves; what that Expense still expected is used up and the ₹600.00 more shows there as a Mismatch, never refused (owner money rule: never block)
+- **AND** into an entry without a bill of ₹1,500.00, its document goes onto the entry's No bill, the result says it is ₹600.00 over, and it is marked as moved from the first Expense, so a leftover claimed there later warns as a Possible duplicate
+
+#### Scenario: Move into an entry while something points at the Bill
+- **WHEN** the Bill would go onto an entry without a bill while a copy is merged into it, a Bill was split off it, or a document is parked as the same file
+- **THEN** the Move is refused, as Undo and Move of an automatic attach are, and nothing changes
 
 #### Scenario: Never between two Claimants
 - **WHEN** anyone, an admin included, tries to move a Bill to an Expense of another Claimant
@@ -446,7 +451,7 @@ The system SHALL show an online Expense as an Order page: at the top the Payment
 - **THEN** the three-way question is asked, not "Close the order?"
 
 ### Requirement: Closing what is left of an Order
-The system SHALL treat "No more invoices" as "stop waiting" and ask one question with three options, each with a one-line consequence under it. **Refund coming** ("The money is coming back to you. Dues waits for it; nothing is claimed.") SHALL turn the remainder into an expected Refund. **Claim without a bill** ("You still paid it. ₹270 goes on your next claim as a line with no bill.") SHALL turn the remainder into a no-bill Bill with the Order's What for and the editable remark "No invoice from seller", ready in Ready to file; never more than the Payment leaves uncovered by the Order's other Bills, and not offered when that is nothing (owner Q6, 14 Dec 2026). **Not claiming** ("You'll cover it yourself. Nothing is filed.") SHALL close the remainder as written off, which counts in the Open amount so the Order can settle, and MUST leave the amount spent against an Advance. Each choice SHALL be undoable from the Order page, with the remainder expected again; a Refund already received or a Bill on a submitted Claim is locked. A leftover under ₹10 SHALL skip the question and offer "₹1 left. Close the order?", where yes is the same as Not claiming.
+The system SHALL treat "No more invoices" as "stop waiting" and ask one question with three options, each with a one-line consequence under it. **Refund coming** ("The money is coming back to you. Dues waits for it; nothing is claimed.") SHALL turn the remainder into an expected Refund. **Claim without a bill** ("You still paid it. ₹270 goes on your next claim as a line with no bill.") SHALL turn the remainder into a no-bill Bill with the Order's What for and the editable remark "No invoice from seller", ready in Ready to file; never more than the Payment leaves uncovered by the Order's other Bills, and not offered when that is nothing (owner Q6, 14 Dec 2026). Claim without a bill SHALL also be available whenever part of an Order's Payment is uncovered and no Bill is expected (the expected Bill's Invoice moved or detached away, an Invoice moved off an Order already closed out, an Invoice smaller than the one delivered Bill it went onto): a no-bill Bill of exactly that part, undoable as the others, so the Order claims the higher of its Payment and its Bills and never less (owner: take the higher value). **Not claiming** ("You'll cover it yourself. Nothing is filed.") SHALL close the remainder as written off, which counts in the Open amount so the Order can settle, and MUST leave the amount spent against an Advance. Each choice SHALL be undoable from the Order page, with the remainder expected again; a Refund already received or a Bill on a submitted Claim is locked. A leftover under ₹10 SHALL skip the question and offer "₹1 left. Close the order?", where yes is the same as Not claiming.
 
 #### Scenario: The question
 - **WHEN** ₹270.00 of an Order is still expected and the Claimant taps "No more invoices"
@@ -460,6 +465,11 @@ The system SHALL treat "No more invoices" as "stop waiting" and ask one question
 - **WHEN** the Claimant chooses Claim without a bill
 - **THEN** a no-bill Bill of ₹270.00 with the Order's What for and remark "No invoice from seller" is ready in Ready to file
 - **AND** the remark can be edited
+
+#### Scenario: Claim without a bill with nothing expected
+- **WHEN** an Order's ₹4,870.00 Invoice went onto its expected Bill and then moved to another Expense, or its one delivered Bill's Invoice reads ₹4,000.00, or an Invoice moves off an Order already closed out
+- **THEN** Claim without a bill is still available for the part of the Payment nothing covers (₹4,870.00; ₹870.00; the moved Invoice's amount), so the Order claims the higher of its Payment and its Bills, never more
+- **AND** its Undo takes that no-bill Bill back
 
 #### Scenario: Not claiming
 - **WHEN** the Claimant chooses Not claiming

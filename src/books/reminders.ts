@@ -79,9 +79,9 @@ export type Notice = {
   readonly changed: readonly { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" | "more" }[];
 };
 
-/** One Claimant's Notices, from their Expenses and who else holds their Bills (Slice.peers), as UndoAttach reads them. */
-export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"] = {}): Notice[] {
-  const slice = { expenses: Object.fromEntries(expenses.map((e) => [e.id, e])), peers };
+/** One Claimant's Notices, from their Expenses, who else holds their Bills (Slice.peers) and what points at them (Slice.pointedAt), as UndoAttach reads them. */
+export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"] = {}, pointedAt: Slice["pointedAt"] = []): Notice[] {
+  const slice = { expenses: Object.fromEntries(expenses.map((e) => [e.id, e])), peers, pointedAt };
   return expenses.flatMap((e) => {
     const waiting = e.bills.filter((b) => lacksDocument(b) && b.amount);
     const stillExpected = waiting.length ? sum(waiting.map((b) => b.amount!)) : null;

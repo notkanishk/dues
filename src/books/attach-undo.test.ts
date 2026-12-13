@@ -587,3 +587,69 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
     expect(await invoice(claimant(), paperlessId(), 45000, { checksum: "not-a-sum" })).toEqual({ ok: false, reason: "validation", field: "checksum" });
   });
 });
+
+// Money gaps item 2: a Move into an entry takes the moved Bill's row away (its document goes onto the entry's No bill), so it is
+// refused, as MoveAttach's, while another row still points at that Bill; never a database error, and nothing changes.
+describe("MoveBill into an entry, refused while something points at the Bill", () => {
+  const entry = async (actor: Actor, paise: number) => {
+    const [e] = ok(await books.execute(actor, { type: "LogNoBillEntry", kind: "shop", amount: rupees(paise), paidOn: "2026-11-20", whatFor: "Soldering tips", payee: "Gizmo Parts Bazaar" })).events;
+    if (e?.type !== "ExpenseLogged") throw new Error("expected an entry");
+    return e.expenseId;
+  };
+  /** A shop Expense whose ₹2,100.00 invoice is its Bill, and a ₹2,100.00 cash entry to move it into. */
+  const parts = async () => {
+    const mickey = claimant();
+    const shop = await logged(mickey, "shop", 210000, "Gizmo Parts Bazaar");
+    const id = paperlessId();
+    await db.update(bills).set({ kind: "invoice", billNo: `SI-${id}`, billDate: "2026-11-19", paperlessId: id, amountPaise: 210000 }).where(eq(bills.id, shop.billId));
+    await db.insert(documents).values({ paperlessId: id, claimantId: mickey.claimantId, billId: shop.billId, createdAt: NOW });
+    return { mickey, shop, id, cash: await entry(mickey, 210000) };
+  };
+  const refusedUnchanged = async (mickey: Actor, billId: string, toExpenseId: string) => {
+    const before = await billRow(billId);
+    expect(await books.execute(mickey, { type: "MoveBill", billId, toExpenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await billRow(billId)).toEqual(before);
+  };
+
+  it("a copy merged into it (Same thing kept it)", async () => {
+    const { mickey, shop, cash } = await parts();
+    const copy = await logged(mickey, "shop", 210000, "Gizmo Parts Bazaar");
+    await db.update(bills).set({ mergedInto: shop.billId }).where(eq(bills.id, copy.billId));
+    await refusedUnchanged(mickey, shop.billId, cash);
+  });
+  it("a Bill split off it", async () => {
+    const { mickey, shop, cash } = await parts();
+    const placed = await logged(mickey, "online", 300000);
+    await db.update(bills).set({ fromBillId: shop.billId }).where(eq(bills.id, placed.billId));
+    await refusedUnchanged(mickey, shop.billId, cash);
+  });
+  it("a document parked as the same file", async () => {
+    const { mickey, shop, cash } = await parts();
+    await books.documentHeldBy(paperlessId(), shop.billId);
+    await refusedUnchanged(mickey, shop.billId, cash);
+  });
+  it("with nothing pointing at it, it moves: the entry's No bill takes the document", async () => {
+    const { mickey, shop, id, cash } = await parts();
+    ok(await books.execute(mickey, { type: "MoveBill", billId: shop.billId, toExpenseId: cash }));
+    expect(await billRow(shop.billId)).toBeUndefined();
+    expect(await documentRow(id)).toMatchObject({ expenseId: null });
+  });
+});
+
+// Money gaps item 6: Claim without a bill by the Order, for what nothing covers with no Bill expected; Undo takes it back.
+describe("Claim without a bill with nothing expected (CloseOrder by its Order)", () => {
+  it("₹4,870.00 invoice onto the expected Bill, moved to another Order: the Order claims ₹4,870.00 as a No bill; Undo removes it", async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000);
+    const order = await logged(mickey, "online", paise);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), paise));
+    expect(billId).toBe(order.billId); // onto the expected Bill itself
+    const other = await logged(mickey, "online", paise + 1000, "Duckburg Components", "Wire");
+    ok(await books.execute(mickey, { type: "MoveBill", billId, toExpenseId: other.expenseId }));
+    const claimed = ok(await books.execute(mickey, { type: "CloseOrder", expenseId: order.expenseId, choice: "claim_without_bill" }));
+    const noBill = attachedBill(claimed);
+    expect(await billRow(noBill)).toMatchObject({ kind: "no_bill", amountPaise: paise, expenseId: order.expenseId, fromBillId: noBill, remarks: "No invoice from seller" });
+    ok(await books.execute(mickey, { type: "UndoCloseOrder", billId: noBill }));
+    expect(await billRow(noBill)).toBeUndefined();
+  });
+});

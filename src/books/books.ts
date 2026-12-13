@@ -260,9 +260,10 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
     case "ReturnBill":
     case "DetachBill":
     case "SplitExpectedBill":
-    case "CloseOrder":
     case "CancelBill":
       return [1, await expenseOf(tx, bills, command.billId)];
+    case "CloseOrder": // by its expected Bill, or by the Order for what nothing covers
+      return [1, "billId" in command ? await expenseOf(tx, bills, command.billId) : [command.expenseId]];
     case "CorrectBill":
     case "ConfirmDiffers":
     case "ConfirmFields":
@@ -441,6 +442,21 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 
 /** The commands whose Bills' peers the core reads (Slice.peers): Payback links, and what would take a colleague's copy away. */
 const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
+/** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
+const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
+/**
+ * Slice.pointedAt for these Bills: those another row still points at (a Bill split off it or its leftover, a copy merged
+ * into it, a document parked as the same file), so the core refuses to take one away rather than the database.
+ */
+async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Promise<string[]> {
+  if (!ids.length) return [];
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select ${bills.fromBillId} as id from ${bills} where ${inArray(bills.fromBillId, [...ids])} and ${bills.fromBillId} <> ${bills.id}
+    union select ${bills.mergedInto} from ${bills} where ${inArray(bills.mergedInto, [...ids])}
+    union select ${bills.paidBackInto} from ${bills} where ${inArray(bills.paidBackInto, [...ids])}
+    union select ${documentProblems.billId} from ${documentProblems} where ${inArray(documentProblems.billId, [...ids])}`);
+  return rows.map((r) => r.id);
+}
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
 const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense"]);
 
@@ -536,7 +552,8 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     : undefined;
   const restoring = command.type === "UndoDeleteExpense" ? own(expenses, command.expenseId) : undefined;
   const sameFile = restoring ? await heldElsewhere(tx, restoring) : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
+  const pointedAt = TAKES_ROWS.has(command.type) ? await pointedAtOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id))) : undefined;
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -1810,7 +1827,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const merging = billIds.length ? await db.selectDistinct({ expenseId: bills.expenseId }).from(bills).where(inArray(bills.mergedInto, billIds)) : [];
       const loaded = await loadExpenses(db, actor, [...new Set([...standing, ...merging].map((r) => r.expenseId))], { withDocuments: true });
       const reference = new Map(loaded.flatMap((e) => e.bills.map((b) => [b.id, b.reference])));
-      const said = notices(loaded.map((e) => e.state), await peersOf(db, billIds));
+      const said = notices(loaded.map((e) => e.state), await peersOf(db, billIds), await pointedAtOf(db, billIds));
       // The same file twice: the refused document, and the Bill of theirs that holds the file (document-intake).
       const sameFile = await db
         .select({ paperlessId: documentProblems.paperlessId, billId: bills.id, reference: bills.reference })
