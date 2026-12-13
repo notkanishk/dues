@@ -1,0 +1,3 @@
+ALTER TABLE "ledger_lines" ADD COLUMN "import_key" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "ledger_lines_import_key_unique" ON "ledger_lines" USING btree ("claimant_id","import_key") WHERE "ledger_lines"."import_key" is not null;--> statement-breakpoint
+ALTER TABLE "ledger_lines" ADD CONSTRAINT "ledger_lines_import_key" CHECK ("ledger_lines"."import_key" is null or "ledger_lines"."source" = 'import');

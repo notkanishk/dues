@@ -314,7 +314,7 @@ Web process and worker process from the same image (Debian slim, since the worke
 **Import of existing claim history into the Ledger**
 
 1. A script outside the app (maintainer's machine) reads the existing history file and produces rows: date, bill number, description, amount in paise, Claim name. It also uploads the historic filed documents to paperless under the maintainer's user, tagged with their Claim and with `inbox` removed (ADR 0002 checksum rule makes re-runs additive).
-2. `ImportLedgerLines{claimant, rows, dryRun}` (admin Actor; how the one-off script reaches it is decided when the maintainer helpers return). Each row gets a deterministic key (hash of its normalised content plus its position in its Claim); re-running imports nothing twice.
+2. `ImportLedgerLines{claimantId, rows, dryRun}` (admin Actor). The one-off script reaches it as the other maintainer helpers do (`scripts/import-ledger.ts`, run where DATABASE_URL reaches the database, as a signed-in admin; a dry run unless `--commit`). Each row gets a deterministic key (hash of its normalised content plus its position in its Claim); re-running imports nothing twice.
 3. Dry run first: reports row count, total per Claim, rows that already collide with each other on bill number + amount (history is recorded as it happened, collisions are flagged, not rejected), and unparseable rows. The maintainer compares counts and totals with the source before the real run.
 4. Real run appends Ledger lines with `source = import`, one audit event per batch. No Expenses, Bills or Claims are created.
 5. Imported documents trigger the webhook; Intake skips documents carrying a historic Claim tag.

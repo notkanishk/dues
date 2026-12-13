@@ -18,6 +18,12 @@ export function parseRupees(text: string): Money | null {
   return Number.isSafeInteger(paise) ? { paise, currency: "INR" } : null;
 }
 
+/** The marks an amount may carry around its figures, only before or after them: "Rs.", "INR", "₹" either side, a closing "/-"
+ *  (comp 471). A mark inside the figures ("1rs80") stays, so the amount is refused, not misread. */
+export const stripCurrency = (t: string) => t.replace(/^\s*(?:rs\.?|inr|₹)\s*/i, "").replace(/\s*(?:rs\.?|inr|₹)?\s*(?:\/-)?\s*$/i, "");
+/** A typed or printed amount: its marks stripped, then parseRupees. */
+export const parseAmount = (t: string) => parseRupees(stripCurrency(t).trim());
+
 /** Exact sum; throws if the total leaves the safe-integer range (it never should). */
 export function sum(amounts: readonly Money[]): Money {
   const paise = amounts.reduce((total, m) => total + m.paise, 0);

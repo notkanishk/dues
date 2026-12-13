@@ -16,11 +16,38 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 
 #### Scenario: Imported rows
 - **WHEN** the import runs on 199 rows
-- **THEN** 199 Ledger lines exist, each owned by the importing Claimant and visible to the duplicate check
+- **THEN** 199 Ledger lines exist, each owned by the Claimant whose history it is and visible to the duplicate check
+- **AND** no Expense, Bill or Claim is created, and one audit entry records the batch
 
 #### Scenario: Re-run
 - **WHEN** the import runs a second time on the same rows
-- **THEN** no further Bills are created
+- **THEN** no further Ledger lines are created
+
+#### Scenario: Dry run
+- **WHEN** the import runs as a dry run
+- **THEN** it reports the row count, each Claim's row count and total, the rows that share a Bill number and amount with each other (flagged, still imported), and the rows it cannot read, and writes nothing
+
+#### Scenario: Unreadable row
+- **WHEN** a row's date, Bill number, amount or Claim cannot be read
+- **THEN** a dry run names its line and the column at fault, and a real run is refused until it is fixed
+
+#### Scenario: Month-first dates
+- **WHEN** a numeric date in the file, written with slashes, dashes or dots, reads only month first (04/13/2025, 04-13-2025)
+- **THEN** every numeric date in that file is refused as of ambiguous locale, since 05/04/2025 could then be either day
+- **AND** dates written YYYY-MM-DD or with a month name stay accepted
+
+#### Scenario: Row with no date
+- **WHEN** a row has no date
+- **THEN** it is imported, and the dry run reports how many rows have no date
+
+#### Scenario: Partial overlap
+- **WHEN** the Claimant already has imported lines and the import would add any of its rows: some but not all (an edited, reordered or inserted row), or all of them (an edit may change every row's key)
+- **THEN** a real run is refused unless the admin allows a partial import, and the dry run says which case it is (first import, re-run, partial, or none of these rows stored)
+- **AND** a first import (no imported lines yet) and a full re-run (nothing new) need no such allowance
+
+#### Scenario: Target named
+- **WHEN** the import script runs
+- **THEN** its report opens with the Claimant's name and email and the database host and name (never its user or password), and it refuses to run when no database is configured
 
 ### Requirement: When the check runs
 The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, and when the number or amount of a Bill on a Claim is corrected.

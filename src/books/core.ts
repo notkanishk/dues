@@ -723,9 +723,12 @@ export type Rejected = {
    * "payback", it is a Payback or holds a Bill in a Payback link; "kept", an earlier Same thing kept it. Filing's
    * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment. UndoAttach's and
    * MoveAttach's "expected_changed": an expected Bill can no longer take back exactly what the attach moved (movedBack).
+   * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    */
-  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment" | "expected_changed";
+  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "bills_exceed_payment" | "expected_changed" | "partial_import";
   readonly blocker?: Duplicate;
+  /** blocked_duplicate on another Claimant's Ledger line: only their name (duplicate-guard "Cross-Claimant disclosure"). */
+  readonly claimedBy?: string;
   readonly billIds?: readonly string[];
   /** KeepWhich only: keeping the other Expense instead would be taken. */
   readonly keepOther?: true;
@@ -858,6 +861,8 @@ export type Slice = {
   readonly claims?: Readonly<Record<string, ClaimState>>;
   /** For a Bill going onto a Claim: what the duplicate guard matched, across all Claimants (design D6: the shell's read). */
   readonly duplicates?: Readonly<Record<string, readonly Duplicate[]>>;
+  /** Per Bill blocked on the Ledger by another Claimant's line only: that Claimant's name, and nothing else of theirs. */
+  readonly claimedBy?: Readonly<Record<string, string>>;
   /**
    * For MarkAsPayback, OfferPaybackLink, KeepWhich and UndoKeepWhich, per Bill of the Actor's, and for AnswerPaybackLink,
    * the offered Bill: the other Claimants holding it too (the duplicate guard's shared block, and a colleague's copy already merged into it),
@@ -2152,7 +2157,7 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
 
 /** Why filing would not take a ready Bill now (Home's Ready to file shows it beside the Bill). */
 export type FileBlock =
-  | { readonly reason: "blocked_duplicate"; readonly blocker: Duplicate }
+  | { readonly reason: "blocked_duplicate"; readonly blocker: Duplicate; readonly claimedBy?: string }
   | { readonly reason: "needs_description"; readonly field: "whatFor" }
   | { readonly reason: "no_amount" }
   /** A Same thing's kept Expense whose Bills show more than its Payment, by how much: corrected first (W3). */
@@ -2184,7 +2189,10 @@ function readyBill(slice: Slice, billId: string) {
  */
 function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBlock | null {
   const duplicate = duplicateOf(slice, bill.id);
-  if (duplicate) return { reason: duplicate.reason, blocker: duplicate.blocker };
+  if (duplicate) {
+    const { ok: _, ...block } = duplicate;
+    return block;
+  }
   if (!described(expense.whatFor)) return { reason: "needs_description", field: "whatFor" };
   if (!claimableOf(expense, bill).amount) return { reason: "no_amount" };
   const over = overCovered(expense);
@@ -2205,7 +2213,9 @@ function overCovered(expense: ExpenseState): Money | null {
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
 function duplicateOf(slice: Slice, billId: string) {
   const duplicates = own(slice.duplicates ?? {}, billId) ?? [];
-  for (const blocker of ["ledger", "shared", "on_claim"] as const) if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker };
+  const claimedBy = own(slice.claimedBy ?? {}, billId);
+  for (const blocker of ["ledger", "shared", "on_claim"] as const)
+    if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker === "ledger" && claimedBy && { claimedBy }) };
   return undefined;
 }
 
