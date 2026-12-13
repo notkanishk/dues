@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import PizZip from "pizzip";
 import { db, pool } from "@/src/db/index";
+import { atATime } from "@/test/at-a-time";
 import { auditLog, funds } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
@@ -551,7 +552,7 @@ describe("Fund access, Actor by Fund state", () => {
     );
 
   it("table: what creator, another Claimant and an admin may do to a private, team and archived Fund; a refusal or a per-Claimant command never changes what a bystander sees", async () => {
-    await Promise.all(cellsOf(["private", "team", "archived"]).map(cell));
+    await atATime(8, cellsOf(["private", "team", "archived"]), cell);
   }, 60_000);
 
   it("table: Makerspace, which has no creator: a non-admin may not edit or archive it; an admin's change is audited with the admin as actor and owner", async () => {
