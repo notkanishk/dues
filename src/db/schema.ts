@@ -143,7 +143,7 @@ export const documentProblems = pgTable("document_problems", {
 
 // Readings (design §3 "Readings", task 3.2b): one reader's account of a document, append-only. `extraction` is the
 // RawExtraction (contract 2) as read: values and labels as printed, never page text or the prompt. A repeat by the same
-// reader (name, model, version) is the same Reading. `family`: the model family the fold counts one vote for. `by`:
+// reader (name, model, version) is the same Reading. `by`:
 // provider (Intake pulled it) or claude_code (a Claimant's own pushed it); `claimant_id`: whose document it is.
 export const readings = pgTable(
   "readings",
@@ -154,7 +154,7 @@ export const readings = pgTable(
     extractor: text("extractor").notNull(),
     model: text("model").notNull(),
     version: text("version").notNull(),
-    family: text("family").notNull(),
+    family: text("family").notNull(), // ponytail: unused since one reader reads (owner, 14 Dec 2026); written "". Drop it in a migration when one is due.
     by: text("by").notNull(),
     claimantId: uuid("claimant_id").notNull(),
     extraction: jsonb("extraction").notNull(),

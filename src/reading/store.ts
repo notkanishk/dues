@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { documents, readings } from "@/src/db/schema";
-import { familyOf, RawExtraction, type ReaderSource } from "./extractor";
+import { RawExtraction, type ReaderSource } from "./extractor";
 import type { Reading } from "./fold";
 
 // The Readings store (design §3 "Readings", task 3.2b): append-only, one Reading per document and reader (name, model,
@@ -42,20 +42,17 @@ export function createReadings(db: NodePgDatabase) {
       const [taken] = await db.select({ claimantId: documents.claimantId }).from(documents).where(eq(documents.paperlessId, r.paperlessId));
       if (taken ? taken.claimantId !== r.claimantId : r.by !== "provider") return false;
       const { name: extractor, model, version } = r.source;
-      const family = familyOf(r.source);
       await db
         .insert(readings)
-        .values({ paperlessId: r.paperlessId, checksum: r.checksum, extractor, model, version, family, by: r.by, claimantId: r.claimantId, extraction: clipped(RawExtraction.parse(r.extraction)) })
+        // ponytail: `family` is unused since one reader reads (owner, 14 Dec 2026); NOT NULL, so "". Dropping it is a migration.
+        .values({ paperlessId: r.paperlessId, checksum: r.checksum, extractor, model, version, family: "", by: r.by, claimantId: r.claimantId, extraction: clipped(RawExtraction.parse(r.extraction)) })
         .onConflictDoNothing({ target: [readings.paperlessId, readings.extractor, readings.model, readings.version] });
       return true;
     },
-    /**
-     * A document's Readings for its Claimant, as the fold takes them; each named as the Claimant is told who read it: a
-     * pushed one is always their own Claude Code (only the document's Claimant may push), a pulled one its provider's name.
-     */
+    /** A document's Readings for its Claimant, as the fold takes them. With one reader, none names who read it (owner Q16). */
     async of(paperlessId: number, claimantId: string): Promise<Reading[]> {
       const rows = await db.select().from(readings).where(and(eq(readings.paperlessId, paperlessId), eq(readings.claimantId, claimantId))).orderBy(readings.id);
-      return rows.map((r) => ({ id: `${r.extractor}/${r.model}/${r.version}`, family: r.family, reader: r.by === "claude_code" ? "your Claude Code" : r.extractor, extraction: RawExtraction.parse(r.extraction) }));
+      return rows.map((r) => ({ id: `${r.extractor}/${r.model}/${r.version}`, extraction: RawExtraction.parse(r.extraction) }));
     },
   };
 }

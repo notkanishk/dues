@@ -4,15 +4,13 @@ import type { RawExtraction } from "./extractor";
 import type { Field, Located } from "./locator";
 import { printedDate, validDate } from "./printed";
 
-// Validators (design §3a): named pure functions (proposal, readings, located) → Signal, run as a configured list.
+// Validators (design §3a): named pure functions (proposal, located) → Signal, run as a configured list.
 // A Signal says pass or fail per field it has a view on and is silent on the rest; confidence is the fold's (3.2b).
 
 /** The fold's proposal for one invoice: the invoice as printed, and the values Intake converted from it. */
 export type Proposal = { invoice: RawExtraction["invoices"][number]; total: Money | null; date: string | null /* ISO yyyy-mm-dd */ };
-/** One Reading of the same invoice, converted, with its reader's model family (as the fold counts votes). */
-export type ReadingView = { family: string; proposal: Proposal };
 export type Signal = Partial<Record<Field, "pass" | "fail">>;
-export type Validator = (proposal: Proposal, readings: readonly ReadingView[], located: Record<Field, Located>) => Signal;
+export type Validator = (proposal: Proposal, located: Record<Field, Located>) => Signal;
 
 const verdict = (ok: boolean): "pass" | "fail" => (ok ? "pass" : "fail");
 
@@ -33,7 +31,7 @@ const all = {
    * Each printed value is found on the page exactly as read (the Locator; a fuzzy match is not grounded); an ambiguous
    * numeric date never counts, nor a printed total with no converted total. A total above zero is plausibility's.
    */
-  "grounded-in-text": ({ invoice, total }, _, located) => {
+  "grounded-in-text": ({ invoice, total }, located) => {
     const signal: Signal = {};
     for (const field of ["grand_total", "bill_date", "bill_number", "vendor_gstin"] as const) {
       if (invoice[field] === null) continue;
@@ -51,17 +49,6 @@ const all = {
   /** On a Payment proof the bill number is the UPI reference: 12 digits. */
   "upi-reference": ({ invoice }) =>
     invoice.kind !== "payment_confirmation" || invoice.bill_number === null ? {} : { bill_number: verdict(/^\d{12}$/.test(invoice.bill_number.replace(/\s/g, ""))) },
-
-  /**
-   * Readers of two model families read the proposal's total, on a printed bill: not handwritten, and no Reader calls it
-   * a Payment proof (decisions round 3.5). Agreement only adds; it never fails.
-   */
-  "cross-family-agreement": ({ invoice, total }, readings) => {
-    const kinds = [invoice, ...readings.map((r) => r.proposal.invoice)].map((i) => i.kind);
-    if (kinds.includes("handwritten_bill") || kinds.includes("payment_confirmation") || total === null) return {};
-    const families = new Set(readings.filter((r) => r.proposal.total?.paise === total.paise && r.family !== "unknown").map((r) => r.family));
-    return families.size >= 2 ? { grand_total: "pass" } : {};
-  },
 
   /** A total above zero; a date that exists. */
   plausibility: ({ total, date }) => ({
@@ -82,5 +69,5 @@ export const defaultValidatorConfig: ValidatorConfig = names;
 export const validatorsFrom = (config: ValidatorConfig): [ValidatorName, Validator][] => config.map((name) => [name, validators[name]]);
 
 /** Runs the list; each Signal under its validator's name. */
-export const validate = (list: readonly [ValidatorName, Validator][], proposal: Proposal, readings: readonly ReadingView[], located: Record<Field, Located>) =>
-  Object.fromEntries(list.map(([name, run]) => [name, run(proposal, readings, located)])) as Partial<Record<ValidatorName, Signal>>;
+export const validate = (list: readonly [ValidatorName, Validator][], proposal: Proposal, located: Record<Field, Located>) =>
+  Object.fromEntries(list.map(([name, run]) => [name, run(proposal, located)])) as Partial<Record<ValidatorName, Signal>>;

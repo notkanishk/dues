@@ -3,7 +3,7 @@ import { createBooks, type Deps } from "@/src/books/books";
 import { db } from "@/src/db";
 import { createIntake } from "@/src/intake/intake";
 import { claimantForPaperlessUser } from "@/src/claimants/claimants";
-import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob } from "@/src/intake/jobs";
+import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob, sweepSignedOut } from "@/src/intake/jobs";
 import { paperlessHttp } from "@/src/paperless/http";
 import { claudeCli } from "@/src/reading/claude-cli";
 import { defaultPageTextConfig, pageText, type PageText } from "@/src/reading/page-text";
@@ -37,6 +37,7 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
     now,
   });
   await createIntakeQueues(boss);
+  await sweepSignedOut(books, boss); // a sign-in recreates this worker: read once what waited on the signed-out reader
   // One job at a time: reads take a lock on the run base, and a job queued behind it must not expire waiting (PR #56).
   await boss.work<IntakeJob>(INTAKE_QUEUE, { localConcurrency: 1, batchSize: 1 }, async ([job]) => runIntakeJob(intake, boss, job!.data));
   await boss.work<IntakeJob>(INTAKE_DEAD, { batchSize: 1 }, async ([job]) => runDeadIntakeJob(books, job!.data));

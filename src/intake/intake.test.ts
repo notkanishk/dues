@@ -5,7 +5,7 @@ import { createBooks, READER_SIGNED_OUT } from "@/src/books/books";
 import { claimantForPaperlessUser } from "@/src/claimants/claimants";
 import type { Actor, LogExpense } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, documents, expenses, readings } from "@/src/db/schema";
+import { bills, claimants, documentProblems, documents, expenses, readings } from "@/src/db/schema";
 import type { Annotation, DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { ExtractResult, RawExtraction } from "@/src/reading/extractor";
 import { cannedPageText } from "@/src/reading/page-text";
@@ -421,7 +421,7 @@ describe("Intake: Readings (3.2b)", () => {
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const stored = await db.select().from(readings).where(eq(readings.paperlessId, id));
     expect(stored).toEqual([
-      expect.objectContaining({ checksum: `${id}`.padStart(64, "0"), extractor: "scripted", model: "none", version: "1", family: "unknown", by: "provider", claimantId: actor.claimantId, extraction: answer.status === "read" && answer.extraction }),
+      expect.objectContaining({ checksum: `${id}`.padStart(64, "0"), extractor: "scripted", model: "none", version: "1", by: "provider", claimantId: actor.claimantId, extraction: answer.status === "read" && answer.extraction }),
     ]);
     const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
     expect(bill).toMatchObject({ amountPaise: 118000, billNo: "SI-0042", billDate: "2026-12-03", vendor: "Sample Tools", gstin: "00AAKCD4821M1ZR", confirmedFields: [], differsFromDocument: false });
@@ -629,6 +629,7 @@ describe("Intake: a document the reader can't read at all (review round 2)", () 
 
 describe("Intake: the reader signed out (PR #56)", () => {
   it("logs nothing and takes no document: the document waits, and an admin sees why", async () => {
+    await db.delete(documentProblems).where(eq(documentProblems.reason, "signed_out")); // the reader's item is global: no earlier run's waiting documents
     const { actor, username } = await claimant();
     // A fresh reader: once refused it stays signed out for this process, so the shared one is not touched.
     let asked = 0;

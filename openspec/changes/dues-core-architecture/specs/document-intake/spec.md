@@ -237,7 +237,13 @@ The system SHALL read every Claimant's documents with the Claude Code CLI on the
 #### Scenario: Signed-out reader
 - **WHEN** the reader answers `refused`
 - **THEN** it is sent no more documents until someone signs it in again
-- **AND** nothing is logged from a document meanwhile: it waits, its read attempts unspent, and is read once the reader is signed in again; the worker heartbeat and an admin's "Couldn't take in document" say the reader is signed out
+- **AND** nothing is logged from a document meanwhile: it waits; the worker heartbeat and an admin's "Couldn't take in document" say the reader is signed out
+- **AND** an admin's Everyone view shows one item, "The bill reader is signed out: an admin runs dues-claude-login on the server", while any document waits on it
+
+#### Scenario: Signed in again
+- **WHEN** an admin runs `dues-claude-login` and the reader is signed in again
+- **THEN** every document that waited is read again, once, as a sweep, and the admin's item clears once none waits
+- **AND** a document whose Bill was taken meanwhile, a confirmed one included, is never read again
 
 #### Scenario: Reader unavailable
 - **WHEN** the reader answers `unavailable` for a document
@@ -260,7 +266,7 @@ The system SHALL store each extractor's result for a document as an append-only 
 
 #### Scenario: Two readers differ
 - **WHEN** they read totals of ₹700.00 and ₹7,000.00
-- **THEN** the total stops showing both values, each named by who read it ("your Claude Code" for the Claimant's own, the provider's name otherwise), and neither is accepted automatically
+- **THEN** the total stops showing both values, naming no reader (one reader reads, owner 14 Dec 2026), and neither is accepted automatically
 
 #### Scenario: Only four fields stop on a difference
 - **WHEN** two Readings differ on total, date, bill number or GSTIN
@@ -284,13 +290,9 @@ The system SHALL store each extractor's result for a document as an append-only 
 - **WHEN** two dates or two bill numbers differ
 - **THEN** the candidates are ordered as in the approved review design (Bill review UX §2.6), with no new default rule: the date nearest the Payment's first, the bill number printed under an invoice label first
 
-#### Scenario: Two readings agree, on a total that stops
-- **WHEN** a printed bill's total already stops and the two readers are of different known model families and agree on it
-- **THEN** the line "Two readings agree" shows beside the total
-
-#### Scenario: Two readings agree, nowhere else
-- **WHEN** the readers agree on a date, a bill number, a handwritten bill's field, or a field that does not stop
-- **THEN** no "Two readings agree" line shows
+#### Scenario: No "Two readings agree"
+- **WHEN** two Readings of a document agree on any field
+- **THEN** no "Two readings agree" line shows: one reader reads, so there is no second model family to agree (owner, 14 Dec 2026)
 
 #### Scenario: Late Reading never overwrites
 - **WHEN** a Reading arrives after the Claimant confirmed the total
@@ -352,9 +354,6 @@ The system SHALL let every Claimant connect their own Claude Code to Dues throug
 - **WHEN** a run is repeated or resumed after it was cut short
 - **THEN** a Reading already made by the same extractor version is the same Reading and nothing doubles
 
-#### Scenario: Model name is self-declared
-- **WHEN** the same Claimant submits two Readings claiming different models of the same family
-- **THEN** they count as one vote for agreement
 
 ### Requirement: One connection per Claimant, ended by Disconnect on the server
 The system SHALL keep one connection per Claimant, shown in Settings as connected since and the last read (date and count), and SHALL end it with one Disconnect that applies to every computer at once: Dues records a cut-off time and its MCP server MUST refuse every token issued before it. Readings already made MUST stay. The Claimant gets no run log; the audit log holds it.

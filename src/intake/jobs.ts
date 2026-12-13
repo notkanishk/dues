@@ -34,18 +34,28 @@ export const sendIntake = (boss: Boss, paperlessId: number) =>
   boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId) });
 
 /**
- * One job: Intake takes the document; a retry or a deferral is the next job, `afterMs` later, carrying its attempt and
- * outages (READ_RETRY, PAPERLESS_RETRY). A throw is not an attempt: it reaches pg-boss, which retries the job and then
- * dead-letters it.
+ * One job: Intake takes the document; a retry is the next job, `afterMs` later, carrying its attempt and outages
+ * (READ_RETRY, PAPERLESS_RETRY). A deferral (the reader signed out) queues nothing: the sweep reads it at the next sign-in.
+ * A throw is not an attempt: it reaches pg-boss, which retries the job and then dead-letters it.
  */
 export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss: Boss, job: IntakeJob) {
   const outcome = await intake.handleDocument(job.paperlessId, job.attempt, job.outages ?? 0);
-  if (outcome.kind === "retry" || outcome.kind === "deferred") {
-    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.kind === "retry" ? outcome.outages : (job.outages ?? 0) };
+  if (outcome.kind === "retry") {
+    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.outages };
     await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: intakeKey(job.paperlessId) });
   }
   if (outcome.kind === "rejected" || outcome.kind === "parked") console.warn(`intake: document ${job.paperlessId} ${outcome.kind}: ${outcome.reason}`);
   return outcome;
+}
+
+/**
+ * The sweep (owner H4, 14 Dec 2026), run at worker start: a sign-in (dues-claude-login) recreates the worker, so every
+ * document that waited on a signed-out reader is read again, once, as a first read. A document taken since is skipped by
+ * Intake, so a confirmed Bill is never read again. Still signed out: the first read is refused and the rest wait again.
+ * ponytail: attempt 1, so a document deferred mid-retry gets its full READ_RETRY again.
+ */
+export async function sweepSignedOut(books: { awaitingReader(): Promise<number[]> }, boss: Boss) {
+  for (const paperlessId of await books.awaitingReader()) await sendIntake(boss, paperlessId);
 }
 
 /** A job pg-boss gave up on (the dead letter): noted for an admin, never dropped; the worker log holds its error. */

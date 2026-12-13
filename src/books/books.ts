@@ -1040,6 +1040,11 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
   return null;
 }
 
+/** The admin's one item while the bill reader is signed out (owner H3, 14 Dec 2026). */
+export const READER_SIGNED_OUT = "The bill reader is signed out: an admin runs dues-claude-login on the server";
+/** Intake's reason for a document that waits on a signed-out reader (read.ts couldnt_read). */
+const SIGNED_OUT = "signed_out";
+
 /** The admin's note on a document whose Expense ID is not one of its Claimant's. */
 export const NAMED_NOT_MINE = "Expense ID on the bill isn't one of yours";
 
@@ -1840,6 +1845,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async documentNotTaken(paperlessId: number, reason: string) {
       await noteDocument(db, paperlessId, reason, now(), { unlessTaken: true });
     },
+    /** The documents waiting on a signed-out reader, for the sweep at the next sign-in (jobs.ts sweepSignedOut). */
+    async awaitingReader() {
+      return (await db.select({ id: documentProblems.paperlessId }).from(documentProblems).where(eq(documentProblems.reason, SIGNED_OUT)).orderBy(documentProblems.paperlessId)).map((r) => r.id);
+    },
     /** The Claimant's Bill that already holds a file with this checksum (the same-file rule, before the reader is asked). */
     async fileHeldBy(claimantId: string, checksum: string) {
       return (await fileHolder(db, claimantId, checksum)) ?? null;
@@ -1912,7 +1921,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
             .orderBy(documentProblems.paperlessId)
         : [];
       const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.released ? `${p.reason}, whose Expense was deleted` : p.reason, since: p.since, claimantId: null }));
-      return { ok: true as const, items: [...items, ...notTaken] };
+      // One item while the reader is signed out: it holds while a document waits on it and clears once the sweep after
+      // sign-in has read them. ponytail: Dues learns of a sign-out only when a read is refused, so with nothing to read, no item.
+      const signedOut = problems.some((p) => p.reason === SIGNED_OUT) ? [{ rule: "reader_signed_out" as const, title: READER_SIGNED_OUT, claimantId: null }] : [];
+      return { ok: true as const, items: [...items, ...signedOut, ...notTaken] };
     },
 
     /**
