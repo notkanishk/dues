@@ -2376,8 +2376,10 @@ export function claimView(slice: Slice, claimId: string) {
         const line = claimable(e, b.id);
         // Never a line without an amount: claimableBill refuses one, and no correction blanks an amount.
         if (!line.amount) throw new Error(`Bill ${b.id} is on a Claim without an amount`);
-        // Its own remark and the refund's on one line are joined with "; " (owner K5).
-        const remark = [b.remarks, line.remark].filter(Boolean).join("; ") || null;
+        // Its own remark and the refund's on one line are joined with "; " (owner K5). An Informal bill with none of its own
+        // (its kind set after it was made) prints the automatic one, as the filed forms do; a remark the Claimant wrote is kept.
+        const own = b.remarks ?? (b.kind === "informal" ? INFORMAL_REMARK : null);
+        const remark = [own, line.remark].filter(Boolean).join("; ") || null;
         return { billId: b.id, expenseId: e.id, amount: line.amount, remark };
       }),
   );

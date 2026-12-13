@@ -66,6 +66,7 @@ import {
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
 import { decideLedgerImport, type ImportLedgerLines, isLedgerImportCommand, type LedgerImported, ledgerImportEntries, ledgerImportOwners, loadLedgerImportSlice, writeLedgerImport } from "./ledger-import";
+import { claimNameEntries, claimNameOwners, type ClaimNamed, decideClaimName, isNameClaim, loadNameSlice, type NameClaim, writeClaimName } from "./claim-names";
 import { decidePurpose, isPurposeCommand, listPurposes, preselectedOf, promptOf, loadPurposeSlice, type PurposeCommand, type PurposeEvent, purposeEntries, purposeOwners, writePurpose } from "./purposes";
 import {
   decidePaymentMethod,
@@ -85,7 +86,7 @@ export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
  * the result names every change, not only the preview (platform-foundations "Automatic changes are shown").
  */
 export type Result =
-  | { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[]; readonly jobs: readonly Job[] }
+  | { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported | ClaimNamed)[]; readonly jobs: readonly Job[] }
   | Rejected;
 export type Deps = {
   readonly db: NodePgDatabase;
@@ -1302,7 +1303,7 @@ const isKeyRace = (e: unknown) => {
 type Staged =
   | {
       readonly ok: true;
-      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported)[];
+      readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported | ClaimNamed)[];
       readonly entries: readonly Omit<typeof auditLog.$inferInsert, "at" | "actorId" | "command" | "idempotencyKey">[];
       readonly jobs: readonly Job[]; // only an Expense command makes any
       readonly commit: () => Promise<void>;
@@ -1417,6 +1418,20 @@ async function stageDuplicate(tx: Tx, actor: Actor, command: ResolveDuplicate, a
   };
 }
 
+async function stageClaimName(tx: Tx, actor: Actor, command: NameClaim, at: Date): Promise<Staged> {
+  const decision = decideClaimName(await loadNameSlice(tx, actor, command, (id) => zoneOf(tx, id)), at);
+  if (!decision.ok) return decision;
+  return {
+    ok: true,
+    events: decision.events,
+    entries: claimNameEntries(decision.events),
+    jobs: [],
+    commit: async () => {
+      for (const event of decision.events) await writeClaimName(tx, event);
+    },
+  };
+}
+
 async function stageLedgerImport(tx: Tx, actor: Actor, command: ImportLedgerLines, at: Date): Promise<Staged> {
   const slice = await loadLedgerImportSlice(tx, command);
   const decision = decideLedgerImport(slice, command, actor);
@@ -1430,10 +1445,12 @@ async function stageLedgerImport(tx: Tx, actor: Actor, command: ImportLedgerLine
   };
 }
 
-type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines;
+type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines | NameClaim;
 const ownersFor = async (tx: Tx, actor: Actor, command: AnyCommand) =>
   isLedgerImportCommand(command)
     ? ledgerImportOwners(command)
+    : isNameClaim(command)
+    ? claimNameOwners(tx, actor, command)
     : isDuplicateCommand(command)
     ? duplicateOwners(tx, actor, command)
     : isFundCommand(command)
@@ -1461,6 +1478,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
   const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
     isLedgerImportCommand(command)
       ? stageLedgerImport(tx, actor, command, at)
+      : isNameClaim(command)
+      ? stageClaimName(tx, actor, command, at)
       : isDuplicateCommand(command)
       ? stageDuplicate(tx, actor, command, at)
       : isFundCommand(command)
@@ -1631,7 +1650,22 @@ export function createBooks({ db, now, enqueue }: Deps) {
           lines: view.lines.map((line) => {
             const { state: expense, bills: expenseBills } = lineExpense(line.expenseId);
             const bill = expenseBills.find((b) => b.id === line.billId)!;
-            return { ...line, reference: bill.reference, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId };
+            return {
+              ...line,
+              reference: bill.reference,
+              kind: bill.kind,
+              whatFor: expense.whatFor,
+              purposeId: expense.purposeId,
+              // What the package prints and names files by (design §6): invoice data, and the document the Bill file is.
+              description: bill.description ?? null,
+              billNo: bill.billNo,
+              billDate: bill.billDate,
+              paidOn: expense.paidOn,
+              vendor: bill.vendor ?? expense.vendor ?? null,
+              payee: expense.payee,
+              payback: expense.payback === true,
+              paperlessId: bill.paperlessId,
+            };
           }),
           sum: view.sum,
           // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
