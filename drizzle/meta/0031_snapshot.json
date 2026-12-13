@@ -1,5 +1,5 @@
 {
-  "id": "7f8c9552-de74-457c-b526-882130b38611",
+  "id": "079702ad-34b7-467d-98de-dc4495dce875",
   "prevId": "0d2f1c36-9a1f-4b52-a1bd-6e966be054a0",
   "version": "7",
   "dialect": "postgresql",
@@ -878,6 +878,18 @@
         "duplicate_of": {
           "name": "duplicate_of",
           "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "duplicate_kept_paise": {
+          "name": "duplicate_kept_paise",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "duplicate_moved": {
+          "name": "duplicate_moved",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },

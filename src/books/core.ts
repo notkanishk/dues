@@ -466,8 +466,11 @@ export type Event =
   /** Its document is the kept Expense's Bill intoBillId's: one invoice is never on the books twice. */
   | { readonly type: "BillMergedAsDuplicate"; readonly billId: string; readonly expenseId: string; readonly intoBillId: string }
   | { readonly type: "BillMergeAsDuplicateUndone"; readonly billId: string; readonly expenseId: string; readonly intoBillId: string }
-  /** over: how much more than its Payment the kept Expense's Bills show now; null when they do not (or an amount is blank). */
-  | { readonly type: "ExpenseClosedAsDuplicate"; readonly expenseId: string; readonly keptExpenseId: string; readonly over: Money | null }
+  /**
+   * over: how much more than its Payment the kept Expense's Bills show now; null when they do not (or an amount is blank).
+   * keptPaid: the kept Expense's Payment, and moved: how many Bills moved to it, as Undo will need them unchanged.
+   */
+  | { readonly type: "ExpenseClosedAsDuplicate"; readonly expenseId: string; readonly keptExpenseId: string; readonly over: Money | null; readonly keptPaid: Money | null; readonly moved: number }
   | { readonly type: "DuplicateReopened"; readonly expenseId: string; readonly keptExpenseId: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
@@ -609,6 +612,9 @@ export type ExpenseState = {
   paidBackBy?: string | null;
   /** The kept Expense it was closed as a duplicate of (KeepWhich); absent or null: none. */
   duplicateOf?: string | null;
+  /** What that close found (ExpenseClosedAsDuplicate's keptPaid and moved), so its Undo sees what changed since. */
+  duplicateKeptPaid?: Money | null;
+  duplicateMoved?: number | null;
   kind: LogExpense["kind"] | null;
   amount: Money | null;
   payee: string | null;
@@ -1256,6 +1262,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // A draft whose package was built (named); a draft always holds a Bill (D3), so it always has a line.
       if (claim.status !== "draft" || !claim.name) return reject("invalid_transition");
       if (!isDate(command.submittedOn)) return rejectField("submittedOn");
+      // Filing's over-coverage block holds for a Bill already on the draft too: a Same thing may have moved it there (W3).
+      if (Object.values(slice.expenses).some((e) => e.bills.some((b) => b.claimId === claim.id) && overCovered(e))) {
+        return { ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" };
+      }
       const { total } = claimView(slice, claim.id)!;
       return ok(
         [{ type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
@@ -1417,10 +1427,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!closed) return reject("not_found");
       const kept = closed.duplicateOf ? own(slice.expenses, closed.duplicateOf) : undefined;
       if (closed.closedReason !== "duplicate" || !kept || kept.draft || kept.closedReason) return reject("invalid_transition");
-      // Refused once anything later depends on what it did: a Bill it moved, or one it merged into, moved off the kept
-      // Expense, cancelled or returned, with money back on it or in a Payback link since; or on a submitted or reimbursed
-      // Claim (recall it first), as UndoPaybackLink.
+      // Refused once anything later depends on what it did: the kept Expense's Payment corrected (reopened, this one would
+      // count the purchase again); a Bill it moved, or one it merged into, moved off the kept Expense, cancelled or returned,
+      // with money back on it or in a Payback link since, or a moved one another duplicate's copy is merged into; or on a
+      // submitted or reimbursed Claim (recall it first), as UndoPaybackLink.
+      if ((kept.amount?.paise ?? null) !== (closed.duplicateKeptPaid?.paise ?? null)) return reject("invalid_transition");
       const moved = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.movedFrom === closed.id).map((b) => ({ e, b })));
+      if (moved.length !== closed.duplicateMoved) return reject("invalid_transition"); // one moved on (its movedFrom cleared)
+      const incoming = new Set(Object.values(slice.expenses).flatMap((e) => e.bills.flatMap((b) => (b.mergedInto ? [b.mergedInto] : []))));
+      if (moved.some(({ b }) => incoming.has(b.id))) return reject("invalid_transition");
       const merged = closed.bills.filter((b) => b.mergedInto);
       const into = merged.map((m) => ({ e: holderOf(slice, m.mergedInto!), b: holderOf(slice, m.mergedInto!)?.bills.find((b) => b.id === m.mergedInto) }));
       const since = ({ e, b }: { e?: ExpenseState; b?: BillState }) => !e || !b || e.id !== kept.id || b.cancelled || stays(e, b) || paybackLinked(slice, b);
@@ -1522,11 +1537,19 @@ function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBloc
   if (duplicate) return { reason: duplicate.reason, blocker: duplicate.blocker };
   if (!described(expense.whatFor)) return { reason: "needs_description", field: "whatFor" };
   if (!claimableOf(expense, bill).amount) return { reason: "no_amount" };
-  // ponytail: only an Expense a Same thing moved a Bill to; any other whose Bills exceed its Payment is a Mismatch item and
-  // still files (no rule blocks it). Its Bills could be claimed twice for one Payment, so it waits for the amounts.
+  const over = overCovered(expense);
+  return over ? { reason: "bills_exceed_payment", amount: over } : null;
+}
+
+/**
+ * How much more than its Payment a Same thing's kept Expense shows in Bills, or null. Its Bills could be claimed twice for
+ * one Payment, so none is filed or sent until the amounts are put right (blockOf, SubmitClaim).
+ */
+// ponytail: only an Expense a Same thing moved a Bill to; any other whose Bills exceed its Payment is a Mismatch item and
+// still files (no rule blocks it).
+function overCovered(expense: ExpenseState): Money | null {
   const open = expense.bills.some((b) => b.movedFrom) ? openAmount(expense) : null;
-  if (open && open.paise < 0) return { reason: "bills_exceed_payment", amount: minus(zero, open) };
-  return null;
+  return open && open.paise < 0 ? minus(zero, open) : null;
 }
 
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
@@ -1775,7 +1798,8 @@ function keepWhich(slice: Slice, kept: ExpenseState, closing: ExpenseState): Dec
   });
   const open = openAmount(events.reduce(apply, slice).expenses[kept.id]!);
   const over = open && open.paise < 0 ? minus(zero, open) : null;
-  return ok([...events, { type: "ExpenseClosedAsDuplicate", expenseId: closing.id, keptExpenseId: kept.id, over }]);
+  const moved = events.filter((e) => e.type === "BillMovedFromDuplicate").length;
+  return ok([...events, { type: "ExpenseClosedAsDuplicate", expenseId: closing.id, keptExpenseId: kept.id, over, keptPaid: kept.amount, moved }]);
 }
 /** A Bill in a Payback link: offered to link, or a colleague's copy merged into it (Slice.peers). */
 const paybackLinked = (slice: Slice, bill: BillState) => !!bill.paybackOffered || !!slice.peers?.[bill.id]?.some((p) => p.merged);
@@ -1985,7 +2009,8 @@ export function apply(slice: Slice, event: Event): Slice {
     case "DuplicateReopened": {
       const closed = event.type === "ExpenseClosedAsDuplicate";
       const expense = slice.expenses[event.expenseId]!;
-      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, closedReason: closed ? "duplicate" : null, duplicateOf: closed ? event.keptExpenseId : null } } };
+      const found = closed ? { duplicateOf: event.keptExpenseId, duplicateKeptPaid: event.keptPaid, duplicateMoved: event.moved } : { duplicateOf: null, duplicateKeptPaid: null, duplicateMoved: null };
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, closedReason: closed ? "duplicate" : null, ...found } } };
     }
     case "BillMoved":
     case "BillMovedFromDuplicate":
@@ -1993,7 +2018,8 @@ export function apply(slice: Slice, event: Event): Slice {
       const from = slice.expenses[event.fromExpenseId]!;
       const to = slice.expenses[event.toExpenseId]!;
       const found = from.bills.find((b) => b.id === event.billId)!;
-      const bill = event.type === "BillMoved" ? found : { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null };
+      // Moved on, it is no longer the kept Expense's by a Same thing (its Undo counts one fewer, and refuses).
+      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null };
       return {
         ...slice,
         expenses: {

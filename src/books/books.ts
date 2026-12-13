@@ -178,6 +178,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       payback: row.payback,
       paidBackBy: row.paidBackBy,
       duplicateOf: row.duplicateOf,
+      duplicateKeptPaid: money(row.duplicateKeptPaise, row.currency),
+      duplicateMoved: row.duplicateMoved,
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
@@ -252,15 +254,14 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [0, [...named, ...closed.map((r) => r.id)]];
     }
     case "UndoKeepWhich": {
-      // The kept Expense, and wherever a Bill it moved or merged into is now, so one moved on since is seen (and refuses the undo).
+      // The kept Expense, and any Expense with a copy merged into a Bill it moved (which refuses the undo). A Bill it moved
+      // is on the kept Expense until it moves on (movedFrom cleared). ponytail: a Bill it merged into that moved off the kept
+      // Expense is not loaded; Undo refuses it as missing exactly as it would loaded elsewhere, so no lookup follows it.
       if (!isUuid(command.expenseId)) return [0, []];
       const [kept] = await tx.select({ id: expenses.duplicateOf }).from(expenses).where(eq(expenses.id, command.expenseId));
-      const moved = await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(eq(bills.movedFrom, command.expenseId));
-      const into = await tx
-        .selectDistinct({ id: bills.expenseId })
-        .from(bills)
-        .where(inArray(bills.id, tx.select({ id: sql<string>`${bills.mergedInto}` }).from(bills).where(and(eq(bills.expenseId, command.expenseId), isNotNull(bills.mergedInto)))));
-      return [0, [command.expenseId, ...(kept?.id ? [kept.id] : []), ...[...moved, ...into].map((r) => r.id)]];
+      const moved = tx.select({ id: bills.id }).from(bills).where(eq(bills.movedFrom, command.expenseId));
+      const merging = await tx.selectDistinct({ id: bills.expenseId }).from(bills).where(inArray(bills.mergedInto, moved));
+      return [0, [command.expenseId, ...(kept?.id ? [kept.id] : []), ...merging.map((r) => r.id)]];
     }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
@@ -751,8 +752,8 @@ async function write(tx: Tx, event: Event, at: Date) {
         createdAt: at,
       });
       return;
-    case "BillMoved":
-      await tx.update(bills).set({ expenseId: event.toExpenseId }).where(eq(bills.id, event.billId));
+    case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
@@ -897,7 +898,14 @@ async function write(tx: Tx, event: Event, at: Date) {
     case "ExpenseClosedAsDuplicate":
     case "DuplicateReopened": {
       const closed = event.type === "ExpenseClosedAsDuplicate";
-      await tx.update(expenses).set({ closedReason: closed ? "duplicate" : null, duplicateOf: closed ? event.keptExpenseId : null }).where(eq(expenses.id, event.expenseId));
+      await tx
+        .update(expenses)
+        .set(
+          closed
+            ? { closedReason: "duplicate", duplicateOf: event.keptExpenseId, duplicateKeptPaise: event.keptPaid?.paise ?? null, duplicateMoved: event.moved }
+            : { closedReason: null, duplicateOf: null, duplicateKeptPaise: null, duplicateMoved: null },
+        )
+        .where(eq(expenses.id, event.expenseId));
       return;
     }
     case "ExpenseCorrected": {

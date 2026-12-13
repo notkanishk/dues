@@ -65,6 +65,10 @@ export const expenses = pgTable(
     // Closed as a duplicate of this kept Expense by "Same thing" (KeepWhich, owner W3); null again once that is undone. Its
     // notes are read on the kept Expense, never copied.
     duplicateOf: uuid("duplicate_of").references((): AnyPgColumn => expenses.id),
+    // What that close found, so Undo can tell what changed since: the kept Expense's Payment (null: it had none) and how many
+    // of this Expense's Bills it moved there.
+    duplicateKeptPaise: bigint("duplicate_kept_paise", { mode: "number" }),
+    duplicateMoved: integer("duplicate_moved"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -134,7 +138,7 @@ export const bills = pgTable(
     // answer. Nothing of the colleague's changes until they say yes.
     paybackOffered: boolean("payback_offered").notNull().default(false),
     // "Same thing" (KeepWhich, owner W3): the Expense closed as a duplicate this Bill moved from, so Undo moves it back.
-    // ponytail: left as it was when a later MoveBill takes the Bill on; Undo then finds it off the kept Expense and refuses.
+    // Null again once it moves on (MoveBill, a close's Move it): Undo then counts one fewer than it moved, and refuses.
     movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),
     // "Same thing": this Bill's document is the kept Expense's Bill's, so it is merged into that Bill and stays on its closed
     // Expense, out of every guard, until Undo. Null: not merged.
