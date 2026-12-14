@@ -54,6 +54,7 @@ import {
   NO_LINKS,
   onDraftClaim,
   own,
+  reasonCounts,
   type RefundReason,
   type RefundStatus,
   type Rejected,
@@ -2010,6 +2011,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             confirmed: billConfirmed(b),
             remarks: b.remarks, // the form's remarks column; a No bill always has one
             paidMoreReason: b.paidMoreReason ?? null, // why the Claimant paid more than the bill (S4)
+            paidMoreReasonCounts: reasonCounts(state, b), // false once the Payment moves from the one it was given for: ask again
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled

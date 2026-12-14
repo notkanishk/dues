@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Actor, apply, BILL_FIELDS, claimable, claimView, type Command, decide, deriveExpense, type Event, fileBlock, PAID_MORE_REASON_MAX, type Slice } from "./core";
+import { type Actor, apply, BILL_FIELDS, claimable, claimView, type Command, decide, deriveExpense, type Event, fileBlock, PAID_MORE_REASON_MAX, reasonCounts, type Slice } from "./core";
 
 // Paid more than the bill (owner S4): claim the higher of the bill and the Payment; never the same money twice; never lose
 // money silently. Pure core: expected values are written by hand from the brief's cases.
@@ -140,6 +140,14 @@ describe("Paid more than the bill (S4)", () => {
     expect(deriveExpense(back.expenses["e-1"]!).openAmount).toEqual(rupees(0));
   });
 
+  it("the read model says whether the saved reason still counts for the current Payment, so the screen asks again", () => {
+    const bill = (slice: Slice) => slice.expenses["e-1"]!.bills[0]!;
+    expect(reasonCounts(paidMore().expenses["e-1"]!, bill(paidMore()))).toBe(false); // none saved
+    expect(reasonCounts(withReason().expenses["e-1"]!, bill(withReason()))).toBe(true);
+    const raised = ok(run(withReason(), { type: "CorrectExpense", expenseId: "e-1", amount: rupees(350000) })).slice;
+    expect(reasonCounts(raised.expenses["e-1"]!, bill(raised))).toBe(false); // given for ₹350.00, the Payment is ₹3,500.00
+  });
+
   it("recall lists each line whose amount moves from what was sent, down (case 1) and up (case 1b)", () => {
     const down = ok(run(paid(sent(), 2, 5000, 5000), { type: "MoveBill", billId: "b-2", toExpenseId: "e-1" })).slice;
     expect(eventsOf(run(down, { type: "RecallClaim", claimId: "c-1" }))).toContainEqual({ type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rupees(35000), to: rupees(30000) });
@@ -159,6 +167,27 @@ describe("Paid more than the bill (S4)", () => {
     expect(run(almost, { type: "CorrectBill", billId: "b-1", amount: rupees(35000) }).decision.ok).toBe(true);
     // A field still open: the correction is never held.
     expect(run(paidMore(), { type: "CorrectBill", billId: "b-1", amount: rupees(31000) }).decision.ok).toBe(true);
+  });
+
+  it("a typed total that reopens an Order's used-up expected Bill needs no reason: judged on the Expense after the correction", () => {
+    // Order paid ₹350.00; a ₹350.00 invoice (b-2) used its expected Bill (b-1) up; every field but the total confirmed.
+    const logged = ok(run(empty, { type: "LogExpense", kind: "online", amount: rupees(35000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Soldering kit" }, ["e-1", "b-1"])).slice;
+    const order = logged.expenses["e-1"]!;
+    const expected = order.bills[0]!;
+    const invoice = { ...expected, id: "b-2", kind: "invoice" as const, paperlessId: 71, fulfilledOn: "2026-11-21" };
+    const split: Slice = { ...logged, expenses: { "e-1": { ...order, bills: [{ ...expected, cancelled: true, usedUp: true }, invoice] } } };
+    const almost = ok(run(split, { type: "ConfirmFields", billId: "b-2", fields: BILL_FIELDS.filter((f) => f !== "total") })).slice;
+    const events = eventsOf(ok(run(almost, { type: "CorrectBill", billId: "b-2", amount: rupees(30000) })));
+    expect(events).toContainEqual({ type: "ExpectedBillReopened", billId: "b-1", expenseId: "e-1" });
+    expect(events).toContainEqual({ type: "FieldsConfirmed", billId: "b-2", expenseId: "e-1", fields: ["total"] });
+  });
+
+  it("a Reading never confirms, so it is never refused for a reason: a ₹300.00 total read on a ₹350.00 Payment is kept", () => {
+    const rest = { type: "ConfirmFields", billId: "b-1", fields: BILL_FIELDS.filter((f) => f !== "total") } as const;
+    const almost = ok(run(paid(empty, 1, 35000, 35000), rest)).slice;
+    const intake: Actor = { ...mickey, via: "intake" };
+    const decision = decide({ ...almost, newIds: [] }, { type: "ReviseExtraction", billId: "b-1", total: rupees(30000) }, intake, now);
+    expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["BillCorrected"]);
   });
 
   it("case 5: a second live Bill joining the Expense lists the draft line's drop back to the bill", () => {

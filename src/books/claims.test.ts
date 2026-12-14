@@ -1259,7 +1259,7 @@ describe("Paid more than the bill (S4)", () => {
     expect((await rowOf(billId)).paidMoreReason).toBe(REASON);
     const audited = await commandRows(mickey, "CorrectBill");
     expect(audited.map((r) => r.event)).toEqual(["BillCorrected"]);
-    expect((await expenseOf(mickey, expenseId)).bills[0]).toMatchObject({ paidMoreReason: REASON, claimable: rupees(35000), claimRemark: `Bill ₹300.00; paid ₹350.00: ${REASON}` });
+    expect((await expenseOf(mickey, expenseId)).bills[0]).toMatchObject({ paidMoreReason: REASON, paidMoreReasonCounts: true, claimable: rupees(35000), claimRemark: `Bill ₹300.00; paid ₹350.00: ${REASON}` });
     await expect(db.update(bills).set({ paidMoreReason: "" }).where(eq(bills.id, billId))).rejects.toThrow();
   });
 
@@ -1285,6 +1285,8 @@ describe("Paid more than the bill (S4)", () => {
     expect(await books.preview(mickey, correct)).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(30000) }]) });
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId, amount: rupees(35000) }] } });
     expect(ok(await books.execute(mickey, correct)).events).toContainEqual({ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(30000) });
+    // The saved reason no longer counts for the corrected Payment: the read model says so, so the screen asks again.
+    expect((await expenseOf(mickey, expenseId)).bills[0]).toMatchObject({ paidMoreReason: REASON, paidMoreReasonCounts: false });
     // The reason is stored with the Payment it was given for; said again, it covers the corrected one.
     expect((await rowOf(billId)).paidMoreForPaise).toBe(35000);
     ok(await books.execute(mickey, { type: "CorrectBill", billId, paidMoreReason: REASON }));

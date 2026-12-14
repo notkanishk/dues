@@ -1853,11 +1853,16 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
       const typed = bill.paperlessId === null ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
       const confirms: Event[] = typed.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }] : [];
-      // Typing the last open field is Confirm bill: refused as ConfirmFields refuses it while a reason is needed (S4). A
-      // correction that leaves a field open is never held, so the reason can be given first and the field typed after.
-      const corrected = { ...bill, ...after(changes), confirmed: [...(bill.confirmed ?? []), ...typed] };
-      if (typed.length && billConfirmed(corrected) && needsReason(expense, corrected)) return rejectField("paidMoreReason");
-      return ok([{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms]);
+      const events: Event[] = [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms];
+      // The Claimant typing the last open field is Confirm bill: refused as ConfirmFields refuses it while a reason is needed
+      // (S4), judged on the Expense as the correction leaves it (a reopened expected Bill means none is). A correction that
+      // leaves a field open is never held, nor a Reading (ReviseExtraction), which confirms nothing.
+      if (typed.length && actor.via === "session") {
+        const later = events.reduce(apply, slice).expenses[expense.id]!;
+        const corrected = later.bills.find((b) => b.id === bill.id)!;
+        if (billConfirmed(corrected) && needsReason(later, corrected)) return rejectField("paidMoreReason");
+      }
+      return ok(events);
     }
     case "ConfirmFields": {
       if (actor.via !== "session") return reject("forbidden"); // only the Claimant, in Bill review: never a machine
@@ -3001,7 +3006,7 @@ const netOff = (expense: ExpenseState, billId: string) => sum(partialsOn(expense
 /** Whether this is its Expense's only live Bill (S4: only then can it claim the Payment). */
 const onlyLiveBill = (expense: ExpenseState, bill: BillState) => !expense.bills.some((b) => b.id !== bill.id && !b.cancelled);
 /** A saved reason that still counts: given for the Payment as it stands (S4). A corrected Payment needs it said again. */
-const reasonCounts = (expense: ExpenseState, bill: BillState) =>
+export const reasonCounts = (expense: ExpenseState, bill: BillState) =>
   !!bill.paidMoreReason && !!expense.amount && bill.paidMoreFor?.paise === expense.amount.paise;
 const claimableOf = (expense: ExpenseState, bill: BillState) => {
   const net = netOff(expense, bill.id);
