@@ -400,3 +400,42 @@ describe("Shares and picks, round 3 (owner decisions on PR #84, 15 Dec 2026)", (
     expect(await itemsOf(mickey, "mismatch")).toEqual([expect.objectContaining({ expenseId: expense!.id, amount: rupees(50000) })]);
   });
 });
+
+describe("Shares and picks, round 4 (owner decisions on PR #84, 15 Dec 2026)", () => {
+  const pick = (billId: string) => ({ type: "PickWhoClaims" as const, billId });
+  /** Mickey, Dexter and Courage hold one ₹6,000 bill and an admin picked Dexter; Johnny paid ₹1,000 and logs the same file later. */
+  const pickedThenJohnny = async () => {
+    const [mickey, dexter, courage, johnny, admin] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Johnny"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const held = { mine: await paidTowards(mickey, 600000, checksum), dexters: await paidTowards(dexter, 600000, checksum), courages: await paidTowards(courage, 600000, checksum) };
+    ok(await books.execute(admin, pick(held.dexters)));
+    return { mickey, dexter, courage, johnny, admin, checksum, ...held };
+  };
+
+  it("1. a late fourth holder after a pick: Dexter's ₹1,000 share is refused, Johnny cannot claim and is told an admin picked, Dexter claims ₹6,000 once", async () => {
+    const { mickey, dexter, johnny, checksum, mine, dexters } = await pickedThenJohnny();
+    const johnnys = await paidTowards(johnny, 100000, checksum);
+    // The picked copy claims the whole bill: a share on it is refused, saying why.
+    expect(await books.execute(dexter, share(dexters, 100000))).toEqual({ ok: false, reason: "invalid_transition", detail: "picked_to_claim" });
+    // Johnny's ₹1,000 share never frees his copy: it is blocked as shared, and he is told an admin picked who claims it.
+    ok(await books.execute(johnny, share(johnnys, 100000)));
+    expect(await claimIt(johnny, johnnys)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
+    expect(await itemsOf(johnny, "link_as_payback")).toEqual([expect.objectContaining({ billId: johnnys, next: "picked" })]);
+    // Dexter is not asked anything, and claims the whole ₹6,000 once; Mickey stays passed over.
+    expect(await itemsOf(dexter, "link_as_payback")).toEqual([]);
+    const claimId = (ok(await claimIt(dexter, dexters)).events[0] as { claimId: string }).claimId;
+    const read = await books.claim(dexter, claimId);
+    expect(read.ok && read.claim.lines).toEqual([expect.objectContaining({ billId: dexters, amount: rupees(600000), remark: null })]);
+    expect(await claimIt(mickey, mine)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "picked", claimedBy: "Dexter" });
+  });
+
+  it("2. a pick ending ends the picked holder's own \"You claim this bill\" Notice too, listed like the others'", async () => {
+    const { dexter, dexters } = await pickedThenJohnny();
+    const fix = { type: "CorrectBill" as const, billId: dexters, amount: rupees(60000) };
+    const own = expect.objectContaining({ type: "PickEnded", billId: dexters, pickedBillId: dexters });
+    expect(ok(await books.preview(dexter, fix)).events).toContainEqual(own);
+    expect(ok(await books.execute(dexter, fix)).events).toContainEqual(own);
+    const said = await books.notices(dexter);
+    expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "pick_ended", title: "The pick for this bill ended", billId: dexters })]);
+  });
+});

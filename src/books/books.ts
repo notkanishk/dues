@@ -690,14 +690,16 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
       const others = heldTwiceWith(held);
       const across = others.filter((o) => o.claimantId !== expense.claimantId);
       // Several people paid it (owner N18): every holder's share said and together within the bill, so each claims their
-      // own and no other holder's copy, on a Claim or not, blocks it.
-      const byShares = across.length > 0 && sharesFit([{ share, paise: held.paise }, ...across]);
+      // own and no other holder's copy, on a Claim or not, blocks it. Never against a copy an admin picked: it claims the
+      // whole bill, so a holder who arrives after the pick is blocked as shared, and the picked copy by none of them.
+      const byShares = across.length > 0 && !across.some((o) => o.picked) && sharesFit([{ share, paise: held.paise }, ...across]);
+      const pickedHere = near.some((o) => o.id === held.id && o.picked);
       // An admin picked another holder to claim it (owner N19): never claimed, whatever else matches.
       const picked = pickedInstead ? others.find((o) => o.id === pickedInstead) : undefined;
       const found: Duplicate[] = [
         ...(pickedInstead ? (["picked"] as const) : []),
         ...(ledger.length ? (["ledger"] as const) : []),
-        ...(across.length && !byShares ? (["shared"] as const) : []),
+        ...(across.length && !byShares && !pickedHere ? (["shared"] as const) : []),
         ...(others.some((o) => (o.claimId !== null || inGroup.has(o.id)) && !(byShares && o.claimantId !== expense.claimantId)) ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[held.id] = found;

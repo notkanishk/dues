@@ -49,14 +49,16 @@ export type AttentionItem =
    * once every share is said and they fit): share_waiting, this side said its share and another holder has not; say_share,
    * another holder said theirs and this side has not ("say your share", with what is left); shares_too_much, every share is
    * said but together they are more than the bill (a total corrected since), with what is left for this one. A shared
-   * Bill whose shares fit is no item. One item per Bill once three or more hold it.
+   * Bill whose shares fit is no item. One item per Bill once three or more hold it. picked: an admin picked another holder's
+   * copy to claim the bill and this one came after, so it is blocked; ask an admin to pick again (owner, 15 Dec 2026). The
+   * picked copy itself is no item.
    */
   | {
       readonly rule: "link_as_payback";
       readonly title: "Link as payback?";
       readonly billId: string;
       readonly otherClaimantId: string;
-      readonly next: "offer" | "waiting" | "mark_payback" | "share_or_pick" | "both_paybacks" | "fix_expense" | "payback_not_open" | "share_waiting" | "say_share" | "shares_too_much";
+      readonly next: "offer" | "waiting" | "mark_payback" | "share_or_pick" | "both_paybacks" | "fix_expense" | "payback_not_open" | "share_waiting" | "say_share" | "shares_too_much" | "picked";
       /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
       readonly takenOffDraft?: true;
       /** say_share and shares_too_much: the bill less the other holders' shares, the most this side's share may be. */
@@ -205,13 +207,13 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
   const shown = new Set<string>(); // Bills held by three or more, or with a share said: one item each
   for (const s of snapshot.shared ?? []) {
-    if (s.shares?.fit) continue; // each claims their own share: nobody is blocked
+    if (s.shares?.fit || s.picked) continue; // each claims their own share, or an admin picked this copy: nobody blocks it
     const asked = s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId);
     // A pair one side of which is claimed already (a submitted or reimbursed Claim) is not asked "Link as payback?": the
     // other copy is blocked as "claimed by", on Ready to file as in the refusal. An offer already made is still answered.
     if (s.claimed && !asked) continue;
     const share = shareNext(s);
-    const many = share ?? (s.otherHolders > 1 ? ("share_or_pick" as const) : null);
+    const many = s.otherPicked ? ("picked" as const) : (share ?? (s.otherHolders > 1 ? ("share_or_pick" as const) : null));
     if (many && !asked) {
       if (shown.has(s.billId)) continue;
       shown.add(s.billId);
@@ -225,8 +227,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
             billId: s.billId,
             otherClaimantId: s.otherClaimantId,
             ...(s.takenOffDraft && { takenOffDraft: true as const }),
-            ...(share && share !== "share_waiting" && s.shares!.left && { left: s.shares!.left }),
-            ...(many && many !== "shares_too_much" && s.shares?.unsaid.length && { yetToSay: s.shares.unsaid }),
+            ...(many !== "picked" && share && share !== "share_waiting" && s.shares!.left && { left: s.shares!.left }),
+            ...(many && many !== "shares_too_much" && many !== "picked" && s.shares?.unsaid.length && { yetToSay: s.shares.unsaid }),
             next:
               many ??
               (s.payback && s.otherPayback

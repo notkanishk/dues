@@ -259,6 +259,10 @@ export type SharedBill = DuplicateWarning & {
   readonly otherShare?: Money | null;
   /** The other side's copy is on a Claim, a draft included (SetBillShare's check, Slice.peers only; never shown). */
   readonly otherOnClaim?: boolean;
+  /** An admin picked this side's copy to claim the whole bill (owner N19): it is asked nothing. */
+  readonly picked?: true;
+  /** An admin picked the other side's copy, and this side arrived after: blocked, told so (owner, 15 Dec 2026). */
+  readonly otherPicked?: true;
   /**
    * Shares (owner N18) among this copy's holders. own: this side said its share. others: none, some or all of the other
    * holders said theirs. left: this copy's total less the others' shares (null: total unknown). unsaid: the other holders
@@ -356,6 +360,8 @@ const liveBills = (q: Q, where: SQL | undefined) =>
       currency: expenses.currency,
       share: bills.sharePaise,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
+      // An admin picked this copy to claim the bill (owner N19): a live copy is passed over for it.
+      picked: sql<boolean>`exists (select 1 from bills p join expenses pe on pe.id = p.expense_id where p.picked_instead = ${bills.id} and pe.deleted_at is null)`,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
@@ -414,6 +420,8 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
         otherShare: money(b.share, b.currency),
         otherOnClaim: b.claimId !== null,
         shares,
+        ...(a.picked && { picked: true as const }),
+        ...(b.picked && { otherPicked: true as const }),
       }),
     );
   });

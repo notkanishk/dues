@@ -780,8 +780,9 @@ export type Event =
    */
   | { readonly type: "BillPassedOver"; readonly billId: string; readonly expenseId: string; readonly pickedBillId: string; readonly offDraft?: true }
   /**
-   * The copy picked instead (pickedBillId) is no longer live (its Expense deleted, the Bill cancelled, merged or gone), so
-   * the pick ends for this passed-over copy: held again under the usual rules, and its Claimant (claimantId) told.
+   * The copy picked instead (pickedBillId) is no longer live (its Expense deleted, the Bill cancelled, merged or gone) or
+   * changed, so the pick ends for this passed-over copy: held again under the usual rules, and its Claimant (claimantId)
+   * told. On the picked copy itself (billId = pickedBillId), its "You claim this bill" ends too.
    */
   | { readonly type: "PickEnded"; readonly billId: string; readonly expenseId: string; readonly claimantId: string; readonly pickedBillId: string }
   /**
@@ -863,11 +864,11 @@ export type Rejected = {
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    * DeleteExpense's "same_thing": it was closed as a duplicate by a Same thing (UndoKeepWhich undoes that).
    * SetBillShare's "shares_exceed_bill": with the other holders' shares it would be more than the bill; left says what is not theirs;
-   * "not_shared": nobody else holds the bill. PickWhoClaims' "shares_fit": every holder's share is said and together they
+   * "not_shared": nobody else holds the bill; "picked_to_claim": an admin picked this copy to claim the whole bill. PickWhoClaims' "shares_fit": every holder's share is said and together they
    * are no more than the bill, so nobody is blocked. "claimed" also refuses a pick of a copy whose share is on a sent Claim,
    * and any change to a picked copy's total, number or file while it is on one (billIds; sent lines never change).
    */
-  readonly detail?: "shares_exceed_bill" | "shares_fit" | "not_shared" | "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
+  readonly detail?: "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -1666,7 +1667,12 @@ function picksEnded(prior: Slice, after: Slice): Event[] | Rejected {
     else if (!now || changed) ends.add(id);
   }
   if (sent.size) return { ok: false, reason: "locked", detail: "claimed", billIds: [...sent] };
-  return (prior.passedOver ?? []).filter((p) => ends.has(p.pickedBillId)).map((p): Event => ({ type: "PickEnded", ...p }));
+  // The picked copy's own "You claim this bill" ends with it, listed like the others' (owner, 15 Dec 2026), unless it went.
+  const picked = [...ends].flatMap((id): Event[] => {
+    const e = holderOf(after, id);
+    return e && !e.deleted ? [{ type: "PickEnded", billId: id, expenseId: e.id, claimantId: e.claimantId, pickedBillId: id }] : [];
+  });
+  return [...(prior.passedOver ?? []).filter((p) => ends.has(p.pickedBillId)).map((p): Event => ({ type: "PickEnded", ...p })), ...picked];
 }
 /** An Order's leftover claimed as a No bill (Claim without a bill). */
 export const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId !== null;
@@ -2748,6 +2754,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const was = bill.share ?? null;
       if (command.share !== null && (!isPayment(command.share) || command.share.currency !== bill.amount.currency || command.share.paise >= bill.amount.paise)) return rejectField("share");
       if ((was?.paise ?? null) === (command.share?.paise ?? null)) return ok([]); // the same again: nothing changes
+      // The copy an admin picked claims the whole bill while the pick holds (owner, 15 Dec 2026): no share on it.
+      if (slice.passedOver?.some((p) => p.pickedBillId === bill.id)) return { ...reject("invalid_transition"), detail: "picked_to_claim" };
       // Every other live holder of the bill, their shares fitting or not (Slice.peers).
       const peers = slice.peers?.[bill.id] ?? [];
       if (command.share === null) {
