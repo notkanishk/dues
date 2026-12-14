@@ -50,6 +50,20 @@ export function createReadings(db: NodePgDatabase) {
       return true;
     },
     /**
+     * What this reader (name, model, version) already read of the same file, for any document and any Claimant: one who
+     * holds the same file holds the same values. Pulled Readings only; a pushed one is a Claimant's own.
+     */
+    // ponytail: no index on readings.checksum; a scan is fine at a lab's volume, add one if this shows up slow.
+    async readBefore(checksum: string, source: ReaderSource): Promise<RawExtraction | null> {
+      const [row] = await db
+        .select({ extraction: readings.extraction })
+        .from(readings)
+        .where(and(eq(readings.checksum, checksum), eq(readings.extractor, source.name), eq(readings.model, source.model), eq(readings.version, source.version), eq(readings.by, "provider")))
+        .orderBy(readings.id)
+        .limit(1);
+      return row ? RawExtraction.parse(row.extraction) : null;
+    },
+    /**
      * A document's Readings for its Claimant, as the fold takes them; each named as the Claimant is told who read it: a
      * pushed one is always their own Claude Code (only the document's Claimant may push), a pulled one its provider's name.
      */
