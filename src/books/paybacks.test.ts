@@ -211,8 +211,11 @@ describe("Same file from two Claimants (owner Q10, 13 Dec 2026)", () => {
     expect([await claimOf(entry), await claimOf(mine.billId)]).toEqual([null, null]);
     // Each draft held only that line: both are removed in the same command, never left empty (D3).
     expect([await draftsOf(dexter), await draftsOf(mickey)]).toEqual([[], []]);
-    expect((await db.select().from(bills).where(eq(bills.id, entry)))[0]).toMatchObject({ kind: "invoice", paperlessId: expect.any(Number), takenOffDraft: true });
+    expect((await db.select().from(bills).where(eq(bills.id, entry)))[0]).toMatchObject({ kind: "invoice", paperlessId: expect.any(Number) });
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: entry, heldBy: "Mickey", next: "mark_payback", takenOffDraft: true })]);
+    // The note is read from the audit log (D2), never stored: each removal is an audited event of its owner's, under their lock.
+    const removed = await db.select({ ownerId: auditLog.ownerId, payload: auditLog.payload }).from(auditLog).where(and(eq(auditLog.event, "BillRemovedFromClaim"), inArray(auditLog.entityId, [entry, mine.billId])));
+    expect(removed).toEqual(expect.arrayContaining([{ ownerId: dexter.claimantId, payload: expect.objectContaining({ billId: entry, sameFile: true }) }, { ownerId: mickey.claimantId, payload: expect.objectContaining({ billId: mine.billId, sameFile: true }) }]));
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: mine.billId, heldBy: "Dexter", next: "mark_payback", takenOffDraft: true })]);
   });
 
@@ -262,8 +265,25 @@ describe("Same file from two Claimants (owner Q10, 13 Dec 2026)", () => {
     expect(await claimOf(entry)).toBeNull();
     expect(await draftsOf(dexter)).toEqual([]);
     expect(await claimOf(mine.billId)).not.toBeNull();
-    expect((await db.select().from(bills).where(eq(bills.id, entry)))[0]).toMatchObject({ kind: "invoice", paperlessId: expect.any(Number), takenOffDraft: true });
+    expect((await db.select().from(bills).where(eq(bills.id, entry)))[0]).toMatchObject({ kind: "invoice", paperlessId: expect.any(Number) });
     expect(await books.execute(dexter, { type: "CreateClaim", billIds: [entry] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Mickey" });
+  });
+
+  it("an offer still stands once Mickey's Payback copy is claimed: Dexter's yes links it, Mickey's line stays, and Mickey is shown nothing to act on", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const paise = randomInt(10 ** 9, 2 ** 47);
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const mine = await holding(mickey, paise, `ST-${randomInt(10 ** 9)}`, true, paperlessId);
+    await db.insert(documents).values({ paperlessId, claimantId: mickey.claimantId, billId: mine.billId, checksum });
+    const sent = await onClaim(mickey, [mine.billId], true);
+    const copy = ok(await fileArrives(dexter, paise, randomInt(10 ** 6, 2 ** 31 - 1), checksum)).events.find((e) => e.type === "BillAdded") as { billId: string };
+    ok(await books.execute(mickey, offer(mine.billId)));
+    expect(await itemsOf(dexter, "paid_you_back")).toEqual([expect.objectContaining({ billId: copy.billId })]);
+    expect([await itemsOf(mickey, "link_as_payback"), await itemsOf(mickey, "paid_you_back")]).toEqual([[], []]);
+    ok(await books.execute(dexter, answer(copy.billId, true)));
+    expect(await claimOf(mine.billId)).toBe(sent);
+    expect([await itemsOf(dexter, "paid_you_back"), await itemsOf(dexter, "link_as_payback"), await itemsOf(mickey, "link_as_payback")]).toEqual([[], [], []]);
   });
 
   it("SubmitClaim is the last safety net: a Draft Claim holding a copy another Claimant holds by file is refused, naming the Bill", async () => {

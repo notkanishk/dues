@@ -5,7 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, heldTwice, isDuplicateCommand, ownsItsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
@@ -630,7 +630,7 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 // constraint behind it (design D5), which reads one key per seller (billSeller) and so misses a GSTIN on one side only.
 // The Claimant's own same file is refused at attach (documentSlice); the Amazon shipment rule (sameShipment) waits for
 // Amazon picks (tasks 5.2). A colleague's copy merged into a Payback, a copy merged by "Same thing" and a Bill left on a
-// closed duplicate block nothing (holdsItsFile).
+// closed duplicate block nothing (anyoneHoldsFile).
 // Each group is the Bills one command would put on a Claim together (on_claim counts the others going on with it).
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], ...groups: (readonly string[])[]) {
   const out: Record<string, Duplicate[]> = {};
@@ -698,10 +698,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const [taken] = await tx.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
   const mine = and(eq(expenses.claimantId, actor.claimantId), live); // a deleted Expense matches nothing
   const named = command.read.expenseId?.trim();
-  // Read deleted or not: the Claimant's own deleted Expense is named as absent, so neither matched nor "isn't one of yours".
-  const [namedRow] = named
-    ? await tx.select({ id: expenses.id, live: sql<boolean>`${live}` }).from(expenses).where(and(eq(expenses.claimantId, actor.claimantId), isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named)))
-    : [];
+  const namedRow = await namedExpenseOf(tx, actor, command);
   const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
   // An Expense closed as a duplicate stands for the one kept (KeepWhich): the reference goes there.
   const referenced = ref
@@ -744,48 +741,6 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
 }
 
 /**
- * "Taken off your draft" (bills.taken_off_draft) is news only while its pair stands unanswered: an answer to its Payback
- * link (a yes, a no, a withdrawn offer, the link's Undo) or the pair coming apart by any path clears it on both sides, so
- * it never comes back with a pair that forms again. Going on a Claim again clears it too (write, BillAddedToClaim).
- */
-// A pair comes apart, or is answered, only through a command that loads one of its Bills: so only the flagged Bills of the
-// slice, or matching one of its Bills by file or by numbered amount, are asked again.
-// ponytail: one read per command, a seq scan of flagged Bills; a partial index on bills (taken_off_draft) if it slows.
-async function clearTakenOff(tx: Tx, events: readonly Event[], slice: Slice) {
-  const held = Object.values(slice.expenses).flatMap((e) => e.bills);
-  if (!held.length) return;
-  const ids = held.map((b) => b.id);
-  const sums = [...new Set(held.flatMap((b) => b.checksum ?? []))];
-  const paise = [...new Set(held.flatMap((b) => (b.billNo !== null && b.amount ? [b.amount.paise] : [])))];
-  const flagged = (
-    await tx
-      .select({ id: bills.id })
-      .from(bills)
-      .leftJoin(documents, eq(documents.paperlessId, bills.paperlessId))
-      .where(
-        and(
-          eq(bills.takenOffDraft, true),
-          or(
-            sql`${bills.id} = any(${sql.param(ids)}::uuid[])`,
-            sums.length ? sql`${documents.checksum} = any(${sql.param(sums)}::text[])` : undefined,
-            paise.length ? sql`${bills.amountPaise} = any(${sql.param(paise)}::bigint[])` : undefined,
-          ),
-        ),
-      )
-  ).map((r) => r.id);
-  if (!flagged.length) return;
-  const linkExpenses = new Set(events.flatMap((e) => (e.type === "PaybackLinked" || e.type === "PaybackLinkUndone" ? [e.expenseId, e.paybackExpenseId] : [])));
-  const answered = new Set([
-    ...events.flatMap((e) => (e.type === "PaybackOfferCleared" ? [e.billId] : [])),
-    ...Object.values(slice.expenses).flatMap((e) => (linkExpenses.has(e.id) ? e.bills.map((b) => b.id) : [])),
-  ]);
-  const pairs = await sharedBills(tx, flagged);
-  const standing = new Set(pairs.filter((p) => !answered.has(p.billId) && !answered.has(p.otherId)).map((p) => p.billId));
-  const stale = flagged.filter((id) => !standing.has(id));
-  if (stale.length) await tx.update(bills).set({ takenOffDraft: false }).where(inArray(bills.id, stale));
-}
-
-/**
  * For LogDocument of a bill: another Claimant's live Bills on a Draft Claim the guard holds twice with it (heldTwice): its
  * file by checksum, and for "Add a bill" onto the Claimant's entry on a draft, its number too, as the entry's guard reads
  * it (entryAttached), so a match by number alone takes the first copy off as a file match does. With their Expense and
@@ -793,13 +748,10 @@ async function clearTakenOff(tx: Tx, events: readonly Event[], slice: Slice) {
  */
 async function firstCopiesOf(q: Tx, actor: Actor, command: LogDocument) {
   if (command.read?.type !== "bill") return [];
-  const name = command.read.expenseId?.trim();
-  const [row] = name
-    ? await q.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, actor.claimantId), live, isUuid(name) ? eq(expenses.id, name) : eq(expenses.reference, name)))
-    : [];
-  const onto = row ? entryAttached((await loadExpenses(q, actor, [row.id]))[0]?.state, command) : undefined;
-  const incoming: Held = {
-    id: onto?.id ?? "",
+  const row = await namedExpenseOf(q, actor, command);
+  const onto = row?.live ? entryAttached((await loadExpenses(q, actor, [row.id]))[0]?.state, command) : undefined;
+  const incoming: Incoming = {
+    ...(onto && { id: onto.id }),
     claimantId: actor.claimantId,
     billNo: onto?.billNo ?? null,
     paise: onto?.amount?.paise ?? null,
@@ -813,7 +765,21 @@ async function firstCopiesOf(q: Tx, actor: Actor, command: LogDocument) {
 }
 
 /**
- * duplicate-guard "Same file": the Claimant's Bill that holds a file with this checksum (holdsItsFile), if any, or their
+ * The Claimant's Expense the document's Expense ID (an id or a Reference) names, with whether it is live. Read deleted or
+ * not: the Claimant's own deleted Expense is named as absent, so neither matched nor "isn't one of yours".
+ */
+async function namedExpenseOf(q: Tx, actor: Actor, command: LogDocument) {
+  const named = command.read.expenseId?.trim();
+  if (!named) return undefined;
+  const [row] = await q
+    .select({ id: expenses.id, live: sql<boolean>`${live}` })
+    .from(expenses)
+    .where(and(eq(expenses.claimantId, actor.claimantId), isUuid(named) ? eq(expenses.id, named) : eq(expenses.reference, named)));
+  return row;
+}
+
+/**
+ * duplicate-guard "Same file": the Claimant's Bill that holds a file with this checksum (uploaderHoldsFile), if any, or their
  * copy on an Expense paid back by a colleague's Payback: the Payback's Bill holds it for the guard (PB2), yet it is still
  * the Claimant's own file, so a second upload of it is refused, never a new Bill held twice with the Payback. Only the
  * Claimant's own: another Claimant's copy is taken in and held by two, the shared block and the Payback prompt (owner Q10,
@@ -825,7 +791,7 @@ async function fileHolder(q: NodePgDatabase | Tx, claimantId: string, checksum: 
     .from(documents)
     .innerJoin(bills, eq(bills.paperlessId, documents.paperlessId))
     .innerJoin(expenses, eq(expenses.id, bills.expenseId))
-    .where(and(eq(expenses.claimantId, claimantId), eq(documents.checksum, checksum.toLowerCase()), ownsItsFile))
+    .where(and(eq(expenses.claimantId, claimantId), eq(documents.checksum, checksum.toLowerCase()), uploaderHoldsFile))
     .limit(1);
   return row?.id;
 }
@@ -1217,10 +1183,10 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(bills).set({ amountPaise: event.amount.paise }).where(eq(bills.id, event.billId));
       return;
     case "BillRemovedFromClaim":
-      await tx.update(bills).set({ claimId: null, ...(event.sameFile && { takenOffDraft: true }) }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ claimId: null }).where(eq(bills.id, event.billId));
       return;
     case "BillAddedToClaim":
-      await tx.update(bills).set({ claimId: event.claimId, takenOffDraft: false }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ claimId: event.claimId }).where(eq(bills.id, event.billId));
       return;
     case "ClaimCreated":
       await tx.insert(claims).values({ id: event.claimId, claimantId: event.claimantId, fundId: event.fundId, createdAt: at });
@@ -1477,8 +1443,6 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
       // The file's checksum on its record, for the same-file rule (a repeat of a taken document changes nothing).
       if (command.type === "LogDocument" && command.checksum && !slice.linked)
         await tx.update(documents).set({ checksum: command.checksum.toLowerCase() }).where(eq(documents.paperlessId, command.paperlessId));
-      // Last, once every row it reads (the checksum above included) is written.
-      await clearTakenOff(tx, decision.events, slice);
     },
   };
 }

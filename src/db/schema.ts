@@ -223,9 +223,6 @@ export const bills = pgTable(
     // The paying Claimant offered to link this Payback Bill to the colleague holding it too (owner PB1); cleared by their
     // answer. Nothing of the colleague's changes until they say yes.
     paybackOffered: boolean("payback_offered").notNull().default(false),
-    // Taken off its Draft Claim when another Claimant's upload of the same file made it a copy held by two (the first copy
-    // never wins, owner Q10); its Link as payback? item says so. False again once it goes on a Claim.
-    takenOffDraft: boolean("taken_off_draft").notNull().default(false),
     // "Same thing" (KeepWhich, owner W3): the Expense closed as a duplicate this Bill moved from, so Undo moves it back.
     // Null again once it moves on (MoveBill, a close's Move it): Undo then counts one fewer than it moved, and refuses.
     movedFrom: uuid("moved_from").references((): AnyPgColumn => expenses.id),

@@ -295,13 +295,6 @@
       "when": 1797212419723,
       "tag": "0041_small_write_offs_claim_names",
       "breakpoints": true
-    },
-    {
-      "idx": 42,
-      "version": "7",
-      "when": 1797218999181,
-      "tag": "0042_bills_taken_off_draft",
-      "breakpoints": true
     }
   ]
 }
