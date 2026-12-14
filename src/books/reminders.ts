@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, type AutoAttach, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
+import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -66,6 +66,14 @@ export type AttentionItem =
  *   used_up: "₹870 no longer expected: this bill covers it."
  *   less:    "₹100 less expected: this bill covers it."
  *   more:    "₹50 expected again: this bill no longer covers it."
+ * of: "expected", a Bill waiting for its invoice; "claimed_without_bill", a line claimed without a bill (on a Draft Claim or
+ * ready to file), never said as expected (proposed words, for the owner to approve):
+ *   used_up: "₹870 claimed without a bill taken off: this bill covers it."
+ *   less:    "₹100 less claimed without a bill: this bill covers it."
+ *   more:    "₹50 more claimed without a bill: this bill no longer covers it."
+ * onUndo: what Undo or Move would cut off a leftover No bill past what it gives back (undoCuts), the Bills since covering
+ * the Payment, so it is said before either is chosen (owner: automatic changes shown before confirm). No words yet: the
+ * owner words them before they are shown.
  */
 export type Notice = {
   readonly notice: "invoice_added";
@@ -76,18 +84,19 @@ export type Notice = {
   readonly vendor: string | null;
   readonly whatFor: string | null;
   readonly stillExpected: Money | null;
-  readonly changed: readonly { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" | "more" }[];
+  readonly changed: readonly { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" | "more"; readonly of: "expected" | "claimed_without_bill" }[];
+  readonly onUndo: readonly Cut[];
 };
 
-/** One Claimant's Notices, from their Expenses and who else holds their Bills (Slice.peers), as UndoAttach reads them. */
-export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"] = {}): Notice[] {
-  const slice = { expenses: Object.fromEntries(expenses.map((e) => [e.id, e])), peers };
+/** One Claimant's Notices, from their Expenses, who else holds their Bills (Slice.peers) and what points at them (Slice.pointedAt), as UndoAttach reads them. */
+export function notices(expenses: readonly ExpenseState[], peers: Slice["peers"] = {}, pointedAt: Slice["pointedAt"] = []): Notice[] {
+  const slice = { expenses: Object.fromEntries(expenses.map((e) => [e.id, e])), peers, pointedAt };
   return expenses.flatMap((e) => {
     const waiting = e.bills.filter((b) => lacksDocument(b) && b.amount);
     const stillExpected = waiting.length ? sum(waiting.map((b) => b.amount!)) : null;
     return e.bills
       .filter((b) => b.autoAttach?.notice && !attachRefusal(slice, e, b))
-      .map((b): Notice => ({ notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected, changed: changedBy(e, b.autoAttach!) }));
+      .map((b): Notice => ({ notice: "invoice_added", title: "Invoice added", expenseId: e.id, billId: b.id, amount: b.amount!, vendor: e.vendor ?? e.payee, whatFor: e.whatFor, stillExpected, changed: changedBy(e, b.autoAttach!), onUndo: undoCuts(e, b) }));
   });
 }
 
@@ -105,7 +114,8 @@ function changedBy(e: ExpenseState, attach: AutoAttach): Notice["changed"] {
     const before = attach.reopened?.includes(billId) ? 0 : u.amount.paise - own.filter((m) => m.billId === billId).reduce((t, m) => t + m.paise, 0);
     const by = now - before;
     if (!by) return [];
-    return [{ billId, amount: { ...u.amount, paise: Math.abs(by) }, change: now === 0 ? "used_up" : by < 0 ? "less" : "more" }];
+    const of = isLeftover(u) ? "claimed_without_bill" : "expected";
+    return [{ billId, amount: { ...u.amount, paise: Math.abs(by) }, change: now === 0 ? "used_up" : by < 0 ? "less" : "more", of }];
   });
 }
 

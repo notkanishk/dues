@@ -204,7 +204,8 @@ export const bills = pgTable(
     cancelReason: text("cancel_reason"),
     // "No more invoices" (W2.9): how an Order's expected Bill was closed out; set while closed out, cleared by undo.
     closedAs: text("closed_as"),
-    // A leftover's No bill (Claim without a bill) names the expected Bill it came from, so undo finds it.
+    // A leftover's No bill (Claim without a bill) names the expected Bill it came from, so undo finds it; itself when it was
+    // claimed with no Bill expected (CloseOrder by its Order).
     fromBillId: uuid("from_bill_id").references((): AnyPgColumn => bills.id),
     // A shortfall's No bill (Claim the difference, owner decision A3b) names the Refund received short; one per Refund.
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),

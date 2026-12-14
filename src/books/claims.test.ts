@@ -744,9 +744,10 @@ describe("Closing per Bill with a document", () => {
     const listed = {
       ok: true,
       events: [
-        { type: "DocumentUnlinked", billId: a.billId, expenseId: a.expenseId, paperlessId: 7, toExpenseId: e209, over: null },
+        // ₹730.00 onto a ₹60.00 entry: said ₹670.00 over, and marked as moved off E-213 (money gaps item 5).
+        { type: "DocumentUnlinked", billId: a.billId, expenseId: a.expenseId, paperlessId: 7, toExpenseId: e209, over: rupees(67000) },
         { type: "BillWithdrawn", billId: a.billId, expenseId: a.expenseId, amount: rupees(73000) },
-        expect.objectContaining({ type: "BillDocumentAttached", billId: e209Bill, expenseId: e209, amount: rupees(73000), paperlessId: 7 }),
+        expect.objectContaining({ type: "BillDocumentAttached", billId: e209Bill, expenseId: e209, amount: rupees(73000), paperlessId: 7, movedOff: a.expenseId }),
         { type: "ExpenseClosed", expenseId: a.expenseId, reason: "duplicate" },
       ],
       jobs: [{ name: "paperless.setTags", data: { billId: e209Bill, paperlessId: 7, addTags: ["reimb:ready"], removeTags: ["inbox"] } }, retag(a.expenseId, [])],

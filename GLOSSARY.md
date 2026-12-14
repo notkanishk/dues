@@ -132,8 +132,12 @@ A screenshot of the Payment itself, used as the Bill when the vendor gives nothi
 _Avoid_: UPI receipt, screenshot
 
 **No bill**:
-A Bill with no document, typed by the Claimant and claimed with a remark: a cash payment, or the part of an Order the seller never invoiced. A document added later turns it into a normal Bill.
+A Bill with no document, typed by the Claimant and claimed with a remark: a cash payment, or the part of an Order's Payment no invoice covers. A document added later turns it into a normal Bill.
 _Avoid_: Cash memo, self-bill
+
+**Entry without a bill**:
+An Expense logged with one No bill for its whole Payment, such as an auto fare paid in cash. "Entry" means only this; a Claim line or a Statement line is never an entry.
+_Avoid_: Cash expense, no-bill expense
 
 ## Getting paid back
 
