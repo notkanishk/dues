@@ -1,5 +1,5 @@
 {
-  "id": "69024446-3095-4615-987e-57039cd7a87d",
+  "id": "9ed4002d-adc2-4c7b-8cac-59a8f7a684cb",
   "prevId": "90f5c0ef-749b-4136-9052-eb8de6ec6d79",
   "version": "7",
   "dialect": "postgresql",
@@ -485,6 +485,52 @@
           "value": "cardinality(\"bills\".\"could_also_be\") > 0"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.claim_names": {
+      "name": "claim_names",
+      "schema": "",
+      "columns": {
+        "claimant_id": {
+          "name": "claimant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "month": {
+          "name": "month",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "given_at": {
+          "name": "given_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "claim_names_claimant_id_name_pk": {
+          "name": "claim_names_claimant_id_name_pk",
+          "columns": [
+            "claimant_id",
+            "name"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.claimants": {
@@ -2418,8 +2464,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "leftover": {
-          "name": "leftover",
+        "small_write_off": {
+          "name": "small_write_off",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
@@ -2539,9 +2585,9 @@
           "name": "write_offs_close_reason",
           "value": "\"write_offs\".\"close_reason\" in ('duplicate', 'written_off')"
         },
-        "write_offs_leftover": {
-          "name": "write_offs_leftover",
-          "value": "not \"write_offs\".\"leftover\" or \"write_offs\".\"close_reason\" = 'written_off'"
+        "write_offs_small_write_off": {
+          "name": "write_offs_small_write_off",
+          "value": "not \"write_offs\".\"small_write_off\" or \"write_offs\".\"close_reason\" = 'written_off'"
         }
       },
       "isRLSEnabled": false

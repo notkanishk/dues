@@ -991,27 +991,41 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(ok(await books.execute(mickey, { type: "MarkReimbursed", claimId: second, reimbursedOn: "2026-12-22" })).events.map((e) => e.type)).toEqual(["BillReimbursed", "ClaimReimbursed"]);
   });
 
-  // Final verify of PR #76, item 1: a name the university saw is never given again.
-  it("A recalled Claim emptied of its last Bill stays as an empty draft holding its name; a later Claim of another Fund is named past it", async () => {
+  // Fix round 1 of PR #77: a name once given is never given again, whatever deletes its Claim (claim_names).
+  /** A Claim built (NameClaim) and submitted ("Sent it?" yes) on 25 Nov, through the commands. */
+  const builtAndSent = async (actor: Actor, billId: string) => {
+    const claimId = claimIdOf(await books.execute(actor, create(billId)));
+    ok(await books.execute(actor, { type: "NameClaim", claimId }));
+    ok(await books.execute(actor, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+    return claimId;
+  };
+  /** The name the Claimant's next build gives: a new draft in another Fund, built. */
+  const nextName = async (actor: Actor) => {
+    const travel = await fund(actor);
+    const b = await entry(actor, 4000);
+    ok(await books.execute(actor, { type: "CorrectExpense", expenseId: b.expenseId, fundId: travel }));
+    const next = claimIdOf(await books.execute(actor, create(b.billId)));
+    const [named] = ok(await books.execute(actor, { type: "NameClaim", claimId: next })).events;
+    return named?.type === "ClaimNamed" ? named.name : null;
+  };
+  it("November1 sent; a draft built as November2; recalling November1 takes in that draft's Bills and removes it: the next build is November3, never November2 again", async () => {
+    const mickey = claimant();
+    const sent = await builtAndSent(mickey, (await entry(mickey, 6000)).billId);
+    const b = await entry(mickey, 5000);
+    const later = claimIdOf(await books.execute(mickey, create(b.billId)));
+    expect(ok(await books.execute(mickey, { type: "NameClaim", claimId: later })).events).toMatchObject([{ type: "ClaimNamed", name: "2026/November2" }]);
+    expect(ok(await books.execute(mickey, { type: "RecallClaim", claimId: sent })).events.map((e) => e.type)).toEqual(["BillAddedToClaim", "DraftClaimRemoved", "ClaimRecalled"]);
+    expect(await nextName(mickey)).toBe("2026/November3");
+  });
+  it.each(["discarded", "emptied of its last Bill"] as const)("November1 sent, recalled, then %s: the draft goes (D3) and the next build is November2, never November1 again", async (how) => {
     const mickey = claimant();
     const a = await entry(mickey, 6000);
-    const sent = claimIdOf(await books.execute(mickey, create(a.billId)));
-    ok(await books.execute(mickey, { type: "NameClaim", claimId: sent }));
-    ok(await books.execute(mickey, { type: "SubmitClaim", claimId: sent, submittedOn: "2026-11-25" }));
+    const sent = await builtAndSent(mickey, a.billId);
     ok(await books.execute(mickey, { type: "RecallClaim", claimId: sent }));
-    const removed = ok(await books.execute(mickey, { type: "RemoveBill", billId: a.billId }));
-    expect(removed.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim"]);
-    expect(await books.claim(mickey, sent)).toMatchObject({ ok: true, claim: { name: "2026/November1", status: "draft", lines: [] } });
-    // An empty draft is not sent.
-    expect(await books.execute(mickey, { type: "SubmitClaim", claimId: sent, submittedOn: "2026-11-26" })).toEqual({ ok: false, reason: "invalid_transition" });
-    const travel = await fund(mickey);
-    const b = await entry(mickey, 4000);
-    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: b.expenseId, fundId: travel }));
-    const next = claimIdOf(await books.execute(mickey, create(b.billId)));
-    expect(ok(await books.execute(mickey, { type: "NameClaim", claimId: next })).events).toMatchObject([{ type: "ClaimNamed", name: "2026/November2" }]);
-    // The kept draft is still its Fund's one draft: a Bill of that Fund goes back onto it, under its name.
-    const c = await entry(mickey, 3000);
-    expect(ok(await books.execute(mickey, create(c.billId))).events).toEqual([{ type: "BillAddedToClaim", billId: c.billId, expenseId: c.expenseId, claimId: sent }]);
+    const gone = ok(await books.execute(mickey, how === "discarded" ? { type: "DiscardClaim", claimId: sent } : { type: "RemoveBill", billId: a.billId }));
+    expect(gone.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", how === "discarded" ? "ClaimDiscarded" : "DraftClaimRemoved"]);
+    expect(await books.claim(mickey, sent)).toEqual({ ok: false, reason: "not_found" });
+    expect(await nextName(mickey)).toBe("2026/November2");
   });
   it.todo("N15: tell the Claimant about a Draft Claim line an invoice lowered after the fact (owner question pending)");
   it.todo("N17: the ready-to-file block on a later bill bigger than a sent Claimed-without-a-bill line (owner question pending)");

@@ -96,8 +96,8 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 - **WHEN** an Expense moves to another Purpose of the same Fund while its Bill is on a draft Claim
 - **THEN** the Bill stays on that Claim and moves to the new Purpose's group
 
-### Requirement: A draft Claim exists only while it holds a Bill or a name
-The system SHALL create a Fund's draft Claim when the first Bill of that Fund is added to a Claim, and SHALL remove the draft in the same action whenever its last Bill leaves it, by any path (removed, returned, closed, moved or detached off it, or its Expense moved to another Fund or left without a "what for"). The removal SHALL be recorded in the audit log and named in the action's result (see platform-foundations "Automatic changes are shown"). No unnamed draft Claim MUST ever be left without a Bill. A draft that holds a name (its package was built, or it was submitted and recalled) is never removed when its last Bill leaves: it stays as an empty draft, its Fund's one draft, so its name stays reserved and is never given to another Claim; an empty draft is not submitted.
+### Requirement: A draft Claim exists only while it holds a Bill
+The system SHALL create a Fund's draft Claim when the first Bill of that Fund is added to a Claim, and SHALL remove the draft in the same action whenever its last Bill leaves it, by any path (removed, returned, closed, moved or detached off it, or its Expense moved to another Fund or left without a "what for"). The removal SHALL be recorded in the audit log and named in the action's result (see platform-foundations "Automatic changes are shown"). No draft Claim MUST ever be left without a Bill.
 
 #### Scenario: First Bill creates the draft
 - **WHEN** a Claimant adds a ready Bill of the Makerspace Fund and the Fund has no draft Claim
@@ -111,10 +111,6 @@ The system SHALL create a Fund's draft Claim when the first Bill of that Fund is
 #### Scenario: Last Bill leaves by another path
 - **WHEN** the only Bill on a draft is returned, or its Expense is closed or moved to another Fund
 - **THEN** the draft is removed in the same action, and the result names it
-
-#### Scenario: A recalled Claim emptied keeps its name
-- **WHEN** Claim 2026/November1 is recalled and its only Bill then leaves it, by any path
-- **THEN** it stays as an empty draft named 2026/November1, and the Claimant's next Claim named that month is 2026/November2
 
 #### Scenario: Other Bills keep the draft
 - **WHEN** one of two Bills on a draft leaves it
@@ -411,7 +407,7 @@ The system SHALL, after the draft or download, ask "Sent it?", and a yes SHALL m
 - **THEN** the Claim stays a draft
 
 ### Requirement: Claim naming
-The system SHALL assign a Claim its name when its submission package is built, as the build year and month name plus the sequence among that Claimant's named Claims of that month (for example 2026/November1) following the Fund's claim-name pattern, the month being taken in the Claimant's time zone, because the Fund's mail can carry it as {claim_name}. If the package is rebuilt in a later month before the Claim is marked submitted, the system SHALL rename it for that month and rebuild the package. Once the Claim is marked submitted its name MUST never change, including after a recall. A Claim without a built package MUST show only "Draft".
+The system SHALL assign a Claim its name when its submission package is built, as the build year and month name plus the sequence among the names that Claimant was ever given that month (for example 2026/November1) following the Fund's claim-name pattern, the month being taken in the Claimant's time zone, because the Fund's mail can carry it as {claim_name}. If the package is rebuilt in a later month before the Claim is marked submitted, the system SHALL rename it for that month and rebuild the package. Once the Claim is marked submitted its name MUST never change, including after a recall. A name once given MUST never be given to another of that Claimant's Claims, whatever removed the Claim that held it (discarded, its last Bill gone, or its draft removed on a recall), because a built package may have been mailed under it. A Claim without a built package MUST show only "Draft".
 
 #### Scenario: First of the month
 - **WHEN** a Claimant builds the package of their first Claim in November
@@ -436,6 +432,14 @@ The system SHALL assign a Claim its name when its submission package is built, a
 #### Scenario: Draft unnamed
 - **WHEN** a Claim is a draft whose package was never built
 - **THEN** it is shown as "Draft"
+
+#### Scenario: A name is never given again
+- **WHEN** 2026/November1 is submitted, a draft of the same Fund is built as 2026/November2, and recalling 2026/November1 takes in that draft's Bills and removes it
+- **THEN** the Claimant's next Claim built in November is 2026/November3
+
+#### Scenario: Name of a removed Claim
+- **WHEN** 2026/November1 is submitted, recalled, and then discarded or emptied of its last Bill, so its draft goes
+- **THEN** the Claimant's next Claim built in November is 2026/November2, never 2026/November1
 
 ### Requirement: Submitting a Claim
 The system SHALL move a draft Claim to submitted when the Claimant marks it submitted after sending, recording the submission date and, in one paperless call, setting the Claim field and tag `reimb:claimed` on the Bills' documents and the Claim form document, and the Bills MUST be claimed.

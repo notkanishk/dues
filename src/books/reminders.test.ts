@@ -40,7 +40,7 @@ const expense = (e: Partial<AttentionExpense> = {}): AttentionExpense => ({
   paymentMethodId: null,
   bills: [bill()],
   refunds: [],
-  writtenOff: rupees(0),
+  writtenOff: rupees(0), smallWriteOffs: [],
   loggedAt: new Date(NOW.getTime() - HOUR),
   ...e,
 });

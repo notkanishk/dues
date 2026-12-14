@@ -1,2 +1,0 @@
-ALTER TABLE "write_offs" ADD COLUMN "leftover" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-ALTER TABLE "write_offs" ADD CONSTRAINT "write_offs_leftover" CHECK (not "write_offs"."leftover" or "write_offs"."close_reason" = 'written_off');

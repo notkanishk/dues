@@ -488,8 +488,7 @@ describe("Undo of the link", () => {
     const { mickey, dexter, theirs, claimId } = world;
     ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
     const preview = await books.preview(mickey, undo(world.payback.billId));
-    // Emptied, the recalled Claim stays: a draft holding its name is never removed.
-    expect(preview.ok && preview.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMergeUndone", "PaybackLinkUndone"]);
+    expect(preview.ok && preview.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "BillMergeUndone", "PaybackLinkUndone", "DraftClaimRemoved"]);
     ok(await books.execute(dexter, undo(theirs.billId)));
     expect(await expenseRead(dexter, theirs.expenseId)).toMatchObject({ status: "open", bills: [expect.objectContaining({ id: theirs.billId, status: "ready" })] });
   });

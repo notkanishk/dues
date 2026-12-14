@@ -71,7 +71,7 @@ export type AttentionItem =
  *   used_up: "₹870 claimed without a bill taken off: this bill covers it."
  *   less:    "₹100 less claimed without a bill: this bill covers it."
  *   more:    "₹50 more claimed without a bill: this bill no longer covers it."
- * onUndo: what Undo or Move would cut off a leftover No bill past what it gives back (undoCuts), the Bills since covering
+ * onUndo: what Undo or Move would cut off a line Claimed without a bill past what it gives back (undoCuts), the Bills since covering
  * the Payment, so it is said before either is chosen (owner: automatic changes shown before confirm). No words yet: the
  * owner words them before they are shown.
  */

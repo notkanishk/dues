@@ -489,6 +489,10 @@ The system SHALL treat "No more invoices" as "stop waiting" and ask one question
 - **WHEN** ₹5.00 of an Order's Payment is uncovered with no Bill expected, the Claimant says yes to "Close the order?", and later undoes it, even after the Payment was corrected
 - **THEN** exactly the ₹5.00 written off leaves Σ written off and counts in the Open amount again, so it is asked again; nothing is written off twice or left behind
 
+#### Scenario: Two small write-offs, undone one at a time
+- **WHEN** ₹5.00 was written off by "Close the order?", the Payment was then corrected up ₹3.00 and that ₹3.00 written off too, and the Claimant undoes on the Order page
+- **THEN** each Undo takes back one write-off, the latest first: ₹3.00 is open again, and a second Undo opens the ₹5.00
+
 #### Scenario: Never silent
 - **WHEN** a leftover under ₹10 exists and the Claimant does not answer
 - **THEN** the Order stays open

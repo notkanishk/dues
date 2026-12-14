@@ -1,8 +1,8 @@
 // Claim naming inside Books (claims "Claim naming"; tasks 4.5, 4.6): a draft's name is given when its package is built,
 // stored with its month, and frozen once submitted. The rule is the pure `claimName`; this is its command, as Purposes.
-import { and, eq, isNotNull, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { claimName, type Named } from "@/src/claims/claims";
-import { claims, funds } from "@/src/db/schema";
+import { claimNames, claims, funds } from "@/src/db/schema";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
 import { isUuid } from "./funds";
@@ -20,7 +20,7 @@ export type ClaimNamed = { readonly type: "ClaimNamed"; readonly claimId: string
 export const DEFAULT_CLAIM_NAME = "{Month}{n}";
 
 type ClaimRow = Pick<typeof claims.$inferSelect, "id" | "claimantId" | "status" | "name" | "nameMonth" | "submittedOn">;
-/** The Claim the Actor reaches (absent: not_found), its Fund's pattern, its Claimant's zone and other named Claims. */
+/** The Claim the Actor reaches (absent: not_found), its Fund's pattern, its Claimant's zone and every name ever given them. */
 export type NameSlice = { readonly claim: ClaimRow | null; readonly pattern: string | null; readonly zone: string; readonly others: readonly Named[]; readonly expected?: string };
 
 /** Pure: the name a build gives, as an event; none when it keeps the name it has. */
@@ -52,15 +52,16 @@ export async function loadNameSlice(tx: Tx, actor: Actor, command: NameClaim, zo
   const [claim] = await reached(tx, actor, command.claimId);
   if (!claim) return { claim: null, pattern: null, zone: "", others: [] };
   const [fund] = await tx.select({ pattern: funds.claimNamePattern }).from(funds).where(eq(funds.id, claim.fundId));
-  const others = await tx
-    .select({ name: claims.name, month: claims.nameMonth })
-    .from(claims)
-    .where(and(eq(claims.claimantId, claim.claimantId), ne(claims.id, claim.id), isNotNull(claims.name)));
-  return { claim, pattern: fund?.pattern ?? null, zone: await zoneOf(claim.claimantId), others: others as Named[], expected: command.name };
+  const others: Named[] = await tx.select({ name: claimNames.name, month: claimNames.month }).from(claimNames).where(eq(claimNames.claimantId, claim.claimantId));
+  return { claim, pattern: fund?.pattern ?? null, zone: await zoneOf(claim.claimantId), others, expected: command.name };
 }
 
 /** Audit entries (D2): the Claim's Claimant owns it; from and to are its label before and after. */
 export const claimNameEntries = (events: readonly ClaimNamed[]) =>
   events.map((event) => ({ ownerId: event.claimantId, event: event.type, entity: "claim", entityId: event.claimId, fromState: event.previous ?? "Draft", toState: event.name, payload: event }));
 
-export const writeClaimName = (tx: Tx, event: ClaimNamed) => tx.update(claims).set({ name: event.name, nameMonth: event.month }).where(eq(claims.id, event.claimId));
+/** The Claim takes the name, and claim_names keeps it for good in the same transaction: never given again (claimName). */
+export async function writeClaimName(tx: Tx, event: ClaimNamed, at: Date) {
+  await tx.update(claims).set({ name: event.name, nameMonth: event.month }).where(eq(claims.id, event.claimId));
+  await tx.insert(claimNames).values({ claimantId: event.claimantId, name: event.name, month: event.month, givenAt: at });
+}
