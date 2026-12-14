@@ -5376,6 +5376,17 @@ describe("Money answers, 15 Dec 2026", () => {
           expect(decision.ok && decision.events).toContainEqual({ type: "SentLineDiffers", expenseId: "e-1", amount: rupees(5000), way: "claimed_twice" });
         });
 
+        it("N17: KeepWhich had moved the covered ₹50.00 bill in from duplicate e-5; UndoKeepWhich takes it back there: the ₹50.00 claimed twice is listed, as Detach lists it", () => {
+          // As after KeepWhich kept e-1 and moved j-1 in from e-5 (paid ₹50.00), whose Payment matched the kept one's.
+          const s = jUnsentKSent();
+          const e1 = s.expenses["e-1"]!;
+          const e5 = { ...expense({ id: "e-5", amount: rupees(5000), bills: [] }), closedReason: "duplicate", duplicateOf: "e-1", duplicateKeptPaid: e1.amount, duplicateMoved: 1 } as ExpenseState;
+          const kept = { ...e1, bills: e1.bills.map((b) => (b.id === "j-1" ? { ...b, movedFrom: "e-5" } : b)) };
+          const { decision } = run({ ...s, expenses: { ...s.expenses, "e-1": kept, "e-5": e5 } }, { type: "UndoKeepWhich", expenseId: "e-5" });
+          expect(decision.ok && decision.events).toContainEqual({ type: "BillMoveFromDuplicateUndone", billId: "j-1", fromExpenseId: "e-1", toExpenseId: "e-5" });
+          expect(decision.ok && decision.events).toContainEqual({ type: "SentLineDiffers", expenseId: "e-1", amount: rupees(5000), way: "claimed_twice" });
+        });
+
         it("N13: ₹2,000.00 moved onto the ₹2,500.00 cash entry, its Payment corrected to ₹1,000.00, moved back: its own line ₹1,000.00, never ₹2,500.00; the ₹1,500.00 not given back is listed and stays the Order's open amount", () => {
           const base = leftoverOrder(500000, 300000);
           const into = run({ ...base, expenses: { ...base.expenses, "e-2": cashEntry(250000) } }, { type: "MoveBill", billId: "n-1", toExpenseId: "e-2" }).slice;

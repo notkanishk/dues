@@ -3223,10 +3223,11 @@ function sentLinesDiffer(prior: Slice, after: Slice): Event[] {
   });
 }
 /**
- * A Bill leaving its Expense, by whatever command (Move, Detach, Return, an attach undone or moved): each is checked for a gap it
- * opens between sent lines and the Bills (sentLinesDiffer), in one place.
+ * A Bill leaving its Expense, by whatever command (Move, Detach, Return, an attach undone or moved, a KeepWhich undone): each is
+ * checked for a gap it opens between sent lines and the Bills (sentLinesDiffer), in one place.
  */
-const takesBillOff = (e: Event) => e.type === "BillMoved" || e.type === "DocumentUnlinked" || (e.type === "BillCancelled" && e.reason === "returned");
+const takesBillOff = (e: Event) =>
+  e.type === "BillMoved" || e.type === "BillMoveFromDuplicateUndone" || e.type === "DocumentUnlinked" || (e.type === "BillCancelled" && e.reason === "returned");
 /** What lines Claimed without a bill back for Bills sent less (CoverSent): never lowered below it while those stay sent. */
 const sentCovers = (expense: ExpenseState) => expense.bills.reduce((t, b) => t + (locked(b) ? (b.sentCover?.paise ?? 0) : 0), 0);
 /**
