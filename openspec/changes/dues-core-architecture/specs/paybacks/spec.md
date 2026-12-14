@@ -109,7 +109,7 @@ The system SHALL let either Claimant, and no admin for them, undo the link, reop
 - **THEN** the undo is allowed again
 
 ### Requirement: Unlinked shared Bill blocks both Claimants
-The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match, or the same file, owner Q10, 13 Dec 2026) and no Payback link exists, block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
+The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match, or the same file, owner Q10, 13 Dec 2026) and no Payback link exists, unless every holder said a share that fits (see "Several people paid one bill") or an admin picked who claims (see "An admin picks who claims"), block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
 
 #### Scenario: Both blocked
 - **WHEN** Claimants A and B each hold the same ₹900.00 Bill with no Payback link
@@ -152,6 +152,88 @@ The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match
 #### Scenario: This was a Payback
 - **WHEN** two Claimants hold the same Bill and neither logged a Payback
 - **THEN** both are offered "this was a Payback", which makes their own Expense the Payback
+
+### Requirement: Several people paid one bill
+The system SHALL let each holder of a Bill several Claimants hold say "I paid only part of this bill" and enter their share, more than nothing and less than the bill, and SHALL claim each such Bill at its share, remarked "Part of bill ₹6,000.00" on its Claim line, and count it at its share in its Expense's Open amount (owner N18, 15 Dec 2026). The shares of all holders together MUST never be more than the bill: a share that would take them past it is refused, saying how much of the bill is left. Once every holder has said a share and they fit, no holder's copy blocks another's, on a Claim or not, and they are not asked "Link as payback?"; until then all stay blocked as an unlinked shared Bill, and the item names every holder who still has to say their share. With three or more holders and no share said yet, the item invites each to say their share or ask an admin to pick who claims it. A share is said only for a Bill another Claimant holds too: alone it is refused, saying so. Every change of a share is checked against every other live holder's share, whether theirs already fit or not. Saying the same share again changes nothing. With a share said, its line is the share and never more: "paid more than the bill" does not apply (who paid more raises their share within what is left). A Draft Claim line that moves because its share changed is listed before confirming and in the result. "I paid all of it" takes a share back, refused while its Bill is on a Draft Claim and another holder's copy is on a Claim (two Claims would hold the whole bill). A share cannot be set or changed while its Bill is on a submitted or reimbursed Claim, or in a Payback offer or link. The Payback link stays for the case where one person paid it all: a share does not refuse the offer, and once the link is made every share on the bill is cleared, each listed before confirming and in the result, and the payer claims the whole bill. The offer and its yes MUST be refused while the payer's copy is on a submitted or reimbursed Claim at a share (recall it first): a sent line never changes; a payer's sent copy without a share links and its line stays. Paid more than a share leaves the difference as the Expense's Open amount, a Mismatch, never lost (who paid more raises their share within what is left). A share as much as the bill or more counts as the whole bill. Both claims carry the same file. Works for any number of holders.
+
+#### Scenario: Each claims their own share
+- **WHEN** Mickey and Dexter each paid ₹3,000.00 of a ₹6,000.00 bill, both hold its file, and each says their share is ₹3,000.00
+- **THEN** each can claim their Bill, each line at ₹3,000.00 remarked "Part of bill ₹6,000.00"
+
+#### Scenario: One share said
+- **WHEN** Mickey says his share is ₹2,500.00 and Dexter has said none
+- **THEN** neither can claim it; Mickey waits for Dexter, and Dexter is asked to say his share, ₹3,500.00 being left
+
+#### Scenario: Shares past the bill
+- **WHEN** Mickey's share is ₹4,000.00 and Dexter says ₹3,000.00 of a ₹6,000.00 bill
+- **THEN** Dexter's share is refused, saying ₹2,000.00 is left, and nothing changes
+
+#### Scenario: Three people
+- **WHEN** three people each say a share of ₹2,000.00 of a ₹6,000.00 bill
+- **THEN** all three can claim their Bill
+
+#### Scenario: Raised past the bill once the shares fit
+- **WHEN** Mickey's and Dexter's shares of ₹3,000.00 each fit a ₹6,000.00 bill and Mickey raises his to ₹5,999.00
+- **THEN** it is refused, saying ₹3,000.00 is left
+
+#### Scenario: Paid more with a share
+- **WHEN** Mickey paid ₹3,500.00 with a reason and his share of the ₹6,000.00 bill is ₹3,000.00
+- **THEN** his line is ₹3,000.00, remarked "Part of bill ₹6,000.00"
+
+#### Scenario: A Payback link clears the shares
+- **WHEN** Mickey and Dexter each said ₹3,000.00 of a ₹6,000.00 bill, then Mickey offers the Payback link and Dexter says yes
+- **THEN** both shares are cleared, each listed, and Mickey claims ₹6,000.00
+
+#### Scenario: A Payback link while the payer's share is sent
+- **WHEN** Mickey's copy is on his submitted Claim at his ₹2,500.00 share of a ₹6,000.00 bill and he offers the Payback link, or Dexter says yes to one offered before
+- **THEN** it is refused as on a sent claim, and the sent line stays ₹2,500.00
+
+#### Scenario: Paid more than the share
+- **WHEN** Mickey paid ₹3,500.00 and his share of the ₹6,000.00 bill is ₹3,000.00
+- **THEN** his Expense's Open amount is ₹500.00, a Mismatch
+
+#### Scenario: Taken back while the other copy is on a Claim
+- **WHEN** Mickey's copy is on his Draft Claim at his share, Dexter's is on a Claim, and Mickey says "I paid all of it"
+- **THEN** it is refused as already on a claim, and nothing changes
+
+### Requirement: An admin picks who claims
+The system SHALL let an admin, and no holder, pick which holder claims a Bill three or more Claimants hold (owner N19, 15 Dec 2026). Every other holder's copy is passed over: taken off its Draft Claim, never claimed (blocked, naming who claims it), out of every other guard and prompt, and its Claimant is told once by a Notice, "Someone else claims this bill", naming who. The picked copy is no longer blocked by them. The passed-over Notice says when the copy was taken off its Draft Claim. The picked holder is told too, "You claim this bill", naming the admin who picked. A share the picked holder said is cleared by the pick, listed before confirming and in the result, and their Notice says so: they claim the whole bill; a pick MUST be refused while that share is on a submitted or reimbursed Claim. The admin MAY pick again, which frees the newly picked copy and passes over the one picked before. A pick MUST be refused with two holders (theirs are the Payback link and shares), once every holder said a share and they fit (nobody is blocked), and while another holder's copy is on a submitted or reimbursed Claim. A pick holds only while the picked copy is live and as it was picked: when it goes (its Expense deleted or closed as a duplicate, the Bill cancelled, merged or its row gone), or its total, bill number or file changes, the pick ends, listed before confirming and in the result; each passed-over copy is held again under the usual rules (shares, a Payback link, or a new pick while three or more hold it), and its Claimant is told by a Notice, "The pick for this bill ended"; the picked holder's "You claim this bill" ends too, replaced by the same Notice and listed like the others. While a pick holds, a share on the picked copy MUST be refused, saying an admin picked them to claim the whole bill; a holder whose copy arrives after the pick is blocked as an unlinked shared Bill whatever share they say, does not block the picked copy, and is told an admin picked who claims it (they may ask an admin to pick again). A change to the picked copy's total, bill number or file while it is on a submitted or reimbursed Claim MUST be refused instead: a sent line never changes. The pick, each passed-over copy and each ended pick are audited in their Claimant's books.
+
+#### Scenario: Admin picks
+- **WHEN** Mickey, Dexter and Courage hold one bill and an admin picks Dexter's copy
+- **THEN** Dexter can claim it; Mickey and Courage cannot, are told "Someone else claims this bill" naming Dexter, and are no longer asked "Link as payback?"
+
+#### Scenario: A holder cannot pick
+- **WHEN** a holder who is not an admin picks
+- **THEN** the pick is refused
+
+#### Scenario: Two holders
+- **WHEN** only two Claimants hold the bill
+- **THEN** a pick is refused
+
+#### Scenario: Picked again
+- **WHEN** the admin picks Mickey's copy after Dexter's
+- **THEN** Mickey can claim it and Dexter's copy is passed over
+
+#### Scenario: Shares already fit
+- **WHEN** Mickey, Dexter and Courage each said ₹2,000.00 of a ₹6,000.00 bill and an admin picks
+- **THEN** the pick is refused: their shares already add up to no more than the bill, so nobody is blocked
+
+#### Scenario: The picked copy goes
+- **WHEN** an admin picked Dexter's copy and Dexter deletes that Expense
+- **THEN** the pick ends, listed with the delete; Mickey and Courage hold the bill again under the usual rules, each told "The pick for this bill ended"
+
+#### Scenario: The picked holder had said a share
+- **WHEN** Mickey said ₹2,000.00 of a ₹6,000.00 bill that Dexter and Courage also hold, and an admin picks Mickey
+- **THEN** Mickey's share is cleared, listed, he claims ₹6,000.00, and his Notice says his share was cleared
+
+#### Scenario: A fourth holder after the pick
+- **WHEN** an admin picked Dexter's copy of a ₹6,000.00 bill Mickey and Courage also hold, then Johnny logs the same file and says his share is ₹1,000.00, and Dexter says his is ₹1,000.00
+- **THEN** Dexter's share is refused, as an admin picked him to claim the whole bill; Johnny cannot claim it and is told an admin picked who claims it; Dexter claims ₹6,000.00 once
+
+#### Scenario: The picked copy is corrected
+- **WHEN** an admin picked Dexter's copy and Dexter corrects its total to ₹600.00
+- **THEN** the pick ends, listed with the correction, and Mickey, Courage and Dexter are told "The pick for this bill ended"; had Dexter's copy been on a sent Claim, the correction is refused
 
 ### Requirement: Payback is not a duplicate
 The system SHALL treat a Payback and the colleague's linked Expense as one purchase, and MUST NOT report them as duplicates of each other. See duplicate-guard.

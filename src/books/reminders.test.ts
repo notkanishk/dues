@@ -237,7 +237,7 @@ describe("Check match and Claim unpaid", () => {
     // Why no link can be made, instead of offer or waiting (orchestrator, 13 Dec 2026).
     expect(itemsFor({ shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "fix_expense" })]); // their yes would be refused (PB3)
     expect(itemsFor({ shared: [{ ...shared[0]!, otherPayback: true }] })).toEqual([expect.objectContaining({ next: "both_paybacks" })]);
-    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "three_holders" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "share_or_pick" })]);
     expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
     expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
     // The payer's own Expense a draft or closed: the offer would be refused, so "can't link", not "offer".
@@ -390,5 +390,20 @@ describe("Ageing in the Claimant's zone", () => {
     const justAfterMidnight = new Date("2026-12-08T19:00:00Z");
     expect(itemsFor({ expenses: [expense({ paidOn: "2026-12-01" })] }, justAfterMidnight)).toMatchObject([{ rule: "goods_late", days: 8 }]);
     expect(attentionItems(snapshot({ expenses: [expense({ paidOn: "2026-12-01" })] }), justAfterMidnight, "UTC")).toEqual([]);
+  });
+});
+
+describe("a newcomer after a pick (PR #84 round 4 verify)", () => {
+  const r = (paise: number) => ({ paise, currency: "INR" as const });
+  const row = (otherClaimantId: string, picked: boolean) => ({
+    billId: "bJ", otherClaimantId, otherOffered: false, otherPayback: false, otherOpen: true, payback: false, offered: false, claimed: false,
+    otherHolders: 1, otherPayment: r(600000), vendor: "Sample Tools", ...(picked && { otherPicked: true }),
+    shares: { own: true, others: "none", left: r(600000), unsaid: ["B", "D"], fit: false },
+  });
+  it("is told an admin picked, whichever holder's row comes first (never asked to wait for shares that can't free it)", () => {
+    for (const shared of [[row("D", true), row("B", false)], [row("B", false), row("D", true)]]) {
+      const items = itemsFor({ shared } as unknown as Partial<AttentionSnapshot>);
+      expect(items.filter((i) => i.rule === "link_as_payback")).toEqual([expect.objectContaining({ billId: "bJ", next: "picked" })]);
+    }
   });
 });
