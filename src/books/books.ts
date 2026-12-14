@@ -34,6 +34,7 @@ import {
   decide,
   orderPage,
   deriveBill,
+  shownBill,
   awaitsDocument,
   deriveExpense,
   deriveRefund,
@@ -178,6 +179,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         remarks: b.remarks,
         paidMoreReason: b.paidMoreReason,
         sentPaidMore: money(b.sentPaidMorePaise, b.currency),
+        sentCover: money(b.sentCoverPaise, b.currency),
+        entryTaken: money(b.entryTakenPaise, b.currency),
         paidMoreFor: money(b.paidMoreForPaise, b.currency),
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
@@ -226,6 +229,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
       deleted: row.deletedAt !== null,
+      byMoveOf: row.removedByMoveOf,
+      ...(row.source === "document" && { source: "document" as const }),
       vendor: row.vendor,
       orderRef: row.orderRef,
       proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
@@ -342,8 +347,12 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const closed = await tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.duplicateOf, command.expenseId));
       return [0, [command.expenseId, ...closed.map((r) => r.id)]];
     }
-    case "UndoDeleteExpense":
-      return [0, [command.expenseId]];
+    case "UndoDeleteExpense": {
+      // And the Expense now holding the bill whose Move removed it (owner N8): the Undo moves that bill back, as MoveBill would.
+      if (!isUuid(command.expenseId)) return [0, []];
+      const [row] = await tx.select({ billId: expenses.removedByMoveOf }).from(expenses).where(eq(expenses.id, command.expenseId));
+      return row?.billId ? [1, [command.expenseId, ...(await expenseOf(tx, bills, row.billId))]] : [0, [command.expenseId]];
+    }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
       // draft (C3).
@@ -452,6 +461,10 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
       return closeMoves(command).map(([billId]) => billId);
     case "RecallClaim": // none, but its Fund's draft, if one was made since, joins it (C3)
       return [];
+    case "UndoDeleteExpense": { // the bill a Move took from it moves back, as MoveBill's (N8)
+      const moved = expenses[command.expenseId]?.byMoveOf;
+      return moved ? [moved] : null;
+    }
     default:
       return null;
   }
@@ -475,7 +488,8 @@ async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Pro
   return rows;
 }
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense"]);
+// MoveBill: an Expense Intake made from the moved bill goes with it only while it holds no payment proof (owner N8).
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "UndoDeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
@@ -939,6 +953,15 @@ async function expenseOf(tx: Tx, table: typeof bills | typeof refunds, id: strin
   return (await tx.select({ id: table.expenseId }).from(table).where(eq(table.id, id))).map((r) => r.id);
 }
 
+/**
+ * What a Bill's Claim line reads, for every read model that shows it: the amount less partial Refunds claimed net (O4) and
+ * the part a line Claimed without a bill already claims (N17), with its remark.
+ */
+const claimLine = (expense: ExpenseState, billId: string) => {
+  const { amount, remark } = claimable(expense, billId);
+  return { claimable: amount, claimRemark: remark };
+};
+
 /** An event would change a Claimant whose lock is not held (an admin moved the Bill after the owners were read): rerun. */
 class OwnersMoved extends Error {}
 
@@ -962,6 +985,9 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseClosed":
     case "ExpenseDeleted":
     case "ExpenseRestored":
+    case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
+    case "EntryLineHeldBack":
     case "ExpenseRemainderWrittenOff":
     case "SmallWriteOffWithdrawn":
     case "PaybackLinked":
@@ -1012,6 +1038,7 @@ function entityOf(event: Event): [Entity, string] {
     case "BillAddedToClaim":
     case "BillLeftOnClaim":
     case "PaidMoreSent":
+    case "CoverSent":
     case "DraftLineChanged":
       return ["bill", event.billId];
     case "RefundExpected":
@@ -1091,13 +1118,19 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
       await tx.update(claims).set({ status: "draft", totalPaise: null }).where(eq(claims.id, event.claimId));
-      // Back on a draft, its Bills are claimed as their Expenses now stand (PaidMoreSent holds only while sent).
-      await tx.update(bills).set({ sentPaidMorePaise: null }).where(eq(bills.claimId, event.claimId));
+      // Back on a draft, its Bills are claimed as their Expenses now stand (PaidMoreSent and CoverSent hold only while sent).
+      await tx.update(bills).set({ sentPaidMorePaise: null, sentCoverPaise: null }).where(eq(bills.claimId, event.claimId));
       return;
     case "PaidMoreSent":
       await tx.update(bills).set({ sentPaidMorePaise: event.amount.paise }).where(eq(bills.id, event.billId));
       return;
+    case "CoverSent":
+      await tx.update(bills).set({ sentCoverPaise: event.amount.paise }).where(eq(bills.id, event.billId));
+      return;
     case "DraftLineChanged":
+    case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
+    case "EntryLineHeldBack":
       return; // a listing only: the line is derived (D3)
     case "ClaimReimbursed":
       await tx.update(claims).set({ status: "reimbursed", reimbursedOn: event.reimbursedOn, receivedPaise: event.received.paise }).where(eq(claims.id, event.claimId));
@@ -1209,7 +1242,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, entryTakenPaise: event.entryTaken?.paise ?? null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
@@ -1350,7 +1383,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "ExpenseDeleted":
     case "ExpenseRestored":
-      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null }).where(eq(expenses.id, event.expenseId));
+      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null, removedByMoveOf: (event.type === "ExpenseDeleted" && event.byMoveOf) || null }).where(eq(expenses.id, event.expenseId));
       return;
     case "PaybackOffered":
     case "PaybackOfferCleared":
@@ -2015,7 +2048,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           notes: row.notes,
           duplicateNotes,
           source: row.source,
-          bills: billStates.map((b) => ({ b, line: claimable(state, b.id) })).map(({ b, line }) => ({
+          bills: billStates.map((b) => ({
             id: b.id,
             reference: b.reference,
             kind: b.kind,
@@ -2033,10 +2066,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
-            status: deriveBill(b),
-            // What its Claim line reads (O4): the amount less partial Refunds claimed net, and its remark.
-            claimable: line.amount,
-            claimRemark: line.remark,
+            status: shownBill(b),
+            ...claimLine(state, b.id),
           })),
           refunds: refundStates.map((r) => ({
             id: r.id,
@@ -2070,7 +2101,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ok: true as const,
         bills: read.bills.map(({ billId, ...asked }) => {
           const b = found.bills.find((x) => x.id === billId)!;
-          return { billId, reference: b.reference, amount: b.amount, status: deriveBill(b), ...asked }; // choices, and recallFirst on a submitted Claim
+          return { billId, reference: b.reference, amount: b.amount, status: shownBill(b), ...asked }; // choices, and recallFirst on a submitted Claim
         }),
         keepAtMost: read.keepAtMost,
         refunds: read.refunds.map((refundId) => {
@@ -2128,6 +2159,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
               differs: b.differs,
               fulfilledOn: b.fulfilledOn,
               status,
+              ...claimLine(state, b.id),
               commands,
             };
           }),

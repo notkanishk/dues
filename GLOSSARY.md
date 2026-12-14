@@ -96,7 +96,7 @@ A Bill whose goods have all arrived (or whose service is done). Only Fulfilled B
 _Avoid_: Delivered, complete
 
 **Used up** (of a Bill):
-A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was.
+A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was. People read it as "Covered by another bill", never "cancelled".
 _Avoid_: Consumed, absorbed, fulfilled
 
 **Check**:
@@ -136,7 +136,7 @@ A Bill with no document, typed by the Claimant and claimed with a remark: a cash
 _Avoid_: Cash memo, self-bill
 
 **Claimed without a bill**:
-The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up.
+The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up. Once the line is sent on a Claim it stays exactly as sent; a later invoice then claims only what it adds beyond the line (the difference), and later invoices share the line in the order they arrive. Moved onto an Entry without a bill, the line lowers the entry's own No bill by as much (never another moved line), which reads "Claimed on the moved line"; moved off again, the entry gets back exactly what that line took.
 _Avoid_: Leftover No bill
 
 **Entry without a bill**:
