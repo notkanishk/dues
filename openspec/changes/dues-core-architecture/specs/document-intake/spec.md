@@ -136,11 +136,15 @@ The system SHALL extract from a bill the vendor, Bill number, Bill date and tota
 - **AND** the Bill is not ready until the blank is entered
 
 ### Requirement: Duplicate files and bills at intake
-The system SHALL consult duplicate-guard before attaching a Bill, and a file already linked to another Bill MUST NOT be attached again.
+The system SHALL consult duplicate-guard before attaching a Bill, and a file already linked to another Bill of the same Claimant MUST NOT be attached again. A file already linked to another Claimant's Bill SHALL be taken in, never refused: the two Bills are held by two Claimants (paybacks "Unlinked shared Bill blocks both Claimants"; owner Q10, 13 Dec 2026).
 
 #### Scenario: Same file twice
-- **WHEN** a document with the checksum of a file already linked to a Bill arrives
+- **WHEN** a document with the checksum of a file already linked to a Bill of the same Claimant arrives
 - **THEN** it is not attached to a second Bill and the Claimant is told which Bill holds it
+
+#### Scenario: Same file from two people
+- **WHEN** a document with the checksum of a file already linked to another Claimant's Bill arrives
+- **THEN** it is taken in like any bill, and both Claimants see "Link as payback?" instead of a refusal (owner Q10, 13 Dec 2026)
 
 ### Requirement: Write-back to paperless-ngx
 The system SHALL, after a document is linked, remove the `inbox` tag, set the document type, set the correspondent to the vendor, fill the custom fields (Expense ID, Bill ID, Amount, Bill number, Claim) and set the tag `reimb:ready`, a Payment proof not marked as the Bill SHALL lose `inbox` and get its Expense ID but no `reimb:*` tag, and the tracker MUST remain the record of truth if paperless-ngx metadata disagrees.

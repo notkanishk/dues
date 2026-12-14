@@ -584,7 +584,12 @@ export type Event =
   | { readonly type: "ExpectedBillReduced"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
   | { readonly type: "ExpectedBillIncreased"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
-  | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string }
+  /**
+   * sameFile: taken off its Draft Claim because an upload made it a copy held by two: another Claimant's of the same file
+   * (the first copy never wins), or this one's onto its entry, the file or number another Claimant's (owner Q10; paybacks
+   * "Unlinked shared Bill blocks both Claimants"); its Link as payback? item says so.
+   */
+  | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string; readonly sameFile?: true }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
   | ClaimEvent
   /** Its Claim was reimbursed: its Claim line (amount) is appended to the Ledger, once per Bill (D9). */
@@ -819,6 +824,8 @@ export type BillState = {
   billDate: string | null;
   fulfilledOn: string | null;
   paperlessId: number | null;
+  /** Its document's file checksum (documents.checksum), the duplicate guard's same-file rule; absent or null: none known. */
+  checksum?: string | null;
   /** "differs from the document": edited after its document was attached, not yet confirmed against it. */
   differs: boolean;
   /** The seller and GSTIN its document's Readings give, or as confirmed; absent or null: none. */
@@ -974,6 +981,8 @@ export type Slice = {
    * UndoDeleteExpense: a live Bill of its Claimant now holding the file one of its Bills holds.
    */
   readonly sameFile?: string;
+  /** For LogDocument of a bill with a checksum: other Claimants' live Bills holding that file on a Draft Claim (sameFileOff). */
+  readonly firstCopies?: readonly string[];
   /** For DeleteExpense: the documents Intake parked as the same file as one of its Bills (document_problems.bill_id). */
   readonly parked?: readonly number[];
   /** For AcknowledgeNotice naming a document: the refused documents whose same file twice Notice on the Bill still stands. */
@@ -1166,11 +1175,16 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   // logged as any other.
   const entry = namedOpen && entryBill(namedOpen);
   if (entry && !locked(entry)) {
-    // A number or seller given to a Bill on a Claim passes the guard, as a Reading's does (entryAttached).
+    // A number or seller given to a Bill on a Claim passes the guard, as a Reading's does (entryAttached). Another
+    // Claimant's copy, held or claimed, never refuses the upload (owner Q10, 13 Dec 2026): the document is taken and the
+    // line comes off its draft, held by two (sameFile), the Payback prompt's to settle. The Claimant's own copy still refuses.
     const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
-    if (duplicate) return duplicate;
+    const another = duplicate && ("heldBy" in duplicate || "claimedBy" in duplicate);
+    if (duplicate && !another) return duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
-    return ok([attached], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
+    const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
+    // Off its draft before it takes the number, so no two lines on Claims ever hold one number (bills_on_claim_number).
+    return ok([...off, attached], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
   }
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review
@@ -1226,7 +1240,7 @@ export function entryAttached(expense: ExpenseState | undefined, command: LogDoc
   const entry = expense && entryBill(expense);
   if (entry?.claim !== "draft") return undefined;
   const { kind, billNo, vendor, gstin } = documentBill(command);
-  return { ...entry, kind, billNo, ...(vendor && { vendor }), ...(gstin && { gstin }) };
+  return { ...entry, kind, billNo, paperlessId: command.paperlessId, checksum: command.checksum?.toLowerCase() ?? null, ...(vendor && { vendor }), ...(gstin && { gstin }) };
 }
 
 /**
@@ -1557,7 +1571,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   switch (command.type) {
     case "LogDocument":
-      return logDocument(slice, command, actor, now);
+      return sameFileOff(slice, command, logDocument(slice, command, actor, now));
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");
@@ -2201,10 +2215,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "SubmitClaim": {
       const claim = own(slice.claims ?? {}, command.claimId);
       if (!claim) return reject("not_found");
-      // A draft whose package was built (named); a draft always holds a Bill (D3), so it always has a line.
+      // A draft whose package was built (named), with a line: a draft always holds a Bill (D3), and one that holds none
+      // however it was left so is never sent.
       if (claim.status !== "draft" || !claim.name) return reject("invalid_transition");
       if (!isDate(command.submittedOn)) return rejectField("submittedOn");
       const onIt = Object.values(slice.expenses).filter((e) => e.bills.some((b) => b.claimId === claim.id));
+      if (!onIt.length) return reject("invalid_transition");
       // Filing's over-coverage block holds for a Bill already on the draft too: a Same thing may have moved it there (W3).
       if (onIt.some(overCovered)) return { ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" };
       // The last safety net (owner money rule: never claim the same money twice), whatever path lowered the Payment.
@@ -2213,6 +2229,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         const billIds = past.bills.filter((b) => b.claimId === claim.id).map((b) => b.id);
         return { ok: false, reason: "invalid_transition", detail: "over_payment", expenseId: past.id, billIds };
       }
+      // And the duplicate guard, asked again as it was when each Bill went on: a pair may have formed since (owner money rule).
+      const blocked = onIt.flatMap((e) => e.bills.filter((b) => b.claimId === claim.id && duplicateOf(slice, b.id)).map((b) => b.id));
+      if (blocked.length) return { ...duplicateOf(slice, blocked[0]!)!, billIds: blocked };
       const { total } = claimView(slice, claim.id)!;
       return ok(
         [{ type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
@@ -2687,6 +2706,22 @@ function duplicateOf(slice: Slice, billId: string) {
   for (const blocker of ["ledger", "shared", "on_claim"] as const)
     if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker !== "on_claim" && whose) };
   return undefined;
+}
+
+/**
+ * A document's Bill that makes another Claimant's copy of its file held by two takes that copy off its Draft Claim (the
+ * first copy never wins, paybacks "Unlinked shared Bill blocks both Claimants"; never off a submitted Claim, which the shell
+ * never names): listed on that Claimant's Link as payback? item, never in the uploader's result (owner PB4).
+ */
+function sameFileOff(slice: Slice, command: LogDocument, decision: Decision): Decision {
+  if (!decision.ok || !slice.firstCopies?.length) return decision;
+  const holds = decision.events.some((e) => (e.type === "BillAdded" || e.type === "BillDocumentAttached") && e.paperlessId === command.paperlessId);
+  if (!holds) return decision;
+  const off = slice.firstCopies.flatMap((billId): Event[] => {
+    const expense = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === billId && b.claim === "draft"));
+    return expense ? [{ type: "BillRemovedFromClaim", billId, expenseId: expense.id, sameFile: true }] : [];
+  });
+  return ok([...decision.events, ...off], [...decision.jobs]);
 }
 
 /**

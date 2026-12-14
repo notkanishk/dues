@@ -109,12 +109,37 @@ The system SHALL let either Claimant, and no admin for them, undo the link, reop
 - **THEN** the undo is allowed again
 
 ### Requirement: Unlinked shared Bill blocks both Claimants
-The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match) and no Payback link exists, block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
+The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match, or the same file, owner Q10, 13 Dec 2026) and no Payback link exists, block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
 
 #### Scenario: Both blocked
 - **WHEN** Claimants A and B each hold the same ₹900.00 Bill with no Payback link
 - **THEN** neither can add it to a Claim
 - **AND** both see "Link as payback?"
+
+#### Scenario: Same file, numbers read differently
+- **WHEN** Claimants A and B each hold a Bill with the same file, and the bill numbers were read differently or not at all
+- **THEN** neither can add it to a Claim
+- **AND** both see "Link as payback?"
+
+#### Scenario: The first copy on a draft does not win
+- **WHEN** Claimant A's copy is on a draft Claim and Claimant B's upload of the same file arrives
+- **THEN** A's copy is taken off that draft (never off a submitted Claim), and A's "Link as payback?" says so
+- **AND** B's result shows nothing of A's
+
+#### Scenario: Add a bill onto a line on a draft, the file another Claimant's
+- **WHEN** Claimant B adds a bill to a line on B's draft Claim, and that file or its number is held by Claimant A's Bill
+- **THEN** the bill is taken in, never refused: B's line comes off the draft, B's result and B's "Link as payback?" say so
+- **AND** A's copy on a draft comes off it too, by file or by number alike, and a draft left with no line is removed
+- **AND** when A's copy is on a submitted or reimbursed Claim, B's line stays off any draft and cannot be claimed, naming A as having claimed it, on Ready to file as in the refusal; neither is asked "Link as payback?"
+- **AND** an offer A made to link still stands, A's copy on a submitted or reimbursed Claim: B's "Paid you back?" yes links B's copy into A's Payback and closes B's Expense, and A's line on its Claim stays as it was; A is shown nothing about the pair, nothing being A's to do
+
+#### Scenario: Taken off the draft is said once
+- **WHEN** a Bill was taken off a draft because the other copy arrived
+- **THEN** its "Link as payback?" says so only until the pair is answered (a link, a no, a withdrawn offer, the link's Undo) or comes apart, and never again
+
+#### Scenario: The payer's own file again after a link
+- **WHEN** the payer's copy was linked into a colleague's Payback and the payer uploads the same file again
+- **THEN** it is refused as the payer's own same file, and the Payback's line stays where it is
 
 #### Scenario: Linking releases the Bill
 - **WHEN** the link is confirmed

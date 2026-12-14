@@ -50,7 +50,7 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 - **THEN** its report opens with the Claimant's name and email and the database host and name (never its user or password), and it refuses to run when no database is configured
 
 ### Requirement: When the check runs
-The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, when the number or amount of a Bill on a Claim is corrected, and when a Reading or an attach changes a Bill's number, amount or seller while it is on a Claim.
+The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, when the number or amount of a Bill on a Claim is corrected, when a Reading or an attach changes a Bill's number, amount, seller or file while it is on a Claim, and once more for every Bill on a Claim when it is submitted. Every run asks one rule, the number rules and the same file alike.
 
 #### Scenario: Run on attach
 - **WHEN** a Bill is attached
@@ -61,15 +61,19 @@ The system SHALL run the duplicate check across all Claimants when an Expense is
 - **THEN** the check runs
 
 #### Scenario: Run on a Reading or an attach to a Claim line
-- **WHEN** a Reading or an attached document gives a Bill on a draft Claim a new number, amount or seller
+- **WHEN** a Reading or an attached document gives a Bill on a draft Claim a new number, amount, seller or file
 - **THEN** the check runs, and a block refuses the change
+
+#### Scenario: Run on submit
+- **WHEN** a Claim is submitted while one of its Bills is blocked (a pair formed after it went on)
+- **THEN** the submit is refused, naming those Bills, and the Claim stays a draft
 
 #### Scenario: Run on correction
 - **WHEN** a Claimant corrects the number or amount of a Bill on a draft Claim
 - **THEN** the check runs, and a block refuses the correction
 
 ### Requirement: Block rules
-The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` and the dashes U+2010 to U+2015 (hyphen to horizontal bar, as en and em dashes) are ignored; the amounts are the same; the seller is the same (by GSTIN or name), or unknown on either side (as on old Ledger lines); and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill. Another Bill here, and in the warn rules, is a live one: never a Bill of a deleted Expense (expense-tracking "Deleting an Expense"), which blocks, warns of and holds a file for nothing.
+The system SHALL block, not merely warn, only when a match is near certain, because blocking wrongly is worse than warning. A Bill is blocked against a Ledger line or another Bill of any Claimant when all of these hold: the Bill numbers are the same once case, spaces and the separators `-` `/` `.` `_` `#` and the dashes U+2010 to U+2015 (hyphen to horizontal bar, as en and em dashes) are ignored; the amounts are the same; the seller is the same (by GSTIN or name), or unknown on either side (as on old Ledger lines); and the number has 4 or more characters. The system SHALL also block when the same Amazon order and shipment is already tracked, or when the same file checksum is already linked to another Bill of the same Claimant. The same file on another Claimant's Bill is never blocked at upload: it is taken in, and the two Bills are held by two Claimants, the shared block and the Payback prompt of paybacks "Unlinked shared Bill blocks both Claimants", whatever either reading says (owner Q10, 13 Dec 2026). Another Bill here, and in the warn rules, is a live one: never a Bill of a deleted Expense (expense-tracking "Deleting an Expense"), which blocks, warns of and holds a file for nothing.
 
 #### Scenario: Same number and amount
 - **WHEN** a Bill with number SI-0042 and amount ₹1,180.00 matches a Ledger line with the same number and amount
@@ -100,8 +104,12 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 - **THEN** it is blocked
 
 #### Scenario: Same file
-- **WHEN** a file whose checksum is already linked to another Bill is attached
+- **WHEN** a file whose checksum is already linked to another Bill of the same Claimant is attached
 - **THEN** it is blocked
+
+#### Scenario: Same file from another Claimant
+- **WHEN** a file whose checksum is already linked to another Claimant's Bill is attached
+- **THEN** it is attached, and both Bills are held by two Claimants: neither can be claimed and both are asked "Link as payback?" (owner Q10, 13 Dec 2026)
 
 ### Requirement: Warn rules
 The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2), or after both in either order (O is read as 0 only where it touches a digit and no letter, so a real O beside a letter, as in PO-1, SO42 or INVO5, stays a letter); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two Bills or Ledger lines have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered. The system SHALL also warn, whatever the amounts, when a Bill an auto-attach's Move took off an Expense, landing over its new Expense's Payment or as an extra Bill there, meets a leftover No bill later claimed on that Expense ("Claim without a bill"), the moved Bill's Ledger line included once it is reimbursed: the Move gave that Expense its expected amount back, so if the invoice was its purchase after all, one purchase would be claimed twice. A Move that fits its new Expense is not such a Bill. "Same thing" on that pair MUST be refused with a reason that names the way out: undo the Order's close-out. An empty Bill number, or one of separators only, counts as no number: the number rules do not apply to it, and this ±7-day rule does.

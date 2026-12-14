@@ -225,7 +225,7 @@ describe("Check match and Claim unpaid", () => {
 
   it("Link as payback: the same Bill held by two Claimants with no link raises Link as payback? for both", () => {
     const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
-    const side = { payback: false, offered: false, vendor: "Sample Tools", otherPayback: false, otherOffered: false, otherOpen: true, otherPayment: null, otherHolders: 1 };
+    const side = { payback: false, offered: false, vendor: "Sample Tools", otherPayback: false, otherOffered: false, otherOpen: true, otherPayment: null, otherHolders: 1, claimed: false };
     const shared = [
       { ...side, billId: "b-a", claimantId: a, otherId: "b-b", otherClaimantId: b, payback: true },
       { ...side, billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, otherPayback: true },
@@ -262,7 +262,7 @@ describe("Check match and Claim unpaid", () => {
   it("Paid you back?: once the Payback's Claimant offers, the colleague is asked yes or no with the Payment and their own vendor", () => {
     const [a, b] = ["00000000-0000-7000-8000-00000000000a", "00000000-0000-7000-8000-00000000000b"];
     const payment = { paise: 90_000, currency: "INR" as const };
-    const offered = { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, payback: false, offered: false, vendor: "Sample Tools", otherPayback: true, otherOffered: true, otherOpen: true, otherPayment: payment, otherHolders: 1 };
+    const offered = { billId: "b-b", claimantId: b, otherId: "b-a", otherClaimantId: a, payback: false, offered: false, vendor: "Sample Tools", otherPayback: true, otherOffered: true, otherOpen: true, otherPayment: payment, otherHolders: 1, claimed: false };
     const theirs = expense({ id: "e-b", claimantId: b, bills: [bill({ id: "b-b" })] });
     expect(itemsFor({ expenses: [theirs], shared: [offered] })).toEqual([{ rule: "paid_you_back", title: "Paid you back?", billId: "b-b", otherClaimantId: a, amount: payment, vendor: "Sample Tools" }]);
     // Never a yes the link would refuse: their Expense holds another Bill too (PB3), or a third Claimant holds a copy.

@@ -40,8 +40,8 @@ const fund = async (actor: Actor, fields: Record<string, unknown> = {}) => {
 };
 /** A paperless document id no other test or run has used: the same document on two Bills is a shared duplicate. */
 const newDoc = () => 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
-/** The fake Paperless's file for a document: 400 bytes of its own. */
-const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i + id) % 251);
+/** The fake Paperless's file for a document: 400 bytes of its own, the id first (ids 251 apart once made one file, a same-file pair). */
+const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i < 4 ? (id >>> (8 * i)) & 255 : (i + id) % 251));
 /**
  * A shop Expense in this Fund whose Bill is a document in Paperless, taken by Dues for the Claimant with that file's
  * checksum (no command attaches one yet: as claims.test.ts).

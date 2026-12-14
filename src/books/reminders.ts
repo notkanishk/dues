@@ -52,6 +52,8 @@ export type AttentionItem =
       readonly billId: string;
       readonly otherClaimantId: string;
       readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense" | "payback_not_open";
+      /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
+      readonly takenOffDraft?: true;
     }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
@@ -192,15 +194,20 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const askable = (billId: string) => snapshot.expenses.some((e) => e.bills.some((b) => b.id === billId && linkable(e, b)));
   // The offer's own gate (core OfferPaybackLink): the Payback's Expense a draft or closed refuses it.
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
-  for (const s of snapshot.shared ?? [])
+  for (const s of snapshot.shared ?? []) {
+    const asked = s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId);
+    // A pair one side of which is claimed already (a submitted or reimbursed Claim) is not asked "Link as payback?": the
+    // other copy is blocked as "claimed by", on Ready to file as in the refusal. An offer already made is still answered.
+    if (s.claimed && !asked) continue;
     items.push(
-      s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId)
+      asked
         ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
         : {
             rule: "link_as_payback",
             title: "Link as payback?",
             billId: s.billId,
             otherClaimantId: s.otherClaimantId,
+            ...(s.takenOffDraft && { takenOffDraft: true as const }),
             next:
               s.otherHolders > 1
                 ? "three_holders"
@@ -219,6 +226,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                             : "fix_expense",
           },
     );
+  }
   return items;
 }
 
