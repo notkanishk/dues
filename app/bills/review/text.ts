@@ -1,7 +1,7 @@
 // The screen's words for the seam's codes: what src/review/state.ts derives, said as the comp says it.
 import { formatRupees, type Money } from "@/src/money/money";
 import type { FieldKey, ReviewBill } from "@/src/review/bill-review";
-import { BILL_LIMIT, blockedReason, type Ctx, dayDiff, disp, type Focus, isStop, MONTHS, overLimit, payRel, pendingOf, shownConf, stops, worst, ymd } from "@/src/review/state";
+import { BILL_LIMIT, billMore, blockedReason, type Ctx, dayDiff, disp, type Focus, isStop, MONTHS, overLimit, paidMore, payRel, pendingOf, reasonOnly, shownConf, stops, worst, ymd } from "@/src/review/state";
 import * as W from "./words";
 
 /** "14 Nov 2026" */
@@ -57,8 +57,20 @@ export function evText(b: ReviewBill, bills: readonly ReviewBill[], phone = fals
   if (ds === "confirmed") return stateText(b, "total", bills);
   if (ds === "conflict") return [payText(b, bills), f.marked ? W.NOTE.marked : f.state === "unlocated" ? W.NOTE.notFound : W.NOTE.onPage].join(W.J);
   if (ds === "missing") return W.NOTHING_READ;
-  return [W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : ""].filter(Boolean).join(W.J);
+  return [W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : gapWords(b, bills)].filter(Boolean).join(W.J);
 }
+
+/** S4: how the total of a Bill that is its Payment's only Bill stands to it, when they differ; "" otherwise.
+ *  ev: after the evidence's state word · confirmed: a confirmed total's second line · spoken: in the total's group name. */
+export function gapWords(b: ReviewBill, bills: readonly ReviewBill[], form: "ev" | "confirmed" | "spoken" = "ev"): string {
+  const r = payRel(b, bills);
+  if (r.k !== "diff" || !(paidMore(b, bills) || billMore(b, bills))) return "";
+  const [paid, bill] = { ev: [W.PAID.more, W.PAID.billMore], confirmed: [W.PAID.confirmedMore, W.PAID.confirmedBillMore], spoken: [W.PAID.spokenMore, W.PAID.spokenBillMore] }[form];
+  return (r.less ? paid : bill)(formatRupees(r.by));
+}
+/** A confirmed total that differs from its Payment, said under "Confirmed": the tally's words for one of several Bills in a file. */
+export const confirmedSecond = (b: ReviewBill, bills: readonly ReviewBill[]) =>
+  b.invoiceOf ? (payRel(b, bills).k === "diff" ? payText(b, bills) : "") : gapWords(b, bills, "confirmed");
 
 export const billWord = (b: ReviewBill, bills: readonly ReviewBill[]) =>
   b.confirmed ? W.billWord.confirmed : worst(b, bills) === "located" ? W.billWord.review : W.billWord.stops;
@@ -81,7 +93,10 @@ export function primaryInfo(b: ReviewBill, ctx: Ctx, ui: { focus: Focus | null; 
   const why = blockedReason(b);
   if (why) return { label: why === "reading" ? W.READING : W.PRIMARY.confirm, disabled: true, hint: blockedText(why) };
   const k = ui.focus;
+  // S4: the reason is the stop in hand; Enter puts the caret in its field, so the primary is never disabled for it
+  const ask = { label: W.PAID.ask, hint: W.toCheck(stops(b, ctx).length) };
   if (k && k !== "confirm" && isStop(b, k, ctx)) {
+    if (k === "total" && reasonOnly(b, ctx)) return ask;
     const f = b.fields[k];
     const pend = pendingOf(b, k, ctx);
     if (f.state === "missing") return { label: W.PRIMARY.type(k) };
@@ -90,7 +105,8 @@ export function primaryInfo(b: ReviewBill, ctx: Ctx, ui: { focus: Focus | null; 
     return { label: W.PRIMARY.confirmField(k, valueText(b, k) ?? "") };
   }
   const st = stops(b, ctx);
-  if (st.length) return { label: W.PRIMARY.check(st[0]), hint: W.toCheck(st.length) };
+  if (st.length) return st[0] === "total" && reasonOnly(b, ctx) ? ask : { label: W.PRIMARY.check(st[0]), hint: W.toCheck(st.length) };
+  if (paidMore(b, ctx.bills)) return { label: W.PRIMARY.claim(b.reopened, formatRupees(b.payment.amount)) };
   return { label: W.PRIMARY.bill(b.reopened, formatRupees(b.fields.total.value as Money), payRel(b, ctx.bills).k === "diff") };
 }
 

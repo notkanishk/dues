@@ -59,6 +59,8 @@ export type ReviewBill = {
   readonly fields: Readonly<Record<FieldKey, ReviewField>>;
   readonly confirmed: boolean;
   readonly reopened: boolean;
+  /** S4: why the Claimant paid more than the bill, as saved; null: none. Kept when the gap goes, and used again if it comes back. */
+  readonly reason: string | null;
 };
 
 export type ReviewBatch = { readonly visit: string; readonly bills: readonly ReviewBill[] };
@@ -74,10 +76,11 @@ export type ReviewCommand =
   | (On & { readonly type: "confirm-field"; readonly field: FieldKey })
   | (On & { readonly type: "confirm-bill" })
   | (On & { readonly type: "undo-confirm" })
+  | (On & { readonly type: "reason"; readonly reason: string }) // S4: why the Claimant paid more, trimmed, not blank
   | { readonly type: "undo-last"; readonly visit: string; readonly steps: number }; // the newest `steps` entries of this visit
 
 export type UndoEntry = {
-  readonly kind: "field-confirm" | "bill-confirm" | "reopen" | "edit" | "absent" | "mark" | "from-page";
+  readonly kind: "field-confirm" | "bill-confirm" | "reopen" | "edit" | "absent" | "mark" | "from-page" | "reason";
   readonly field: FieldKey | null;
   readonly ref: string;
 };
@@ -88,6 +91,7 @@ export type BillSnap = {
   readonly fields: Readonly<Record<FieldKey, ReviewField>>;
   readonly confirmed: boolean;
   readonly reopened: boolean;
+  readonly reason: string | null;
 };
 /** One step of this visit, and each Bill it touched: as it was just before the step, and just after it. */
 export type HistoryStep = { readonly entry: UndoEntry; readonly bills: readonly { readonly before: BillSnap; readonly after: BillSnap }[] };
@@ -98,6 +102,7 @@ export type Refusal =
   | { readonly why: "stops"; readonly count: number }
   | { readonly why: "unseen" }
   | { readonly why: "reading" }
+  | { readonly why: "reason" } // S4: a confirm of a Bill paid more than its total, with no reason saved
   | { readonly why: "invalid"; readonly field: FieldKey; readonly what: "value" | "action" } // a value it cannot take, or a step it cannot take
   | { readonly why: "malformed" } // the command itself did not parse
   | { readonly why: "nothing-to-undo" }
@@ -107,7 +112,7 @@ export type ActResult =
   | { readonly ok: true; readonly bills: readonly ReviewBill[]; readonly step?: HistoryStep; readonly undone?: readonly UndoEntry[] }
   | { readonly ok: false; readonly refusal: Refusal; readonly bills: readonly ReviewBill[] };
 
-const KINDS = ["set", "pick", "mark", "absent", "confirm-field", "confirm-bill", "undo-confirm", "undo-last"] as const;
+const KINDS = ["set", "pick", "mark", "absent", "confirm-field", "confirm-bill", "undo-confirm", "undo-last", "reason"] as const;
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
 /** Own keys only, so `__proto__`, `constructor` and the like never resolve to anything inherited. */
@@ -116,6 +121,8 @@ const int = (x: unknown, min: number): x is number => Number.isSafeInteger(x) &&
 /** Text no longer than `max`: a reference or a visit is short, a typed value a line at most. */
 const str = (x: unknown, max = 64): x is string => typeof x === "string" && x.length <= max;
 export const VALUE_MAX = 200;
+/** S4: a reason is a short line (owner, 14 Dec 2026: up to 80 characters). */
+export const REASON_MAX = 80;
 function asMoney(x: unknown): Money | null {
   return isObj(x) && int(own(x, "paise"), Number.MIN_SAFE_INTEGER) && own(x, "currency") === "INR" ? { paise: own(x, "paise") as number, currency: "INR" } : null;
 }
@@ -147,6 +154,11 @@ export function parseCommand(x: unknown): ReviewCommand | null {
   if (!str(ref) || !int(version, 0)) return null;
   const on = { ref, version, visit };
   if (type === "confirm-bill" || type === "undo-confirm") return { type, ...on };
+  if (type === "reason") {
+    const raw = own(x, "reason");
+    const reason = typeof raw === "string" ? raw.trim() : "";
+    return reason && reason.length <= REASON_MAX ? { type, ...on, reason } : null;
+  }
   const field = asField(own(x, "field"));
   if (!field) return null;
   switch (type) {

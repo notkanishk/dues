@@ -435,3 +435,52 @@ describe("the Bill limit, crossed by an answer (12 Dec)", () => {
     expect(text).not.toMatch(/Total is now over/);
   });
 });
+
+describe("S4: paid more than the bill", () => {
+  /** B-433 (paid ₹30.00 more), its total and date confirmed: only the reason is left. */
+  async function onB433() {
+    const t = await screen();
+    t.c.openBill(2);
+    t.c.confirmField("total", 0);
+    await t.settle();
+    t.c.confirmField("date", 0);
+    await t.settle();
+    return t;
+  }
+  it("Enter puts the caret in the field and sends nothing; an empty answer sends nothing", async () => {
+    const t = await onB433();
+    const sent = t.sent.length;
+    expect(t.get().focus).toBe("total");
+    t.c.doPrimary();
+    expect(t.get().reason).toBe("why");
+    t.c.saveReason("   ");
+    t.c.saveReason("");
+    await t.settle();
+    expect(t.sent.length).toBe(sent);
+  });
+  it("a saved reason goes to the seam trimmed; the stop clears, focus goes to the primary; the toast names the claim", async () => {
+    const t = await onB433();
+    t.c.saveReason("  Photocopies added at the counter ");
+    await t.settle();
+    expect(t.sent.at(-1)).toMatchObject({ type: "reason", ref: "B-433", reason: "Photocopies added at the counter" });
+    expect(t.get().focus).toBe("confirm");
+    t.c.saveReason("Photocopies added at the counter"); // the same answer again: nothing to send
+    await t.settle();
+    expect(t.sent.at(-1)?.type).toBe("reason");
+    const n = t.sent.length;
+    t.c.doPrimary();
+    await t.settle();
+    expect(t.sent.length).toBe(n + 1);
+    expect(t.get().toast?.text).toBe("Confirmed B-433 · claim ₹1,180.00");
+  });
+  it("test 8: a confirm the seam refuses for no reason says so on the status line", async () => {
+    const t = await onB433();
+    // the screen believes a reason is saved; the seam has none
+    t.c.emit({ bills: t.get().bills.map((b) => (b.ref === "B-433" ? { ...b, reason: "Photocopies" } : b)) });
+    t.c.confirmBill();
+    await t.settle();
+    expect(t.sent.at(-1)?.type).toBe("confirm-bill");
+    expect(t.get().status).toBe("Say why you paid more first.");
+    expect(t.get().focus).toBe("total");
+  });
+});
