@@ -406,6 +406,19 @@ export type MoveAttach = { readonly type: "MoveAttach"; readonly billId: string;
  */
 export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly billId: string; readonly paperlessId?: number };
 /**
+ * "I paid only part of this bill" (owner N18, 15 Dec 2026; paybacks "Several people paid one bill"): billId, the Actor's
+ * copy; share, the part its Claimant paid and claims, more than nothing and less than the bill; null, "I paid all of it".
+ * Every holder's share together is never more than the bill: refused, saying what is left, when it would be (Slice.peers).
+ * Its line is then claimed at the share. Refused while the Bill is on a sent Claim, or in a Payback link (one paid it all).
+ */
+export type SetBillShare = { readonly type: "SetBillShare"; readonly billId: string; readonly share: Money | null };
+/**
+ * An admin picks who claims a bill three or more people hold (owner N19, 15 Dec 2026; paybacks "An admin picks who
+ * claims"): billId, the copy picked. Every other holder's copy (Slice.holders) is passed over: off its Draft Claim, never
+ * claimed, its Claimant told by a Notice. Picking again moves the pick. Refused while another copy is on a sent Claim.
+ */
+export type PickWhoClaims = { readonly type: "PickWhoClaims"; readonly billId: string };
+/**
  * What an automatic attach did, kept with its document (documents.auto_attach) so UndoAttach restores it exactly. onto: the
  * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's waiting
  * Bill (expected or delivered); added: a new Bill. moved: each amount moved onto (+) or off (−) a waiting Bill for this
@@ -477,6 +490,8 @@ export type Command =
   | UndoAttach
   | MoveAttach
   | AcknowledgeNotice
+  | SetBillShare
+  | PickWhoClaims
   | LogDocument;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
@@ -738,7 +753,14 @@ export type Event =
   | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
   // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
-  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number }
+  /** notice "picked_other": the Notice that an admin picked another holder to claim it (BillPassedOver). */
+  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number; readonly notice?: "picked_other" }
+  /** "I paid only part of this bill": its Claimant's share, from was; null, all of it (SetBillShare). */
+  | { readonly type: "BillShareSet"; readonly billId: string; readonly expenseId: string; readonly share: Money | null; readonly was: Money | null }
+  /** An admin picked this copy to claim the bill (PickWhoClaims); passed over before, it is claimable again. */
+  | { readonly type: "PickedToClaim"; readonly billId: string; readonly expenseId: string }
+  /** An admin picked pickedBillId, another holder's copy, to claim this bill: never claimed, and its Claimant is told. */
+  | { readonly type: "BillPassedOver"; readonly billId: string; readonly expenseId: string; readonly pickedBillId: string }
   /**
    * The document leaves the Bill for toExpenseId: a new invoice-only Expense (Undo) or the one picked (Move). over: how much
    * more than its Payment that Expense's Bills show then, as KeepWhich reports it; null when they do not.
@@ -790,9 +812,10 @@ export type RejectionReason =
 /**
  * What the duplicate guard matched (blocked_duplicate): a Ledger line, the same Bill held by another Claimant with no
  * Payback link, or the same Bill of the same Claimant already on a Claim (or going on one with it); file, LogDocument only:
- * the same file already on another of the Claimant's live Bills (billIds names it).
+ * the same file already on another of the Claimant's live Bills (billIds names it); picked: an admin picked another
+ * holder's copy to claim it (PickWhoClaims), named as claimedBy.
  */
-export type Duplicate = "ledger" | "shared" | "on_claim" | "file";
+export type Duplicate = "ledger" | "shared" | "on_claim" | "file" | "picked";
 /**
  * needs_choice: a close is missing a choice for these Bills (billIds, in the Expense's order), as nothing is preselected
  * (D2).
@@ -816,8 +839,9 @@ export type Rejected = {
    * Order's close-out (UndoCloseOrder) instead.
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    * DeleteExpense's "same_thing": it was closed as a duplicate by a Same thing (UndoKeepWhich undoes that).
+   * SetBillShare's "shares_exceed_bill": with the other holders' shares it would be more than the bill; left says what is not theirs.
    */
-  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
+  readonly detail?: "shares_exceed_bill" | "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -827,6 +851,8 @@ export type Rejected = {
   readonly expenseId?: string;
   /** KeepWhich only: keeping the other Expense instead would be taken. */
   readonly keepOther?: true;
+  /** "shares_exceed_bill" only: the bill less every other holder's share, the most this share may be. */
+  readonly left?: Money;
 };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
@@ -895,6 +921,12 @@ export type BillState = {
   autoAttach?: AutoAttach | null;
   /** The Expense a Move took its document off, when it landed over the Payment or as an extra Bill (bills.moved_off). */
   movedOff?: string | null;
+  /** "I paid only part of this bill" (SetBillShare): the part its Claimant claims; absent or null: all of it. */
+  share?: Money | null;
+  /** An admin picked that copy, another holder's, to claim this bill (PickWhoClaims); absent or null: not passed over. */
+  pickedInstead?: string | null;
+  /** The pick's Notice, until acknowledged; absent: none. */
+  pickedNotice?: boolean;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -987,7 +1019,9 @@ export type Slice = {
    * block, and a colleague's copy already merged into it), whether theirs is a Payback and offered to link, and nothing
    * else of theirs (owner PB4; the shell's read, D6).
    */
-  readonly peers?: Readonly<Record<string, readonly { readonly claimantId: string; readonly payback: boolean; /** their copy is merged into this Bill */ readonly merged?: true; /** they offered to link theirs to this Bill */ readonly offered?: boolean }[]>>;
+  readonly peers?: Readonly<Record<string, readonly { readonly claimantId: string; readonly payback: boolean; /** their copy is merged into this Bill */ readonly merged?: true; /** they offered to link theirs to this Bill */ readonly offered?: boolean; /** their share of it (SetBillShare); absent or null: none said */ readonly share?: Money | null }[]>>;
+  /** For PickWhoClaims: every other holder's copy of the picked Bill, passed over ones included, each Expense loaded across Claimants. */
+  readonly holders?: readonly { readonly billId: string; readonly claimantId: string }[];
   /** For KeepWhich: its two Bills are an open Possible duplicate now (not answered "Different", still matching). */
   readonly warned?: boolean;
   /** For AnswerPaybackLink and UndoPaybackLink: the other side's Bill the shell matched, its Expense loaded across Claimants. */
@@ -2638,8 +2672,50 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         if (!slice.sameFileNotices?.includes(command.paperlessId)) return reject("invalid_transition");
         return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id, paperlessId: command.paperlessId }]);
       }
+      // An auto-attach's Notice first; else the pick's (an admin picked another holder's copy to claim it).
+      if (!found.bill.autoAttach?.notice && found.bill.pickedNotice) return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id, notice: "picked_other" }]);
       if (!found.bill.autoAttach?.notice) return reject("invalid_transition");
       return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id }]);
+    }
+    case "SetBillShare": {
+      const found = findBill(slice, command.billId);
+      if (!found.ok) return found;
+      const { expense, bill } = found;
+      // A Payback link says one person paid it all; a passed-over copy is claimed by no one.
+      if (bill.cancelled || !bill.amount || paybackLinked(slice, bill) || bill.pickedInstead) return reject("invalid_transition");
+      const was = bill.share ?? null;
+      if (command.share === null) return was ? ok([{ type: "BillShareSet", billId: bill.id, expenseId: expense.id, share: null, was }]) : reject("invalid_transition");
+      if (!isPayment(command.share) || command.share.currency !== bill.amount.currency || command.share.paise >= bill.amount.paise) return rejectField("share");
+      if (was?.paise === command.share.paise) return reject("invalid_transition");
+      // Every holder's share together is never more than the bill: what the others said is theirs, this one at most the rest.
+      const left = minus(bill.amount, sum((slice.peers?.[bill.id] ?? []).flatMap((p) => p.share ?? [])));
+      if (command.share.paise > left.paise) return { ok: false, reason: "invalid_transition", detail: "shares_exceed_bill", left };
+      return ok([{ type: "BillShareSet", billId: bill.id, expenseId: expense.id, share: command.share, was }]);
+    }
+    case "PickWhoClaims": {
+      const picked = holderOf(slice, command.billId);
+      const bill = picked?.bills.find((b) => b.id === command.billId);
+      if (!picked || !bill) return reject("not_found");
+      // Three or more people: two have the Payback link and their shares (owner N19).
+      const holders = slice.holders ?? [];
+      if (picked.draft || picked.closedReason || bill.cancelled || new Set([picked.claimantId, ...holders.map((h) => h.claimantId)]).size < 3) return reject("invalid_transition");
+      if (!isAdmin(actor)) return reject("forbidden"); // an admin decides, never a holder
+      const others = holders.flatMap(({ billId }) => {
+        const expense = holderOf(slice, billId);
+        const copy = expense?.bills.find((b) => b.id === billId);
+        return expense && copy ? [{ expense, copy }] : [];
+      });
+      const sent = others.filter((o) => locked(o.copy));
+      if (sent.length) return { ok: false, reason: "locked", detail: "claimed", billIds: sent.map((o) => o.copy.id) };
+      const passing = others.filter((o) => o.copy.pickedInstead !== bill.id);
+      if (!passing.length && !bill.pickedInstead) return reject("invalid_transition"); // picked already
+      return ok([
+        { type: "PickedToClaim", billId: bill.id, expenseId: picked.id },
+        ...passing.flatMap(({ expense, copy }): Event[] => [
+          ...(copy.claim === "draft" ? offDraft(expense.id, [copy]) : []),
+          { type: "BillPassedOver", billId: copy.id, expenseId: expense.id, pickedBillId: bill.id },
+        ]),
+      ]);
     }
     case "ClaimRefundShortfall":
     case "UndoClaimRefundShortfall": {
@@ -2773,7 +2849,7 @@ function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
 function duplicateOf(slice: Slice, billId: string) {
   const duplicates = own(slice.duplicates ?? {}, billId) ?? [];
   const whose = own(slice.whose ?? {}, billId);
-  for (const blocker of ["ledger", "shared", "on_claim"] as const)
+  for (const blocker of ["picked", "ledger", "shared", "on_claim"] as const)
     if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker !== "on_claim" && whose) };
   return undefined;
 }
@@ -2997,9 +3073,11 @@ export function claimable(expense: ExpenseState, billId: string): { amount: Mone
   const bill = expense.bills.find((b) => b.id === billId);
   const { amount, net, more } = bill ? claimableOf(expense, bill) : { amount: null, net: zero, more: zero };
   // S4's remark: "Bill ₹300.00; paid ₹350.00: Driver charged a night fare", before the refund's.
-  const paid = bill && more.paise ? `Bill ${formatRupees(bill.amount!)}; paid ${formatRupees(expense.amount!)}: ${bill.paidMoreReason}` : null;
+  // N18's: "Part of bill ₹6,000.00", the bill's total beside a line claiming only its Claimant's share.
+  const part = bill?.share && bill.amount && ownPart(bill) === bill.share ? `Part of bill ${formatRupees(bill.amount)}` : null;
+  const paid = bill && more.paise ? `Bill ${formatRupees(ownPart(bill)!)}; paid ${formatRupees(expense.amount!)}: ${bill.paidMoreReason}` : null;
   const refunded = amount && net.paise ? `${formatRupees(net)} refunded` : null;
-  return { amount, remark: [paid, refunded].filter(Boolean).join("; ") || null };
+  return { amount, remark: [part, paid, refunded].filter(Boolean).join("; ") || null };
 }
 /** What of a Bill came back or was written off in Dues (its partial Refunds), so is no longer claimed. */
 const netOff = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).filter((r) => !outsideDues(r)).map((r) => r.amount));
@@ -3008,10 +3086,16 @@ const onlyLiveBill = (expense: ExpenseState, bill: BillState) => !expense.bills.
 /** A saved reason that still counts: given for the Payment as it stands (S4). A corrected Payment needs it said again. */
 export const reasonCounts = (expense: ExpenseState, bill: BillState) =>
   !!bill.paidMoreReason && !!expense.amount && bill.paidMoreFor?.paise === expense.amount.paise;
+/**
+ * What of a Bill is its Claimant's: their share when they paid only part of it (SetBillShare), else all of it. A share no
+ * longer less than the bill (its total corrected down since) counts for nothing: never more claimed than the bill.
+ */
+const ownPart = (bill: BillState) => (bill.share && bill.amount && bill.share.paise < bill.amount.paise ? bill.share : bill.amount);
 const claimableOf = (expense: ExpenseState, bill: BillState) => {
   const net = netOff(expense, bill.id);
   const more = paidMoreOf(expense, bill);
-  return { amount: bill.amount && minus(sum([bill.amount, more]), net), net, more };
+  const own = ownPart(bill);
+  return { amount: own && minus(sum([own, more]), net), net, more };
 };
 /**
  * Paid more than the bill (owner S4: claim the higher; never the same money twice; never lose money silently): how much
@@ -3021,13 +3105,14 @@ const claimableOf = (expense: ExpenseState, bill: BillState) => {
  */
 function paidMoreOf(expense: ExpenseState, bill: BillState): Money {
   if (locked(bill)) return bill.sentPaidMore ?? zero;
-  if (!reasonCounts(expense, bill) || bill.cancelled || !bill.amount || !expense.amount || !onlyLiveBill(expense, bill)) return zero;
-  const left = minus(expense.amount, sum([minus(bill.amount, netOff(expense, bill.id)), ...countedRefundAmounts(expense), expense.writtenOff]));
+  const own = ownPart(bill);
+  if (!reasonCounts(expense, bill) || bill.cancelled || !own || !expense.amount || !onlyLiveBill(expense, bill)) return zero;
+  const left = minus(expense.amount, sum([minus(own, netOff(expense, bill.id)), ...countedRefundAmounts(expense), expense.writtenOff]));
   return left.paise > 0 ? left : zero;
 }
 /** Confirm bill needs a reason (S4): the Payment is higher than the Bill, its Expense's only live Bill, and none counts. */
 const needsReason = (expense: ExpenseState, bill: BillState) =>
-  !reasonCounts(expense, bill) && !!bill.amount && !!expense.amount && expense.amount.paise > bill.amount.paise && onlyLiveBill(expense, bill);
+  !reasonCounts(expense, bill) && !!ownPart(bill) && !!expense.amount && expense.amount.paise > ownPart(bill)!.paise && onlyLiveBill(expense, bill);
 
 /** { [field]: { from, to } } when the command gives a value that differs from the current one, else nothing. */
 function changed<K extends string, T>(field: K, from: T, to: T | undefined): { [P in K]?: Change<T> } {
@@ -3265,7 +3350,14 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "AutoAttached":
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
+    case "BillShareSet":
+      return updateBill(slice, event.expenseId, event.billId, { share: event.share });
+    case "PickedToClaim":
+      return updateBill(slice, event.expenseId, event.billId, { pickedInstead: null, pickedNotice: false });
+    case "BillPassedOver":
+      return updateBill(slice, event.expenseId, event.billId, { pickedInstead: event.pickedBillId, pickedNotice: true });
     case "NoticeAcknowledged": {
+      if (event.notice === "picked_other") return updateBill(slice, event.expenseId, event.billId, { pickedNotice: false });
       if (event.paperlessId !== undefined) return { ...slice, sameFileNotices: slice.sameFileNotices?.filter((p) => p !== event.paperlessId) };
       const bill = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!;
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: { ...bill.autoAttach!, notice: false } });

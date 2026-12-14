@@ -1285,6 +1285,8 @@ describe("Authorization at the Actor Seam", () => {
     UndoAttach: { type: "UndoAttach", billId: t.attachedBillId ?? t.fulfilledBillId },
     MoveAttach: { type: "MoveAttach", billId: t.attachedBillId ?? t.fulfilledBillId, toExpenseId: otherExpenseId },
     AcknowledgeNotice: { type: "AcknowledgeNotice", billId: t.attachedBillId ?? t.fulfilledBillId },
+    SetBillShare: { type: "SetBillShare", billId: t.fulfilledBillId, share: rupees(100) },
+    PickWhoClaims: { type: "PickWhoClaims", billId: t.fulfilledBillId },
     // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
     LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
@@ -1678,9 +1680,10 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, ConfirmFields and ReviseExtraction, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
-    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts). The auto-attach's Undo, Move and
+    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and PickWhoClaims, which needs three
+    // Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
     // Notice, and AnswerSamePayment, are reached from attached()'s setup.
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "PickWhoClaims"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41

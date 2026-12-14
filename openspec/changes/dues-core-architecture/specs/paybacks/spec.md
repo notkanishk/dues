@@ -109,7 +109,7 @@ The system SHALL let either Claimant, and no admin for them, undo the link, reop
 - **THEN** the undo is allowed again
 
 ### Requirement: Unlinked shared Bill blocks both Claimants
-The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match, or the same file, owner Q10, 13 Dec 2026) and no Payback link exists, block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
+The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match, or the same file, owner Q10, 13 Dec 2026) and no Payback link exists, unless every holder said a share that fits (see "Several people paid one bill") or an admin picked who claims (see "An admin picks who claims"), block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
 
 #### Scenario: Both blocked
 - **WHEN** Claimants A and B each hold the same ₹900.00 Bill with no Payback link
@@ -152,6 +152,44 @@ The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match
 #### Scenario: This was a Payback
 - **WHEN** two Claimants hold the same Bill and neither logged a Payback
 - **THEN** both are offered "this was a Payback", which makes their own Expense the Payback
+
+### Requirement: Several people paid one bill
+The system SHALL let each holder of a Bill several Claimants hold say "I paid only part of this bill" and enter their share, more than nothing and less than the bill, and SHALL claim each such Bill at its share, remarked "Part of bill ₹6,000.00" on its Claim line, and count it at its share in its Expense's Open amount (owner N18, 15 Dec 2026). The shares of all holders together MUST never be more than the bill: a share that would take them past it is refused, saying how much of the bill is left. Once every holder has said a share and they fit, no holder's copy blocks another's, on a Claim or not, and they are not asked "Link as payback?"; until then all stay blocked as an unlinked shared Bill, and the item says who still has to say their share. "I paid all of it" takes a share back. A share cannot be set or changed while its Bill is on a submitted or reimbursed Claim, or in a Payback link, which says one person paid it all. The Payback link stays for that case. Both claims carry the same file. Works for any number of holders.
+
+#### Scenario: Each claims their own share
+- **WHEN** Mickey and Dexter each paid ₹3,000.00 of a ₹6,000.00 bill, both hold its file, and each says their share is ₹3,000.00
+- **THEN** each can claim their Bill, each line at ₹3,000.00 remarked "Part of bill ₹6,000.00"
+
+#### Scenario: One share said
+- **WHEN** Mickey says his share is ₹2,500.00 and Dexter has said none
+- **THEN** neither can claim it; Mickey waits for Dexter, and Dexter is asked to say his share, ₹3,500.00 being left
+
+#### Scenario: Shares past the bill
+- **WHEN** Mickey's share is ₹4,000.00 and Dexter says ₹3,000.00 of a ₹6,000.00 bill
+- **THEN** Dexter's share is refused, saying ₹2,000.00 is left, and nothing changes
+
+#### Scenario: Three people
+- **WHEN** three people each say a share of ₹2,000.00 of a ₹6,000.00 bill
+- **THEN** all three can claim their Bill
+
+### Requirement: An admin picks who claims
+The system SHALL let an admin, and no holder, pick which holder claims a Bill three or more Claimants hold (owner N19, 15 Dec 2026). Every other holder's copy is passed over: taken off its Draft Claim, never claimed (blocked, naming who claims it), out of every other guard and prompt, and its Claimant is told once by a Notice, "Someone else claims this bill", naming who. The picked copy is no longer blocked by them. The admin MAY pick again, which frees the newly picked copy and passes over the one picked before. A pick MUST be refused with two holders (theirs are the Payback link and shares), and while another holder's copy is on a submitted or reimbursed Claim. The pick and each passed-over copy are audited in their Claimant's books.
+
+#### Scenario: Admin picks
+- **WHEN** Mickey, Dexter and Courage hold one bill and an admin picks Dexter's copy
+- **THEN** Dexter can claim it; Mickey and Courage cannot, are told "Someone else claims this bill" naming Dexter, and are no longer asked "Link as payback?"
+
+#### Scenario: A holder cannot pick
+- **WHEN** a holder who is not an admin picks
+- **THEN** the pick is refused
+
+#### Scenario: Two holders
+- **WHEN** only two Claimants hold the bill
+- **THEN** a pick is refused
+
+#### Scenario: Picked again
+- **WHEN** the admin picks Mickey's copy after Dexter's
+- **THEN** Mickey can claim it and Dexter's copy is passed over
 
 ### Requirement: Payback is not a duplicate
 The system SHALL treat a Payback and the colleague's linked Expense as one purchase, and MUST NOT report them as duplicates of each other. See duplicate-guard.

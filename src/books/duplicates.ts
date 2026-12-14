@@ -255,6 +255,14 @@ export type SharedBill = DuplicateWarning & {
   readonly takenOffDraft?: boolean;
   /** Either side is on a submitted or reimbursed Claim: claimed already, so no link settles it (only the Claim guard's block). */
   readonly claimed: boolean;
+  /**
+   * Shares (owner N18): whether this side said its share, whether none, some or all of the other holders said theirs, and
+   * left, this copy's total less the others' shares (null: total unknown). A pair whose shares fit is not here at all.
+   * Absent: read before shares, as none said.
+   */
+  /** The other side's share (SetBillShare's check, Slice.peers only; never shown): absent or null, none said. */
+  readonly otherShare?: Money | null;
+  readonly shares?: { readonly own: boolean; readonly others: "none" | "some" | "all"; readonly left: Money | null };
 };
 
 /**
@@ -265,7 +273,17 @@ export type SharedBill = DuplicateWarning & {
  * fileHolder); anyoneHoldsFile: the guard's, across Claimants.
  */
 export const uploaderHoldsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.duplicateOf), live);
-export const anyoneHoldsFile = and(uploaderHoldsFile, isNull(expenses.paidBackBy));
+export const anyoneHoldsFile = and(uploaderHoldsFile, isNull(expenses.paidBackBy), isNull(bills.pickedInstead));
+
+/**
+ * "Several people paid one bill" (owner N18): copies of one bill, each with its total and its holder's share (null: none
+ * said), fit when every holder said a share and together the shares are no more than any copy's total. Then each claims
+ * their own share and no copy blocks another (the duplicate guard, books.ts duplicatesOf).
+ */
+export function sharesFit(copies: readonly { readonly share: number | null; readonly paise: number | null }[]) {
+  if (copies.some((c) => c.share === null || c.paise === null)) return false;
+  return copies.reduce((t, c) => t + c.share!, 0) <= Math.min(...copies.map((c) => c.paise!));
+}
 
 /** A Bill as the duplicate guard's block reads it: whose, its number, amount and seller, and its file's checksum. */
 export type Held = { readonly id: string; readonly claimantId: string; readonly billNo: string | null; readonly paise: number | null; readonly seller: Seller | null; readonly checksum: string | null };
@@ -343,6 +361,7 @@ const liveBills = (q: Q, where: SQL | undefined) =>
       vendor: vendorOrPayee,
       payment: expenses.amountPaise,
       currency: expenses.currency,
+      share: bills.sharePaise,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
     })
     .from(bills)
@@ -374,8 +393,16 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
     if (!holdersOf.has(b.id)) holdersOf.set(b.id, new Set(pairsOf(b).map((c) => c.claimantId)).size);
     return holdersOf.get(b.id)!;
   };
-  const out = asked.flatMap((a) =>
-    pairsOf(a).map(
+  const out = asked.flatMap((a) => {
+    const pairs = pairsOf(a);
+    if (sharesFit([a, ...pairs])) return []; // each claims their own share
+    const said = pairs.filter((b) => b.share !== null);
+    const shares = {
+      own: a.share !== null,
+      others: said.length === 0 ? ("none" as const) : said.length === pairs.length ? ("all" as const) : ("some" as const),
+      left: money(a.paise === null ? null : a.paise - said.reduce((t, b) => t + b.share!, 0), a.currency),
+    };
+    return pairs.map(
       (b): Omit<SharedBill, "takenOffDraft"> => ({
         billId: a.id,
         claimantId: a.claimantId,
@@ -390,9 +417,11 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
         otherPayment: money(b.payment, b.currency),
         otherHolders: holders(b),
         claimed: a.submitted || b.submitted,
+        otherShare: money(b.share, b.currency),
+        shares,
       }),
-    ),
-  );
+    );
+  });
   const expenseOf = new Map([...asked, ...rows].map((r) => [r.id, r.expenseId]));
   const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: expenseOf.get(p.billId)!, otherExpenseId: expenseOf.get(p.otherId)! })));
   return out.map((p, i) => ({ ...p, takenOffDraft: off[i]! })).sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));

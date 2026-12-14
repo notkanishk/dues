@@ -44,16 +44,21 @@ export type AttentionItem =
    * can be made (orchestrator, 13 Dec 2026): three_holders, "can't link: held by 3"; both_paybacks, "other side already a
    * Payback"; fix_expense, the other side is the Payback but this Expense would refuse the yes (PB3), "fix your Expense first";
    * payback_not_open, this side is the Payback but its Expense is a draft or closed (offered or not; it wins over waiting), so the offer or its yes would be refused, "can't
-   * link: your Expense is a draft or closed".
+   * link: your Expense is a draft or closed". Or, once anyone said "I paid only part of this bill" (owner N18; the pair is gone
+   * once every share is said and they fit): share_waiting, this side said its share and another holder has not; say_share,
+   * another holder said theirs and this side has not ("say your share", with what is left); shares_too_much, every share is
+   * said but together they are more than the bill (a total corrected since), with what is left for this one.
    */
   | {
       readonly rule: "link_as_payback";
       readonly title: "Link as payback?";
       readonly billId: string;
       readonly otherClaimantId: string;
-      readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense" | "payback_not_open";
+      readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense" | "payback_not_open" | "share_waiting" | "say_share" | "shares_too_much";
       /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
       readonly takenOffDraft?: true;
+      /** say_share and shares_too_much: the bill less the other holders' shares, the most this side's share may be. */
+      readonly left?: Money;
     }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
@@ -208,8 +213,10 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
             billId: s.billId,
             otherClaimantId: s.otherClaimantId,
             ...(s.takenOffDraft && { takenOffDraft: true as const }),
+            ...(shareNext(s) && shareNext(s) !== "share_waiting" && s.shares!.left && { left: s.shares!.left }),
             next:
-              s.otherHolders > 1
+              shareNext(s) ??
+              (s.otherHolders > 1
                 ? "three_holders"
                 : s.payback && s.otherPayback
                   ? "both_paybacks"
@@ -223,11 +230,18 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                           ? "mark_payback"
                           : askable(s.billId) || !s.otherOpen // the payer's Expense a draft or closed: theirs to act on first
                             ? "waiting"
-                            : "fix_expense",
+                            : "fix_expense"),
           },
     );
   }
   return items;
+}
+
+/** Where a shared Bill stands once anyone said a share (owner N18), or null while no one has. */
+function shareNext(s: SharedBill) {
+  if (!s.shares) return null;
+  if (s.shares.own) return s.shares.others === "all" ? ("shares_too_much" as const) : ("share_waiting" as const);
+  return s.shares.others === "none" ? null : ("say_share" as const);
 }
 
 /**

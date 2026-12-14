@@ -42,6 +42,14 @@ _Avoid_: Funding account, card, bank
 A Claimant's Payment to a colleague who already paid a vendor for the lab. The Payback is the Expense; if the colleague had logged the original payment as their own Expense, the colleague confirms the link, their Expense closes as "paid back by" the Claimant, and their copy of the Bill merges into the Payback's.
 _Avoid_: Reimbursing someone, refund to colleague
 
+**Share**:
+The part of one Bill a Claimant paid, when several people paid it together and each holds the same Bill. Each claims only their own Share, and all the Shares together are never more than the Bill. A Claimant who paid all of it has no Share. Different from a Payback, where one person paid it all and another paid them back.
+_Avoid_: Split, portion, contribution
+
+**Picked to claim**:
+An admin's choice of which holder claims a Bill that three or more Claimants hold. The others are passed over: they can no longer claim it, and each is told by a Notice who claims it.
+_Avoid_: Assigned, winner, owner of the bill
+
 **Refund**:
 Money a vendor returns for an Expense after a cancellation, a return, or part of a delivered Bill (a partial Refund). An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected; a shortfall can be claimed as a No bill. A partial Refund's Bill is claimed net of it, or Claimed in full.
 _Avoid_: Reversal, cashback

@@ -241,6 +241,14 @@ export const bills = pgTable(
     // Unused since owner Q6 (14 Dec 2026): a Move over the Payment no longer blocks filing, so nothing reads or writes it.
     // ponytail: column left in place (expand/contract); drop it in a follow-up migration once this build is on prod.
     landedByMove: boolean("landed_by_move").notNull().default(false),
+    // "I paid only part of this bill" (owner N18): the part its Claimant paid and claims; null: all of it. Every holder's
+    // share together is never more than the bill (the duplicate guard), and bills_on_claim_number leaves a share out.
+    sharePaise: bigint("share_paise", { mode: "number" }),
+    // An admin picked another holder's copy to claim this bill (owner N19): that copy. Out of every guard, as no longer held,
+    // and never claimed until an admin picks this one. Null: not passed over.
+    pickedInstead: uuid("picked_instead").references((): AnyPgColumn => bills.id),
+    // The pick's Notice to this Bill's Claimant, until they acknowledge it.
+    pickedNotice: boolean("picked_notice").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -253,6 +261,7 @@ export const bills = pgTable(
     check("bills_paid_more_for", sql`${t.paidMoreForPaise} is null or (${t.paidMoreForPaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_sent_paid_more", sql`${t.sentPaidMorePaise} is null or (${t.sentPaidMorePaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
+    check("bills_share", sql`${t.sharePaise} is null or ${t.sharePaise} > 0`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),
