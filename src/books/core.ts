@@ -769,8 +769,11 @@ export type Event =
   | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number; readonly notice?: "pick" }
   /** "I paid only part of this bill": its Claimant's share, from was; null, all of it (SetBillShare). */
   | { readonly type: "BillShareSet"; readonly billId: string; readonly expenseId: string; readonly share: Money | null; readonly was: Money | null }
-  /** An admin picked this copy to claim the bill (PickWhoClaims); passed over before, it is claimable again. Its Claimant is told. */
-  | { readonly type: "PickedToClaim"; readonly billId: string; readonly expenseId: string }
+  /**
+   * An admin picked this copy to claim the bill (PickWhoClaims); passed over before, it is claimable again. Its Claimant is
+   * told; shareCleared: the share they had said, cleared (BillShareSet) as they now claim the whole bill.
+   */
+  | { readonly type: "PickedToClaim"; readonly billId: string; readonly expenseId: string; readonly shareCleared?: Money }
   /**
    * An admin picked pickedBillId, another holder's copy, to claim this bill: never claimed while that copy is live, and its
    * Claimant is told; offDraft: it was taken off its Draft Claim for it.
@@ -861,7 +864,8 @@ export type Rejected = {
    * DeleteExpense's "same_thing": it was closed as a duplicate by a Same thing (UndoKeepWhich undoes that).
    * SetBillShare's "shares_exceed_bill": with the other holders' shares it would be more than the bill; left says what is not theirs;
    * "not_shared": nobody else holds the bill. PickWhoClaims' "shares_fit": every holder's share is said and together they
-   * are no more than the bill, so nobody is blocked.
+   * are no more than the bill, so nobody is blocked. "claimed" also refuses a pick of a copy whose share is on a sent Claim,
+   * and any change to a picked copy's total, number or file while it is on one (billIds; sent lines never change).
    */
   readonly detail?: "shares_exceed_bill" | "shares_fit" | "not_shared" | "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
   readonly blocker?: Duplicate;
@@ -1642,17 +1646,27 @@ function draftLinesChanged(prior: Slice, after: Slice): Event[] {
   );
 }
 /**
- * A pick holds only while the copy picked is live (owner, 15 Dec 2026): each copy passed over for one the command ended
- * (its Expense deleted or closed as a duplicate, the Bill cancelled, merged or gone) is held again, told by a Notice, and
- * listed with the command. The usual rules then apply: shares, a Payback link, or a new pick.
+ * A pick holds only while the copy picked is live and as it was picked (owner, 15 Dec 2026): each copy passed over for one
+ * the command ended (its Expense deleted or closed as a duplicate, the Bill cancelled, merged or gone) or whose total, bill
+ * number or file it changed is held again, told by a Notice, and listed with the command. The usual rules then apply:
+ * shares, a Payback link, or a new pick. A change to a copy picked on a sent Claim is refused instead: sent lines never change.
  */
-function picksEnded(prior: Slice, after: Slice): Event[] {
-  const live = (billId: string) => {
-    const e = holderOf(after, billId);
+function picksEnded(prior: Slice, after: Slice): Event[] | Rejected {
+  const billIn = (slice: Slice, billId: string) => {
+    const e = holderOf(slice, billId);
     const b = e?.bills.find((x) => x.id === billId);
-    return !!e && !!b && !b.cancelled && !b.mergedInto && !e.deleted && !e.duplicateOf && !e.paidBackBy;
+    return e && b && !b.cancelled && !b.mergedInto && !e.deleted && !e.duplicateOf && !e.paidBackBy ? b : undefined;
   };
-  return (prior.passedOver ?? []).filter((p) => !live(p.pickedBillId)).map((p): Event => ({ type: "PickEnded", ...p }));
+  const ends = new Set<string>();
+  const sent = new Set<string>();
+  for (const id of new Set((prior.passedOver ?? []).map((p) => p.pickedBillId))) {
+    const [was, now] = [billIn(prior, id), billIn(after, id)];
+    const changed = !!was && !!now && (was.amount?.paise !== now.amount?.paise || was.billNo !== now.billNo || was.paperlessId !== now.paperlessId);
+    if (changed && locked(was)) sent.add(id);
+    else if (!now || changed) ends.add(id);
+  }
+  if (sent.size) return { ok: false, reason: "locked", detail: "claimed", billIds: [...sent] };
+  return (prior.passedOver ?? []).filter((p) => ends.has(p.pickedBillId)).map((p): Event => ({ type: "PickEnded", ...p }));
 }
 /** An Order's leftover claimed as a No bill (Claim without a bill). */
 export const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId !== null;
@@ -1681,6 +1695,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
     .map((c): Event => ({ type: "DraftClaimRemoved", ...claimRef(c) }));
   const lines = draftLinesChanged(slice, after);
   const ended = picksEnded(slice, after);
+  if (!Array.isArray(ended)) return ended;
   return emptied.length || spent.length || lines.length || ended.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], [...decision.jobs]) : decision;
 }
 
@@ -2452,6 +2467,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!payback || !bill || bill.cancelled || !peers.length) return reject("not_found");
       // Never to a colleague who is the Payback too, nor again once linked, nor where a third Claimant holds a copy.
       if (!payback.payback || payback.draft || payback.closedReason || bill.paybackOffered || !oneColleague(peers) || peers.some((p) => p.payback || p.merged)) return reject("invalid_transition");
+      // A share on a sent Claim would be cleared by the yes, and a sent line never changes (owner, 15 Dec 2026): recall it first.
+      if (locked(bill) && shareOf(bill)) return reject("locked");
       return ok([{ type: "PaybackOffered", billId: bill.id, expenseId: payback.id }]);
     }
     case "WithdrawPaybackOffer": {
@@ -2475,6 +2492,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Only the paid-back purchase joins the Payback (PB3); the Payback must still be open, and no third Claimant hold a copy.
       if (!payback.payback || payback.draft || payback.closedReason || into.cancelled || !oneColleague(slice.peers?.[into.id] ?? [])) return reject("invalid_transition");
       if (!linkable(mine, bill)) return reject("invalid_transition");
+      // The payer's share on a sent Claim is never cleared: a sent line never changes (owner, 15 Dec 2026), as UndoPaybackLink.
+      // The colleague's copy is on no Claim (linkable); a payer's sent copy without a share stays as sent, and links.
+      if (locked(into) && shareOf(into)) return reject("locked");
       const kept = into.paperlessId === null && bill.paperlessId !== null;
       // The payer's Bill had no document, so every value it holds is the payer's own, never read: once it holds the
       // document they count as confirmed, so no Reading of it ever overwrites them (stricter than the colleague's own
@@ -2756,12 +2776,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       });
       // Every holder said a share and they fit the bill: each claims their own, so nobody is blocked and nothing is picked.
       if (sharesFit([bill, ...others.map((o) => o.copy)].map((b) => ({ share: b.share?.paise ?? null, paise: b.amount?.paise ?? null })))) return { ...reject("invalid_transition"), detail: "shares_fit" };
-      const sent = others.filter((o) => locked(o.copy));
-      if (sent.length) return { ok: false, reason: "locked", detail: "claimed", billIds: sent.map((o) => o.copy.id) };
+      // A sent line never changes: another copy on a sent Claim, or the picked one's share there (clearing it would move it).
+      const sent = [...others.filter((o) => locked(o.copy)).map((o) => o.copy), ...(shareOf(bill) && locked(bill) ? [bill] : [])];
+      if (sent.length) return { ok: false, reason: "locked", detail: "claimed", billIds: sent.map((b) => b.id) };
       const passing = others.filter((o) => o.copy.pickedInstead !== bill.id);
       if (!passing.length && !bill.pickedInstead) return reject("invalid_transition"); // picked already
       return ok([
-        { type: "PickedToClaim", billId: bill.id, expenseId: picked.id },
+        // The one picked claims the whole bill (owner, 15 Dec 2026): any share of theirs is cleared, listed and told.
+        ...(bill.share ? [{ type: "BillShareSet" as const, billId: bill.id, expenseId: picked.id, share: null, was: bill.share }] : []),
+        { type: "PickedToClaim", billId: bill.id, expenseId: picked.id, ...(bill.share && { shareCleared: bill.share }) },
         ...passing.flatMap(({ expense, copy }): Event[] => [
           ...(copy.claim === "draft" ? offDraft(expense.id, [copy]) : []),
           { type: "BillPassedOver", billId: copy.id, expenseId: expense.id, pickedBillId: bill.id, ...(copy.claim === "draft" && { offDraft: true as const }) },

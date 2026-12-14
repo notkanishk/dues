@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, documents } from "@/src/db/schema";
+import { auditLog, bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
 
@@ -304,5 +304,99 @@ describe("An admin picks who claims a bill three people hold (owner N19)", () =>
     ok(await books.execute(admin, pick(mine)));
     ok(await claimIt(mickey, mine));
     expect(await claimIt(dexter, dexters)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "picked", claimedBy: "Mickey" });
+  });
+});
+
+describe("Shares and picks, round 3 (owner decisions on PR #84, 15 Dec 2026)", () => {
+  const threeHold = async (mickeyShare: number | null = null) => {
+    const [mickey, dexter, courage, admin] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const held = { mine: await paidTowards(mickey, 600000, checksum), dexters: await paidTowards(dexter, 600000, checksum), courages: await paidTowards(courage, 600000, checksum) };
+    if (mickeyShare !== null) ok(await books.execute(mickey, share(held.mine, mickeyShare)));
+    return { mickey, dexter, courage, admin, ...held };
+  };
+  const pick = (billId: string) => ({ type: "PickWhoClaims" as const, billId });
+  /** The Bills on a Claim of the actor's, named and submitted ("Sent it?" yes). Returns the Claim. */
+  const sent = async (actor: Actor, billId: string) => {
+    const created = ok(await claimIt(actor, billId)).events[0] as { claimId: string };
+    await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
+    ok(await books.execute(actor, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    return created.claimId;
+  };
+  const linesOf = async (actor: Actor, claimId: string) => {
+    const read = await books.claim(actor, claimId);
+    if (!read.ok) throw new Error("expected the Claim");
+    return read.claim.lines;
+  };
+
+  it("A. a pick clears the picked copy's share, listed: Mickey said ₹2,000 of ₹6,000, picked, claims the whole ₹6,000 and is told", async () => {
+    const { mickey, admin, mine } = await threeHold(200000);
+    const cleared = expect.objectContaining({ type: "BillShareSet", billId: mine, share: null, was: rupees(200000) });
+    expect(ok(await books.preview(admin, pick(mine))).events).toContainEqual(cleared);
+    expect(ok(await books.execute(admin, pick(mine))).events).toContainEqual(cleared);
+    const claimId = (ok(await claimIt(mickey, mine)).events[0] as { claimId: string }).claimId;
+    expect(await linesOf(mickey, claimId)).toEqual([expect.objectContaining({ billId: mine, amount: rupees(600000), remark: null })]);
+    const said = await books.notices(mickey);
+    expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "picked_you", billId: mine, pickedBy: "Bubbles", shareCleared: rupees(200000) })]);
+  });
+
+  it("A. a picked copy with a share on a sent Claim is refused: its ₹2,000 line never changes", async () => {
+    const [mickey, dexter, courage, admin] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const mine = await paidTowards(mickey, 200000, checksum);
+    const others = [await paidTowards(dexter, 200000, checksum), await paidTowards(courage, 600000, checksum)];
+    ok(await books.execute(mickey, share(mine, 200000)));
+    ok(await books.execute(dexter, share(others[0]!, 200000)));
+    ok(await books.execute(courage, share(others[1]!, 200000)));
+    const claimId = await sent(mickey, mine);
+    ok(await books.execute(courage, share(others[1]!, null))); // Courage says he paid it all: the shares no longer fit
+    expect(await books.execute(admin, pick(mine))).toEqual({ ok: false, reason: "locked", detail: "claimed", billIds: [mine] });
+    expect(await linesOf(mickey, claimId)).toEqual([expect.objectContaining({ billId: mine, amount: rupees(200000) })]);
+  });
+
+  it("B. a Payback link is refused while the payer's copy is on a sent Claim: the ₹2,500 sent line stays ₹2,500", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = aFile();
+    const mine = await paidTowards(mickey, 600000, checksum);
+    const theirs = await paidTowards(dexter, 350000, checksum);
+    ok(await books.execute(mickey, share(mine, 250000)));
+    ok(await books.execute(dexter, share(theirs, 350000)));
+    const [expense] = await db.select({ id: bills.expenseId }).from(bills).where(eq(bills.id, mine));
+    ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: expense!.id }));
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine })); // offered before it was sent
+    const claimId = await sent(mickey, mine);
+    expect(await books.execute(dexter, { type: "AnswerPaybackLink", billId: theirs, answer: "yes" })).toEqual({ ok: false, reason: "locked" });
+    ok(await books.execute(mickey, { type: "WithdrawPaybackOffer", billId: mine }));
+    expect(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine })).toEqual({ ok: false, reason: "locked" });
+    expect(await linesOf(mickey, claimId)).toEqual([expect.objectContaining({ billId: mine, amount: rupees(250000) })]);
+  });
+
+  it("C. correcting the picked copy's total ends the pick, listed, and the others are told; on a sent Claim it is refused", async () => {
+    const { mickey, dexter, courage, admin, mine, dexters, courages } = await threeHold();
+    ok(await books.execute(admin, pick(dexters)));
+    const fix = { type: "CorrectBill" as const, billId: dexters, amount: rupees(60000) };
+    const ended = [expect.objectContaining({ type: "PickEnded", billId: mine, pickedBillId: dexters }), expect.objectContaining({ type: "PickEnded", billId: courages, pickedBillId: dexters })];
+    expect(ok(await books.preview(dexter, fix)).events).toEqual(expect.arrayContaining(ended));
+    expect(ok(await books.execute(dexter, fix)).events).toEqual(expect.arrayContaining(ended));
+    for (const [who, billId] of [[mickey, mine], [courage, courages]] as const) {
+      const said = await books.notices(who);
+      expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "pick_ended", billId })]);
+    }
+    // Picked again and sent: the ₹6,000 line never changes, so the correction is refused.
+    const again = await threeHold();
+    ok(await books.execute(again.admin, pick(again.dexters)));
+    await sent(again.dexter, again.dexters);
+    expect(await books.execute(again.dexter, { type: "CorrectBill", billId: again.dexters, amount: rupees(60000) })).toMatchObject({ ok: false, reason: "locked" });
+  });
+
+  it("D. paid more with a share: of a ₹3,500 Payment with a ₹3,000 share, the ₹500 is the Expense's Open amount, a Mismatch", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = aFile();
+    const mine = await paidTowards(mickey, 350000, checksum);
+    const theirs = await paidTowards(dexter, 300000, checksum);
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    const [expense] = await db.select({ id: bills.expenseId }).from(bills).where(eq(bills.id, mine));
+    expect(await itemsOf(mickey, "mismatch")).toEqual([expect.objectContaining({ expenseId: expense!.id, amount: rupees(50000) })]);
   });
 });
