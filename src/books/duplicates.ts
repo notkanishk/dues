@@ -285,6 +285,23 @@ export function heldTwice(a: Incoming, b: Held) {
 }
 
 /**
+ * heldTwice over many rows: the rows it holds twice with a bill, in their order, each found by its amount or its file's
+ * checksum (the only ways heldTwice matches) instead of a scan of every row, which is Bills × rows on an admin's Everyone view.
+ */
+export function heldTwiceAmong<T extends Held>(rows: readonly T[]) {
+  const at = new Map<string, number[]>();
+  const put = (key: string, i: number) => (at.get(key) ?? at.set(key, []).get(key)!).push(i);
+  rows.forEach((r, i) => {
+    if (r.billNo !== null && r.paise !== null) put(`paise:${r.paise}`, i);
+    if (r.checksum) put(`sum:${r.checksum}`, i);
+  });
+  return (a: Incoming): T[] => {
+    const near = [...(a.billNo !== null && a.paise !== null ? (at.get(`paise:${a.paise}`) ?? []) : []), ...(a.checksum ? (at.get(`sum:${a.checksum}`) ?? []) : [])];
+    return [...new Set(near)].sort((x, y) => x - y).map((i) => rows[i]!).filter((b) => heldTwice(a, b));
+  };
+}
+
+/**
  * Every live Bill (anyoneHoldsFile) the guard could match with one of these: a numbered one of the same amount, or one holding
  * the same file. One read, unscoped on purpose (design D6), with what both the Claim guard and the Payback prompt need.
  */
@@ -338,8 +355,10 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
   const asked = await liveBills(q, sql`${bills.id} = any(${sql.param([...billIds])}::uuid[])`);
   const near = await liveBillsLike(q, asked);
   const rows = [...new Map([...near, ...(await liveBillsLike(q, near))].map((r) => [r.id, r])).values()];
-  const pairsOf = (a: Held) => rows.filter((b) => a.claimantId !== b.claimantId && heldTwice(a, b));
-  const holders = (b: Held) => new Set(pairsOf(b).map((c) => c.claimantId)).size;
+  const matched = heldTwiceAmong(rows);
+  const pairsOf = (a: Held) => matched(a).filter((b) => a.claimantId !== b.claimantId);
+  const holdersOf = new Map<string, number>();
+  const holders = (b: Held) => holdersOf.get(b.id) ?? holdersOf.set(b.id, new Set(pairsOf(b).map((c) => c.claimantId)).size).get(b.id)!;
   const out = asked.flatMap((a) =>
     pairsOf(a).map(
       (b): Omit<SharedBill, "takenOffDraft"> => ({
@@ -359,7 +378,8 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
       }),
     ),
   );
-  const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: asked.find((a) => a.id === p.billId)!.expenseId, otherExpenseId: rows.find((b) => b.id === p.otherId)!.expenseId })));
+  const expenseOf = new Map([...asked, ...rows].map((r) => [r.id, r.expenseId]));
+  const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: expenseOf.get(p.billId)!, otherExpenseId: expenseOf.get(p.otherId)! })));
   return out.map((p, i) => ({ ...p, takenOffDraft: off[i]! })).sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
 }
 
@@ -370,7 +390,7 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
  * either Bill: a no, a withdrawal, a link; a link or its Undo on either Expense). A pair that comes apart and forms again
  * with another Bill is not said again.
  */
-// ponytail: one read of the pairs' audit entries, unindexed (audit_log has no entity_id index); add one if Home slows.
+// One read of the pairs' audit entries, by audit_log_entity_id_idx.
 async function takenOffDraft(q: Q, pairs: readonly { billId: string; expenseId: string; otherId: string; otherExpenseId: string }[]) {
   if (!pairs.length) return [];
   const ids = [...new Set(pairs.flatMap((p) => [p.billId, p.otherId, p.expenseId, p.otherExpenseId]))];
@@ -378,12 +398,14 @@ async function takenOffDraft(q: Q, pairs: readonly { billId: string; expenseId: 
     .select({ id: auditLog.id, at: auditLog.at, event: auditLog.event, entityId: auditLog.entityId, sameFile: sql<boolean>`coalesce((${auditLog.payload} ->> 'sameFile')::boolean, false)` })
     .from(auditLog)
     .where(sql`${auditLog.entityId} = any(${sql.param(ids)}::uuid[])`);
+  const of = Map.groupBy(rows, (r) => r.entityId);
+  const on = (...ids: string[]) => ids.flatMap((id) => of.get(id) ?? []);
   return pairs.map((p) => {
-    const moves = rows.filter((r) => r.entityId === p.billId && (r.event === "BillRemovedFromClaim" || r.event === "BillAddedToClaim"));
+    const moves = on(p.billId).filter((r) => r.event === "BillRemovedFromClaim" || r.event === "BillAddedToClaim");
     const last = moves.reduce<(typeof rows)[number] | undefined>((x, r) => (!x || r.id > x.id ? r : x), undefined);
     if (last?.event !== "BillRemovedFromClaim" || !last.sameFile) return false;
-    if (!rows.some((r) => r.entityId === p.otherId && r.at.getTime() === last.at.getTime())) return false;
-    return !rows.some(
+    if (!on(p.otherId).some((r) => r.at.getTime() === last.at.getTime())) return false;
+    return !on(...new Set([p.billId, p.otherId, p.expenseId, p.otherExpenseId])).some(
       (r) =>
         r.id > last.id &&
         ((r.event === "PaybackOfferCleared" && (r.entityId === p.billId || r.entityId === p.otherId)) ||

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, claims, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
@@ -209,4 +209,30 @@ describe("home(actor)", () => {
     expect(await waiting()).toEqual([mine.expenseId]);
     expect(await waiting("everyone")).toEqual([mine.expenseId, theirs.expenseId]);
   });
+
+  it("reads the Everyone view in as many queries however many Claimants it shows", async () => {
+    const admin: Actor = { ...claimant(), roles: ["claimant", "admin"] };
+    const queries = async (read: () => Promise<unknown>) => {
+      const spy = vi.spyOn(pool, "query");
+      try {
+        await read();
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    // Numbered, so the duplicate guard reads for it (an unnumbered Bill with no file has nothing to match).
+    const readyFor = async () => {
+      const ready = await shop(claimant());
+      await db.update(bills).set({ kind: "invoice", paperlessId: 9_200_000, billNo: `GPB-${randomUUID().slice(0, 8)}` }).where(eq(bills.id, ready.billId));
+    };
+    await readyFor();
+    const home = await queries(() => books.home(admin, "everyone"));
+    const items = await queries(() => books.items(admin, LOGGED, "everyone"));
+    for (let i = 0; i < 3; i++) await readyFor();
+    expect(await queries(() => books.home(admin, "everyone"))).toBe(home);
+    expect(await queries(() => books.items(admin, LOGGED, "everyone"))).toBe(items);
+    expect(home).toBeLessThanOrEqual(12);
+    expect(items).toBeLessThanOrEqual(20);
+  }, 30_000); // four reads of every Claimant's books, in a database the whole suite has filled
 });

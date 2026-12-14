@@ -348,7 +348,12 @@ export const auditLog = pgTable(
     payload: jsonb("payload"),
     idempotencyKey: text("idempotency_key"),
   },
-  (t) => [uniqueIndex("audit_log_idempotency_key").on(t.idempotencyKey).where(sql`${t.idempotencyKey} is not null`)],
+  (t) => [
+    uniqueIndex("audit_log_idempotency_key").on(t.idempotencyKey).where(sql`${t.idempotencyKey} is not null`),
+    // A pair's entries for "taken off your draft" (duplicates.ts takenOffDraft), on every Home and attention list read:
+    // a scan of the whole log otherwise, which only grows.
+    index("audit_log_entity_id_idx").on(t.entityId),
+  ],
 );
 
 // Idempotency keys (design D4): the first result of a keyed command, returned again on replay.
