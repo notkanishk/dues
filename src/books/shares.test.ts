@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, documents } from "@/src/db/schema";
@@ -82,12 +82,13 @@ describe("Several people paid one bill (owner N18)", () => {
     expect((await db.select({ id: auditLog.id }).from(auditLog)).length).toBe(before);
   });
 
-  it("a share must be more than nothing and less than the bill; \"I paid all of it\" takes it back", async () => {
+  it("a share must be more than nothing and less than the bill; \"I paid all of it\" takes it back; the same again changes nothing", async () => {
     const { mickey, mine } = await twoPaidHalf();
     expect(await books.execute(mickey, share(mine, 600000))).toEqual({ ok: false, reason: "validation", field: "share" });
     expect(await books.execute(mickey, share(mine, 0))).toEqual({ ok: false, reason: "validation", field: "share" });
-    expect(await books.execute(mickey, share(mine, null))).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(ok(await books.execute(mickey, share(mine, null))).events).toEqual([]);
     ok(await books.execute(mickey, share(mine, 300000)));
+    expect(ok(await books.execute(mickey, share(mine, 300000))).events).toEqual([]);
     ok(await books.execute(mickey, share(mine, null)));
     expect((await db.select({ share: bills.sharePaise }).from(bills).where(eq(bills.id, mine)))[0]?.share).toBeNull();
   });
@@ -123,6 +124,115 @@ describe("Several people paid one bill (owner N18)", () => {
   });
 });
 
+describe("Shares, round 2 (owner decisions on PR #84, 15 Dec 2026)", () => {
+  const twoPaidHalf = async (billNo: string | null = null) => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = aFile();
+    return { mickey, dexter, mine: await paidTowards(mickey, 300000, checksum, billNo), theirs: await paidTowards(dexter, 300000, checksum, billNo) };
+  };
+  const lineOf = async (actor: Actor, claimId: string) => {
+    const read = await books.claim(actor, claimId);
+    if (!read.ok) throw new Error("expected the Claim");
+    return read.claim.lines;
+  };
+
+  it("1. shares that fit still bound a raise: Mickey ₹3,000 + Dexter ₹3,000, Mickey raises to ₹5,999: refused, ₹3,000 left", async () => {
+    const { mickey, dexter, mine, theirs } = await twoPaidHalf();
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    expect(await books.execute(mickey, share(mine, 599900))).toEqual({ ok: false, reason: "invalid_transition", detail: "shares_exceed_bill", left: rupees(300000) });
+    ok(await books.execute(mickey, share(mine, 250000))); // lowering is always within the bill
+  });
+
+  it("a share needs another holder of the bill: alone it is refused", async () => {
+    const mickey = await named("Mickey");
+    const mine = await paidTowards(mickey, 300000, aFile());
+    expect(await books.execute(mickey, share(mine, 300000))).toEqual({ ok: false, reason: "invalid_transition", detail: "not_shared" });
+  });
+
+  it("2. paid more with a share: share ₹3,000, paid ₹3,500 with a reason: the line is ₹3,000, never ₹3,500", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = aFile();
+    const mine = await paidTowards(mickey, 350000, checksum);
+    const theirs = await paidTowards(dexter, 300000, checksum);
+    await db.update(bills).set({ paidMoreReason: "Courier fee", paidMoreForPaise: 350000 }).where(eq(bills.id, mine));
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    const created = ok(await claimIt(mickey, mine)).events[0] as { claimId: string };
+    expect(await lineOf(mickey, created.claimId)).toEqual([expect.objectContaining({ billId: mine, amount: rupees(300000), remark: "Part of bill ₹6,000.00" })]);
+  });
+
+  it("3. an admin's pick is refused once the shares fit (three of ₹2,000 on ₹6,000): nobody is blocked; nothing written", async () => {
+    const [mickey, dexter, courage, admin] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const held = [[mickey, await paidTowards(mickey, 200000, checksum)], [dexter, await paidTowards(dexter, 200000, checksum)], [courage, await paidTowards(courage, 200000, checksum)]] as const;
+    for (const [who, billId] of held) ok(await books.execute(who, share(billId, 200000)));
+    const before = (await db.select({ id: auditLog.id }).from(auditLog)).length;
+    expect(await books.execute(admin, { type: "PickWhoClaims", billId: held[1][1] })).toEqual({ ok: false, reason: "invalid_transition", detail: "shares_fit" });
+    expect((await db.select({ id: auditLog.id }).from(auditLog)).length).toBe(before);
+  });
+
+  it("4. a Payback link clears every share on the bill, listed: the payer claims the whole ₹6,000; offering is not refused for a share", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = aFile();
+    const mine = await paidTowards(mickey, 600000, checksum);
+    const theirs = await paidTowards(dexter, 600000, checksum);
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000))); // they fit: still, Mickey may say it was a Payback
+    const [expense] = await db.select({ id: bills.expenseId }).from(bills).where(eq(bills.id, mine));
+    ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: expense!.id }));
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine }));
+    const said = { type: "AnswerPaybackLink" as const, billId: theirs, answer: "yes" as const };
+    const cleared = [
+      expect.objectContaining({ type: "BillShareSet", billId: mine, share: null, was: rupees(300000) }),
+      expect.objectContaining({ type: "BillShareSet", billId: theirs, share: null, was: rupees(300000) }),
+    ];
+    expect(ok(await books.preview(dexter, said)).events).toEqual(expect.arrayContaining(cleared));
+    expect(ok(await books.execute(dexter, said)).events).toEqual(expect.arrayContaining(cleared));
+    const created = ok(await claimIt(mickey, mine)).events[0] as { claimId: string };
+    expect(await lineOf(mickey, created.claimId)).toEqual([expect.objectContaining({ billId: mine, amount: rupees(600000), remark: null })]);
+  });
+
+  it("6. taking a share back on a Draft while another copy is on a Claim is refused, typed, never a database error", async () => {
+    const { mickey, dexter, mine, theirs } = await twoPaidHalf(`ST-${randomInt(10 ** 9)}`);
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    ok(await claimIt(mickey, mine));
+    ok(await claimIt(dexter, theirs));
+    expect(await books.execute(mickey, share(mine, null))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
+  });
+
+  it("6. the database's claim-number block still holds a share no longer below the bill (as much as the bill or more)", async () => {
+    const { mickey, dexter, mine, theirs } = await twoPaidHalf(`ST-${randomInt(10 ** 9)}`);
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    ok(await claimIt(mickey, mine));
+    ok(await claimIt(dexter, theirs));
+    await expect(db.update(bills).set({ sharePaise: 600000 }).where(inArray(bills.id, [mine, theirs]))).rejects.toMatchObject({ cause: expect.objectContaining({ constraint: "bills_on_claim_number" }) });
+  });
+
+  it("changing a share moves its Draft Claim line, listed before confirm and in the result", async () => {
+    const { mickey, dexter, mine, theirs } = await twoPaidHalf();
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    const created = ok(await claimIt(mickey, mine)).events[0] as { claimId: string };
+    const moved = expect.objectContaining({ type: "DraftLineChanged", billId: mine, claimId: created.claimId, from: rupees(300000), to: rupees(250000) });
+    expect(ok(await books.preview(mickey, share(mine, 250000))).events).toContainEqual(moved);
+    expect(ok(await books.execute(mickey, share(mine, 250000))).events).toContainEqual(moved);
+  });
+
+  it("the attention item names everyone who still has to say a share; three holders and none said: one item, say your share or ask an admin", async () => {
+    const [mickey, dexter, courage] = [await named("Mickey"), await named("Dexter"), await named("Courage")];
+    const checksum = aFile();
+    const mine = await paidTowards(mickey, 200000, checksum);
+    await paidTowards(dexter, 200000, checksum);
+    await paidTowards(courage, 200000, checksum);
+    expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: mine, next: "share_or_pick", yetToSay: ["Courage", "Dexter"] })]);
+    ok(await books.execute(mickey, share(mine, 200000)));
+    expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: mine, next: "share_waiting", yetToSay: ["Courage", "Dexter"] })]);
+  });
+});
+
 describe("An admin picks who claims a bill three people hold (owner N19)", () => {
   const threeHold = async () => {
     const [mickey, dexter, courage, admin] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Bubbles", ["claimant", "admin"])];
@@ -142,6 +252,10 @@ describe("An admin picks who claims a bill three people hold (owner N19)", () =>
     const said = await books.notices(mickey);
     if (!said.ok) throw new Error("expected notices");
     expect(said.notices).toEqual([expect.objectContaining({ notice: "picked_other", title: "Someone else claims this bill", billId: mine, claimedBy: "Dexter" })]);
+    expect(said.notices[0]).not.toHaveProperty("takenOffDraft");
+    // The picked holder is told too, and by whom.
+    const theirs = await books.notices(dexter);
+    expect(theirs.ok && theirs.notices).toEqual([expect.objectContaining({ notice: "picked_you", title: "You claim this bill", billId: dexters, pickedBy: "Bubbles" })]);
     ok(await books.execute(mickey, { type: "AcknowledgeNotice", billId: mine }));
     const after = await books.notices(mickey);
     expect(after.ok && after.notices).toEqual([]);
@@ -155,6 +269,25 @@ describe("An admin picks who claims a bill three people hold (owner N19)", () =>
     await db.update(bills).set({ claimId: draft!.id }).where(eq(bills.id, mine));
     const picked = ok(await books.execute(admin, pick(dexters)));
     expect(picked.events).toEqual(expect.arrayContaining([expect.objectContaining({ type: "BillRemovedFromClaim", billId: mine }), expect.objectContaining({ type: "BillPassedOver", billId: mine, pickedBillId: dexters })]));
+    // Mickey's Notice says his copy was taken off his draft claim.
+    const said = await books.notices(mickey);
+    expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "picked_other", billId: mine, claimedBy: "Dexter", takenOffDraft: true })]);
+  });
+
+  it("5. a pick holds only while the picked copy is live: Dexter deletes his Expense, the pick ends, listed, and the others are told", async () => {
+    const { mickey, dexter, courage, admin, mine, dexters, courages } = await threeHold();
+    ok(await books.execute(admin, pick(dexters)));
+    const [expense] = await db.select({ id: bills.expenseId }).from(bills).where(eq(bills.id, dexters));
+    const del = { type: "DeleteExpense" as const, expenseId: expense!.id };
+    const ended = [expect.objectContaining({ type: "PickEnded", billId: mine, pickedBillId: dexters }), expect.objectContaining({ type: "PickEnded", billId: courages, pickedBillId: dexters })];
+    expect(ok(await books.preview(dexter, del)).events).toEqual(expect.arrayContaining(ended));
+    expect(ok(await books.execute(dexter, del)).events).toEqual(expect.arrayContaining(ended));
+    for (const [who, billId] of [[mickey, mine], [courage, courages]] as const) {
+      const said = await books.notices(who);
+      expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "pick_ended", title: "The pick for this bill ended", billId })]);
+      // Usual rules again: two holders left, both blocked until a share or a Payback link settles it.
+      expect(await claimIt(who, billId)).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    }
   });
 
   it("only for three or more: with two holders the pick is refused (the Payback link and shares are theirs)", async () => {

@@ -237,7 +237,7 @@ describe("Check match and Claim unpaid", () => {
     // Why no link can be made, instead of offer or waiting (orchestrator, 13 Dec 2026).
     expect(itemsFor({ shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "fix_expense" })]); // their yes would be refused (PB3)
     expect(itemsFor({ shared: [{ ...shared[0]!, otherPayback: true }] })).toEqual([expect.objectContaining({ next: "both_paybacks" })]);
-    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "three_holders" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "share_or_pick" })]);
     expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
     expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
     // The payer's own Expense a draft or closed: the offer would be refused, so "can't link", not "offer".

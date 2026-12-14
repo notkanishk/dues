@@ -47,7 +47,7 @@ The part of one Bill a Claimant paid, when several people paid it together and e
 _Avoid_: Split, portion, contribution
 
 **Picked to claim**:
-An admin's choice of which holder claims a Bill that three or more Claimants hold. The others are passed over: they can no longer claim it, and each is told by a Notice who claims it.
+An admin's choice of which Claimant claims a Bill that three or more Claimants hold. The other Claimants are passed over: they can no longer claim it, and each is told by a Notice who claims it. The pick lasts only while the picked Claimant's Bill does; when it goes, the others hold the Bill again.
 _Avoid_: Assigned, winner, owner of the bill
 
 **Refund**:
@@ -210,7 +210,7 @@ Something in a Claimant's books that needs them now, such as goods late, a refun
 _Avoid_: Notification, alert, task, to-do
 
 **Notice**:
-A one-time message telling a Claimant what Dues did for them on its own, such as "Invoice added" after an automatic attach. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
+A one-time message telling a Claimant what Dues, or an admin, did to their books without them, such as "Invoice added" after an automatic attach, or "Someone else claims this bill" after an admin's pick. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
 _Avoid_: Attention item, toast, notification
 
 **Same thing**:

@@ -1,5 +1,5 @@
 {
-  "id": "74022620-d564-442c-86d8-e48787f06eb0",
+  "id": "d546bd57-c418-4561-beee-e6de6dabc545",
   "prevId": "a73d8ae0-2545-4dc3-bb37-c02769a33713",
   "version": "7",
   "dialect": "postgresql",
@@ -343,12 +343,11 @@
           "primaryKey": false,
           "notNull": false
         },
-        "picked_notice": {
-          "name": "picked_notice",
-          "type": "boolean",
+        "pick_notice": {
+          "name": "pick_notice",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": false
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -370,6 +369,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "bills_picked_instead_idx": {
+          "name": "bills_picked_instead_idx",
+          "columns": [
+            {
+              "expression": "picked_instead",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"bills\".\"picked_instead\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -490,7 +505,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -560,6 +575,10 @@
         "bills_share": {
           "name": "bills_share",
           "value": "\"bills\".\"share_paise\" is null or \"bills\".\"share_paise\" > 0"
+        },
+        "bills_pick_notice": {
+          "name": "bills_pick_notice",
+          "value": "\"bills\".\"pick_notice\" in ('passed_over', 'passed_over_off_draft', 'picked', 'pick_ended')"
         },
         "bills_could_also_be": {
           "name": "bills_could_also_be",

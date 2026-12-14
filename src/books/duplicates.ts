@@ -6,7 +6,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants, claims, documents, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
 import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
-import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
+import { type Actor, isAdmin, type Rejected, reject, rejectField, sharesFit } from "./core";
 import { isUuid } from "./funds";
 import { type Money, money } from "@/src/money/money";
 
@@ -255,14 +255,17 @@ export type SharedBill = DuplicateWarning & {
   readonly takenOffDraft?: boolean;
   /** Either side is on a submitted or reimbursed Claim: claimed already, so no link settles it (only the Claim guard's block). */
   readonly claimed: boolean;
-  /**
-   * Shares (owner N18): whether this side said its share, whether none, some or all of the other holders said theirs, and
-   * left, this copy's total less the others' shares (null: total unknown). A pair whose shares fit is not here at all.
-   * Absent: read before shares, as none said.
-   */
   /** The other side's share (SetBillShare's check, Slice.peers only; never shown): absent or null, none said. */
   readonly otherShare?: Money | null;
-  readonly shares?: { readonly own: boolean; readonly others: "none" | "some" | "all"; readonly left: Money | null };
+  /** The other side's copy is on a Claim, a draft included (SetBillShare's check, Slice.peers only; never shown). */
+  readonly otherOnClaim?: boolean;
+  /**
+   * Shares (owner N18) among this copy's holders. own: this side said its share. others: none, some or all of the other
+   * holders said theirs. left: this copy's total less the others' shares (null: total unknown). unsaid: the other holders
+   * who have not said theirs, by id, sorted. fit: every share is said and they fit the bill, so nobody is blocked and no
+   * one is asked (the pair is kept for Slice.peers: a share's change is still bounded by the others). Absent: none read.
+   */
+  readonly shares?: { readonly own: boolean; readonly others: "none" | "some" | "all"; readonly left: Money | null; readonly unsaid: readonly string[]; readonly fit: boolean };
 };
 
 /**
@@ -274,16 +277,6 @@ export type SharedBill = DuplicateWarning & {
  */
 export const uploaderHoldsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.duplicateOf), live);
 export const anyoneHoldsFile = and(uploaderHoldsFile, isNull(expenses.paidBackBy), isNull(bills.pickedInstead));
-
-/**
- * "Several people paid one bill" (owner N18): copies of one bill, each with its total and its holder's share (null: none
- * said), fit when every holder said a share and together the shares are no more than any copy's total. Then each claims
- * their own share and no copy blocks another (the duplicate guard, books.ts duplicatesOf).
- */
-export function sharesFit(copies: readonly { readonly share: number | null; readonly paise: number | null }[]) {
-  if (copies.some((c) => c.share === null || c.paise === null)) return false;
-  return copies.reduce((t, c) => t + c.share!, 0) <= Math.min(...copies.map((c) => c.paise!));
-}
 
 /** A Bill as the duplicate guard's block reads it: whose, its number, amount and seller, and its file's checksum. */
 export type Held = { readonly id: string; readonly claimantId: string; readonly billNo: string | null; readonly paise: number | null; readonly seller: Seller | null; readonly checksum: string | null };
@@ -376,7 +369,7 @@ const liveBills = (q: Q, where: SQL | undefined) =>
  * on (heldTwice), as the Claim guard's `shared` block reads them (books.ts duplicatesOf). One entry for each of these
  * Bills' sides, so each is asked. Unscoped on purpose (design D6). A linked pair's merged copy sits on a paid-back Expense,
  * so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's merged copy, or a Bill left on the
- * Expense it closed as a duplicate.
+ * Expense it closed as a duplicate. A pair whose shares fit is here, marked (shares.fit): blocked by nothing, asked nothing.
  */
 // ponytail: three reads per call (these Bills, what they match, what those match, for otherHolders), each by amount or
 // checksum (documents_checksum_idx), bounded by the Bills asked about; Home's and the attention list's Everyone view asks
@@ -395,12 +388,13 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
   };
   const out = asked.flatMap((a) => {
     const pairs = pairsOf(a);
-    if (sharesFit([a, ...pairs])) return []; // each claims their own share
     const said = pairs.filter((b) => b.share !== null);
     const shares = {
       own: a.share !== null,
       others: said.length === 0 ? ("none" as const) : said.length === pairs.length ? ("all" as const) : ("some" as const),
       left: money(a.paise === null ? null : a.paise - said.reduce((t, b) => t + b.share!, 0), a.currency),
+      unsaid: [...new Set(pairs.filter((b) => b.share === null).map((b) => b.claimantId))].sort(),
+      fit: sharesFit([a, ...pairs]), // each claims their own share
     };
     return pairs.map(
       (b): Omit<SharedBill, "takenOffDraft"> => ({
@@ -418,6 +412,7 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
         otherHolders: holders(b),
         claimed: a.submitted || b.submitted,
         otherShare: money(b.share, b.currency),
+        otherOnClaim: b.claimId !== null,
         shares,
       }),
     );
