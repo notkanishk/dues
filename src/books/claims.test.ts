@@ -991,6 +991,31 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(ok(await books.execute(mickey, { type: "MarkReimbursed", claimId: second, reimbursedOn: "2026-12-22" })).events.map((e) => e.type)).toEqual(["BillReimbursed", "ClaimReimbursed"]);
   });
 
+  // Final verify of PR #76, item 1: a name the university saw is never given again.
+  it("A recalled Claim emptied of its last Bill stays as an empty draft holding its name; a later Claim of another Fund is named past it", async () => {
+    const mickey = claimant();
+    const a = await entry(mickey, 6000);
+    const sent = claimIdOf(await books.execute(mickey, create(a.billId)));
+    ok(await books.execute(mickey, { type: "NameClaim", claimId: sent }));
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId: sent, submittedOn: "2026-11-25" }));
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId: sent }));
+    const removed = ok(await books.execute(mickey, { type: "RemoveBill", billId: a.billId }));
+    expect(removed.events.map((e) => e.type)).toEqual(["BillRemovedFromClaim"]);
+    expect(await books.claim(mickey, sent)).toMatchObject({ ok: true, claim: { name: "2026/November1", status: "draft", lines: [] } });
+    // An empty draft is not sent.
+    expect(await books.execute(mickey, { type: "SubmitClaim", claimId: sent, submittedOn: "2026-11-26" })).toEqual({ ok: false, reason: "invalid_transition" });
+    const travel = await fund(mickey);
+    const b = await entry(mickey, 4000);
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: b.expenseId, fundId: travel }));
+    const next = claimIdOf(await books.execute(mickey, create(b.billId)));
+    expect(ok(await books.execute(mickey, { type: "NameClaim", claimId: next })).events).toMatchObject([{ type: "ClaimNamed", name: "2026/November2" }]);
+    // The kept draft is still its Fund's one draft: a Bill of that Fund goes back onto it, under its name.
+    const c = await entry(mickey, 3000);
+    expect(ok(await books.execute(mickey, create(c.billId))).events).toEqual([{ type: "BillAddedToClaim", billId: c.billId, expenseId: c.expenseId, claimId: sent }]);
+  });
+  it.todo("N15: tell the Claimant about a Draft Claim line an invoice lowered after the fact (owner question pending)");
+  it.todo("N17: the ready-to-file block on a later bill bigger than a sent Claimed-without-a-bill line (owner question pending)");
+
   it("Recall while a draft of its Fund was made since: that draft's Bills join the recalled Claim and the draft goes, one draft per Fund (claims_one_draft_per_fund)", async () => {
     const mickey = claimant();
     const a = await entry(mickey, 6000);

@@ -96,8 +96,8 @@ The system SHALL create a draft Claim from the Bills a Claimant selects, with al
 - **WHEN** an Expense moves to another Purpose of the same Fund while its Bill is on a draft Claim
 - **THEN** the Bill stays on that Claim and moves to the new Purpose's group
 
-### Requirement: A draft Claim exists only while it holds a Bill
-The system SHALL create a Fund's draft Claim when the first Bill of that Fund is added to a Claim, and SHALL remove the draft in the same action whenever its last Bill leaves it, by any path (removed, returned, closed, moved or detached off it, or its Expense moved to another Fund or left without a "what for"). The removal SHALL be recorded in the audit log and named in the action's result (see platform-foundations "Automatic changes are shown"). No draft Claim MUST ever be left without a Bill.
+### Requirement: A draft Claim exists only while it holds a Bill or a name
+The system SHALL create a Fund's draft Claim when the first Bill of that Fund is added to a Claim, and SHALL remove the draft in the same action whenever its last Bill leaves it, by any path (removed, returned, closed, moved or detached off it, or its Expense moved to another Fund or left without a "what for"). The removal SHALL be recorded in the audit log and named in the action's result (see platform-foundations "Automatic changes are shown"). No unnamed draft Claim MUST ever be left without a Bill. A draft that holds a name (its package was built, or it was submitted and recalled) is never removed when its last Bill leaves: it stays as an empty draft, its Fund's one draft, so its name stays reserved and is never given to another Claim; an empty draft is not submitted.
 
 #### Scenario: First Bill creates the draft
 - **WHEN** a Claimant adds a ready Bill of the Makerspace Fund and the Fund has no draft Claim
@@ -111,6 +111,10 @@ The system SHALL create a Fund's draft Claim when the first Bill of that Fund is
 #### Scenario: Last Bill leaves by another path
 - **WHEN** the only Bill on a draft is returned, or its Expense is closed or moved to another Fund
 - **THEN** the draft is removed in the same action, and the result names it
+
+#### Scenario: A recalled Claim emptied keeps its name
+- **WHEN** Claim 2026/November1 is recalled and its only Bill then leaves it, by any path
+- **THEN** it stays as an empty draft named 2026/November1, and the Claimant's next Claim named that month is 2026/November2
 
 #### Scenario: Other Bills keep the draft
 - **WHEN** one of two Bills on a draft leaves it

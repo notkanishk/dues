@@ -1690,12 +1690,11 @@ describe("CorrectExpense", () => {
     expect(derived(after).openAmount).toEqual(rupees(0));
     expect(claimView(after, "c-1")!.total).toEqual(rupees(100000));
   });
-  it("that draft line used up whole (Payment to ₹3,000.00): it comes off the Draft, which goes with its last line", () => {
+  it("that draft line used up whole (Payment to ₹3,000.00): it comes off the Draft, which stays empty, as it holds a name", () => {
     const { decision } = run(onClaim(claimedWithoutBill(), ["n-1"], "draft"), correct({ amount: rupees(300000) }));
     expect(decision.ok && decision.events.slice(1)).toEqual([
       { type: "BillRemovedFromClaim", billId: "n-1", expenseId: "e-1" },
       { type: "BillCancelled", billId: "n-1", expenseId: "e-1", reason: "used_up" },
-      { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
     ]);
   });
   it("on a submitted Claim the Payment is locked, and a ₹1,000.00 Bill moved in leaves the line at ₹2,000.00: ₹1,000.00 shows as a Mismatch", () => {
@@ -2311,7 +2310,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
     expect(closeChoices(before, "e-1", "written_off")).toEqual({ ok: true, bills: [{ billId: "b-2", choices: ["keep", "leave"], recallFirst: "c-1" }], keepAtMost: rupees(277000), refunds: [] });
     expect(run(before, close("written_off", { "b-2": { choice: "drop" } })).decision).toEqual({ ok: false, reason: "locked" });
     const recalled = run(before, { type: "RecallClaim", claimId: "c-1" }).slice;
-    expect(typesOf(run(recalled, close("written_off", { "b-2": { choice: "drop" } })).decision)).toEqual(["BillCancelled", "BillRemovedFromClaim", "BillCancelled", "ExpenseClosed", "DraftClaimRemoved"]);
+    expect(typesOf(run(recalled, close("written_off", { "b-2": { choice: "drop" } })).decision)).toEqual(["BillCancelled", "BillRemovedFromClaim", "BillCancelled", "ExpenseClosed"]);
   });
 
   it("Don't claim it, left on the submitted Claim: E-213 closes, B-431 stays on 2026/December1, and its reimbursement records nothing more (owner S1)", () => {
@@ -2408,7 +2407,7 @@ describe("CloseExpense per Bill with a document (D2)", () => {
         { type: "BillRemovedFromClaim", billId: "b-3", expenseId: "e-1" },
         { type: "BillCancelled", billId: "b-3", expenseId: "e-1", reason: "cancelled" },
         { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(50000) },
-        { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE }, // emptied (D3)
+        // Emptied, it stays: a draft holding its name (2026/December1) is never removed.
       ],
       jobs: [readyAgain(["b-3"]), retagJob({ billId: "b-3", paperlessId: 8 }, [])],
     });
@@ -2436,7 +2435,6 @@ describe("CloseExpense per Bill with a document (D2)", () => {
         { type: "BillCancelled", billId: "b-3" },
         { type: "RefundClaimedNet", refundId: "r-1" },
         { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(30000) },
-        { type: "DraftClaimRemoved" },
       ],
     });
     // The ₹30.00 stays open; its reason reads the Refund still expected first.
@@ -2454,7 +2452,6 @@ describe("CloseExpense per Bill with a document (D2)", () => {
         { type: "RefundClaimedNet", refundId: "r-1" },
         { type: "RefundClaimedNet", refundId: "r-2" },
         { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(20000) },
-        { type: "DraftClaimRemoved" },
       ],
     });
     expect(derived(recalled.slice)).toMatchObject({ status: "open", openAmount: rupees(3000) });
@@ -2499,7 +2496,6 @@ describe("CloseExpense per Bill with a document (D2)", () => {
         { type: "BillCancelled", billId: "b-4" },
         { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(50000) },
         { type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(20000) },
-        { type: "DraftClaimRemoved" }, // emptied (D3)
       ],
       jobs: [readyAgain(["b-3", "b-4"]), retagJob({ billId: "b-3", paperlessId: 8 }, []), retagJob({ billId: "b-4", paperlessId: 9 }, [])],
     });
@@ -4042,7 +4038,8 @@ describe("Claim drafts", () => {
           break;
       }
       if (live.has(claimId)) made++; // the new id went to a new draft
-      // D3: a draft whose last Bill left, by any path, is gone in the same command, and says so.
+      // D3: an unnamed draft (its package never built: these drafts never are) whose last Bill left, by any path, is gone in
+      // the same command, and says so; a named one stays, empty (claims.test "emptied of its last Bill").
       for (const c of [...live]) {
         if ([...on.values()].includes(c)) continue;
         live.delete(c);
@@ -4050,7 +4047,7 @@ describe("Claim drafts", () => {
         emptiedBy.add(command.type);
       }
       expect(Object.keys(slice.claims ?? {}).sort()).toEqual([...live].sort());
-      // No reachable state has a draft with zero lines, nor two drafts of one Claimant's Fund (C3).
+      // No reachable state has an unnamed draft with zero lines, nor two drafts of one Claimant's Fund (C3).
       const drafts = Object.values(slice.claims ?? {}).filter((c) => c.status === "draft");
       for (const c of drafts) expect(claimView(slice, c.id)!.lines.length, `${c.id} after ${command.type}`).toBeGreaterThan(0);
       expect(new Set(drafts.map((c) => `${c.claimantId}/${c.fundId}`)).size).toBe(drafts.length);
@@ -4639,7 +4636,8 @@ describe("auto-attach Undo and Move", () => {
     const undone = run({ ...filed.after, newIds: ["n-3", "n-4"] }, { type: "UndoAttach", billId: "b-0" });
     const n1 = undone.after.expenses["e-1"]!.bills.find((b) => b.id === "n-1")!;
     expect(n1).toMatchObject({ cancelled: true, claim: null });
-    expect(undone.events).toEqual(expect.arrayContaining([{ type: "BillRemovedFromClaim", billId: "n-1", expenseId: "e-1" }, expect.objectContaining({ type: "DraftClaimRemoved", claimId: "c-1" })]));
+    expect(undone.events).toContainEqual({ type: "BillRemovedFromClaim", billId: "n-1", expenseId: "e-1" });
+    expect(undone.after.claims?.["c-1"]).toMatchObject({ name: "2026/December1" }); // emptied, it keeps its name
   });
   // Fix round 2 item 3: "₹1 left. Close the order?" (decision 55): yes writes it off as Not claiming, listed in the result.
   it("₹1.00 of the Payment uncovered with nothing expected: Close the order (Not claiming) writes it off and the Order settles; ₹10.00 is asked the full question", () => {

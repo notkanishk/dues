@@ -477,8 +477,8 @@ export type RefundReason = "cancelled" | "returned" | "partial";
 
 /**
  * The events about a Claim itself, each naming the same facts (ClaimRef). DraftClaimRemoved: its last Bill left, by
- * whatever command took it (D3), as a draft Claim exists only while it holds a Bill. Submitted (total stored, name
- * frozen), recalled and reimbursed move its status.
+ * whatever command took it (D3), as an unnamed draft Claim exists only while it holds a Bill (a named one stays, empty,
+ * keeping its name). Submitted (total stored, name frozen), recalled and reimbursed move its status.
  */
 export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved", "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"] as const;
 export type ClaimRef = { readonly claimId: string; readonly claimantId: string; readonly fundId: string };
@@ -1526,8 +1526,9 @@ export const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId
 const takesExcess = (b: BillState) => awaitsDocument(b) || (isLeftover(b) && !b.cancelled && !locked(b) && !!b.amount);
 
 /**
- * Decides a command. Whatever path took a draft Claim's last Bill, the draft is removed in the same command, named last
- * (D3), so the result lists it (D1). The shell loads every Bill on each draft it loads, so "no Bill left" is the whole Claim.
+ * Decides a command. Whatever path took an unnamed draft Claim's last Bill, the draft is removed in the same command, named
+ * last (D3), so the result lists it (D1); a named one stays, empty. The shell loads every Bill on each draft it loads, so
+ * "no Bill left" is the whole Claim.
  */
 export function decide(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   const decision = decideOne(slice, command, actor, now);
@@ -1539,7 +1540,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   );
   const held = new Set(Object.values(after.expenses).flatMap((e) => e.bills.map((b) => b.claimId)));
   const emptied = Object.values(after.claims ?? {})
-    .filter((c) => c.status === "draft" && !held.has(c.id))
+    // One that holds a name stays, empty: a name once given (and seen, if it was ever sent) is never given again (claimName).
+    .filter((c) => c.status === "draft" && !c.name && !held.has(c.id))
     .map((c): Event => ({ type: "DraftClaimRemoved", ...claimRef(c) }));
   return emptied.length || spent.length ? ok([...decision.events, ...spent, ...emptied], [...decision.jobs]) : decision;
 }
@@ -2181,8 +2183,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "SubmitClaim": {
       const claim = own(slice.claims ?? {}, command.claimId);
       if (!claim) return reject("not_found");
-      // A draft whose package was built (named); a draft always holds a Bill (D3), so it always has a line.
+      // A draft whose package was built (named), with a line: a named draft emptied stays (D3) but is not sent.
       if (claim.status !== "draft" || !claim.name) return reject("invalid_transition");
+      if (!Object.values(slice.expenses).some((e) => e.bills.some((b) => b.claimId === claim.id))) return reject("invalid_transition");
       if (!isDate(command.submittedOn)) return rejectField("submittedOn");
       // Filing's over-coverage block holds for a Bill already on the draft too: a Same thing may have moved it there (W3).
       if (Object.values(slice.expenses).some((e) => e.bills.some((b) => b.claimId === claim.id) && overCovered(e))) {
