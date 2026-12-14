@@ -13,7 +13,7 @@ The system SHALL record each Claim with an id, owning Claimant, the one Fund it 
 - **THEN** only their own Claims are returned
 
 ### Requirement: Claim eligibility of Bills
-The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its claimable amount, exact in paise: its amount less the partial Refunds on it claimed net, with the remark "₹200.00 refunded" when there are any (see expense-tracking "Partial Refund on a delivered Bill"). A no-bill Bill is ready without a document and can be claimed.
+The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its claimable amount, exact in paise: its amount less the partial Refunds on it claimed net, with the remark "₹200.00 refunded" when there are any (see expense-tracking "Partial Refund on a delivered Bill"), or more when it was paid more (see expense-tracking "Paid more than the bill"), remarked "Bill ₹300.00; paid ₹350.00: <reason>" after the line's own remark. A Bill on a submitted Claim stays claimed at what it was sent for while that Claim stands, whatever its Expense does after; once the Claim is recalled it is claimed as its Expense then stands. A Draft Claim line that moves because what a Bill was paid more moved (a corrected Payment, a Bill joining or leaving its Expense) is listed before confirming and in the result. A no-bill Bill is ready without a document and can be claimed.
 
 #### Scenario: Not ready
 - **WHEN** a Claimant adds an expected Bill to a Claim
@@ -50,6 +50,14 @@ The system SHALL allow only ready Bills on a Claim and MUST block a Bill that ma
 #### Scenario: Line filed in full
 - **WHEN** the same Bill's partial Refund is claimed in full
 - **THEN** its Claim line is ₹1,000.00 with no refund remark
+
+#### Scenario: Line paid more than the bill
+- **WHEN** a ₹300.00 bill paid ₹350.00, with the reason "Driver charged a night fare" saved, is added
+- **THEN** its Claim line is ₹350.00 with remark "Bill ₹300.00; paid ₹350.00: Driver charged a night fare"
+
+#### Scenario: Sent paid more stays as sent
+- **WHEN** that Bill is on a submitted Claim and a ₹50.00 Bill is moved onto its Expense, or the Bill is returned
+- **THEN** its Claim line stays ₹350.00, a return expects a ₹350.00 Refund, the Reimbursement records it at ₹350.00, and the moved ₹50.00 Bill is not filed (the same money twice)
 
 #### Scenario: Line for a Refund short
 - **WHEN** the no-bill Bill from "Claim the difference" of ₹20.00 is added

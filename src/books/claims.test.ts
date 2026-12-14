@@ -1239,3 +1239,51 @@ describe("Checks (tasks 3.9, 3.10)", () => {
     await refusedLeavesNoTrace(mickey, { type: "MoveBill", billId: sent.billId, toExpenseId: other.expenseId }, { ok: false, reason: "locked" });
   });
 });
+
+// Paid more than the bill (owner S4), through Books and the database: the reason is stored and audited, what a sent Bill was
+// sent for is stored until a recall, and a Draft line's change is listed before confirming. The rules: paid-more.test.ts.
+describe("Paid more than the bill (S4)", () => {
+  const REASON = "Driver charged a night fare";
+  /** ₹350.00 paid for a ₹300.00 bill, its reason saved. */
+  const paidMore = async (actor: Actor) => {
+    const b = await invoice(actor, 35000, `PM-${randomUUID().slice(0, 8)}`);
+    await db.update(bills).set({ amountPaise: 30000 }).where(eq(bills.id, b.billId));
+    ok(await books.execute(actor, { type: "CorrectBill", billId: b.billId, paidMoreReason: ` ${REASON} ` }));
+    return b;
+  };
+  const rowOf = async (billId: string) => (await db.select().from(bills).where(eq(bills.id, billId)))[0]!;
+
+  it("stores the reason, audited as a Bill correction; the Bill reads claimable at ₹350.00 with its remark; the database refuses a blank one", async () => {
+    const mickey = claimant();
+    const { expenseId, billId } = await paidMore(mickey);
+    expect((await rowOf(billId)).paidMoreReason).toBe(REASON);
+    const audited = await commandRows(mickey, "CorrectBill");
+    expect(audited.map((r) => r.event)).toEqual(["BillCorrected"]);
+    expect((await expenseOf(mickey, expenseId)).bills[0]).toMatchObject({ paidMoreReason: REASON, claimable: rupees(35000), claimRemark: `Bill ₹300.00; paid ₹350.00: ${REASON}` });
+    await expect(db.update(bills).set({ paidMoreReason: "" }).where(eq(bills.id, billId))).rejects.toThrow();
+  });
+
+  it("sent at ₹350.00, it stays so through a return and is reimbursed at ₹350.00; a recall clears what it was sent for", async () => {
+    const [mickey, dexter] = [claimant(), claimant()];
+    const { billId } = await paidMore(mickey);
+    const claimId = await sentClaim(mickey, billId);
+    expect((await rowOf(billId)).sentPaidMorePaise).toBe(5000);
+    ok(await books.execute(mickey, { type: "ReturnBill", billId }));
+    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-05" }));
+    expect(await db.select({ amountPaise: ledgerLines.amountPaise }).from(ledgerLines).where(eq(ledgerLines.billId, billId))).toEqual([{ amountPaise: 35000 }]);
+    const other = await paidMore(dexter);
+    const recalled = await sentClaim(dexter, other.billId);
+    ok(await books.execute(dexter, { type: "RecallClaim", claimId: recalled }));
+    expect((await rowOf(other.billId)).sentPaidMorePaise).toBeNull();
+  });
+
+  it("Listed before confirming (D1): a corrected Payment under a Bill on a draft names its line's change, and writes nothing", async () => {
+    const mickey = claimant();
+    const { expenseId, billId } = await paidMore(mickey);
+    const claimId = claimIdOf(await books.execute(mickey, create(billId)));
+    const correct = { type: "CorrectExpense", expenseId, amount: rupees(350000) } as const;
+    expect(await books.preview(mickey, correct)).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(350000) }]) });
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId, amount: rupees(35000) }] } });
+    expect(ok(await books.execute(mickey, correct)).events).toContainEqual({ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(350000) });
+  });
+});

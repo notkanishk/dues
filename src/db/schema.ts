@@ -1,5 +1,5 @@
 import { isNull, sql } from "drizzle-orm";
-import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE } from "../books/core";
+import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -198,6 +198,10 @@ export const bills = pgTable(
     // never overwrites"). All of them: the Bill is confirmed; otherwise its amount is estimated.
     confirmedFields: text("confirmed_fields").array().notNull().default(sql`'{}'`),
     remarks: text("remarks"),
+    // Why the Claimant paid more than the bill (S4): its Expense's only live Bill is then claimed at the Payment (paidMoreOf).
+    paidMoreReason: text("paid_more_reason"),
+    // Sent at its Payment (S4, PaidMoreSent): how much over its own amount, fixed while its Claim stands; cleared by a recall.
+    sentPaidMorePaise: bigint("sent_paid_more_paise", { mode: "number" }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d);
     // used_up, an invoice or a moved Bill covered it, so money given back reopens it.
@@ -243,6 +247,8 @@ export const bills = pgTable(
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned', 'used_up')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
+    check("bills_paid_more_reason", sql`char_length(${t.paidMoreReason}) between 1 and ${sql.raw(String(PAID_MORE_REASON_MAX))}`),
+    check("bills_sent_paid_more", sql`${t.sentPaidMorePaise} is null or (${t.sentPaidMorePaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
