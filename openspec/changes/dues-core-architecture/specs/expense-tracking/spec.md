@@ -47,7 +47,7 @@ The system SHALL give each Expense one status of draft, open, settled or closed,
 - **THEN** the system refuses
 
 ### Requirement: Open amount invariant
-The system SHALL compute every Expense's Open amount as the Payment minus the sum of its Bills' claimable amounts minus the sum of its Refunds (a received Refund at the amount actually received; a partial Refund on a Bill claimed in full not at all, as it is handled outside Dues) minus the amount written off, in integer paise, and SHALL treat an Expense as settled in amount only when the Open amount is zero. A Bill's claimable amount is its amount less the partial Refunds on it claimed net (see "Partial Refund on a delivered Bill"), so a partial Refund leaves the Open amount where it was either way. When a Bill is its Expense's only live Bill and its Payment is more than its amount, and the Claimant has said why (paid more than the bill, owner S4, 14 Dec 2026; a reason of up to 80 characters, not blank), its claimable amount is the Payment, the higher of the two and never more than was paid, and its Claim line is remarked "Bill ₹300.00; paid ₹350.00: <reason>". Without a reason it is claimed at its amount and the difference stays in the Open amount; a Bill whose amount is the higher is claimed at its amount.
+The system SHALL compute every Expense's Open amount as the Payment minus the sum of its Bills' claimable amounts minus the sum of its Refunds (a received Refund at the amount actually received; a partial Refund on a Bill claimed in full not at all, as it is handled outside Dues) minus the amount written off, in integer paise, and SHALL treat an Expense as settled in amount only when the Open amount is zero. A Bill's claimable amount is its amount less the partial Refunds on it claimed net (see "Partial Refund on a delivered Bill"), so a partial Refund leaves the Open amount where it was either way.
 
 #### Scenario: Partly covered
 - **WHEN** an Expense has a Payment of ₹1,000.00, one Bill of ₹400.00 and no Refunds
@@ -72,14 +72,6 @@ The system SHALL compute every Expense's Open amount as the Payment minus the su
 #### Scenario: Written off
 - **WHEN** an Expense has a Payment of ₹1,000.00, a Bill of ₹730.00 and ₹270.00 written off
 - **THEN** the Open amount is ₹0.00
-
-#### Scenario: Paid more than the bill, with a reason
-- **WHEN** an Expense has a Payment of ₹350.00 and its only Bill of ₹300.00, and the Claimant says why ("Driver charged a night fare")
-- **THEN** the Bill's claimable amount is ₹350.00, its Claim line's remark is "Bill ₹300.00; paid ₹350.00: Driver charged a night fare", and the Open amount is ₹0.00
-
-#### Scenario: Paid more than the bill, no reason yet
-- **WHEN** the same Expense has no reason saved
-- **THEN** the Bill's claimable amount is ₹300.00 and the Open amount is ₹50.00
 
 #### Scenario: Exact in paise
 - **WHEN** a Payment of ₹100.05 has a Bill of ₹100.04

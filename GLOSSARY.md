@@ -170,7 +170,7 @@ One row on a Claim; always exactly one Fulfilled Bill at its Claimable amount.
 _Avoid_: Row, entry
 
 **Claimable amount**:
-What a Bill is claimed for: its printed amount less the partial Refunds on it claimed net, remarked "₹200.00 refunded". When the Claimant paid more than the bill and said why, the higher of the two: the Payment, remarked "Bill ₹300.00; paid ₹350.00: <reason>". The Bill itself keeps its printed amount.
+What a Bill is claimed for: its printed amount less the partial Refunds on it claimed net, remarked "₹200.00 refunded". The Bill itself keeps its printed amount.
 _Avoid_: Net amount, adjusted amount
 
 **Reimbursement**:
