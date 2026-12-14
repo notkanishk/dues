@@ -54,6 +54,7 @@ import {
   NO_LINKS,
   onDraftClaim,
   own,
+  reasonCounts,
   type RefundReason,
   type RefundStatus,
   type Rejected,
@@ -170,6 +171,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         gstin: b.gstin,
         confirmed: b.confirmedFields as BillField[], // the bills_confirmed_fields check keeps them review fields
         remarks: b.remarks,
+        paidMoreReason: b.paidMoreReason,
+        sentPaidMore: money(b.sentPaidMorePaise, b.currency),
+        paidMoreFor: money(b.paidMoreForPaise, b.currency),
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
@@ -987,6 +991,8 @@ function entityOf(event: Event): [Entity, string] {
     case "BillWithdrawn":
     case "BillAddedToClaim":
     case "BillLeftOnClaim":
+    case "PaidMoreSent":
+    case "DraftLineChanged":
       return ["bill", event.billId];
     case "RefundExpected":
     case "RefundReceived":
@@ -1065,7 +1071,14 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
       await tx.update(claims).set({ status: "draft", totalPaise: null }).where(eq(claims.id, event.claimId));
+      // Back on a draft, its Bills are claimed as their Expenses now stand (PaidMoreSent holds only while sent).
+      await tx.update(bills).set({ sentPaidMorePaise: null }).where(eq(bills.claimId, event.claimId));
       return;
+    case "PaidMoreSent":
+      await tx.update(bills).set({ sentPaidMorePaise: event.amount.paise }).where(eq(bills.id, event.billId));
+      return;
+    case "DraftLineChanged":
+      return; // a listing only: the line is derived (D3)
     case "ClaimReimbursed":
       await tx.update(claims).set({ status: "reimbursed", reimbursedOn: event.reimbursedOn, receivedPaise: event.received.paise }).where(eq(claims.id, event.claimId));
       return;
@@ -1219,7 +1232,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(refunds).set({ refundedOn: event.refundedOn, receivedPaise: event.amount.paise }).where(eq(refunds.id, event.refundId));
       return;
     case "BillCorrected": {
-      const { amount, billNo, billDate, remarks, fulfilledOn, vendor, gstin } = event.changes;
+      const { amount, billNo, billDate, remarks, paidMoreReason, paidMoreFor, fulfilledOn, vendor, gstin } = event.changes;
       await tx
         .update(bills)
         .set({
@@ -1227,6 +1240,8 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
           ...(billNo && { billNo: billNo.to }),
           ...(billDate && { billDate: billDate.to }),
           ...(remarks && { remarks: remarks.to }),
+          ...(paidMoreReason && { paidMoreReason: paidMoreReason.to }),
+          ...(paidMoreFor && { paidMoreForPaise: paidMoreFor.to?.paise ?? null }),
           ...(fulfilledOn && { fulfilledOn: fulfilledOn.to }),
           ...(vendor && { vendor: vendor.to }),
           ...(gstin && { gstin: gstin.to }),
@@ -1995,6 +2010,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
             // Every review field confirmed (Bill review's Confirm bill); otherwise its amount is estimated when it has a document.
             confirmed: billConfirmed(b),
             remarks: b.remarks, // the form's remarks column; a No bill always has one
+            paidMoreReason: b.paidMoreReason ?? null, // why the Claimant paid more than the bill (S4)
+            paidMoreReasonCounts: reasonCounts(state, b), // false once the Payment moves from the one it was given for: ask again
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled

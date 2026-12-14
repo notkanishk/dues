@@ -130,7 +130,11 @@ export type CorrectBill = {
   readonly billDate?: string | null;
   /** The form's remarks column; a No bill must keep one (expense-tracking, Bill kinds and remarks). */
   readonly remarks?: string | null;
+  /** Why the Claimant paid more than the bill (S4): trimmed, 1 to PAID_MORE_REASON_MAX characters; null takes it away. */
+  readonly paidMoreReason?: string | null;
 };
+/** S4: the longest reason for paying more than the bill (owner, 14 Dec 2026); the bills_paid_more_reason check reads it too. */
+export const PAID_MORE_REASON_MAX = 80;
 /** The Claimant confirms the document shows the edited values: the "differs from the document" mark is cleared. */
 export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId: string };
 /** Bill review's fields (the review screen's FieldKey). A Bill with a document is confirmed once all of them are. */
@@ -636,6 +640,9 @@ export type Event =
         readonly billNo?: Change<string | null>;
         readonly billDate?: Change<string | null>;
         readonly remarks?: Change<string | null>;
+        readonly paidMoreReason?: Change<string | null>;
+        /** The Payment a saved reason was given for (S4): set and cleared with it, and set again when it is said again. */
+        readonly paidMoreFor?: Change<Money | null>;
         /** Only as an entry's No bill follows its corrected date, or a document's Bill takes its first date. */
         readonly fulfilledOn?: Change<string | null>;
         /** Only from its document's Readings (ReviseExtraction). */
@@ -646,6 +653,16 @@ export type Event =
       readonly differs: boolean;
     }
   | { readonly type: "DiffersConfirmed"; readonly billId: string; readonly expenseId: string }
+  /**
+   * Paid more (S4), at SubmitClaim: this Bill is sent at its Payment, `amount` over its own, and stays claimed at that while
+   * its Claim stands (as a partial Refund recorded while sent is claimed in full); RecallClaim clears it.
+   */
+  | { readonly type: "PaidMoreSent"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
+  /**
+   * A Bill's Draft Claim line moved because its paid-more part did (S4: a corrected Payment, a recall, a Bill joining or leaving its
+   * Expense, a refund or write-off), listed so no automatic money change goes unsaid. Changes nothing itself.
+   */
+  | { readonly type: "DraftLineChanged"; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly from: Money; readonly to: Money }
   /** Review fields the Claimant confirmed, by ConfirmFields or by correcting them (CorrectBill). */
   | { readonly type: "FieldsConfirmed"; readonly billId: string; readonly expenseId: string; readonly fields: readonly BillField[] }
   | { readonly type: "CheckRaised"; readonly billId: string; readonly expenseId: string; readonly couldAlsoBe: readonly string[] }
@@ -834,6 +851,12 @@ export type BillState = {
   /** The review fields the Claimant confirmed; absent: none. */
   confirmed?: readonly BillField[];
   remarks: string | null;
+  /** Why the Claimant paid more than the bill (S4); absent or null: none. paidMoreOf says when it is claimed. */
+  paidMoreReason?: string | null;
+  /** The Payment the reason was given for: it counts only while the Payment still equals this. Absent or null: none. */
+  paidMoreFor?: Money | null;
+  /** Sent at its Payment (PaidMoreSent): how much over its own amount, while its Claim stands. Absent or null: not. */
+  sentPaidMore?: Money | null;
   cancelled: boolean;
   /** Cancelled as used up (GLOSSARY): an invoice or a moved Bill covered it; absent or false otherwise. */
   usedUp?: boolean;
@@ -1540,6 +1563,24 @@ function takeOff(expense: ExpenseState, paise: number, { splitFrom, grown, lefto
   }
   return events;
 }
+/**
+ * Every Bill on a Draft Claim whose line moved because its paid-more part did (S4), however the command did it, so the
+ * preview and the result list it: on the same draft, or on its Claim just recalled (from what it was sent at). ponytail:
+ * only paid-more moves are listed; a line moved by an edit to the Bill itself, or a refund netted, has its own event.
+ */
+function draftLinesChanged(prior: Slice, after: Slice): Event[] {
+  return Object.values(after.expenses).flatMap((e) =>
+    e.bills.flatMap((b): Event[] => {
+      const before = Object.values(prior.expenses).find((x) => x.bills.some((y) => y.id === b.id));
+      const wasBill = before?.bills.find((x) => x.id === b.id);
+      if (!wasBill || !before || b.claim !== "draft" || (wasBill.claim !== "draft" && wasBill.claim !== "submitted") || wasBill.claimId !== b.claimId) return [];
+      const from = claimableOf(before, wasBill);
+      const to = claimableOf(e, b);
+      if (from.more.paise === to.more.paise || !from.amount || !to.amount || from.amount.paise === to.amount.paise) return [];
+      return [{ type: "DraftLineChanged", billId: b.id, expenseId: e.id, claimId: b.claimId!, from: from.amount, to: to.amount }];
+    }),
+  );
+}
 /** An Order's leftover claimed as a No bill (Claim without a bill). */
 export const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId !== null;
 /**
@@ -1565,7 +1606,8 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const emptied = Object.values(after.claims ?? {})
     .filter((c) => c.status === "draft" && !held.has(c.id))
     .map((c): Event => ({ type: "DraftClaimRemoved", ...claimRef(c) }));
-  return emptied.length || spent.length ? ok([...decision.events, ...spent, ...emptied], [...decision.jobs]) : decision;
+  const lines = draftLinesChanged(slice, after);
+  return emptied.length || spent.length || lines.length ? ok([...decision.events, ...lines, ...spent, ...emptied], [...decision.jobs]) : decision;
 }
 
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
@@ -1711,7 +1753,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok([
         // On a submitted Claim it stays on it, a line the university pays; any money owed back is sorted outside Dues (owner S1).
         ...cancelBill(expense.id, bill, "returned"),
-        { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: bill.amount, reason: "returned" },
+        // All of what it is claimed at comes back, paid more included (S4): stays() leaves no partial Refund on it.
+        { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: claimableOf(expense, bill).amount!, reason: "returned" },
       ]);
     }
     case "CorrectExpense": {
@@ -1777,6 +1820,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (command.billNo != null && bill.kind !== "invoice") return rejectField("billNo"); // only an Invoice has one
       if (command.billDate != null && !isDate(command.billDate)) return rejectField("billDate");
       if (command.remarks !== undefined && bill.kind === "no_bill" && !command.remarks?.trim()) return rejectField("remarks");
+      const reason = typeof command.paidMoreReason === "string" ? command.paidMoreReason.trim() : command.paidMoreReason;
+      if (reason != null && (typeof reason !== "string" || !reason || reason.length > PAID_MORE_REASON_MAX)) return rejectField("paidMoreReason");
       const read = {
         ...changed("amount", bill.amount, command.amount),
         ...changed("billNo", bill.billNo, command.billNo),
@@ -1785,6 +1830,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const changes = {
         ...read,
         ...changed("remarks", bill.remarks, command.remarks),
+        ...changed("paidMoreReason", bill.paidMoreReason ?? null, reason),
+        // Saved (or said again), a reason is for the Payment as it stands now; cleared, it goes with it.
+        ...changed("paidMoreFor", bill.paidMoreFor ?? null, reason === undefined ? undefined : reason && expense.amount ? expense.amount : null),
         // A document's Bill whose date couldn't be read is Fulfilled on the date entered (W4: logged, left for review).
         ...(bill.fulfilledOn === null && bill.paperlessId !== null && command.billDate ? changed("fulfilledOn", null, command.billDate) : {}),
       };
@@ -1805,7 +1853,16 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
       const typed = bill.paperlessId === null ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
       const confirms: Event[] = typed.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }] : [];
-      return ok([{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms]);
+      const events: Event[] = [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms];
+      // The Claimant typing the last open field is Confirm bill: refused as ConfirmFields refuses it while a reason is needed
+      // (S4), judged on the Expense as the correction leaves it (a reopened expected Bill means none is). A correction that
+      // leaves a field open is never held, nor a Reading (ReviseExtraction), which confirms nothing.
+      if (typed.length && actor.via === "session") {
+        const later = events.reduce(apply, slice).expenses[expense.id]!;
+        const corrected = later.bills.find((b) => b.id === bill.id)!;
+        if (billConfirmed(corrected) && needsReason(later, corrected)) return rejectField("paidMoreReason");
+      }
+      return ok(events);
     }
     case "ConfirmFields": {
       if (actor.via !== "session") return reject("forbidden"); // only the Claimant, in Bill review: never a machine
@@ -1816,6 +1873,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const { expense, bill } = found;
       if (bill.cancelled || bill.paperlessId === null) return reject("invalid_transition");
       const fresh = BILL_FIELDS.filter((f) => fields.includes(f) && !bill.confirmed?.includes(f));
+      // Confirm bill waits for why the Claimant paid more (S4): the screen never relies on its own check alone. A field's
+      // own confirm (a Check on the total first) is never held, nor is anything about money.
+      if (fresh.length && billConfirmed({ ...bill, confirmed: [...(bill.confirmed ?? []), ...fresh] }) && needsReason(expense, bill)) return rejectField("paidMoreReason");
       return ok(fresh.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: fresh }] : []);
     }
     case "ReviseExtraction": {
@@ -2233,8 +2293,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const blocked = onIt.flatMap((e) => e.bills.filter((b) => b.claimId === claim.id && duplicateOf(slice, b.id)).map((b) => b.id));
       if (blocked.length) return { ...duplicateOf(slice, blocked[0]!)!, billIds: blocked };
       const { total } = claimView(slice, claim.id)!;
+      // What each Bill paid more is sent for is fixed while the Claim stands, whatever its Expense does after (S4).
+      const paidMore = onIt.flatMap((e) =>
+        e.bills.filter((b) => b.claimId === claim.id).flatMap((b): Event[] => {
+          const amount = paidMoreOf(e, b);
+          return amount.paise ? [{ type: "PaidMoreSent", billId: b.id, expenseId: e.id, amount }] : [];
+        }),
+      );
       return ok(
-        [{ type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
+        [...paidMore, { type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
         // One call: reimb:claimed and the Claim field on its Bills' documents and its form (claims "Submitting a Claim").
         [claimTags(slice, claim.id, "reimb:claimed", { Claim: claim.name })],
       );
@@ -2694,9 +2761,12 @@ function overCovered(expense: ExpenseState): Money | null {
  */
 function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
   if (!expense.amount) return false;
-  const total = (bills: readonly BillState[]) => bills.reduce((t, b) => t + (claimableOf(expense, b).amount?.paise ?? 0), 0);
-  const claimed = total(expense.bills.filter((b) => filing(b) || locked(b)));
-  return claimed > Math.max(expense.amount.paise, total(expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn)));
+  const claimedAt = (b: BillState) => claimableOf(expense, b).amount?.paise ?? 0;
+  // Its own Bills at their own amounts: what one paid more claims is the Payment's money, never a second time (S4).
+  const ownAt = (b: BillState) => claimedAt(b) - claimableOf(expense, b).more.paise;
+  const claimed = expense.bills.filter((b) => filing(b) || locked(b)).reduce((t, b) => t + claimedAt(b), 0);
+  const own = expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn).reduce((t, b) => t + ownAt(b), 0);
+  return claimed > Math.max(expense.amount.paise, own);
 }
 
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
@@ -2925,13 +2995,39 @@ export const awaited = (refund: RefundState) => deriveRefund(refund) === "expect
  */
 export function claimable(expense: ExpenseState, billId: string): { amount: Money | null; remark: string | null } {
   const bill = expense.bills.find((b) => b.id === billId);
-  const { amount, net } = bill ? claimableOf(expense, bill) : { amount: null, net: zero };
-  return { amount, remark: amount && net.paise ? `${formatRupees(net)} refunded` : null };
+  const { amount, net, more } = bill ? claimableOf(expense, bill) : { amount: null, net: zero, more: zero };
+  // S4's remark: "Bill ₹300.00; paid ₹350.00: Driver charged a night fare", before the refund's.
+  const paid = bill && more.paise ? `Bill ${formatRupees(bill.amount!)}; paid ${formatRupees(expense.amount!)}: ${bill.paidMoreReason}` : null;
+  const refunded = amount && net.paise ? `${formatRupees(net)} refunded` : null;
+  return { amount, remark: [paid, refunded].filter(Boolean).join("; ") || null };
 }
+/** What of a Bill came back or was written off in Dues (its partial Refunds), so is no longer claimed. */
+const netOff = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).filter((r) => !outsideDues(r)).map((r) => r.amount));
+/** Whether this is its Expense's only live Bill (S4: only then can it claim the Payment). */
+const onlyLiveBill = (expense: ExpenseState, bill: BillState) => !expense.bills.some((b) => b.id !== bill.id && !b.cancelled);
+/** A saved reason that still counts: given for the Payment as it stands (S4). A corrected Payment needs it said again. */
+export const reasonCounts = (expense: ExpenseState, bill: BillState) =>
+  !!bill.paidMoreReason && !!expense.amount && bill.paidMoreFor?.paise === expense.amount.paise;
 const claimableOf = (expense: ExpenseState, bill: BillState) => {
-  const net = sum(partialsOn(expense, bill.id).filter((r) => !outsideDues(r)).map((r) => r.amount));
-  return { amount: bill.amount && minus(bill.amount, net), net };
+  const net = netOff(expense, bill.id);
+  const more = paidMoreOf(expense, bill);
+  return { amount: bill.amount && minus(sum([bill.amount, more]), net), net, more };
 };
+/**
+ * Paid more than the bill (owner S4: claim the higher; never the same money twice; never lose money silently): how much
+ * over its own amount a Bill is claimed. On a submitted or reimbursed Claim, what it was sent for (PaidMoreSent). Else,
+ * for its Expense's only live Bill with a reason saved, what of the Payment nothing else covers (its own amount, Refunds,
+ * written off): so with a write-off it claims only what that left, and claimed plus written off never passes the Payment.
+ */
+function paidMoreOf(expense: ExpenseState, bill: BillState): Money {
+  if (locked(bill)) return bill.sentPaidMore ?? zero;
+  if (!reasonCounts(expense, bill) || bill.cancelled || !bill.amount || !expense.amount || !onlyLiveBill(expense, bill)) return zero;
+  const left = minus(expense.amount, sum([minus(bill.amount, netOff(expense, bill.id)), ...countedRefundAmounts(expense), expense.writtenOff]));
+  return left.paise > 0 ? left : zero;
+}
+/** Confirm bill needs a reason (S4): the Payment is higher than the Bill, its Expense's only live Bill, and none counts. */
+const needsReason = (expense: ExpenseState, bill: BillState) =>
+  !reasonCounts(expense, bill) && !!bill.amount && !!expense.amount && expense.amount.paise > bill.amount.paise && onlyLiveBill(expense, bill);
 
 /** { [field]: { from, to } } when the command gives a value that differs from the current one, else nothing. */
 function changed<K extends string, T>(field: K, from: T, to: T | undefined): { [P in K]?: Change<T> } {
@@ -3190,6 +3286,10 @@ export function apply(slice: Slice, event: Event): Slice {
       return claimMoved({ ...slice, claims: { ...slice.claims, [event.claimId]: { ...slice.claims![event.claimId]!, name: event.name } } }, event.claimId, "submitted");
     case "ClaimRecalled":
       return claimMoved(slice, event.claimId, "draft");
+    case "PaidMoreSent":
+      return updateBill(slice, event.expenseId, event.billId, { sentPaidMore: event.amount });
+    case "DraftLineChanged":
+      return slice;
     case "ClaimReimbursed":
       return claimMoved(slice, event.claimId, "reimbursed");
     case "BillReimbursed":
@@ -3339,7 +3439,8 @@ export function apply(slice: Slice, event: Event): Slice {
 function claimMoved(slice: Slice, claimId: string, status: ClaimStatus): Slice {
   const claims = { ...slice.claims, [claimId]: { ...slice.claims![claimId]!, status } };
   const expenses = Object.fromEntries(
-    Object.entries(slice.expenses).map(([id, e]) => [id, { ...e, bills: e.bills.map((b) => (b.claimId === claimId ? { ...b, claim: status } : b)) }]),
+    // Back on a draft, a Bill is claimed as its Expense now stands (PaidMoreSent holds only while sent).
+    Object.entries(slice.expenses).map(([id, e]) => [id, { ...e, bills: e.bills.map((b) => (b.claimId === claimId ? { ...b, claim: status, ...(status === "draft" && { sentPaidMore: null }) } : b)) }]),
   );
   return { ...slice, claims, expenses };
 }

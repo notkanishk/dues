@@ -170,7 +170,7 @@ One row on a Claim; always exactly one Fulfilled Bill at its Claimable amount.
 _Avoid_: Row, entry
 
 **Claimable amount**:
-What a Bill is claimed for: its printed amount less the partial Refunds on it claimed net, remarked "₹200.00 refunded". The Bill itself keeps its printed amount.
+What a Bill is claimed for: the higher of its printed amount and what was paid for it, less the partial Refunds on it claimed net, remarked "₹200.00 refunded". It is more than the printed amount only for the Expense's only Bill, when the Payment is higher and the Claimant has said why (remarked "Bill ₹300.00; paid ₹350.00: <reason>"), and never by more than the Refunds and amounts written off leave of the Payment. On a submitted Claim a Bill stays claimed at what it was sent for. The Bill itself keeps its printed amount.
 _Avoid_: Net amount, adjusted amount
 
 **Reimbursement**:
