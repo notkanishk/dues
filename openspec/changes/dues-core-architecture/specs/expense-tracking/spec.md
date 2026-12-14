@@ -402,7 +402,7 @@ The system SHALL start an online Expense with one expected Bill for the full Pay
 - **THEN** it splits the expected Bill the same way
 
 ### Requirement: The Order page
-The system SHALL show an online Expense as an Order page: at the top the Payment (amount, date, method, proof, order number); then each Bill (amount, seller, status) with Move to another payment, Detach (the Bill becomes its own invoice-only Expense) and Edit (opens review); then "Still expected ₹x" with "Item cancelled" (expects a Refund of that amount, and "Refund received" when it lands) and "No more invoices", which SHALL ask "₹270 of this order has no invoice. What happened?" (see "Closing what is left of an Order"). A leftover under ₹10 (for example ₹1 from rounding or a coupon) SHALL skip that question and prompt "₹1 left. Close the order?", and MUST NOT be closed silently.
+The system SHALL show an online Expense as an Order page: at the top the Payment (amount, date, method, proof, order number); then each Bill (amount, seller, status, and what its Claim line claims) with Move to another payment, Detach (the Bill becomes its own invoice-only Expense) and Edit (opens review); then "Still expected ₹x" with "Item cancelled" (expects a Refund of that amount, and "Refund received" when it lands) and "No more invoices", which SHALL ask "₹270 of this order has no invoice. What happened?" (see "Closing what is left of an Order"). A leftover under ₹10 (for example ₹1 from rounding or a coupon) SHALL skip that question and prompt "₹1 left. Close the order?", and MUST NOT be closed silently. A Bill another bill used up SHALL read "Covered by another bill", never "cancelled" (owner N9, 15 Dec 2026). A line Claimed without a bill moved onto an entry without a bill SHALL lower the entry's own No bill by as much (used up when that is all of it), listed before confirm and in the result, so the entry never claims the same money twice; never refused, and on a sent Claim the entry's line stays as sent, the rest a Mismatch (owner N13 (b), 15 Dec 2026). A bill with no order number that became its own invoice-only Expense SHALL be joined to its Order by hand with Move to another payment (owner N8, 15 Dec 2026).
 
 #### Scenario: Page contents
 - **WHEN** a Claimant opens an Order with a Payment of ₹4,870.00 and one Bill of ₹2,100.00
@@ -416,6 +416,18 @@ The system SHALL show an online Expense as an Order page: at the top the Payment
 - **WHEN** the Claimant moves a Bill of ₹2,100.00 to an Expense with ₹1,500.00 still to cover
 - **THEN** the Bill moves; what that Expense still expected is used up and the ₹600.00 more shows there as a Mismatch, never refused (owner money rule: never block)
 - **AND** into an entry without a bill of ₹1,500.00, its document goes onto the entry's No bill, the result says it is ₹600.00 over, and it is marked as moved from the first Expense, so a leftover claimed there later warns as a Possible duplicate
+
+#### Scenario: A line Claimed without a bill moved onto a cash entry
+- **WHEN** ₹2,000.00 Claimed without a bill on an Order is moved onto a ₹2,500.00 entry without a bill whose No bill is on a Draft Claim
+- **THEN** the entry's No bill is lowered to ₹500.00, listed before confirm and in the result, the entry claims ₹2,500.00 in all, and the Order shows ₹2,000.00 open
+
+#### Scenario: A bill with no order number joined by hand
+- **WHEN** a ₹870.00 invoice with no order number became its own Expense, and the Claimant moves it onto the ₹4,870.00 Order whose ₹4,100.00 invoice left ₹770.00 expected
+- **THEN** the expected ₹770.00 is used up, ₹100.00 shows as a Mismatch, and each invoice is claimed once; the invoice-only Expense is left with its ₹870.00 Payment and no Bill, for the Claimant to delete
+
+#### Scenario: Covered by another bill
+- **WHEN** an invoice covers a delivered Bill completely
+- **THEN** that Bill reads "Covered by another bill", never "cancelled"
 
 #### Scenario: Move into an entry while something points at the Bill
 - **WHEN** the Bill would go onto an entry without a bill while a Bill was split off it, or a document is parked as the same file

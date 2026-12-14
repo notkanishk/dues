@@ -34,6 +34,7 @@ import {
   decide,
   orderPage,
   deriveBill,
+  shownBill,
   awaitsDocument,
   deriveExpense,
   deriveRefund,
@@ -2033,7 +2034,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
-            status: deriveBill(b),
+            status: shownBill(b),
             // What its Claim line reads (O4): the amount less partial Refunds claimed net, and its remark.
             claimable: line.amount,
             claimRemark: line.remark,
@@ -2114,6 +2115,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
           reason: derived.reason,
           bills: page.bills.map(({ id: billId, status, commands }) => {
             const b = billOf(billId);
+            // What its Claim line reads: a bill covering a line sent without a bill claims only what it adds (N17).
+            const line = claimable(state, b.id);
             return {
               id: b.id,
               reference: b.reference,
@@ -2128,6 +2131,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
               differs: b.differs,
               fulfilledOn: b.fulfilledOn,
               status,
+              claimable: line.amount,
+              claimRemark: line.remark,
               commands,
             };
           }),

@@ -1231,7 +1231,8 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     const auto = proposal.type === "attach" && !namedOpen ? autoAttached(expense, attached, savesRef, unmatched) : null;
     return ok([
       ...attached,
-      ...(proposal.type === "attachWithCheck" ? [{ type: "CheckRaised" as const, billId: attachedId, expenseId: expense.id, couldAlsoBe: [...proposal.others] }] : []),
+      // A Check names another Expense the bill could be; a lone fit (its order number, nothing left to cover) raises none.
+      ...(proposal.type === "attachWithCheck" && proposal.others.length ? [{ type: "CheckRaised" as const, billId: attachedId, expenseId: expense.id, couldAlsoBe: [...proposal.others] }] : []),
       // The first invoice's order number is saved, so later invoices match on it exactly (bill-matching, marketplaces).
       ...(savesRef ? [{ type: "OrderRefSaved" as const, expenseId: expense.id, orderRef: savesRef }] : []),
       ...(auto ? [{ type: "AutoAttached" as const, billId: attachedId, expenseId: expense.id, paperlessId, attach: auto }] : []),
@@ -1343,6 +1344,11 @@ const entryTaking = (target: ExpenseState) => {
   const entry = entryBill(target);
   return entry && !locked(entry) ? entry : undefined;
 };
+/** An entry's own No bill `paise` lower (N13 (b)): reduced, or used up when that is all of it. */
+const lowerEntry = (target: ExpenseState, entry: BillState, paise: number): Event[] =>
+  entry.amount!.paise > paise
+    ? [{ type: "ExpectedBillReduced", billId: entry.id, expenseId: target.id, amount: { ...entry.amount!, paise: entry.amount!.paise - paise } }]
+    : cancelBill(target.id, entry, "used_up");
 /** A Bill's document with the values the Bill holds now, to land elsewhere (MoveAttach, MoveBill into an entry). */
 const docOf = (bill: BillState): AttachDoc => ({ kind: bill.kind!, billNo: bill.billNo, billDate: bill.billDate, paperlessId: bill.paperlessId!, remarks: bill.remarks, ...(bill.vendor && { vendor: bill.vendor }), ...(bill.gstin && { gstin: bill.gstin }) });
 const attachedFields = (b: BillState): AttachedFields => ({
@@ -2140,9 +2146,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if ("ok" in target) return target;
       // Into an entry without a bill, its document goes onto the entry's No bill (ontoEntry), as MoveAttach and "Add a bill"
       // do, so the entry is never claimed beside it; the Bill it came on leaves its Expense.
-      // ponytail: a Bill with no document (a No bill) has nothing to put on the entry's No bill and still moves in beside it;
-      // no close or page offers that Move (closeChoices asks only Bills with a document). Nor does a Bill with a document go
-      // onto an entry already on a submitted Claim (entryTaking). Open owner question N13: refuse, or lower the entry's No bill.
+      // A Bill with no document (a No bill) has nothing to put on the entry's No bill and moves in beside it; an Order's
+      // leftover lowers it (below, owner N13 (b)). Nor does a Bill with a document go onto an entry already on a submitted Claim (entryTaking).
       const entry = bill.paperlessId !== null && entryTaking(target);
       if (entry) {
         const held = heldRefusal(slice, bill);
@@ -2179,7 +2184,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       }
       // A Bill as large as what the target still expects uses its expected Bill up: cancelled, with no Refund (W4.3); any more
       // is a Mismatch shown there, never refused (owner money rule).
-      const into = coveredMore(target, bill.amount.paise);
+      // An Order's line claimed without a bill moved beside an entry's own No bill lowers it by as much, used up when that is
+      // all of it, so the entry never claims the same money twice; on a sent Claim it stays as sent, the rest a Mismatch
+      // (owner N13 (b), 15 Dec 2026). ponytail: only an Order's leftover, as decided; another entry's No bill still moves in beside.
+      const beside = isLeftover(bill) && entryTaking(target);
+      const into = beside ? lowerEntry(target, beside, bill.amount.paise) : coveredMore(target, bill.amount.paise);
       // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off;
       // into another Fund, it then goes on that Fund's draft, made if none (C3).
       const misfit = draftMisfit(target, expense.fundId);
@@ -2763,7 +2772,8 @@ function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
   if (!expense.amount) return false;
   const claimedAt = (b: BillState) => claimableOf(expense, b).amount?.paise ?? 0;
   // Its own Bills at their own amounts: what one paid more claims is the Payment's money, never a second time (S4).
-  const ownAt = (b: BillState) => claimedAt(b) - claimableOf(expense, b).more.paise;
+  // And at all of them, the part a line claimed without a bill already claims included (N17).
+  const ownAt = (b: BillState) => claimedAt(b) - claimableOf(expense, b).more.paise + claimableOf(expense, b).covered.paise;
   const claimed = expense.bills.filter((b) => filing(b) || locked(b)).reduce((t, b) => t + claimedAt(b), 0);
   const own = expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn).reduce((t, b) => t + ownAt(b), 0);
   return claimed > Math.max(expense.amount.paise, own);
@@ -2995,11 +3005,13 @@ export const awaited = (refund: RefundState) => deriveRefund(refund) === "expect
  */
 export function claimable(expense: ExpenseState, billId: string): { amount: Money | null; remark: string | null } {
   const bill = expense.bills.find((b) => b.id === billId);
-  const { amount, net, more } = bill ? claimableOf(expense, bill) : { amount: null, net: zero, more: zero };
+  const { amount, net, more, covered } = bill ? claimableOf(expense, bill) : { amount: null, net: zero, more: zero, covered: zero };
   // S4's remark: "Bill ₹300.00; paid ₹350.00: Driver charged a night fare", before the refund's.
   const paid = bill && more.paise ? `Bill ${formatRupees(bill.amount!)}; paid ${formatRupees(expense.amount!)}: ${bill.paidMoreReason}` : null;
+  // N17's (proposed words, for the owner to approve): "Bill ₹400.00; ₹300.00 already claimed without a bill".
+  const sentBefore = bill && covered.paise ? `Bill ${formatRupees(bill.amount!)}; ${formatRupees(covered)} already claimed without a bill` : null;
   const refunded = amount && net.paise ? `${formatRupees(net)} refunded` : null;
-  return { amount, remark: [paid, refunded].filter(Boolean).join("; ") || null };
+  return { amount, remark: [paid, sentBefore, refunded].filter(Boolean).join("; ") || null };
 }
 /** What of a Bill came back or was written off in Dues (its partial Refunds), so is no longer claimed. */
 const netOff = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).filter((r) => !outsideDues(r)).map((r) => r.amount));
@@ -3011,8 +3023,29 @@ export const reasonCounts = (expense: ExpenseState, bill: BillState) =>
 const claimableOf = (expense: ExpenseState, bill: BillState) => {
   const net = netOff(expense, bill.id);
   const more = paidMoreOf(expense, bill);
-  return { amount: bill.amount && minus(sum([bill.amount, more]), net), net, more };
+  const covered = sentCoverOn(expense, bill);
+  return { amount: bill.amount && minus(sum([bill.amount, more]), sum([net, covered])), net, more, covered };
 };
+/**
+ * A bill that arrives after its Order's leftover was sent claimed without a bill covers that line (owner N17, 15 Dec 2026):
+ * the line stays as sent, and the first Bill with a document after it claims only what it adds, its amount less as much of
+ * the sent line as the Bills now pass the Payment by (claim the higher, never twice), sent or not. One that adds nothing
+ * claims as before, and filing stops it (over_payment).
+ */
+// ponytail: "after" is the Expense's Bill order (made order, UUIDv7); a Bill moved in from another Expense keeps its own place.
+function sentCoverOn(expense: ExpenseState, bill: BillState): Money {
+  if (!expense.amount || !bill.amount) return zero;
+  // Live leftovers, sent or not: one off every sent Claim an arriving bill has already lowered (takeOff), so a recall changes nothing.
+  const sent = expense.bills.filter((b) => isLeftover(b) && !b.cancelled && !!b.amount);
+  if (!sent.length) return zero;
+  const own = expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn && !!b.amount);
+  const after = expense.bills.indexOf(sent.at(-1)!);
+  if (expense.bills.find((b, i) => i > after && b.paperlessId !== null && own.includes(b))?.id !== bill.id) return zero;
+  const atOwn = (b: BillState) => b.amount!.paise - netOff(expense, b.id).paise;
+  const sentPaise = sent.reduce((t, b) => t + b.amount!.paise, 0);
+  const paise = Math.min(sentPaise, sentPaise + own.reduce((t, b) => t + atOwn(b), 0) - expense.amount.paise);
+  return paise > 0 && paise < atOwn(bill) ? { ...zero, paise } : zero;
+}
 /**
  * Paid more than the bill (owner S4: claim the higher; never the same money twice; never lose money silently): how much
  * over its own amount a Bill is claimed. On a submitted or reimbursed Claim, what it was sent for (PaidMoreSent). Else,
@@ -3482,6 +3515,15 @@ export function deriveBill(bill: BillState): BillStatus {
   return "expected";
 }
 
+/**
+ * A Bill's status as people read it (owner N9, 15 Dec 2026): one an invoice or a moved Bill used up is "covered by another
+ * bill", never "cancelled". Every read model that shows a Bill's status takes it from here.
+ */
+export type ShownBillStatus = BillStatus | "covered_by_another_bill";
+export const shownBill = (bill: BillState): ShownBillStatus => (bill.cancelled && bill.usedUp ? "covered_by_another_bill" : deriveBill(bill));
+/** The words for a shown status that differ from its code (to show the owner before it ships, N9). */
+export const BILL_STATUS_WORDS = { covered_by_another_bill: "Covered by another bill" } as const;
+
 export type RefundStatus = "expected" | "received" | "written_off";
 export const deriveRefund = (refund: RefundState): RefundStatus =>
   refund.received ? "received" : refund.writtenOff ? "written_off" : "expected";
@@ -3653,7 +3695,7 @@ export function orderPage(slice: Slice, expenseId: string, actor: Actor, now: Da
       .filter((b) => b.fulfilledOn)
       .map((b) => ({
         id: b.id,
-        status: deriveBill(b),
+        status: shownBill(b),
         // Move needs a target to check; the Bill's own side is Detach's, so both are offered or neither.
         commands: accepts({ type: "DetachBill", billId: b.id }) ? (["MoveBill", "DetachBill"] as const) : [],
       })),

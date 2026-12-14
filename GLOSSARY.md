@@ -96,7 +96,7 @@ A Bill whose goods have all arrived (or whose service is done). Only Fulfilled B
 _Avoid_: Delivered, complete
 
 **Used up** (of a Bill):
-A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was.
+A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was. People read it as "Covered by another bill", never "cancelled".
 _Avoid_: Consumed, absorbed, fulfilled
 
 **Check**:
