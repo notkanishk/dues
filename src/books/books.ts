@@ -659,13 +659,14 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
         .where(and(inArray(ledgerLines.amountPaise, amounts), isNotNull(ledgerLines.billNo)))
     : [];
   const near = await liveBillsLike(q, asked.map((a) => a.held));
-  const nearTo = heldTwiceAmong(near);
+  const heldTwiceWith = heldTwiceAmong(near);
   const linesOf = Map.groupBy(lines, (l) => l.paise);
   for (const group of groups) {
     const inGroup = new Set(group);
     for (const { expense, held } of asked.filter((a) => inGroup.has(a.held.id))) {
-      const ledger = (linesOf.get(held.paise ?? NaN) ?? []).filter((l) => held.billNo !== null && l.paise === held.paise && compareBills({ billNo: held.billNo, paise: held.paise, seller: held.seller }, { billNo: l.billNo, paise: l.paise, seller: null }) === "block");
-      const others = nearTo(held);
+      const { billNo, paise } = held;
+      const ledger = billNo === null || paise === null ? [] : (linesOf.get(paise) ?? []).filter((l) => compareBills({ billNo, paise, seller: held.seller }, { billNo: l.billNo, paise: l.paise, seller: null }) === "block");
+      const others = heldTwiceWith(held);
       const found: Duplicate[] = [
         ...(ledger.length ? (["ledger"] as const) : []),
         ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
@@ -691,10 +692,13 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
  * the Bills its CreateClaim would send (Ready to file's billIds), as loadSlice does. Those are the Bills fileBlock passes
  * before the guard, less what the guard blocks; leaving those out lifts no block on the rest, since a block only lifts
  * as Bills leave (on_claim counts the others going on), so one question per Fund gives filing's answer.
+ *
+ * Asked for every Claimant shown at once (an admin's Everyone view): one File per Claimant and Fund, in one duplicatesOf,
+ * whose answer for a Bill reads only its own group, so it is each Claimant's answer.
+ *
+ * ponytail: each Claimant gets their own slice because fileBlock finds a Bill by scanning it, Bills × Expenses per
+ * Claimant; index the slice by Bill id if one Claimant's books grow that large.
  */
-// Asked for every Claimant shown at once (an admin's Everyone view): one File per Claimant and Fund, in one duplicatesOf,
-// whose answer for a Bill reads only its own group, so it is each Claimant's answer. Each Claimant's own slice for fileBlock,
-// which finds a Bill by scanning its slice.
 async function fileBlockers(q: NodePgDatabase, claimants: readonly (readonly ExpenseState[])[]) {
   const groups = claimants.flatMap((loaded) => {
     const slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.id, e])) };
