@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createBooks } from "@/src/books/books";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createBooks, READER_SIGNED_OUT } from "@/src/books/books";
 import { claimantForPaperlessUser } from "@/src/claimants/claimants";
 import type { Actor, LogExpense } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, documents, expenses, readings } from "@/src/db/schema";
+import { bills, claimants, documentProblems, documents, expenses, readings } from "@/src/db/schema";
 import type { Annotation, DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { ExtractResult, RawExtraction } from "@/src/reading/extractor";
 import { cannedPageText } from "@/src/reading/page-text";
@@ -13,6 +13,7 @@ import { reader } from "@/src/reading/read";
 import { createReadings } from "@/src/reading/store";
 import { WRITE_BACK } from "@/src/reactions/paperless";
 import { createIntake, imagesOf, orderRefIn } from "./intake";
+import { sweepSignedOut } from "./jobs";
 
 // Intake (tasks 3.7, 3.8) through its Interface against a real Postgres: a fake paperless, a scripted reader, real Books.
 // Fictional shops and Cartoon Network Claimants only.
@@ -77,6 +78,12 @@ const notTaken = async (id: DocumentId) => {
   const r = await books.items(admin, clock, "everyone");
   if (!r.ok) throw new Error("items");
   return r.items.filter((i) => i.rule === "document_not_taken" && i.paperlessId === id);
+};
+/** The admin's one "reader signed out" item, on this view. */
+const readerItems = async (view: "own" | "everyone" = "everyone") => {
+  const r = await books.items(admin, clock, view);
+  if (!r.ok) throw new Error("items");
+  return r.items.filter((i) => i.rule === "reader_signed_out");
 };
 const expensesOf = (actor: Actor) => db.select().from(expenses).where(eq(expenses.claimantId, actor.claimantId)).orderBy(expenses.id);
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
@@ -415,7 +422,7 @@ describe("Intake: Readings (3.2b)", () => {
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const stored = await db.select().from(readings).where(eq(readings.paperlessId, id));
     expect(stored).toEqual([
-      expect.objectContaining({ checksum: `${id}`.padStart(64, "0"), extractor: "scripted", model: "none", version: "1", family: "unknown", by: "provider", claimantId: actor.claimantId, extraction: answer.status === "read" && answer.extraction }),
+      expect.objectContaining({ checksum: `${id}`.padStart(64, "0"), extractor: "scripted", model: "none", version: "1", by: "provider", claimantId: actor.claimantId, extraction: answer.status === "read" && answer.extraction }),
     ]);
     const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
     expect(bill).toMatchObject({ amountPaise: 118000, billNo: "SI-0042", billDate: "2026-12-03", vendor: "Sample Tools", gstin: "00AAKCD4821M1ZR", confirmedFields: [], differsFromDocument: false });
@@ -441,22 +448,19 @@ describe("Intake: Readings (3.2b)", () => {
     const id = arrives(username, read({ ...printed, grand_total: "1,180.00" }), { type: "Invoice" });
     const other = read({ ...printed, grand_total: "1,108.00" });
     if (other.status !== "read") throw new Error("setup");
-    await createReadings(db).add({ paperlessId: id, checksum: "c", source: { name: "other", model: "m", version: "1" }, by: "provider", claimantId: (await claimantFor(username))!, extraction: other.extraction });
+    await createReadings(db).add({ paperlessId: id, checksum: "c", source: { name: "other", model: "m", version: "1" }, claimantId: (await claimantFor(username))!, extraction: other.extraction });
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
     expect(bill).toMatchObject({ amountPaise: null, billNo: "SI-0045", billDate: "2026-12-03", vendor: "Sample Tools" });
   });
 
-  it("a pushed Reading's family comes from its self-declared model, and the Claimant is told it is their own Claude Code", async () => {
+  it("a Reading names no reader and counts no model family (owner, 14 Dec 2026: one reader)", async () => {
     const { username } = await claimant();
     const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "SI-0046", bill_date: "3 December 2026", grand_total: "1,180.00" }), { type: "Invoice" });
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const claimantId = (await claimantFor(username))!;
-    const store = createReadings(db);
-    expect(await store.add({ paperlessId: id, checksum: "c", source: { name: "claude-code", model: "gemini-3-pro", version: "1" }, by: "claude_code", claimantId, extraction: { invoices: [] } })).toBe(true);
-    const stored = await db.select().from(readings).where(and(eq(readings.paperlessId, id), eq(readings.by, "claude_code")));
-    expect(stored).toMatchObject([{ family: "google" }]);
-    expect((await store.of(id, claimantId)).map((r) => r.reader)).toEqual(["scripted", "your Claude Code"]);
+    expect((await createReadings(db).of(id, claimantId)).map((r) => Object.keys(r).sort())).toEqual([["extraction", "id"]]);
+    expect(await db.select({ family: readings.family }).from(readings).where(eq(readings.paperlessId, id))).toEqual([{ family: "" }]); // the column stays, unused
   });
 
   it("couldn't read: no Reading is stored", async () => {
@@ -469,7 +473,7 @@ describe("Intake: Readings (3.2b)", () => {
   it("the same reader's Reading of a document again is the same Reading", async () => {
     const store = createReadings(db);
     const id = nextId++;
-    const one = { paperlessId: id, checksum: "c", source: SCRIPTED, by: "provider" as const, claimantId: randomUUID(), extraction: { invoices: [] } };
+    const one = { paperlessId: id, checksum: "c", source: SCRIPTED, claimantId: randomUUID(), extraction: { invoices: [] } };
     await store.add(one);
     await store.add({ ...one, extraction: { invoices: [] } });
     expect(await store.of(id, one.claimantId)).toHaveLength(1);
@@ -481,12 +485,11 @@ describe("Intake: Readings (3.2b)", () => {
     const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "SI-0044", bill_date: "3 December 2026", grand_total: "250.00" }), { type: "Invoice" });
     await handle(id); // taken: the documents row names this Claimant
     const invoice = (r: Read) => ({ invoices: [{ kind: "receipt" as const, vendor_name: null, vendor_gstin: null, bill_number: null, bill_number_label: null, bill_date: null, bill_date_label: null, grand_total: null, grand_total_label: null, ...r }] });
-    const pushed = { paperlessId: id, checksum: "c", by: "claude_code" as const, extraction: invoice({ vendor_name: "S".repeat(500), bill_number: "9".repeat(500) }) };
-    // Someone else's push for this document is refused; theirs is stored, clipped.
-    expect(await store.add({ ...pushed, source: { ...SCRIPTED, name: "other" }, claimantId: randomUUID() })).toBe(false);
-    expect(await store.add({ ...pushed, source: { ...SCRIPTED, name: "own" }, claimantId: actor.claimantId })).toBe(true);
-    // A push for a document nobody has taken yet is refused too: whose it is is not known.
-    expect(await store.add({ ...pushed, paperlessId: nextId++, source: SCRIPTED, claimantId: actor.claimantId })).toBe(false);
+    const another = { paperlessId: id, checksum: "c", extraction: invoice({ vendor_name: "S".repeat(500), bill_number: "9".repeat(500) }) };
+    // A Reading for this document as someone else's is refused; as theirs it is stored, clipped.
+    expect(await store.add({ ...another, source: { ...SCRIPTED, name: "other" }, claimantId: randomUUID() })).toBe(false);
+    expect(await store.add({ ...another, source: { ...SCRIPTED, name: "own" }, claimantId: actor.claimantId })).toBe(true);
+    expect(await db.select({ by: readings.by }).from(readings).where(eq(readings.paperlessId, id))).toEqual([{ by: "provider" }, { by: "provider" }]); // never a Claimant's (owner Q15)
     const mine = await store.of(id, actor.claimantId);
     expect(mine.map((r) => r.id)).toEqual(["scripted/none/1", "own/none/1"]);
     expect(mine[1]!.extraction.invoices[0]).toMatchObject({ vendor_name: "S".repeat(200), bill_number: "9".repeat(64) });
@@ -581,6 +584,9 @@ describe("Intake: what an Expense ID or a reference names (review round 2)", () 
     const missing = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "5.00", bill_number: "923456789013" }), { fields: { "Expense ID": "E-99999999" } });
     expect(await handle(missing)).toMatchObject({ kind: "logged" });
     expect(await notTaken(missing)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+    // A repeat webhook (while the first job ran): skipped as taken, and the admin's note stays.
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" });
+    expect(await notTaken(id)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
   });
 
   it("an Expense ID naming the Claimant's own deleted Expense: matched as usual, with no admin note", async () => {
@@ -624,24 +630,93 @@ describe("Intake: a document the reader can't read at all (review round 2)", () 
   });
 });
 
-describe("Intake: the reader signed out (PR #56)", () => {
-  it("logs nothing and takes no document: the document is deferred, its attempt unspent, and an admin sees why", async () => {
+describe("Intake: the reader signed out (PR #56; owner H3, H4, 14 Dec 2026)", () => {
+  // A fresh reader that is signed out: once refused it stays so for this process, so the shared one is not touched.
+  const signedOutIntake = () => {
+    const calls = { asked: 0 };
+    const intake = createIntake({ books, readings: createReadings(db), claimantFor, paperless, reader: reader({ source: SCRIPTED, extract: async () => ((calls.asked++), { status: "refused" }) }), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    return { intake, calls };
+  };
+  afterEach(() => books.setReaderSignedOut(false)); // the mark is global: leave other tests a signed-in reader
+  const problemOf = async (id: DocumentId) => (await db.select({ reason: documentProblems.reason }).from(documentProblems).where(eq(documentProblems.paperlessId, id)))[0]?.reason;
+
+  it("logs nothing and takes no document: the document waits, and an admin sees one item until a read succeeds", async () => {
     const { actor, username } = await claimant();
-    // A fresh reader: once refused it stays signed out for this process, so the shared one is not touched.
-    let asked = 0;
-    const signedOut = createIntake({ books, readings: createReadings(db), claimantFor, paperless, reader: reader({ source: SCRIPTED, extract: async () => ((asked++), { status: "refused" }) }), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    const { intake: signedOut, calls } = signedOutIntake();
     const id = arrives(username, read({}));
-    expect(await signedOut.handleDocument(id, 2)).toEqual({ kind: "deferred", reason: "signed_out", afterMs: 15 * 60_000, attempt: 2 });
-    expect(await signedOut.handleDocument(id, 2)).toEqual({ kind: "deferred", reason: "signed_out", afterMs: 15 * 60_000, attempt: 2 });
-    expect(asked).toBe(1); // once signed out, the reader is not asked again
+    expect(await signedOut.handleDocument(id, 2)).toEqual({ kind: "deferred", reason: "signed_out" });
+    expect(await signedOut.handleDocument(id, 2)).toEqual({ kind: "deferred", reason: "signed_out" });
+    expect(calls.asked).toBe(1); // once signed out, the reader is not asked again
     expect(await expensesOf(actor)).toEqual([]);
     expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toEqual([]);
-    expect(await notTaken(id)).toMatchObject([{ reason: "signed_out" }]);
+    expect(await problemOf(id)).toBe("signed_out"); // recorded for the sweep at the next sign-in
+    expect(await readerItems()).toEqual([{ rule: "reader_signed_out", title: READER_SIGNED_OUT, claimantId: null }]);
+    expect(await notTaken(id)).toEqual([]); // the one item stands for every waiting document
+    expect(await readerItems("own")).toEqual([]); // an admin's Everyone view only
     // Signed in again (a fresh worker, a fresh reader): the same document is read and logged, and the item clears.
     answers.set(id, read({ vendor_name: "Sample Electronics", grand_total: "10.00", bill_number: "623456789012" }));
     expect(await handle(id, 2)).toMatchObject({ kind: "logged" });
     expect(await expensesOf(actor)).toMatchObject([{ amountPaise: 1000 }]);
-    expect(await notTaken(id)).toEqual([]);
+    expect(await problemOf(id)).toBeUndefined();
+    expect(await readerItems()).toEqual([]);
+  });
+
+  it("the item follows the reader, not the documents: set by a refused read, cleared at worker start", async () => {
+    const { username } = await claimant();
+    const { intake: signedOut } = signedOutIntake();
+    const id = arrives(username, read({}));
+    await signedOut.handleDocument(id);
+    expect(await readerItems()).toHaveLength(1);
+    await books.setReaderSignedOut(false); // the worker starts (dues-claude-login recreates it)
+    expect(await readerItems()).toEqual([]);
+    expect(await notTaken(id)).toMatchObject([{ reason: "Waiting to be read" }]); // no longer covered by the reader's item
+    await books.queueAwaitingReader(); // the sweep queues it
+    expect(await notTaken(id)).toMatchObject([{ reason: "Waiting to be read" }]); // never the raw "queued"
+  });
+
+  it("a Claim form is never deferred for the reader: it is not read", async () => {
+    const { username } = await claimant();
+    const { intake: signedOut, calls } = signedOutIntake();
+    await signedOut.handleDocument(arrives(username, read({}))); // the reader is now signed out
+    const form = arrives(username, read({}), { type: "Claim form" });
+    expect(await signedOut.handleDocument(form)).toEqual({ kind: "skipped", reason: "own_upload" });
+    expect(calls.asked).toBe(1);
+    expect(await problemOf(form)).toBeUndefined();
+  });
+
+  it("never waits on the reader: a document with no owner, an unknown owner, or a file already on a Bill", async () => {
+    const { username } = await claimant();
+    const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "470" });
+    const held = arrives(username, invoice, { type: "Invoice" });
+    expect(await handle(held)).toMatchObject({ kind: "logged" }); // signed in: the file is now on a Bill
+    const { intake: signedOut, calls } = signedOutIntake();
+    await signedOut.handleDocument(arrives(username, read({}))); // the reader is now signed out
+    expect(await signedOut.handleDocument(arrives(null, read({})))).toEqual({ kind: "parked", reason: "no_owner" });
+    expect(await signedOut.handleDocument(arrives("mandark-not-a-claimant@lab.example.org", read({})))).toEqual({ kind: "parked", reason: "unknown_owner" });
+    const again = arrives(username, invoice, { type: "Invoice", checksum: docs.get(held)!.checksum });
+    expect(await signedOut.handleDocument(again)).toMatchObject({ kind: "rejected", reason: "blocked_duplicate", blocker: "file" });
+    expect(calls.asked).toBe(1); // only the first document reached the reader
+  });
+
+  it("a skipped document leaves no admin item, even one it waited on the reader for", async () => {
+    const { username } = await claimant();
+    const form = arrives(username, read({}), { type: "Claim form" });
+    await books.documentNotTaken(form, "signed_out"); // deferred before the Claim-form check came first
+    expect(await handle(form)).toEqual({ kind: "skipped", reason: "own_upload" });
+    expect(await problemOf(form)).toBeUndefined();
+  });
+
+  it("the sweep takes each waiting document, and one marked queued by a sweep that crashed before sending is sent at the next start", async () => {
+    const { username } = await claimant();
+    const { intake: signedOut } = signedOutIntake();
+    const [a, b] = [arrives(username, read({})), arrives(username, read({}))];
+    await signedOut.handleDocument(a);
+    await signedOut.handleDocument(b);
+    expect(await books.queueAwaitingReader()).toEqual(expect.arrayContaining([a, b])); // marked queued, then the worker crashed
+    const sent: number[] = [];
+    const boss = { createQueue: async () => {}, send: async (_q: string, data: object | null) => (sent.push((data as { paperlessId: number }).paperlessId), "id") } as never;
+    await sweepSignedOut(books, boss); // the next worker start
+    expect(sent).toEqual(expect.arrayContaining([a, b])); // pg-boss's singletonKey drops a send for a job already waiting
   });
 });
 

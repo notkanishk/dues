@@ -23,8 +23,8 @@ export type IntakeOutcome =
   | { kind: "parked"; reason: "no_owner" | "unknown_owner" | "not_found" | "paperless_unavailable" }
   /** Ask again after afterMs, as this read attempt and paperless outage count (a read attempt counts only when the reader was asked). */
   | { kind: "retry"; afterMs: number; attempt: number; outages: number }
-  /** The reader is signed out: nothing is logged; ask again after afterMs with the same attempt, so it is read once signed in. */
-  | { kind: "deferred"; reason: "signed_out"; afterMs: number; attempt: number }
+  /** The reader is signed out: nothing is logged; the document waits for the sweep at the next sign-in (jobs.ts sweepSignedOut). */
+  | { kind: "deferred"; reason: "signed_out" }
   /**
    * Books refused the command: a bug, or a document Books cannot take; left for an admin (it keeps `inbox`). blocker and
    * billIds: what the duplicate guard matched (blocked_duplicate); for the same file, the Claimant's Bill that holds it.
@@ -32,7 +32,7 @@ export type IntakeOutcome =
   | { kind: "rejected"; reason: string; field?: string; blocker?: string; billIds?: readonly string[] };
 
 export type IntakeDeps = {
-  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "fileHeldBy" | "documentHeldBy">;
+  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "documentSkipped" | "fileHeldBy" | "documentHeldBy" | "setReaderSignedOut">;
   /** Claimants' `claimantForPaperlessUser`: the one Claimant with exactly this email, else null. */
   claimantFor: (email: string | null) => Promise<string | null>;
   paperless: Paperless;
@@ -46,8 +46,6 @@ export type IntakeDeps = {
 
 /** How often, and how far apart, a document is fetched again while paperless is unavailable (READ_RETRY's shape): about 10 hours. */
 export const PAPERLESS_RETRY = { attempts: 20, afterMs: 30 * 60_000 } as const;
-/** How long a document waits while the reader is signed out before Intake looks again (a sign-in restarts the worker). */
-export const SIGNED_OUT_RECHECK_MS = 15 * 60_000;
 /** paperless's own document type for a Claim form Dues uploaded (FUNCTIONAL §5). */
 const CLAIM_FORM = "Claim form";
 /** Marketplaces whose payments are online orders (W1.4: Amazon, Robu, Blinkit → online). */
@@ -67,6 +65,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
      */
     async handleDocument(paperlessId: DocumentId, attempt = 1, outages = 0): Promise<IntakeOutcome> {
       const outcome = await take(paperlessId, attempt, outages);
+      if (outcome.kind === "skipped") await books.documentSkipped(paperlessId); // e.g. a Claim form that once waited on the reader
+      if (outcome.kind === "deferred") await books.setReaderSignedOut(true);
       // The same file twice: the admin's note names the Bill that holds it, and its Claimant is told (a Notice).
       if (outcome.kind === "rejected" && outcome.blocker === "file" && outcome.billIds?.[0]) await books.documentHeldBy(paperlessId, outcome.billIds[0]);
       else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred")
@@ -77,8 +77,7 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
 
   async function take(paperlessId: DocumentId, attempt: number, outages: number): Promise<IntakeOutcome> {
     if (await books.documentTaken(paperlessId)) return { kind: "skipped", reason: "linked" };
-    const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out", afterMs: SIGNED_OUT_RECHECK_MS, attempt };
-    if (billReader.signedOut) return signedOut;
+    const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out" };
     const down = (): IntakeOutcome =>
       outages + 1 >= PAPERLESS_RETRY.attempts ? { kind: "parked", reason: "paperless_unavailable" } : { kind: "retry", afterMs: PAPERLESS_RETRY.afterMs, attempt, outages: outages + 1 };
     const got = await paperless.getDocument(paperlessId);
@@ -95,6 +94,8 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     // again under the lock (LogDocument).
     const heldBy = await books.fileHeldBy(claimantId, doc.checksum);
     if (heldBy) return { kind: "rejected", reason: "blocked_duplicate", blocker: "file", billIds: [heldBy] };
+    // Only a document that would be read waits on a signed-out reader; a Claim form, an unowned or a held file never does.
+    if (billReader.signedOut) return signedOut;
 
     const file = await paperless.download(paperlessId, "original");
     if (file.status === "unavailable") return down();
@@ -103,12 +104,13 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     const textLayer = Array.isArray(pages) && pages.some((p) => p.words.length > 0);
     const outcome = await billReader.read({ images: await imagesOf(file.value, doc.mime, textLayer), pages }, attempt);
     if (outcome.kind === "retry") return { kind: "retry", afterMs: outcome.afterMs, attempt: attempt + 1, outages };
-    if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: read once signed in
+    if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: swept once signed in
 
     const at = now();
     const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
     if (outcome.kind === "reading") {
-      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, by: "provider", claimantId, extraction: outcome.extraction });
+      await books.setReaderSignedOut(false); // a read succeeded: the reader is signed in
+      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, claimantId, extraction: outcome.extraction });
     }
     // ponytail: the first invoice of a file only
     const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;

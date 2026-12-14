@@ -3,24 +3,21 @@ import type { RawExtraction } from "./extractor";
 import { labelWords, locate, pageLabels, type Field, type Located } from "./locator";
 import type { Page } from "./page-text";
 import { printedDate, printedRupees, validDate } from "./printed";
-import { validate, type ReadingView, type Validator, type ValidatorName } from "./validators";
+import { validate, type Validator, type ValidatorName } from "./validators";
 
 // The Readings fold (design §3 "Readings", ADR 0006): every Reading of a document so far, its PageText pages, the
 // configured validators and what the Claimant confirmed, in; per invoice, per field, the proposal out. Pure and
 // order-independent. Invariants: a confirmed field is returned as confirmed, whatever the Readings say; conversion never
 // guesses (an ambiguous date has no value, only candidates); a field is clean only when nothing doubts it; handwritten
-// bills, null totals and Readings that differ always stop; agreement adds a signal, never removes a stop; a value is
+// bills, null totals and Readings that differ always stop; agreement never removes a stop; a value is
 // clean only under its own label on the page; a total or date is clean only on a one-invoice document, a total only when
 // it spends the matched Payment exactly, a date only within 10 days of it (owner Q42, 12 Dec 2026: page labels alone cannot guarantee a total).
 
 type Invoice = RawExtraction["invoices"][number];
 type Kind = Invoice["kind"];
 
-/**
- * A Reading as the fold sees it. `family`: the reader's model family (`familyOf`), one vote. `reader`: who read it, as
- * the Claimant is told on a differing stop: "your Claude Code" for their own, a provider's name otherwise.
- */
-export type Reading = { id: string; family: string; reader: string; extraction: RawExtraction };
+/** A Reading as the fold sees it. One reader reads (owner, 14 Dec 2026), so it names no reader and counts no vote. */
+export type Reading = { id: string; extraction: RawExtraction };
 export type FoldField = Field | "vendor_name";
 type Values = { grand_total: Money; bill_date: string; bill_number: string; vendor_gstin: string; vendor_name: string };
 /** The values the Claimant confirmed on one invoice's Bill: Money, ISO date, strings as confirmed; null is "none". */
@@ -31,8 +28,8 @@ export type Reason =
   | "label_risk" | "several_totals" | "handwritten" | "invoice_count_differs" | "implausible_date" | "implausible_total" | "duplicate_reading"
   | "several_invoices" | "no_payment" | "conflict"
   | ValidatorName;
-/** One value the Readings give, with the printed form that best locates it, the Readings (by id) that gave it and who read them. */
-export type Candidate<T> = { value: T; printed: string; located: Located; readings: string[]; readers: string[] };
+/** One value the Readings give, with the printed form that best locates it and the Readings (by id) that gave it. */
+export type Candidate<T> = { value: T; printed: string; located: Located; readings: string[] };
 export type FieldProposal<T> =
   | { status: "confirmed"; value: T | null }
   | {
@@ -49,12 +46,7 @@ export type FieldProposal<T> =
        */
       choose: boolean;
     };
-export type InvoiceProposal = {
-  kind: Kind;
-  fields: { [F in FoldField]: FieldProposal<Values[F]> };
-  /** "Two readings agree": on a printed bill's total that stops, readers of two model families read it alike. */
-  twoReadingsAgree: boolean;
-};
+export type InvoiceProposal = { kind: Kind; fields: { [F in FoldField]: FieldProposal<Values[F]> } };
 export type FoldInput = {
   readings: readonly Reading[];
   pages: readonly Page[];
@@ -152,8 +144,8 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
     (new Set(totals).size === 1 && totals[0] === paise) || (Math.max(...totals) === paise && totals.at(-1) === paise);
   return Array.from({ length: Math.max(0, ...counts) }, (_, i) => {
     const held = readings
-      .flatMap((r) => (r.extraction.invoices[i] ? [{ id: r.id, family: r.family, reader: r.reader, invoice: r.extraction.invoices[i], located: locate(r.extraction.invoices[i], pages) }] : []))
-      .sort((a, b) => byText(a.id, b.id) || byText(JSON.stringify([a.family, a.invoice]), JSON.stringify([b.family, b.invoice])));
+      .flatMap((r) => (r.extraction.invoices[i] ? [{ id: r.id, invoice: r.extraction.invoices[i], located: locate(r.extraction.invoices[i], pages) }] : []))
+      .sort((a, b) => byText(a.id, b.id) || byText(JSON.stringify(a.invoice), JSON.stringify(b.invoice)));
     const kinds = new Set(held.map((h) => h.invoice.kind));
     const kind: Kind = kinds.has("handwritten_bill") ? "handwritten_bill" : kinds.size === 1 ? [...kinds][0] : "other";
     // any Reader calling it a Payment proof is enough: its Payment would be its own reading, no second witness
@@ -178,7 +170,7 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
     };
 
     function gather<F extends FoldField>(field: F) {
-      const byKey = new Map<string, { value: Values[F]; monthFirst: boolean; readings: Set<string>; readers: Set<string>; forms: { printed: string; label: string; located: Located }[] }>();
+      const byKey = new Map<string, { value: Values[F]; monthFirst: boolean; readings: Set<string>; forms: { printed: string; label: string; located: Located }[] }>();
       const keySets = new Set<string>();
       let unconverted = false, ambiguous = false, monthFirst = false;
       for (const h of held) {
@@ -192,9 +184,8 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
         const located: Located = field === "vendor_name" ? { status: "not_located" } : h.located[field as Field];
         const label = LABEL[field] ? (h.invoice[LABEL[field]] ?? "") : "";
         for (const r of reads) {
-          const c = byKey.get(r.key) ?? { value: r.value, monthFirst: r.monthFirst, readings: new Set(), readers: new Set(), forms: [] };
+          const c = byKey.get(r.key) ?? { value: r.value, monthFirst: r.monthFirst, readings: new Set(), forms: [] };
           c.readings.add(h.id);
-          c.readers.add(h.reader);
           c.forms.push({ printed, label, located });
           byKey.set(r.key, c);
         }
@@ -204,7 +195,7 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
           rank(a.located) - rank(b.located) || +labelled(b.located) - +labelled(a.located) || byText(a.printed, b.printed) || byText(a.label, b.label))[0];
         const found = field === "vendor_name" ? onPage(best.printed) : false;
         return { key, monthFirst: c.monthFirst, label: best.label, found, lead: lead(field, c.value, best.label, best.located, found),
-          candidate: { value: c.value, printed: best.printed, located: best.located, readings: [...c.readings].sort(byText), readers: [...c.readers].sort(byText) } as Candidate<Values[F]> };
+          candidate: { value: c.value, printed: best.printed, located: best.located, readings: [...c.readings].sort(byText) } as Candidate<Values[F]> };
       }).sort((a, b) =>
         a.lead - b.lead || rank(a.candidate.located) - rank(b.candidate.located) || +a.monthFirst - +b.monthFirst ||
         b.candidate.readings.length - a.candidate.readings.length || byText(a.key, b.key));
@@ -232,13 +223,9 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
       grand_total: g.grand_total.single?.candidate.located ?? no, bill_date: g.bill_date.single?.candidate.located ?? no,
       bill_number: g.bill_number.single?.candidate.located ?? no, vendor_gstin: g.vendor_gstin.single?.candidate.located ?? no,
     };
-    const views: ReadingView[] = held.map((h) => {
-      const dates = h.invoice.bill_date === null ? [] : printedDate(h.invoice.bill_date, today);
-      return { family: h.family, proposal: { invoice: h.invoice, total: h.invoice.grand_total === null ? null : printedRupees(h.invoice.grand_total), date: dates.length === 1 ? dates[0].iso : null } };
-    });
     const signals = validate(validators, {
       invoice, total: g.grand_total.single?.candidate.value ?? null, date: g.bill_date.single?.candidate.value ?? null,
-    }, views, located);
+    }, located);
 
     function field<F extends FoldField>(f: F): FieldProposal<Values[F]> {
       const done = confirmed[i];
@@ -295,10 +282,6 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
       grand_total: field("grand_total"), bill_date: field("bill_date"), bill_number: field("bill_number"),
       vendor_gstin: field("vendor_gstin"), vendor_name: field("vendor_name"),
     };
-    const total = fields.grand_total;
-    return {
-      kind, fields,
-      twoReadingsAgree: total.status === "stop" && !duplicate && kind !== "handwritten_bill" && total.signals["cross-family-agreement"] === "pass",
-    };
+    return { kind, fields };
   });
 }
