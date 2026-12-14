@@ -3,12 +3,12 @@
 // The fields as the rail (laptop) and the column (phone) draw them: rows, the hero, details, editors, the foot
 // (comp 992-1039, 1069-1077, 1103-1122). Pure views of the store; every action is a data-act the shell delegates.
 import { useLayoutEffect, useRef } from "react";
-import { type FieldKey, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
+import { type FieldKey, REASON_MAX, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
 import { formatRupees, type Money, parseAmount, stripCurrency, sum } from "@/src/money/money";
-import { type Ctx, conflict, disp, type Focus, figures, isStop, payRel, pendingOf, sameExpense } from "@/src/review/state";
+import { type Ctx, conflict, disp, type Focus, figures, isStop, paidMore, payRel, pendingOf, reasonOnly, sameExpense } from "@/src/review/state";
 import { Glyph, LimitGlyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
-import { evText, fmtD, BILL_LIMIT_TEXT, overWords, payText, primaryInfo, stateText, valueText } from "./text";
+import { confirmedSecond, evText, fmtD, BILL_LIMIT_TEXT, gapWords, overWords, payText, primaryInfo, stateText, valueText } from "./text";
 import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
@@ -141,7 +141,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
   );
 }
 
-type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void };
+type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void };
 
 function Val({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
   const f = fld(v, k);
@@ -164,21 +164,23 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
   if (reading(v, k) && k !== "total") return <span className="st">{W.READING}</span>;
   const p = pend(v, k);
   const conf = f.confirmed && conflict(b, k, v.ctx.bills);
+  // S4: on a Bill paid more, "Edit total" stays until the Bill is confirmed, the total's own confirm included
+  const s4 = k === "total" && paidMore(b, v.ctx.bills) && !b.confirmed;
   const acts: React.ReactNode[] = [];
-  if (!f.confirmed && !p) {
-    if (!v.ui.locating && b.pages && (ds === "unlocated" || ds === "missing" || (ds === "conflict" && !f.box)))
+  if ((!f.confirmed || s4) && !p) {
+    if (!f.confirmed && !v.ui.locating && b.pages && (ds === "unlocated" || ds === "missing" || (ds === "conflict" && !f.box)))
       acts.push(
         <button key="l" type="button" className="lnk" data-act="locate" data-key={k}>
           {W.ACT.point} <span className="kh" aria-hidden="true">{W.KEY.point}</span>
         </button>,
       );
-    if (isStop(b, k, v.ctx) && f.value !== null && !f.candidates)
+    if ((isStop(b, k, v.ctx) || s4) && f.value !== null && !f.candidates)
       acts.push(
         <button key="e" type="button" className="lnk" data-act="edit" data-key={k}>
-          {W.ACT.edit} <span className="kh" aria-hidden="true">{W.KEY.edit}</span>
+          {s4 ? W.ACT.editTotal : W.ACT.edit} <span className="kh" aria-hidden="true">{W.KEY.edit}</span>
         </button>,
       );
-    if (f.state === "missing" && !f.required)
+    if (!f.confirmed && f.state === "missing" && !f.required)
       acts.push(
         <button key="n" type="button" className="lnk" data-act="notbill" data-key={k} aria-disabled={v.ui.busy || undefined}>
           {W.ACT.notBill} <span className="kh" aria-hidden="true">{W.KEY.notBill}</span>
@@ -240,7 +242,7 @@ function groupLabel(v: FieldView, k: FieldKey) {
   const f = fld(v, k);
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
   const r = k === "total" && conflict(v.b, k, v.ctx.bills) ? payRel(v.b, v.ctx.bills) : null;
-  const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less)) : "";
+  const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less)) : k === "total" ? gapWords(v.b, v.ctx.bills, "spoken") : "";
   // the gap line says "differs from Payment" itself, so the state words do not say it again
   const state = pay && disp(v.b, k, v.ctx.bills) === "conflict" ? "" : stateText(v.b, k, v.ctx.bills);
   return [W.NAMES[k], t, state, pay, k === "total" && overWords(v.b)].filter(Boolean).join(", ");
@@ -252,7 +254,9 @@ const noted = (v: FieldView, k: FieldKey) => disp(v.b, k, v.ctx.bills) === "conf
 const r2On = (v: FieldView, k: FieldKey) => isStop(v.b, k, v.ctx) || (v.ui.focus === k && noVal(v, k)) || !!pend(v, k) || (fld(v, k).confirmed && conflict(v.b, k, v.ctx.bills)) || noted(v, k);
 /** R5-14: an empty value already says "Nothing read". */
 const DetailR = ({ v, k }: { v: FieldView; k: FieldKey }) => <Detail v={v} k={k} noState={valueText(v.b, k) === null} />;
-const cls = (v: FieldView, k: FieldKey, base: string) => `${base} ft s-${disp(v.b, k, v.ctx.bills)}${isStop(v.b, k, v.ctx) ? " stop" : ""}${v.ui.focus === k ? " f" : ""}${v.ui.hover === k ? " h" : ""}`; // h: its value is pointed at on the page
+/** S4: the total's band is the Payment's red while the reason is the only thing missing; its own stop draws its own. */
+const band = (v: FieldView, k: FieldKey) => (k === "total" && reasonOnly(v.b, v.ctx) ? "conflict" : disp(v.b, k, v.ctx.bills));
+const cls = (v: FieldView, k: FieldKey, base: string) => `${base} ft s-${band(v, k)}${isStop(v.b, k, v.ctx) ? " stop" : ""}${v.ui.focus === k ? " f" : ""}${v.ui.hover === k ? " h" : ""}`; // h: its value is pointed at on the page
 
 export function Row({ v, k, title, ed }: { v: FieldView; k: FieldKey; title?: boolean; ed: Ed }) {
   return (
@@ -300,24 +304,68 @@ function HeroVal({ v, ed }: { v: FieldView; ed: Ed }) {
 }
 function Ev({ v, c = "" }: { v: FieldView; c?: string }) {
   const ds = disp(v.b, "total", v.ctx.bills);
-  const diff = payRel(v.b, v.ctx.bills).k === "diff";
+  // S4: a total that differs from its only Payment says so in the Payment's red, glyph and words together
+  const gap = ds !== "confirmed" && !!gapWords(v.b, v.ctx.bills);
+  const second = ds === "confirmed" ? confirmedSecond(v.b, v.ctx.bills) : "";
   return (
     <>
       <div className={`ev${c}`}>
         <span style={{ flex: "none" }}>
-          <Glyph ds={ds} />
+          <Glyph ds={gap ? "conflict" : ds} />
         </span>
-        <span>{evText(v.b, v.ctx.bills, v.ui.phone)}</span>
+        <span className={gap ? "st s-conflict" : undefined}>{evText(v.b, v.ctx.bills, v.ui.phone)}</span>
       </div>
-      {ds === "confirmed" && diff && (
+      {second && (
         <div className={`ev${c}`}>
           <span style={{ flex: "none" }}>
             <Glyph ds="conflict" />
           </span>
-          <span className="st s-conflict">{payText(v.b, v.ctx.bills)}</span>
+          <span className="st s-conflict">{second}</span>
         </div>
       )}
     </>
+  );
+}
+
+/** S4: a Bill paid more than its total asks why under it, over the editor's own pocket. Always the field, empty or
+ *  saved, so nothing moves when it is answered. Enter saves (an empty answer saves nothing), Esc puts back what was
+ *  saved; either way the primary has focus after. */
+export function Why({ v, save }: { v: FieldView; save(reason: string): void }) {
+  const b = v.b;
+  if (!paidMore(b, v.ctx.bills) || b.fields.total.value === null) return null;
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return; // an IME is composing
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const inp = e.currentTarget;
+    if (e.key === "Escape") inp.value = b.reason ?? "";
+    inp.ownerDocument.querySelector<HTMLElement>('[data-key="confirm"]')?.focus();
+    if (e.key === "Enter" && inp.value.trim()) save(inp.value);
+  };
+  return (
+    <div className="why">
+      <label className="why-l" htmlFor="why-in">
+        {W.PAID.question}
+      </label>
+      <input
+        key={`${b.ref}:${b.reason ?? ""}`}
+        id="why-in"
+        className="ed"
+        type="text"
+        name="reason"
+        maxLength={REASON_MAX}
+        autoComplete="off"
+        enterKeyHint="done"
+        aria-describedby="why-h"
+        readOnly={v.ui.busy}
+        defaultValue={b.reason ?? ""}
+        onKeyDown={onKey}
+      />
+      <p className="hint" id="why-h">
+        {W.PAID.help(formatRupees(b.payment.amount))}
+      </p>
+    </div>
   );
 }
 
@@ -348,7 +396,7 @@ export function CropSlot({ v, k, h, cand, act, right }: { v: FieldView; k: Field
 /** Laptop rail (comp 1069-1077): chips, vendor, hero, tally, date, bill number, GSTIN, Payment line, undo link. */
 export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolean }) {
   const b = v.b;
-  const stop = isStop(b, "total", v.ctx);
+  const stop = isStop(b, "total", v.ctx) || (paidMore(b, v.ctx.bills) && !b.confirmed);
   return (
     <>
       <Seg v={v} />
@@ -367,6 +415,7 @@ export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolea
             <Detail v={v} k="total" noState />
           </div>
         )}
+        <Why v={v} save={ed.reason} />
       </section>
       <Tally v={v} />
       {(["date", "billNo", "gstin"] as const).map((k) => (
@@ -521,7 +570,7 @@ function Cell({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
 /** The phone's column: vendor, chips, hero, tally, a crop per field, "View whole bill", Payment line, undo, the peek. */
 export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed; canUndo: boolean; next: ReviewBill | null; noText: boolean }) {
   const b = v.b;
-  const stop = isStop(b, "total", v.ctx);
+  const stop = isStop(b, "total", v.ctx) || (paidMore(b, v.ctx.bills) && !b.confirmed);
   const vds = disp(b, "vendor", v.ctx.bills);
   const hero = (
     <section className={cls(v, "total", "B-hero")} data-key="total" data-hover="total" tabIndex={0} role="group" aria-label={groupLabel(v, "total")}>
@@ -536,6 +585,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
           <Detail v={v} k="total" noState />
         </div>
       )}
+      <Why v={v} save={ed.reason} />
     </section>
   );
   const view = !noText && (

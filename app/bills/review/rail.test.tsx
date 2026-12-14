@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
+import type { ReviewBill } from "@/src/review/bill-review";
 import { fixtureReview } from "@/src/review/fixture";
 import { Editor, Foot, Row, type UI } from "./rail";
 import * as W from "./words";
@@ -12,7 +13,7 @@ async function bills() {
   return (await fixtureReview.load(actor)).bills;
 }
 const ui = (busy: boolean, more: Partial<UI> = {}): UI => ({ focus: "date", editing: null, locating: null, done: false, phone: false, status: "", editError: "", cur: true, busy, hover: null, ...more });
-const ed = { commit() {}, cancel() {} };
+const ed = { commit() {}, cancel() {}, reason() {} };
 
 describe("P3-1: the phone caption of two readings in one place", () => {
   it("keeps the visible 1/2 inside its spoken name", async () => {
@@ -91,9 +92,9 @@ describe("a field's accessible name", () => {
     const bs = await bills();
     const html = renderToStaticMarkup(<Rail v={{ b: bs[2], ctx: { bills: bs }, ui: ui(false, { focus: null }) }} ed={ed} canUndo={false} />);
     const name = /<section class="A-hero[^"]*"[^>]*aria-label="([^"]+)"/.exec(html)![1];
-    expect(name.match(/differs from Payment/gi)?.length).toBe(1);
-    expect(name).toMatch(/differs from Payment ₹[\d,]+\.\d\d · ₹30\.00 less/);
-    expect(name).not.toMatch(/≠/);
+    // S4: its Expense's only invoice, paid more: said in the paid-more words, once
+    expect(name).toBe("Total, ₹1,150.00, Not found on page, you paid ₹30.00 more than the bill");
+    expect(name).not.toMatch(/≠|differs/);
   });
 });
 
@@ -156,5 +157,60 @@ describe("the Bill limit (12 Dec)", () => {
   it("words.ts types no limit: the words take it formatted", async () => {
     const { readFileSync } = await import("node:fs");
     expect(readFileSync(new URL("./words.ts", import.meta.url), "utf8")).not.toMatch(/10,?000/);
+  });
+});
+
+describe("S4: the question under the total", () => {
+  /** B-431 as paid ₹50.00 more than its ₹18,643.42 (over the Bill limit too), with or without a reason. */
+  const paid = async (reason: string | null, more: Partial<ReviewBill> = {}) => {
+    const b = (await bills())[0];
+    const x: ReviewBill = { ...b, ...more, reason, payment: { ...b.payment, amount: { paise: b.payment.amount.paise + 5000, currency: "INR" } } };
+    return { b: x, ctx: { bills: [x] } };
+  };
+  /** The hero block's children, by class, in order. */
+  const heroKids = (html: string, cls: "A-hero" | "B-hero") => {
+    const el = new RegExp(`<section class="${cls}[^"]*"[^]*?</section>`).exec(html)![0];
+    return [...el.matchAll(/<(?:div|p) class="([a-z-]+)[ "]/g)].map((m) => m[1]).filter((c) => ["strip", "B-read", "ev", "lim", "detail", "why"].includes(c));
+  };
+  it("test 5: the laptop rail and the phone column draw the field last in the hero block, after the Bill limit's mark", async () => {
+    const { Rail, Column } = await import("./rail");
+    const v = await paid(null);
+    const rail = renderToStaticMarkup(<Rail v={{ ...v, ui: ui(false, { focus: "total" }) }} ed={ed} canUndo={false} />);
+    expect(heroKids(rail, "A-hero").slice(-3)).toEqual(["lim", "detail", "why"]);
+    const col = renderToStaticMarkup(<Column v={{ ...v, ui: ui(false, { focus: "total", phone: true }) }} ed={ed} canUndo={false} next={null} noText={false} />);
+    expect(heroKids(col, "B-hero").slice(-3)).toEqual(["lim", "detail", "why"]);
+    expect(rail).toMatch(/<label class="why-l" for="why-in">Why did you pay more\?<\/label>/);
+    expect(rail).toMatch(/<input[^>]*id="why-in"[^>]*>/);
+    const input = /<input[^>]*id="why-in"[^>]*>/.exec(rail)![0];
+    for (const a of ['type="text"', 'name="reason"', 'maxLength="80"', 'autoComplete="off"', 'enterKeyHint="done"', 'aria-describedby="why-h"', 'class="ed"']) expect(input).toContain(a);
+    expect(rail).toContain('<p class="hint" id="why-h">You claim the ₹18,693.42 you paid, with this reason.</p>');
+    expect(rail).toMatch(/class="A-hero ft s-conflict stop f"/); // the red band, while the reason is missing
+  });
+  it("test 6: the field and Edit total are both there before and after the save, and the band goes", async () => {
+    const { Rail } = await import("./rail");
+    for (const reason of [null, "Night fare"]) {
+      const html = renderToStaticMarkup(<Rail v={{ ...(await paid(reason)), ui: ui(false, { focus: reason ? "confirm" : "total" }) }} ed={ed} canUndo={false} />);
+      expect(html).toContain('id="why-in"');
+      expect(html).toMatch(/data-act="edit" data-key="total">Edit total <span class="kh"/);
+      if (reason) expect(html).toContain('value="Night fare"');
+      expect(/class="A-hero[^"]*"/.exec(html)![0].includes("s-conflict")).toBe(!reason);
+    }
+    const done = renderToStaticMarkup(<Rail v={{ ...(await paid("Night fare", { confirmed: true })), ui: ui(false, { focus: "confirm" }) }} ed={ed} canUndo={false} />);
+    expect(done).toContain('id="why-in"');
+    expect(done).not.toContain(">Edit total <");
+  });
+  it("bill more: one red line, no band, no question", async () => {
+    const { Rail } = await import("./rail");
+    const b = (await bills())[0];
+    const x: ReviewBill = { ...b, payment: { ...b.payment, amount: { paise: b.payment.amount.paise - 5000, currency: "INR" } } };
+    const html = renderToStaticMarkup(<Rail v={{ b: x, ctx: { bills: [x] }, ui: ui(false, { focus: "confirm" }) }} ed={ed} canUndo={false} />);
+    expect(html).toContain('<span class="st s-conflict">On the page · ₹50.00 more than you paid</span>');
+    expect(html).not.toContain("why-in");
+    expect(/class="A-hero[^"]*"/.exec(html)![0]).not.toContain("stop");
+  });
+  it("the spoken name of the total", async () => {
+    const { Rail } = await import("./rail");
+    const html = renderToStaticMarkup(<Rail v={{ ...(await paid(null)), ui: ui(false, { focus: "total" }) }} ed={ed} canUndo={false} />);
+    expect(html).toContain('aria-label="Total, ₹18,643.42, On the page, you paid ₹50.00 more than the bill, over ₹10,000.00"');
   });
 });

@@ -25,7 +25,7 @@ import type {
   Word,
 } from "./bill-review";
 import { FIELD_KEYS, malformed, parseCommand } from "./bill-review";
-import { asGstin, blockedReason, dateForms, figures, isMoney, paise, sameValue, stops } from "./state";
+import { asGstin, blockedReason, dateForms, figures, isMoney, paidMore, paise, reasonOnly, sameValue, stops } from "./state";
 
 // ---------- pages as images: every text drawn at its own size, never stretched or squeezed (the comp sets no width) ----------
 
@@ -330,7 +330,7 @@ function fields(kind: Kind, f: Record<FieldKey, Partial<MField>>): Record<FieldK
 }
 const loc = (value: Money | string, box: Place, labelWord: string | null = null): Partial<MField> => ({ state: "located", value, box, labelWord });
 
-type Seed = Omit<ReviewBill, "version" | "fields" | "confirmed" | "reopened" | "pages" | "sourceUrl"> & { pages: Page[]; fields: Record<FieldKey, MField> };
+type Seed = Omit<ReviewBill, "version" | "fields" | "confirmed" | "reopened" | "pages" | "sourceUrl" | "reason"> & { pages: Page[]; fields: Record<FieldKey, MField> };
 const src = (n: number) => `https://paperless.example.edu/documents/${n}`;
 
 function seeds(): Seed[] {
@@ -432,12 +432,25 @@ function seeds(): Seed[] {
     },
   ];
   // ponytail: the long batch's last five are B-431 again under their own refs; enough for the phone's scrolling marks
-  return [...list, ...MANY.map((ref, i) => ({ ...copy(list[0]), ref, expenseRef: `E-${219 + i}` }))];
+  // S4's batch (?batch=paid): B-436 with the bill ₹50.00 more, then paid ₹50.00 more; B-431 paid ₹50.00 more, over the limit too
+  const paid = (from: Seed, ref: string, expenseRef: string, by: number): Seed => ({ ...copy(from), ref, expenseRef, payment: { ...from.payment, amount: rs(from.payment.amount.paise + by) } });
+  return [
+    ...list,
+    ...MANY.map((ref, i) => ({ ...copy(list[0]), ref, expenseRef: `E-${219 + i}` })),
+    paid(list[5], "B-443", "E-224", -5000),
+    paid(list[5], "B-444", "E-225", 5000),
+    paid(list[0], "B-445", "E-226", 5000),
+  ];
 }
 const MANY = ["B-438", "B-439", "B-440", "B-441", "B-442"] as const;
 let SEEDS: Seed[] | undefined; // built on first use: bill-review.ts and this module import each other
-const sourceOf: Record<string, number> = { "B-431": 431, "B-432": 432, "B-433": 433, "B-434": 434, "B-435": 434, "B-436": 436, "B-437": 437, ...Object.fromEntries(MANY.map((r) => [r, 431])) };
-const BATCHES = { default: ["B-431", "B-432", "B-433", "B-434", "B-435"], pages: ["B-431", "B-436", "B-437"], many: ["B-431", "B-432", "B-433", "B-434", "B-435", "B-436", "B-437", ...MANY] } as const;
+const sourceOf: Record<string, number> = { "B-431": 431, "B-432": 432, "B-433": 433, "B-434": 434, "B-435": 434, "B-436": 436, "B-437": 437, ...Object.fromEntries(MANY.map((r) => [r, 431])), "B-443": 436, "B-444": 436, "B-445": 431 };
+const BATCHES = {
+  default: ["B-431", "B-432", "B-433", "B-434", "B-435"],
+  pages: ["B-431", "B-436", "B-437"],
+  many: ["B-431", "B-432", "B-433", "B-434", "B-435", "B-436", "B-437", ...MANY],
+  paid: ["B-431", "B-443", "B-444", "B-445", "B-433"],
+} as const;
 
 // ---------- the store: one copy per Claimant ----------
 
@@ -451,7 +464,7 @@ const copy = <T>(v: T): T => structuredClone(v);
 function fresh(batch: keyof typeof BATCHES): Claim {
   const recs = BATCHES[batch].map((ref) => {
     const s = (SEEDS ??= seeds()).find((x) => x.ref === ref)!;
-    return { bill: { ...copy(s), version: 1, confirmed: false, reopened: false, sourceUrl: src(sourceOf[ref]) } as MBill, pre: null };
+    return { bill: { ...copy(s), version: 1, confirmed: false, reopened: false, reason: null, sourceUrl: src(sourceOf[ref]) } as MBill, pre: null };
   });
   return { batch, recs, visits: new Map(), sim: null, locked: new Set() };
 }
@@ -479,12 +492,12 @@ function view(c: Claim, r: Rec): ReviewBill {
   return v;
 }
 const views = (c: Claim) => c.recs.map((r) => view(c, r));
-const snap = (b: MBill): BillSnap => copy({ ref: b.ref, fields: b.fields, confirmed: b.confirmed, reopened: b.reopened });
+const snap = (b: MBill): BillSnap => copy({ ref: b.ref, fields: b.fields, confirmed: b.confirmed, reopened: b.reopened, reason: b.reason });
 const sameSnap = (a: BillSnap, b: BillSnap) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Fixture only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. */
 export function fixtureAddress(actor: Actor, q: { batch?: string; sim?: string; reset?: boolean; bill?: string }) {
-  const batch = q.batch === "pages" || q.batch === "many" ? q.batch : "default";
+  const batch = q.batch === "pages" || q.batch === "many" || q.batch === "paid" ? q.batch : "default";
   let c = claimOf(actor);
   if (q.reset || c.batch !== batch) claims.set(actor.claimantId, (c = fresh(batch)));
   const kind = (["reading", "failed", "noPreview", "noPage2"] as const).find((s) => s === q.sim);
@@ -594,8 +607,10 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
     case "confirm-bill": {
       const why = blockedReason(v);
       if (why) return { why };
-      const st = stops(v, { bills: views(c) });
-      if (st.length) return { why: "stops", count: st.length };
+      const ctx = { bills: views(c) };
+      const st = stops(v, ctx);
+      // S4: the seam's own guard; the screen never relies on its check alone
+      if (st.length) return st.length === 1 && reasonOnly(v, ctx) ? { why: "reason" } : { why: "stops", count: st.length };
       r.pre = copy(b.fields);
       for (const key of FIELD_KEYS) {
         const x = b.fields[key];
@@ -608,6 +623,13 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
       b.confirmed = true;
       b.reopened = false;
       return { entry: "bill-confirm", field: null };
+    }
+    case "reason": {
+      // S4: asked only of a Bill paid more than its total. A new reason on a confirmed Bill reopens it, as any edit does.
+      if (!paidMore(v, views(c))) return bad("total");
+      b.reason = cmd.reason;
+      if (b.confirmed) Object.assign(b, { confirmed: false, reopened: true });
+      return { entry: "reason", field: null };
     }
     case "undo-confirm": {
       if (!b.confirmed) return { why: "nothing-to-undo" };
@@ -639,7 +661,7 @@ function undoLast(c: Claim, visit: string, n: number): ActResult {
   for (const s of chosen)
     for (const x of s.step.bills) {
       const r = c.recs.find((q) => q.bill.ref === x.before.ref)!;
-      Object.assign(r.bill, copy({ fields: x.before.fields, confirmed: x.before.confirmed, reopened: x.before.reopened }));
+      Object.assign(r.bill, copy({ fields: x.before.fields, confirmed: x.before.confirmed, reopened: x.before.reopened, reason: x.before.reason }));
       r.pre = copy(s.pre.get(x.before.ref) ?? null);
     }
   for (const r of recs) r!.bill.version++;
@@ -676,7 +698,7 @@ export const fixtureReview: BillReview = {
     const out = apply(c, r, cmd);
     if ("why" in out) {
       // a refused command changes nothing
-      Object.assign(r.bill, copy({ fields: before.fields, confirmed: before.confirmed, reopened: before.reopened }));
+      Object.assign(r.bill, copy({ fields: before.fields, confirmed: before.confirmed, reopened: before.reopened, reason: before.reason }));
       r.pre = preBefore;
       return refuse(out);
     }

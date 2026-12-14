@@ -130,7 +130,11 @@ export type CorrectBill = {
   readonly billDate?: string | null;
   /** The form's remarks column; a No bill must keep one (expense-tracking, Bill kinds and remarks). */
   readonly remarks?: string | null;
+  /** Why the Claimant paid more than the bill (S4): trimmed, not blank, up to 80 characters; null takes it away. */
+  readonly paidMoreReason?: string | null;
 };
+/** S4: the longest reason for paying more than the bill (owner, 14 Dec 2026). */
+export const PAID_MORE_REASON_MAX = 80;
 /** The Claimant confirms the document shows the edited values: the "differs from the document" mark is cleared. */
 export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId: string };
 /** Bill review's fields (the review screen's FieldKey). A Bill with a document is confirmed once all of them are. */
@@ -636,6 +640,7 @@ export type Event =
         readonly billNo?: Change<string | null>;
         readonly billDate?: Change<string | null>;
         readonly remarks?: Change<string | null>;
+        readonly paidMoreReason?: Change<string | null>;
         /** Only as an entry's No bill follows its corrected date, or a document's Bill takes its first date. */
         readonly fulfilledOn?: Change<string | null>;
         /** Only from its document's Readings (ReviseExtraction). */
@@ -834,6 +839,11 @@ export type BillState = {
   /** The review fields the Claimant confirmed; absent: none. */
   confirmed?: readonly BillField[];
   remarks: string | null;
+  /**
+   * Why the Claimant paid more than the bill (S4); absent or null: none. While the Bill is its Expense's only live Bill and
+   * its Payment is more than its amount, it is claimed at the Payment (claimableOf).
+   */
+  paidMoreReason?: string | null;
   cancelled: boolean;
   /** Cancelled as used up (GLOSSARY): an invoice or a moved Bill covered it; absent or false otherwise. */
   usedUp?: boolean;
@@ -1777,6 +1787,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (command.billNo != null && bill.kind !== "invoice") return rejectField("billNo"); // only an Invoice has one
       if (command.billDate != null && !isDate(command.billDate)) return rejectField("billDate");
       if (command.remarks !== undefined && bill.kind === "no_bill" && !command.remarks?.trim()) return rejectField("remarks");
+      const reason = command.paidMoreReason === undefined || command.paidMoreReason === null ? command.paidMoreReason : typeof command.paidMoreReason === "string" ? command.paidMoreReason.trim() : "";
+      if (reason !== undefined && reason !== null && (!reason || reason.length > PAID_MORE_REASON_MAX)) return rejectField("paidMoreReason");
       const read = {
         ...changed("amount", bill.amount, command.amount),
         ...changed("billNo", bill.billNo, command.billNo),
@@ -1785,6 +1797,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const changes = {
         ...read,
         ...changed("remarks", bill.remarks, command.remarks),
+        ...changed("paidMoreReason", bill.paidMoreReason ?? null, reason),
         // A document's Bill whose date couldn't be read is Fulfilled on the date entered (W4: logged, left for review).
         ...(bill.fulfilledOn === null && bill.paperlessId !== null && command.billDate ? changed("fulfilledOn", null, command.billDate) : {}),
       };
@@ -2926,11 +2939,26 @@ export const awaited = (refund: RefundState) => deriveRefund(refund) === "expect
 export function claimable(expense: ExpenseState, billId: string): { amount: Money | null; remark: string | null } {
   const bill = expense.bills.find((b) => b.id === billId);
   const { amount, net } = bill ? claimableOf(expense, bill) : { amount: null, net: zero };
-  return { amount, remark: amount && net.paise ? `${formatRupees(net)} refunded` : null };
+  const paid = bill && paidMoreOf(expense, bill);
+  // S4's remark, in paise as money is written everywhere: "Bill ₹300.00; paid ₹350.00: Driver charged a night fare"
+  const remarks = [paid && `Bill ${formatRupees(bill.amount!)}; paid ${formatRupees(paid)}: ${bill.paidMoreReason}`, amount && net.paise && `${formatRupees(net)} refunded`];
+  return { amount, remark: remarks.filter(Boolean).join("; ") || null };
+}
+/**
+ * S4 (owner, 14 Dec 2026: claim the higher; never the same money twice; never lose money silently): the Payment, when a
+ * Bill that is its Expense's only live Bill was paid more than its amount and the Claimant said why. Else null, and the
+ * Bill is claimed at its amount (the gap stays in the Open amount, a Mismatch). So a Bill is never claimed past what was
+ * paid, and one of several Bills on a Payment never past its own amount.
+ */
+function paidMoreOf(expense: ExpenseState, bill: BillState): Money | null {
+  if (!bill.paidMoreReason || !bill.amount || !expense.amount || bill.cancelled) return null;
+  if (expense.bills.some((b) => b.id !== bill.id && !b.cancelled)) return null;
+  return expense.amount.paise > bill.amount.paise ? expense.amount : null;
 }
 const claimableOf = (expense: ExpenseState, bill: BillState) => {
   const net = sum(partialsOn(expense, bill.id).filter((r) => !outsideDues(r)).map((r) => r.amount));
-  return { amount: bill.amount && minus(bill.amount, net), net };
+  const at = paidMoreOf(expense, bill) ?? bill.amount;
+  return { amount: at && minus(at, net), net };
 };
 
 /** { [field]: { from, to } } when the command gives a value that differs from the current one, else nothing. */

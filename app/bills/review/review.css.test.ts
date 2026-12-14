@@ -250,4 +250,11 @@ describe("review.css", () => {
   it("the end lines keep each item unbroken", () => {
     expect(noComments(css)).toMatch(/\.review #end \.endd \.nw \{[^}]*white-space:\s*nowrap/);
   });
+  it("S4: the reason's block is the editor's pocket, never amber; the field is 44px on a phone", () => {
+    const why = rules(css).filter(([sel]) => /\.why\b/.test(sel));
+    expect(why.length).toBeGreaterThan(0);
+    for (const [, body] of why) expect(body).not.toMatch(/--low|--over|#[0-9a-f]{3,6}\b|rgba?\(/i);
+    expect(noComments(css)).toMatch(/@media \(max-width: 719px\), \(pointer: coarse\) \{\s*\.review \.why input\.ed \{ min-height: 44px; \}/);
+    expect(ruleOf(".review :is(.A-hero, .B-hero):has(.why) .detail .acts")).toMatch(/justify-content:\s*flex-end/); // Edit total on the box's edge
+  });
 });

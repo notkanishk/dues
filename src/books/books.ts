@@ -170,6 +170,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         gstin: b.gstin,
         confirmed: b.confirmedFields as BillField[], // the bills_confirmed_fields check keeps them review fields
         remarks: b.remarks,
+        paidMoreReason: b.paidMoreReason,
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
         closedAs: b.closedAs as CloseChoice | null, // the bills_closed_as check keeps it one of these
@@ -1219,7 +1220,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(refunds).set({ refundedOn: event.refundedOn, receivedPaise: event.amount.paise }).where(eq(refunds.id, event.refundId));
       return;
     case "BillCorrected": {
-      const { amount, billNo, billDate, remarks, fulfilledOn, vendor, gstin } = event.changes;
+      const { amount, billNo, billDate, remarks, paidMoreReason, fulfilledOn, vendor, gstin } = event.changes;
       await tx
         .update(bills)
         .set({
@@ -1227,6 +1228,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
           ...(billNo && { billNo: billNo.to }),
           ...(billDate && { billDate: billDate.to }),
           ...(remarks && { remarks: remarks.to }),
+          ...(paidMoreReason && { paidMoreReason: paidMoreReason.to }),
           ...(fulfilledOn && { fulfilledOn: fulfilledOn.to }),
           ...(vendor && { vendor: vendor.to }),
           ...(gstin && { gstin: gstin.to }),

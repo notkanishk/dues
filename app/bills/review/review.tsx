@@ -94,6 +94,8 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   // the field ring follows the store, unless an editor, pointing, a dialog or the whole-bill layer holds the keys
   useLayoutEffect(() => {
     if (s.reason === "hover" || s.reason === "zoom" || s.reason === "none") return;
+    // S4: Enter on "Say why you paid more" puts the caret in the reason's field
+    if (s.reason === "why") return root.current?.querySelector<HTMLInputElement>("#why-in")?.focus();
     // a closed dialog gave focus back to what opened it (the undo history does): it stays there
     const back = document.activeElement;
     if (s.reason === "focus-back" && back && back !== document.body && root.current?.contains(back)) return;
@@ -228,7 +230,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     say,
     viaPointer: () => viaPtr.current,
   };
-  const ed = { commit: c.commitEdit, cancel: c.cancelEdit };
+  const ed = { commit: c.commitEdit, cancel: c.cancelEdit, reason: c.saveReason };
   const segs = benchModel(s.bills, ctx, s.idx, s.done);
   const tube = useRef<HTMLDivElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -401,7 +403,7 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
 
 // ---------- laptop ----------
 
-type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: { commit(k: FieldKey, raw: string): void; cancel(): void }; vwRef: React.RefObject<Viewer | null> };
+type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void }; vwRef: React.RefObject<Viewer | null> };
 
 const viewerReason = (s: Store) => (["busy", "none", "help", "focus-back"].includes(s.reason) ? "none" : s.reason);
 

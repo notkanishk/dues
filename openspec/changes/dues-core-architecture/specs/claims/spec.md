@@ -13,7 +13,7 @@ The system SHALL record each Claim with an id, owning Claimant, the one Fund it 
 - **THEN** only their own Claims are returned
 
 ### Requirement: Claim eligibility of Bills
-The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its claimable amount, exact in paise: its amount less the partial Refunds on it claimed net, with the remark "₹200.00 refunded" when there are any (see expense-tracking "Partial Refund on a delivered Bill"). A no-bill Bill is ready without a document and can be claimed.
+The system SHALL allow only ready Bills on a Claim and MUST block a Bill that matches a Ledger line, that has an open Check, that is held by two Claimants with no Payback link, or whose Expense has no "what for" until it is filled in. A Claim line is always exactly one Fulfilled Bill at its claimable amount, exact in paise: its amount less the partial Refunds on it claimed net, with the remark "₹200.00 refunded" when there are any (see expense-tracking "Partial Refund on a delivered Bill"); a Bill paid more than its amount, with the Claimant's reason, is claimed at the Payment and remarked "Bill ₹300.00; paid ₹350.00: <reason>" (see expense-tracking "Open amount invariant"). A no-bill Bill is ready without a document and can be claimed.
 
 #### Scenario: Not ready
 - **WHEN** a Claimant adds an expected Bill to a Claim

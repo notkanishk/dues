@@ -51,10 +51,24 @@ export function payRel(b: ReviewBill, bills: readonly ReviewBill[]): PayRel {
   return { k: "diff", by: { paise: Math.abs(p - t), currency: "INR" }, less: t < p };
 }
 
+/** S4 (owner, 14 Dec 2026), for a Bill that is its Payment's only invoice: the Payment is more than the total. The
+ *  Claimant says why before confirming, and the Payment is what is claimed. */
+export const paidMore = (b: ReviewBill, bills: readonly ReviewBill[]) => gapSide(b, bills) === "paid";
+/** S4: the total is more than the Payment. Said in red, never a stop: the bill is what is claimed. */
+export const billMore = (b: ReviewBill, bills: readonly ReviewBill[]) => gapSide(b, bills) === "bill";
+function gapSide(b: ReviewBill, bills: readonly ReviewBill[]) {
+  if (b.invoiceOf || (b.reading === "reading" && !b.fields.total.confirmed)) return null;
+  const r = payRel(b, bills);
+  return r.k === "diff" ? (r.less ? "paid" : "bill") : null;
+}
+/** S4: paid more and no reason saved: the hero's stop, after any stop of the total's own. */
+export const needsReason = (b: ReviewBill, bills: readonly ReviewBill[]) => paidMore(b, bills) && !b.reason;
+
+/** The Payment-disagreement stop: since S4, only for one of several invoices in a file (the tally says how the sum stands). */
 export function conflict(b: ReviewBill, k: FieldKey, bills: readonly ReviewBill[]): boolean {
   const f = b.fields[k];
   if (f.value === null) return false;
-  if (k === "total") return payRel(b, bills).k === "diff";
+  if (k === "total") return !!b.invoiceOf && payRel(b, bills).k === "diff";
   if (k === "date") return dayDiff(f.value as string, b.payment.date) > 10;
   return false;
 }
@@ -65,20 +79,25 @@ export const disp = (b: ReviewBill, k: FieldKey, bills: readonly ReviewBill[]): 
 
 export const pendingOf = (b: ReviewBill, k: FieldKey, ctx: Ctx) => (ctx.pending && ctx.pending.ref === b.ref && ctx.pending.key === k ? ctx.pending : null);
 
-/** An open choice is a stop even on a confirmed field, so no one-key confirm passes it (R6-1). */
-export function isStop(b: ReviewBill, k: FieldKey, ctx: Ctx): boolean {
+/** A field's own stop, its value in doubt. An open choice is a stop even on a confirmed field, so no one-key confirm passes it (R6-1). */
+export function fieldStop(b: ReviewBill, k: FieldKey, ctx: Ctx): boolean {
   const f = b.fields[k];
   if (pendingOf(b, k, ctx)) return true;
   if (f.confirmed) return false;
   const d = disp(b, k, ctx.bills);
   return d === "check" || d === "unlocated" || d === "conflict" || (d === "missing" && f.required);
 }
+/** A stop: the field's own, or on the total a missing reason for paying more (S4), which a confirm of the total never clears. */
+export const isStop = (b: ReviewBill, k: FieldKey, ctx: Ctx) => fieldStop(b, k, ctx) || (k === "total" && needsReason(b, ctx.bills));
+/** S4: the total's only stop is the missing reason, so the primary asks for it. */
+export const reasonOnly = (b: ReviewBill, ctx: Ctx) => needsReason(b, ctx.bills) && !fieldStop(b, "total", ctx);
 export const stops = (b: ReviewBill, ctx: Ctx): FieldKey[] => (b.reading === "reading" ? [] : FIELD_KEYS.filter((k) => isStop(b, k, ctx)));
 
 export function worst(b: ReviewBill, bills: readonly ReviewBill[]): Disp {
   if (b.confirmed) return "confirmed";
   const order: Disp[] = ["conflict", "check", "unlocated", "missing", "located"];
   const ds = FIELD_KEYS.filter((k) => !b.fields[k].confirmed && (b.fields[k].state !== "missing" || b.fields[k].required)).map((k) => disp(b, k, bills));
+  if (needsReason(b, bills)) ds.push("conflict");
   return order.find((x) => ds.includes(x)) ?? "located";
 }
 /** Why a Bill cannot be confirmed now, in its refusal's words; "" when it can. */

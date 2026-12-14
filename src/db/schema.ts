@@ -198,6 +198,8 @@ export const bills = pgTable(
     // never overwrites"). All of them: the Bill is confirmed; otherwise its amount is estimated.
     confirmedFields: text("confirmed_fields").array().notNull().default(sql`'{}'`),
     remarks: text("remarks"),
+    // Why the Claimant paid more than the bill (S4): the only live Bill of its Expense is then claimed at the Payment.
+    paidMoreReason: text("paid_more_reason"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d);
     // used_up, an invoice or a moved Bill covered it, so money given back reopens it.
@@ -243,6 +245,7 @@ export const bills = pgTable(
     check("bills_cancel_reason", sql`${t.cancelReason} in ('cancelled', 'returned', 'used_up')`),
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
+    check("bills_paid_more_reason", sql`${t.paidMoreReason} is null or char_length(${t.paidMoreReason}) between 1 and 80`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key

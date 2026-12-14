@@ -100,9 +100,9 @@ function contract(name: string, s: Subject) {
       for (const cmd of cmds) {
         const was = t.bill("B-432");
         const r = await t.ok(cmd);
-        expect(r.step!.bills[0].before).toEqual({ ref: was.ref, fields: was.fields, confirmed: was.confirmed, reopened: was.reopened });
+        expect(r.step!.bills[0].before).toEqual({ ref: was.ref, fields: was.fields, confirmed: was.confirmed, reopened: was.reopened, reason: was.reason });
         const now = t.bill("B-432");
-        expect(r.step!.bills[0].after).toEqual({ ref: now.ref, fields: now.fields, confirmed: now.confirmed, reopened: now.reopened });
+        expect(r.step!.bills[0].after).toEqual({ ref: now.ref, fields: now.fields, confirmed: now.confirmed, reopened: now.reopened, reason: now.reason });
         kinds.push(r.step!.entry.kind);
       }
       expect(kinds).toEqual(["field-confirm", "absent", "field-confirm", "edit", "mark", "from-page", "bill-confirm", "reopen"]);
@@ -176,6 +176,40 @@ function contract(name: string, s: Subject) {
       expect(stale).toMatchObject({ ok: false, refusal: { why: "stale" } });
       expect(stale.bills[0].ref).toBe("B-431");
       expect(await w.act({ type: "confirm-bill", ref: "B-999" })).toMatchObject({ ok: false, refusal: { why: "gone" } });
+    });
+    it("S4: a confirm with no reason is refused by the seam; the reason clears it, trimmed", async () => {
+      const t = await start(); // B-433: ₹1,150.00 not found on the page, paid ₹1,180.00
+      await t.ok({ type: "confirm-field", ref: "B-433", field: "total" });
+      await t.ok({ type: "confirm-field", ref: "B-433", field: "date" });
+      expect(await t.act({ type: "confirm-bill", ref: "B-433" })).toMatchObject({ ok: false, refusal: { why: "reason" } });
+      const r = await t.ok({ type: "reason", ref: "B-433", reason: "  Photocopies added at the counter " });
+      expect(r.step?.entry).toEqual({ kind: "reason", field: null, ref: "B-433" });
+      expect(t.bill("B-433").reason).toBe("Photocopies added at the counter");
+      expect(t.bill("B-433").fields.total.confirmed).toBe(true); // a reason never confirms a total, and never unconfirms one
+      await t.ok({ type: "confirm-bill", ref: "B-433" });
+      expect(t.bill("B-433").confirmed).toBe(true);
+    });
+    it("S4: a reason never confirms a total: the not-found stop stands after it", async () => {
+      const t = await start();
+      await t.ok({ type: "reason", ref: "B-433", reason: "Photocopies" });
+      expect(await t.act({ type: "confirm-bill", ref: "B-433" })).toMatchObject({ ok: false, refusal: { why: "stops", count: 2 } });
+    });
+    it("S4: a blank or over-long reason does not parse; a Bill not paid more takes none", async () => {
+      const t = await start();
+      for (const reason of ["", "   ", "x".repeat(81), 7]) expect(await t.act({ type: "reason", ref: "B-433", reason })).toMatchObject({ ok: false, refusal: { why: "malformed" } });
+      expect(await t.act({ type: "reason", ref: "B-431", reason: "Night fare" })).toMatchObject({ ok: false, refusal: { why: "invalid", field: "total" } });
+      expect(t.bill("B-433").reason).toBeNull();
+    });
+    it("S4: editing the reason of a confirmed Bill reopens it; undo brings the old reason and the confirm back", async () => {
+      const t = await start();
+      await t.ok({ type: "confirm-field", ref: "B-433", field: "total" });
+      await t.ok({ type: "confirm-field", ref: "B-433", field: "date" });
+      await t.ok({ type: "reason", ref: "B-433", reason: "Photocopies" });
+      await t.ok({ type: "confirm-bill", ref: "B-433" });
+      await t.ok({ type: "reason", ref: "B-433", reason: "Photocopies and binding" });
+      expect([t.bill("B-433").confirmed, t.bill("B-433").reopened]).toEqual([false, true]);
+      await t.ok({ type: "undo-last", steps: 1 });
+      expect([t.bill("B-433").reason, t.bill("B-433").confirmed]).toEqual(["Photocopies", true]);
     });
     it("absent on a required field is invalid; a bad value is invalid and changes nothing", async () => {
       const t = await start();

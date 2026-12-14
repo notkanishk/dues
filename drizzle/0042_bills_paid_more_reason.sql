@@ -1,0 +1,2 @@
+ALTER TABLE "bills" ADD COLUMN "paid_more_reason" text;--> statement-breakpoint
+ALTER TABLE "bills" ADD CONSTRAINT "bills_paid_more_reason" CHECK ("bills"."paid_more_reason" is null or char_length("bills"."paid_more_reason") between 1 and 80);

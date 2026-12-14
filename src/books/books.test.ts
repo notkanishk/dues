@@ -837,6 +837,21 @@ describe("Bill corrections", () => {
     expect((await auditRowsOf(mickey)).at(-1)).toMatchObject({ command: "ConfirmDiffers", event: "DiffersConfirmed", entityId: billId });
   });
 
+  it("S4: paid ₹350.00 for a ₹300.00 bill; the reason is stored, the Bill claimed at ₹350.00 with its remark", async () => {
+    const mickey = claimant();
+    const expenseId = expenseIdOf(await books.execute(mickey, logExpense("service", 35000)));
+    await db.update(bills).set({ paperlessId: 7, kind: "informal" }).where(eq(bills.expenseId, expenseId));
+    const billId = (await read(mickey, expenseId)).bills[0]!.id;
+    ok(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(30000) }));
+    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(5000), bills: [{ claimable: rupees(30000), claimRemark: null }] });
+    ok(await books.execute(mickey, { type: "CorrectBill", billId, paidMoreReason: " Driver charged a night fare " }));
+    expect((await db.select({ r: bills.paidMoreReason }).from(bills).where(eq(bills.id, billId)))[0]!.r).toBe("Driver charged a night fare");
+    expect(await read(mickey, expenseId)).toMatchObject({
+      openAmount: rupees(0),
+      bills: [{ amount: rupees(30000), claimable: rupees(35000), claimRemark: "Bill ₹300.00; paid ₹350.00: Driver charged a night fare" }],
+    });
+  });
+
   it("refuses a Bill without its document and changes nothing", async () => {
     const mickey = claimant();
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 118000)));
