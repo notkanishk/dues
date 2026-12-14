@@ -1282,8 +1282,14 @@ describe("Paid more than the bill (S4)", () => {
     const { expenseId, billId } = await paidMore(mickey);
     const claimId = claimIdOf(await books.execute(mickey, create(billId)));
     const correct = { type: "CorrectExpense", expenseId, amount: rupees(350000) } as const;
-    expect(await books.preview(mickey, correct)).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(350000) }]) });
+    expect(await books.preview(mickey, correct)).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(30000) }]) });
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId, amount: rupees(35000) }] } });
-    expect(ok(await books.execute(mickey, correct)).events).toContainEqual({ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(350000) });
+    expect(ok(await books.execute(mickey, correct)).events).toContainEqual({ type: "DraftLineChanged", billId, expenseId, claimId, from: rupees(35000), to: rupees(30000) });
+    // The reason is stored with the Payment it was given for; said again, it covers the corrected one.
+    expect((await rowOf(billId)).paidMoreForPaise).toBe(35000);
+    ok(await books.execute(mickey, { type: "CorrectBill", billId, paidMoreReason: REASON }));
+    expect((await rowOf(billId)).paidMoreForPaise).toBe(350000);
+    ok(await books.execute(mickey, { type: "CorrectBill", billId, paidMoreReason: null }));
+    expect(await rowOf(billId)).toMatchObject({ paidMoreReason: null, paidMoreForPaise: null });
   });
 });

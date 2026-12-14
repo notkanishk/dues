@@ -641,6 +641,8 @@ export type Event =
         readonly billDate?: Change<string | null>;
         readonly remarks?: Change<string | null>;
         readonly paidMoreReason?: Change<string | null>;
+        /** The Payment a saved reason was given for (S4): set and cleared with it, and set again when it is said again. */
+        readonly paidMoreFor?: Change<Money | null>;
         /** Only as an entry's No bill follows its corrected date, or a document's Bill takes its first date. */
         readonly fulfilledOn?: Change<string | null>;
         /** Only from its document's Readings (ReviseExtraction). */
@@ -657,7 +659,7 @@ export type Event =
    */
   | { readonly type: "PaidMoreSent"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   /**
-   * A Bill's Draft Claim line moved because its paid-more part did (S4: a corrected Payment, a Bill joining or leaving its
+   * A Bill's Draft Claim line moved because its paid-more part did (S4: a corrected Payment, a recall, a Bill joining or leaving its
    * Expense, a refund or write-off), listed so no automatic money change goes unsaid. Changes nothing itself.
    */
   | { readonly type: "DraftLineChanged"; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly from: Money; readonly to: Money }
@@ -851,6 +853,8 @@ export type BillState = {
   remarks: string | null;
   /** Why the Claimant paid more than the bill (S4); absent or null: none. paidMoreOf says when it is claimed. */
   paidMoreReason?: string | null;
+  /** The Payment the reason was given for: it counts only while the Payment still equals this. Absent or null: none. */
+  paidMoreFor?: Money | null;
   /** Sent at its Payment (PaidMoreSent): how much over its own amount, while its Claim stands. Absent or null: not. */
   sentPaidMore?: Money | null;
   cancelled: boolean;
@@ -1560,17 +1564,17 @@ function takeOff(expense: ExpenseState, paise: number, { splitFrom, grown, lefto
   return events;
 }
 /**
- * Every Bill still on the same Draft Claim whose line moved because its paid-more part did (S4), however the command
- * did it, so the preview and the result list it. ponytail: only paid-more moves are listed; a draft line moved by an
- * edit to the Bill itself is that edit's own event already.
+ * Every Bill on a Draft Claim whose line moved because its paid-more part did (S4), however the command did it, so the
+ * preview and the result list it: on the same draft, or on its Claim just recalled (from what it was sent at). ponytail:
+ * only paid-more moves are listed; a line moved by an edit to the Bill itself, or a refund netted, has its own event.
  */
-function draftLinesChanged(before: Slice, after: Slice): Event[] {
+function draftLinesChanged(prior: Slice, after: Slice): Event[] {
   return Object.values(after.expenses).flatMap((e) =>
     e.bills.flatMap((b): Event[] => {
-      const then = Object.values(before.expenses).find((x) => x.bills.some((y) => y.id === b.id));
-      const was = then?.bills.find((x) => x.id === b.id);
-      if (!was || !then || b.claim !== "draft" || was.claim !== "draft" || was.claimId !== b.claimId) return [];
-      const from = claimableOf(then, was);
+      const before = Object.values(prior.expenses).find((x) => x.bills.some((y) => y.id === b.id));
+      const wasBill = before?.bills.find((x) => x.id === b.id);
+      if (!wasBill || !before || b.claim !== "draft" || (wasBill.claim !== "draft" && wasBill.claim !== "submitted") || wasBill.claimId !== b.claimId) return [];
+      const from = claimableOf(before, wasBill);
       const to = claimableOf(e, b);
       if (from.more.paise === to.more.paise || !from.amount || !to.amount || from.amount.paise === to.amount.paise) return [];
       return [{ type: "DraftLineChanged", billId: b.id, expenseId: e.id, claimId: b.claimId!, from: from.amount, to: to.amount }];
@@ -1816,9 +1820,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (command.billNo != null && bill.kind !== "invoice") return rejectField("billNo"); // only an Invoice has one
       if (command.billDate != null && !isDate(command.billDate)) return rejectField("billDate");
       if (command.remarks !== undefined && bill.kind === "no_bill" && !command.remarks?.trim()) return rejectField("remarks");
-      const why = command.paidMoreReason;
-      const reason = typeof why === "string" ? why.trim() : why;
-      if (reason !== undefined && reason !== null && (typeof reason !== "string" || !reason || reason.length > PAID_MORE_REASON_MAX)) return rejectField("paidMoreReason");
+      const reason = typeof command.paidMoreReason === "string" ? command.paidMoreReason.trim() : command.paidMoreReason;
+      if (reason != null && (typeof reason !== "string" || !reason || reason.length > PAID_MORE_REASON_MAX)) return rejectField("paidMoreReason");
       const read = {
         ...changed("amount", bill.amount, command.amount),
         ...changed("billNo", bill.billNo, command.billNo),
@@ -1828,6 +1831,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         ...read,
         ...changed("remarks", bill.remarks, command.remarks),
         ...changed("paidMoreReason", bill.paidMoreReason ?? null, reason),
+        // Saved (or said again), a reason is for the Payment as it stands now; cleared, it goes with it.
+        ...changed("paidMoreFor", bill.paidMoreFor ?? null, reason === undefined ? undefined : reason && expense.amount ? expense.amount : null),
         // A document's Bill whose date couldn't be read is Fulfilled on the date entered (W4: logged, left for review).
         ...(bill.fulfilledOn === null && bill.paperlessId !== null && command.billDate ? changed("fulfilledOn", null, command.billDate) : {}),
       };
@@ -1848,6 +1853,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
       const typed = bill.paperlessId === null ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
       const confirms: Event[] = typed.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }] : [];
+      // Typing the last open field is Confirm bill: refused as ConfirmFields refuses it while a reason is needed (S4). A
+      // correction that leaves a field open is never held, so the reason can be given first and the field typed after.
+      const corrected = { ...bill, ...after(changes), confirmed: [...(bill.confirmed ?? []), ...typed] };
+      if (typed.length && billConfirmed(corrected) && needsReason(expense, corrected)) return rejectField("paidMoreReason");
       return ok([{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms]);
     }
     case "ConfirmFields": {
@@ -2747,14 +2756,12 @@ function overCovered(expense: ExpenseState): Money | null {
  */
 function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
   if (!expense.amount) return false;
-  const total = (bills: readonly BillState[], own = false) =>
-    bills.reduce((t, b) => {
-      const { amount, more } = claimableOf(expense, b);
-      return t + (amount?.paise ?? 0) - (own ? more.paise : 0);
-    }, 0);
-  const claimed = total(expense.bills.filter((b) => filing(b) || locked(b)));
+  const claimedAt = (b: BillState) => claimableOf(expense, b).amount?.paise ?? 0;
   // Its own Bills at their own amounts: what one paid more claims is the Payment's money, never a second time (S4).
-  return claimed > Math.max(expense.amount.paise, total(expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn), true));
+  const ownAt = (b: BillState) => claimedAt(b) - claimableOf(expense, b).more.paise;
+  const claimed = expense.bills.filter((b) => filing(b) || locked(b)).reduce((t, b) => t + claimedAt(b), 0);
+  const own = expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn).reduce((t, b) => t + ownAt(b), 0);
+  return claimed > Math.max(expense.amount.paise, own);
 }
 
 /** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
@@ -2989,8 +2996,15 @@ export function claimable(expense: ExpenseState, billId: string): { amount: Mone
   const refunded = amount && net.paise ? `${formatRupees(net)} refunded` : null;
   return { amount, remark: [paid, refunded].filter(Boolean).join("; ") || null };
 }
+/** What of a Bill came back or was written off in Dues (its partial Refunds), so is no longer claimed. */
+const netOff = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).filter((r) => !outsideDues(r)).map((r) => r.amount));
+/** Whether this is its Expense's only live Bill (S4: only then can it claim the Payment). */
+const onlyLiveBill = (expense: ExpenseState, bill: BillState) => !expense.bills.some((b) => b.id !== bill.id && !b.cancelled);
+/** A saved reason that still counts: given for the Payment as it stands (S4). A corrected Payment needs it said again. */
+const reasonCounts = (expense: ExpenseState, bill: BillState) =>
+  !!bill.paidMoreReason && !!expense.amount && bill.paidMoreFor?.paise === expense.amount.paise;
 const claimableOf = (expense: ExpenseState, bill: BillState) => {
-  const net = sum(partialsOn(expense, bill.id).filter((r) => !outsideDues(r)).map((r) => r.amount));
+  const net = netOff(expense, bill.id);
   const more = paidMoreOf(expense, bill);
   return { amount: bill.amount && minus(sum([bill.amount, more]), net), net, more };
 };
@@ -3002,15 +3016,13 @@ const claimableOf = (expense: ExpenseState, bill: BillState) => {
  */
 function paidMoreOf(expense: ExpenseState, bill: BillState): Money {
   if (locked(bill)) return bill.sentPaidMore ?? zero;
-  if (!bill.paidMoreReason || bill.cancelled || !bill.amount || !expense.amount) return zero;
-  if (expense.bills.some((b) => b.id !== bill.id && !b.cancelled)) return zero;
-  const net = sum(partialsOn(expense, bill.id).filter((r) => !outsideDues(r)).map((r) => r.amount));
-  const left = minus(expense.amount, sum([minus(bill.amount, net), ...countedRefundAmounts(expense), expense.writtenOff]));
+  if (!reasonCounts(expense, bill) || bill.cancelled || !bill.amount || !expense.amount || !onlyLiveBill(expense, bill)) return zero;
+  const left = minus(expense.amount, sum([minus(bill.amount, netOff(expense, bill.id)), ...countedRefundAmounts(expense), expense.writtenOff]));
   return left.paise > 0 ? left : zero;
 }
-/** Confirm bill needs a reason (S4): the Payment is higher than the Bill, its Expense's only live Bill, and none is saved. */
+/** Confirm bill needs a reason (S4): the Payment is higher than the Bill, its Expense's only live Bill, and none counts. */
 const needsReason = (expense: ExpenseState, bill: BillState) =>
-  !bill.paidMoreReason && !!bill.amount && !!expense.amount && expense.amount.paise > bill.amount.paise && !expense.bills.some((b) => b.id !== bill.id && !b.cancelled);
+  !reasonCounts(expense, bill) && !!bill.amount && !!expense.amount && expense.amount.paise > bill.amount.paise && onlyLiveBill(expense, bill);
 
 /** { [field]: { from, to } } when the command gives a value that differs from the current one, else nothing. */
 function changed<K extends string, T>(field: K, from: T, to: T | undefined): { [P in K]?: Change<T> } {

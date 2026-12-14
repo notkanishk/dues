@@ -1,5 +1,5 @@
 {
-  "id": "38683bc4-9597-4c5b-85d1-14c2513a51dc",
+  "id": "5895a888-4688-4961-9a52-6b5e3afa01fb",
   "prevId": "9ed4002d-adc2-4c7b-8cac-59a8f7a684cb",
   "version": "7",
   "dialect": "postgresql",
@@ -215,6 +215,12 @@
         "paid_more_reason": {
           "name": "paid_more_reason",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "paid_more_for_paise": {
+          "name": "paid_more_for_paise",
+          "type": "bigint",
           "primaryKey": false,
           "notNull": false
         },
@@ -491,6 +497,10 @@
         "bills_paid_more_reason": {
           "name": "bills_paid_more_reason",
           "value": "char_length(\"bills\".\"paid_more_reason\") between 1 and 80"
+        },
+        "bills_paid_more_for": {
+          "name": "bills_paid_more_for",
+          "value": "\"bills\".\"paid_more_for_paise\" is null or (\"bills\".\"paid_more_for_paise\" > 0 and \"bills\".\"paid_more_reason\" is not null)"
         },
         "bills_sent_paid_more": {
           "name": "bills_sent_paid_more",

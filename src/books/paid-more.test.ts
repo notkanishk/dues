@@ -46,7 +46,7 @@ describe("Paid more than the bill (S4)", () => {
     expect(decision).toEqual({
       ok: true,
       jobs: [],
-      events: [{ type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { paidMoreReason: { from: null, to: REASON } }, differs: false }],
+      events: [{ type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { paidMoreReason: { from: null, to: REASON }, paidMoreFor: { from: null, to: rupees(35000) } }, differs: false }],
     });
     expect(claimable(slice.expenses["e-1"]!, "b-1")).toEqual({ amount: rupees(35000), remark: `Bill ₹300.00; paid ₹350.00: ${REASON}` });
     expect(deriveExpense(slice.expenses["e-1"]!).openAmount).toEqual(rupees(0));
@@ -121,7 +121,44 @@ describe("Paid more than the bill (S4)", () => {
 
   it("case 4: the Payment corrected under a Bill on a draft lists its line's change, in the preview and the result", () => {
     const { decision } = run(drafted(withReason(), "b-1"), { type: "CorrectExpense", expenseId: "e-1", amount: rupees(350000) });
-    expect(decision.ok && decision.events).toContainEqual({ type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rupees(35000), to: rupees(350000) });
+    // The reason was given for ₹350.00: at ₹3,500.00 the line falls back to the bill (fix round 2, finding 1).
+    expect(decision.ok && decision.events).toContainEqual({ type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rupees(35000), to: rupees(30000) });
+  });
+
+  it("a reason counts only for the Payment it was given for: corrected, the bill is claimed and the gap stays open; corrected back, the reason counts again", () => {
+    const raised = ok(run(withReason(), { type: "CorrectExpense", expenseId: "e-1", amount: rupees(350000) })).slice;
+    expect(claimable(raised.expenses["e-1"]!, "b-1")).toEqual({ amount: rupees(30000), remark: null });
+    expect(deriveExpense(raised.expenses["e-1"]!).openAmount).toEqual(rupees(320000));
+    // Confirm bill asks again: the saved reason was for another Payment.
+    expect(run(raised, confirmAll).decision).toEqual({ ok: false, reason: "validation", field: "paidMoreReason" });
+    // The same words saved again now cover ₹3,500.00.
+    const resaid = run(raised, reason(REASON));
+    expect(eventsOf(resaid)).toEqual([{ type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { paidMoreFor: { from: rupees(35000), to: rupees(350000) } }, differs: false }]);
+    expect(claimable(resaid.slice.expenses["e-1"]!, "b-1").amount).toEqual(rupees(350000));
+    const back = ok(run(raised, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(35000) })).slice;
+    expect(claimable(back.expenses["e-1"]!, "b-1").amount).toEqual(rupees(35000));
+    expect(deriveExpense(back.expenses["e-1"]!).openAmount).toEqual(rupees(0));
+  });
+
+  it("recall lists each line whose amount moves from what was sent, down (case 1) and up (case 1b)", () => {
+    const down = ok(run(paid(sent(), 2, 5000, 5000), { type: "MoveBill", billId: "b-2", toExpenseId: "e-1" })).slice;
+    expect(eventsOf(run(down, { type: "RecallClaim", claimId: "c-1" }))).toContainEqual({ type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rupees(35000), to: rupees(30000) });
+    const two = ok(run(paid(withReason(), 2, 5000, 5000), { type: "MoveBill", billId: "b-2", toExpenseId: "e-1" })).slice;
+    const up = ok(run(ok(run(drafted(two, "b-1"), submit)).slice, { type: "MoveBill", billId: "b-2", toExpenseId: "e-2" })).slice;
+    expect(eventsOf(run(up, { type: "RecallClaim", claimId: "c-1" }))).toContainEqual({ type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rupees(30000), to: rupees(35000) });
+    // A recall that moves nothing lists nothing.
+    expect(eventsOf(run(sent(), { type: "RecallClaim", claimId: "c-1" })).map((e) => e.type)).not.toContain("DraftLineChanged");
+  });
+
+  it("a typed correction that would complete Confirm bill without a needed reason is refused as Confirm bill is; one that leaves a field open is not", () => {
+    const rest = { type: "ConfirmFields", billId: "b-1", fields: BILL_FIELDS.filter((f) => f !== "total") } as const;
+    const almost = ok(run(paidMore(), rest)).slice;
+    expect(run(almost, { type: "CorrectBill", billId: "b-1", amount: rupees(31000) }).decision).toEqual({ ok: false, reason: "validation", field: "paidMoreReason" });
+    // With the reason in the same correction, or the bill matching the Payment, it goes through and confirms.
+    expect(eventsOf(run(almost, { type: "CorrectBill", billId: "b-1", amount: rupees(31000), paidMoreReason: REASON }))).toContainEqual({ type: "FieldsConfirmed", billId: "b-1", expenseId: "e-1", fields: ["total"] });
+    expect(run(almost, { type: "CorrectBill", billId: "b-1", amount: rupees(35000) }).decision.ok).toBe(true);
+    // A field still open: the correction is never held.
+    expect(run(paidMore(), { type: "CorrectBill", billId: "b-1", amount: rupees(31000) }).decision.ok).toBe(true);
   });
 
   it("case 5: a second live Bill joining the Expense lists the draft line's drop back to the bill", () => {

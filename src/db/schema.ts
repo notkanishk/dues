@@ -200,6 +200,8 @@ export const bills = pgTable(
     remarks: text("remarks"),
     // Why the Claimant paid more than the bill (S4): its Expense's only live Bill is then claimed at the Payment (paidMoreOf).
     paidMoreReason: text("paid_more_reason"),
+    // The Payment the reason was given for (S4): the reason counts only while the Payment still equals it; cleared with it.
+    paidMoreForPaise: bigint("paid_more_for_paise", { mode: "number" }),
     // Sent at its Payment (S4, PaidMoreSent): how much over its own amount, fixed while its Claim stands; cleared by a recall.
     sentPaidMorePaise: bigint("sent_paid_more_paise", { mode: "number" }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
@@ -248,6 +250,7 @@ export const bills = pgTable(
     check("bills_closed_as", sql`${t.closedAs} in ('refund_coming', 'claim_without_bill', 'not_claiming')`),
     check("bills_left_on_claim", sql`${t.leftOnClaim} in (${closeReasons})`),
     check("bills_paid_more_reason", sql`char_length(${t.paidMoreReason}) between 1 and ${sql.raw(String(PAID_MORE_REASON_MAX))}`),
+    check("bills_paid_more_for", sql`${t.paidMoreForPaise} is null or (${t.paidMoreForPaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_sent_paid_more", sql`${t.sentPaidMorePaise} is null or (${t.sentPaidMorePaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null

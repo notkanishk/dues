@@ -840,7 +840,7 @@ The system SHALL present Home as three lists, Waiting for invoice (open Expenses
 - **THEN** Home shows one block for each
 
 ### Requirement: Paid more than the bill
-The system SHALL claim the higher of a Bill's printed amount and what was paid for it (owner S4, 14 Dec 2026). When an Expense's only live Bill was paid more than its amount, the Claimant gives a short reason (1 to 80 characters once trimmed; blank is refused), saved as a Bill correction and taken away by clearing it; the Bill is then claimed at what of the Payment its Refunds and the amount written off leave, never more, so what is claimed and written off never exceeds what was paid. Without a reason, or with a second live Bill on the Expense, it is claimed at its own amount and the gap stays in the Open amount. The system MUST refuse Bill review's Confirm bill while the Payment is higher and no reason is saved, and nothing else: a single field's confirm and every money command go on. A Bill higher than its Payment is claimed at its amount with no reason asked, and the Bill limit warning reads the printed total only.
+The system SHALL claim the higher of a Bill's printed amount and what was paid for it (owner S4, 14 Dec 2026). When an Expense's only live Bill was paid more than its amount, the Claimant gives a short reason (1 to 80 characters once trimmed; blank is refused), saved as a Bill correction and taken away by clearing it; the Bill is then claimed at what of the Payment its Refunds and the amount written off leave, never more, so what is claimed and written off never exceeds what was paid. A reason counts only for the Payment it was given for: once the Payment is corrected the Bill is claimed at its own amount until the reason is saved again, and counts again if the Payment is corrected back. Without a reason that counts, or with a second live Bill on the Expense, it is claimed at its own amount and the gap stays in the Open amount. The system MUST refuse Bill review's Confirm bill while the Payment is higher and no reason counts, whether by confirming or by typing the last open field (refused the same way), and nothing else: a single field's confirm and every money command go on. A Bill higher than its Payment is claimed at its amount with no reason asked, and the Bill limit warning reads the printed total only.
 
 #### Scenario: Reason saved
 - **WHEN** an Expense has a Payment of ₹350.00 and its only Bill of ₹300.00, and the Claimant saves "Driver charged a night fare"
@@ -849,6 +849,10 @@ The system SHALL claim the higher of a Bill's printed amount and what was paid f
 #### Scenario: Written off before the reason
 - **WHEN** an Order of ₹305.00 has its ₹300.00 Bill and ₹5.00 written off (Not claiming), and a reason is then saved
 - **THEN** the Bill's claimable amount stays ₹300.00, so ₹300.00 claimed and ₹5.00 written off make ₹305.00; undoing the write-off makes it ₹305.00
+
+#### Scenario: Payment corrected after the reason
+- **WHEN** that Payment is corrected to ₹3,500.00
+- **THEN** the Bill's claimable amount is ₹300.00 and the Open amount ₹3,200.00; corrected back to ₹350.00, it is ₹350.00 again
 
 #### Scenario: Confirm without a reason
 - **WHEN** the Claimant confirms every review field of that ₹300.00 Bill with no reason saved
