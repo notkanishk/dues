@@ -276,7 +276,7 @@ describe("apply and derivation", () => {
                 purposeId: null,
                 paymentMethodId: null,
                 refunds: [],
-                writtenOff: rupees(0),
+                writtenOff: rupees(0), smallWriteOffs: [],
                 bills: [
                   {
                     id: "b-1",
@@ -339,7 +339,7 @@ describe("apply and derivation", () => {
       claim: null,
     })),
     refunds: refunds.map((r) => ({ id: "r", billId: null, amount: rupees(r.paise), reason: "cancelled", received: r.received, writtenOff: false })),
-    writtenOff: rupees(0),
+    writtenOff: rupees(0), smallWriteOffs: [],
   });
 
   it("Partly covered: Payment ₹1,000.00, one Bill ₹400.00 → Open amount ₹600.00", () => {
@@ -408,7 +408,7 @@ describe("why an Expense is open", () => {
     paymentMethodId: null,
     bills: bills.map(bill),
     refunds: [],
-    writtenOff: rupees(0),
+    writtenOff: rupees(0), smallWriteOffs: [],
     ...more,
   });
   const reasonOf = (e: ExpenseState) => deriveExpense(e).reason;
@@ -679,7 +679,7 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         paidOn: "2026-11-19",
         bills,
         refunds,
-        writtenOff: rupees(pick([0, paise(), Math.max(left, 0), Math.max(left, 0)])),
+        writtenOff: rupees(pick([0, paise(), Math.max(left, 0), Math.max(left, 0)])), smallWriteOffs: [],
       };
 
       const blank = !amount || live.some((b) => !b.amount);
@@ -4138,7 +4138,7 @@ describe("Payment dated in the future", () => {
 // PR #64 verify pass: an auto-attach's Undo and Move (bill-matching "Dues says what an auto-attach did").
 describe("auto-attach Undo and Move", () => {
   const bill = (b: Partial<BillState> & { id: string }): BillState => ({ kind: null, amount: rupees(0), billNo: null, billDate: null, fulfilledOn: null, paperlessId: null, differs: false, remarks: null, cancelled: false, closedAs: null, fromBillId: null, claim: null, ...b });
-  const order = (e: Partial<ExpenseState> & { id: string; bills: BillState[] }): ExpenseState => ({ claimantId: mickey.claimantId, draft: false, closedReason: null, kind: "online", amount: rupees(487000), payee: "Sample Tools", vendor: "Sample Tools", paidOn: "2026-11-19", whatFor: "Solder", fundId: "f-1", purposeId: null, paymentMethodId: null, refunds: [], writtenOff: rupees(0), ...e });
+  const order = (e: Partial<ExpenseState> & { id: string; bills: BillState[] }): ExpenseState => ({ claimantId: mickey.claimantId, draft: false, closedReason: null, kind: "online", amount: rupees(487000), payee: "Sample Tools", vendor: "Sample Tools", paidOn: "2026-11-19", whatFor: "Solder", fundId: "f-1", purposeId: null, paymentMethodId: null, refunds: [], writtenOff: rupees(0), smallWriteOffs: [], ...e });
   const intake: Actor = { ...mickey, via: "intake" };
   const run = (slice: Slice, command: Command, actor = mickey) => {
     const d = decide(slice, command, actor, now);
@@ -4468,7 +4468,7 @@ describe("auto-attach Undo and Move", () => {
     // Then read again as ₹4,400.00, by Intake: no one sees this command's result.
     const onto = run({ ...attached.after, candidates: undefined, newIds: [] }, { type: "ReviseExtraction", billId: "w-1", total: rupees(440000) } as Command, intake);
     expect(onto.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(47000) });
-    expect(notices(Object.values(onto.after.expenses)).find((n) => n.billId === "w-1")!.changed).toEqual([{ billId: "n-1", amount: rupees(40000), change: "less", of: "claimed_without_bill" }]);
+    expect(notices(Object.values(onto.after.expenses)).find((n) => n.billId === "w-1")!.changed).toEqual([{ billId: "n-1", amount: rupees(40000), change: "less", billIs: "claimed_without_bill" }]);
   });
   // Fix round 1 P2 (owner: automatic changes shown before confirm and in the result): a Bill moved into an Order cuts its
   // leftover No bill; the preview (decide) and the result list that cut, the line and its new amount.
@@ -4646,7 +4646,7 @@ describe("auto-attach Undo and Move", () => {
     const delivered = { expenses: { "e-1": order({ id: "e-1", bills: [bill({ id: "w-1", amount: rupees(487000), fulfilledOn: "2026-11-19" })] }) }, newIds: [] } as Slice;
     const read = invoiceOn(delivered, 486900, 41, ["n-1", "b-1"]);
     const closed = run({ ...read.after, candidates: undefined, newIds: ["n-9"] }, { type: "CloseOrder", expenseId: "e-1", choice: "not_claiming" });
-    expect(closed.events).toEqual([{ type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(100) }]);
+    expect(closed.events).toEqual([{ type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(100), small: true }]);
     expect(deriveExpense(closed.after.expenses["e-1"]!).openAmount).toEqual(rupees(0));
     const reimbursed = { ...closed.after, expenses: { "e-1": { ...closed.after.expenses["e-1"]!, bills: closed.after.expenses["e-1"]!.bills.map((b) => ({ ...b, claim: "reimbursed" as const, claimId: "c-1" })) } } };
     expect(deriveExpense(reimbursed.expenses["e-1"]!).status).toBe("settled");

@@ -108,13 +108,14 @@ export type NameInput = {
   readonly submittedOnce: boolean;
   /** This Claim's name from an earlier build, if any. */
   readonly previous: Named | null;
-  /** The same Claimant's other named Claims, of every Fund. */
+  /** Every name ever given to the same Claimant's Claims, of every Fund, whether or not that Claim still exists (claim_names). */
   readonly others: readonly Named[];
 };
 
 /**
  * The name a Claim takes when its package is built: "{year}/" plus the Fund's pattern, {n} being its place among the
- * Claimant's Claims named that month. Kept on a rebuild in the same or an earlier month, renamed in a later month, frozen once submitted.
+ * Claimant's names given that month, of Claims kept or deleted since (never reused). Kept on a rebuild in the same or an
+ * earlier month, renamed in a later month, frozen once submitted.
  */
 export function claimName(input: NameInput): Filled<Named> | Unknown | { readonly ok: false; readonly clash: string } {
   const { previous } = input;
@@ -130,7 +131,7 @@ export function claimName(input: NameInput): Filled<Named> | Unknown | { readonl
   if (previous && previous.month >= month) return { ok: true, ...previous };
   const monthName = new Intl.DateTimeFormat("en", { timeZone: input.zone, month: "long" }).format(input.builtAt);
   const taken = new Set(input.others.map((o) => o.name));
-  // ponytail: count + 1, stepping past a name a rename left standing; names are never reused while they stand.
+  // ponytail: count + 1 of every name given this month, stepping past one taken in a month a rename moved; never reused.
   for (let n = input.others.filter((o) => o.month === month).length + 1; ; n++) {
     const filled = fillTemplate(input.pattern, { Month: monthName, n: String(n) });
     if (!filled.ok) return filled;

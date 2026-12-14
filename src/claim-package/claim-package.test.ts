@@ -10,7 +10,7 @@ import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db } from "@/src/db/index";
 import { sha256Of } from "@/src/books/funds";
-import { bills, documents } from "@/src/db/schema";
+import { bills, claims, documents } from "@/src/db/schema";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
 import type { Paperless } from "@/src/paperless/paperless";
 import type { Page, PageDocument, PageTextSource } from "@/src/reading/page-text";
@@ -429,6 +429,13 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     });
   });
 
+  it("a Claim with no Bills is not built, and nothing is named (a draft goes with its last Bill, D3; this guards the build itself)", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const [empty] = await db.insert(claims).values({ claimantId: mickey.claimantId, fundId: await fund(mickey) }).returning();
+    expect(await buildClaimPackage(deps(), mickey, empty!.id)).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await labelOf(mickey, empty!.id)).toBe("Draft");
+  });
   it("another Claimant's Claim is not found; a submitted one is not rebuilt", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
     const [mickey, dexter] = [claimant(), claimant()];

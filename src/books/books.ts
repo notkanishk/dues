@@ -1,6 +1,6 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
@@ -201,7 +201,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         whileSent: r.whileSent,
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
-    const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
+    const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id);
+    // Oldest first (UUIDv7 keys), so UndoCloseOrder by its Order takes back the latest (SmallWriteOffWithdrawn).
+    const smallWriteOffs = ownWriteOffs.filter((w) => w.smallWriteOff).sort((a, b) => (a.id < b.id ? -1 : 1)).map((w) => money(w.amountPaise, w.currency)!);
     const state: ExpenseState = {
       id: row.id,
       claimantId: row.claimantId,
@@ -228,7 +230,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       paymentMethodId: row.paymentMethodId,
       bills: ownBills,
       refunds: ownRefunds,
-      writtenOff: sum(ownWriteOffs), // Σ written off (FUNCTIONAL §1), every row summed
+      writtenOff: sum(ownWriteOffs.map((w) => money(w.amountPaise, w.currency)!)), // Σ written off (FUNCTIONAL §1), every row summed
+      smallWriteOffs,
     };
     return { row, bills: ownBills, refunds: ownRefunds, state };
   });
@@ -265,11 +268,12 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [1, await expenseOf(tx, bills, command.billId)];
     case "CloseOrder": // by its expected Bill, or by the Order for what nothing covers
       return [1, "billId" in command ? await expenseOf(tx, bills, command.billId) : [command.expenseId]];
+    case "UndoCloseOrder": // by its closed-out Bill, or by the Order for its latest small write-off
+      return [0, "billId" in command ? await expenseOf(tx, bills, command.billId) : [command.expenseId]];
     case "CorrectBill":
     case "ConfirmDiffers":
     case "ConfirmFields":
     case "ReviseExtraction":
-    case "UndoCloseOrder":
     case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
     case "RaiseCheck": // the Expenses it names load under their owners' locks, as MoveBill's target does
@@ -900,6 +904,7 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseDeleted":
     case "ExpenseRestored":
     case "ExpenseRemainderWrittenOff":
+    case "SmallWriteOffWithdrawn":
     case "PaybackLinked":
     case "PaybackLinkUndone":
     case "MarkedAsPayback":
@@ -1236,6 +1241,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.insert(writeOffs).values({
         expenseId: event.expenseId,
         closeReason: event.reason,
+        smallWriteOff: event.small ?? false,
         amountPaise: event.amount.paise,
         currency: event.amount.currency,
         createdAt: at,
@@ -1245,6 +1251,17 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "RemainderWriteOffWithdrawn":
       await tx.delete(writeOffs).where(eq(writeOffs.billId, event.billId));
       return;
+    case "SmallWriteOffWithdrawn": {
+      // The latest small write-off of the Expense: the one decide took back (ExpenseState.smallWriteOffs, oldest first).
+      const [latest] = await tx
+        .select({ id: writeOffs.id })
+        .from(writeOffs)
+        .where(and(eq(writeOffs.expenseId, event.expenseId), eq(writeOffs.smallWriteOff, true)))
+        .orderBy(desc(writeOffs.id))
+        .limit(1);
+      await tx.delete(writeOffs).where(eq(writeOffs.id, latest!.id));
+      return;
+    }
     case "RefundWithdrawn":
       await tx.delete(refunds).where(eq(refunds.id, event.refundId));
       return;
@@ -1462,7 +1479,7 @@ async function stageClaimName(tx: Tx, actor: Actor, command: NameClaim, at: Date
     entries: claimNameEntries(decision.events),
     jobs: [],
     commit: async () => {
-      for (const event of decision.events) await writeClaimName(tx, event);
+      for (const event of decision.events) await writeClaimName(tx, event, at);
     },
   };
 }

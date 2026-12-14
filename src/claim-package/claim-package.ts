@@ -49,6 +49,8 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
     if (!naming.ok) return naming;
     const read = await deps.books.claimForPackage(actor, claimId);
     if (!read.ok) return read;
+    // A draft goes with its last Bill (D3), so none is empty; should one be, it is never built or named.
+    if (!read.claim.lines.length) return { ok: false as const, reason: "invalid_transition" as const };
     const event = naming.events[0];
     const name = event?.type === "ClaimNamed" ? event.name : (read.claim.name ?? null);
     if (name === null) throw new Error(`claim package: ${claimId} kept no name and was given none`); // decideClaimName names an unnamed draft

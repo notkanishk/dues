@@ -66,12 +66,12 @@ export type AttentionItem =
  *   used_up: "₹870 no longer expected: this bill covers it."
  *   less:    "₹100 less expected: this bill covers it."
  *   more:    "₹50 expected again: this bill no longer covers it."
- * of: "expected", a Bill waiting for its invoice; "claimed_without_bill", a line claimed without a bill (on a Draft Claim or
+ * billIs: "expected", a Bill waiting for its invoice; "claimed_without_bill", a line Claimed without a bill (on a Draft Claim or
  * ready to file), never said as expected (proposed words, for the owner to approve):
  *   used_up: "₹870 claimed without a bill taken off: this bill covers it."
  *   less:    "₹100 less claimed without a bill: this bill covers it."
  *   more:    "₹50 more claimed without a bill: this bill no longer covers it."
- * onUndo: what Undo or Move would cut off a leftover No bill past what it gives back (undoCuts), the Bills since covering
+ * onUndo: what Undo or Move would cut off a line Claimed without a bill past what it gives back (undoCuts), the Bills since covering
  * the Payment, so it is said before either is chosen (owner: automatic changes shown before confirm). No words yet: the
  * owner words them before they are shown.
  */
@@ -84,7 +84,7 @@ export type Notice = {
   readonly vendor: string | null;
   readonly whatFor: string | null;
   readonly stillExpected: Money | null;
-  readonly changed: readonly { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" | "more"; readonly of: "expected" | "claimed_without_bill" }[];
+  readonly changed: readonly { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" | "more"; readonly billIs: "expected" | "claimed_without_bill" }[];
   readonly onUndo: readonly Cut[];
 };
 
@@ -114,8 +114,8 @@ function changedBy(e: ExpenseState, attach: AutoAttach): Notice["changed"] {
     const before = attach.reopened?.includes(billId) ? 0 : u.amount.paise - own.filter((m) => m.billId === billId).reduce((t, m) => t + m.paise, 0);
     const by = now - before;
     if (!by) return [];
-    const of = isLeftover(u) ? "claimed_without_bill" : "expected";
-    return [{ billId, amount: { ...u.amount, paise: Math.abs(by) }, change: now === 0 ? "used_up" : by < 0 ? "less" : "more", of }];
+    const billIs = isLeftover(u) ? "claimed_without_bill" : "expected";
+    return [{ billId, amount: { ...u.amount, paise: Math.abs(by) }, change: now === 0 ? "used_up" : by < 0 ? "less" : "more", billIs }];
   });
 }
 

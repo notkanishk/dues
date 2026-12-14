@@ -224,8 +224,11 @@ export type BillCloseChoice =
 export type CloseOrder = { readonly type: "CloseOrder"; readonly choice: CloseChoice } & ({ readonly billId: string } | { readonly expenseId: string });
 export type CloseChoice = "refund_coming" | "claim_without_bill" | "not_claiming";
 const CLOSE_CHOICES: readonly string[] = ["refund_coming", "claim_without_bill", "not_claiming"] satisfies CloseChoice[];
-/** Undoes CloseOrder from the Order page (W2.9): what it made is taken back and the remainder is expected again. */
-export type UndoCloseOrder = { readonly type: "UndoCloseOrder"; readonly billId: string };
+/**
+ * Undoes CloseOrder from the Order page (W2.9): what it made is taken back and the remainder is expected again. Named by
+ * its Order (expenseId): one small write-off its "Close the order?" made, the latest first, is open again.
+ */
+export type UndoCloseOrder = { readonly type: "UndoCloseOrder" } & ({ readonly billId: string } | { readonly expenseId: string });
 /**
  * "Move to another payment" (W2.9): a Fulfilled Bill belongs to another of the Claimant's Expenses. While either Expense
  * still expects goods, its expected Bill takes the difference (moving it back undoes an auto-attach's split).
@@ -403,7 +406,7 @@ export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly b
  * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's waiting
  * Bill (expected or delivered); added: a new Bill. moved: each amount moved onto (+) or off (−) a waiting Bill for this
  * attach, as it happened: a split's own, then each later Reading's; Undo moves each back exactly (movedBack). usedUp: the
- * waiting Bills (or the Order's leftover No bill) it or a Reading used up, cancelled; Undo reopens each. reopened: those a
+ * waiting Bills (or the Order's line Claimed without a bill) it or a Reading used up, cancelled; Undo reopens each. reopened: those a
  * Reading reopened that something else had used up (a moved Bill); Undo uses each up again. orderRef: the order
  * number it saved. unmatched: the Expense kind and order number Intake would have logged it with on no match. notice:
  * the Notice is still to be acknowledged.
@@ -477,8 +480,7 @@ export type RefundReason = "cancelled" | "returned" | "partial";
 
 /**
  * The events about a Claim itself, each naming the same facts (ClaimRef). DraftClaimRemoved: its last Bill left, by
- * whatever command took it (D3), as a draft Claim exists only while it holds a Bill. Submitted (total stored, name
- * frozen), recalled and reimbursed move its status.
+ * whatever command took it (D3), as a draft Claim exists only while it holds a Bill. Submitted (total stored, name frozen), recalled and reimbursed move its status.
  */
 export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved", "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"] as const;
 export type ClaimRef = { readonly claimId: string; readonly claimantId: string; readonly fundId: string };
@@ -521,10 +523,10 @@ export type Event =
       readonly kind: BillKind | null; // null until a document says what it is
       readonly amount: Money | null; // null: its payment couldn't be read (LogDocument)
       readonly fulfilledOn: string | null;
-      /** A leftover's No bill (W2.9): the Order's What for, its remark and the expected Bill it came from; else null. */
+      /** A line Claimed without a bill (W2.9): the Order's What for, its remark and the expected Bill it came from; else null. */
       readonly description: string | null;
       readonly remarks: string | null;
-      /** Two meanings, told apart by kind (BillState.fromBillId): a leftover No bill's expected Bill, or an invoice's split source. */
+      /** Two meanings, told apart by kind (BillState.fromBillId): a line Claimed without a bill's expected Bill, or an invoice's split source. */
       readonly fromBillId: string | null;
       /** A shortfall's No bill (A3b): the Refund received short. */
       readonly fromRefundId?: string;
@@ -657,9 +659,10 @@ export type Event =
   | { readonly type: "ExpenseRestored"; readonly expenseId: string }
   /**
    * A close that keeps a Bill (D2): the Open amount left once the other Bills are cancelled or
-   * moved joins Σ written off, with the close reason.
+   * moved joins Σ written off, with the close reason. small: "Close the order?" on under ₹10 of an Order's Payment
+   * uncovered with no Bill expected (CloseOrder by its Order), which its Undo takes back (SmallWriteOffWithdrawn).
    */
-  | { readonly type: "ExpenseRemainderWrittenOff"; readonly expenseId: string; readonly reason: CloseReason; readonly amount: Money }
+  | { readonly type: "ExpenseRemainderWrittenOff"; readonly expenseId: string; readonly reason: CloseReason; readonly amount: Money; readonly small?: true }
   /** "No more invoices": the expected Bill stops waiting; amount is the remainder it held. */
   | { readonly type: "ExpectedBillClosedOut"; readonly billId: string; readonly expenseId: string; readonly choice: CloseChoice; readonly amount: Money }
   /** Not claiming: the closed-out remainder joins Σ written off. */
@@ -672,6 +675,8 @@ export type Event =
    */
   | { readonly type: "BillWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money; readonly repointTo?: string }
   | { readonly type: "RemainderWriteOffWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
+  /** One small write-off taken back (UndoCloseOrder by its Order): the latest, of exactly this amount. */
+  | { readonly type: "SmallWriteOffWithdrawn"; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string }
   // Payback links (owner PB1–PB6). Each changes one Claimant's books, named by expenseId, so its audit entry is theirs (D6).
   | { readonly type: "MarkedAsPayback"; readonly expenseId: string }
@@ -717,8 +722,10 @@ export type Event =
    * more than its Payment that Expense's Bills show then, as KeepWhich reports it; null when they do not.
    */
   | { readonly type: "DocumentUnlinked"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly toExpenseId: string; readonly over: Money | null }
-  /** The Bill the document went onto waits for one again, with its values from before. */
-  /** parkedTo: the Bill its document went to; a document parked as its same file points there instead (it follows the document). */
+  /**
+   * The Bill the document went onto waits for one again, with its values from before. parkedTo: the Bill its document went
+   * to; a document parked as its same file points there instead (it follows the document).
+   */
   | { readonly type: "BillDocumentDetached"; readonly billId: string; readonly expenseId: string; readonly restored: AttachedFields; readonly parkedTo?: string }
   | { readonly type: "OrderRefCleared"; readonly expenseId: string; readonly orderRef: string };
 
@@ -921,6 +928,8 @@ export type ExpenseState = {
   refunds: RefundState[];
   /** Σ written off: Refunds written off on closing, and remainders "Not claiming" closed out (W2.9). */
   writtenOff: Money;
+  /** The small write-offs in writtenOff (ExpenseRemainderWrittenOff small), oldest first: each Undo takes back the last. */
+  smallWriteOffs: Money[];
 };
 /**
  * Who holds what blocks a Bill, when that is another Claimant (duplicate-guard "Cross-Claimant disclosure"): already claimed
@@ -1344,9 +1353,10 @@ function heldRefusal(slice: Pick<Slice, "expenses" | "peers" | "pointedAt">, bil
   if (by.has("merged") || Object.values(slice.expenses).some((e) => e.bills.some((b) => b.mergedInto === bill.id))) return { ...reject("invalid_transition"), detail: "kept" };
   return null;
 }
+/** Whether something points at this Bill by one of these ways (Slice.pointedAt). */
+const pointedBy = (slice: Pick<Slice, "pointedAt">, billId: string, ...by: PointedAt["by"][]) => !!slice.pointedAt?.some((p) => p.billId === billId && by.includes(p.by));
 /** A Bill whose row goes while a Bill split off it or a parked document points at it: they point at `to`, its document's Bill now. */
-const repointed = (slice: Pick<Slice, "pointedAt">, billId: string, to: string) =>
-  slice.pointedAt?.some((p) => p.billId === billId && (p.by === "split" || p.by === "parked")) ? { repointTo: to } : {};
+const repointed = (slice: Pick<Slice, "pointedAt">, billId: string, to: string) => (pointedBy(slice, billId, "split", "parked") ? { repointTo: to } : {});
 
 /**
  * What Undo moves back onto (or off) each waiting Bill the attach moved (AutoAttach.moved), exactly: an expected one, a
@@ -1382,7 +1392,7 @@ function movedBack(expense: ExpenseState, attach: AttachMoves): Event[] | null {
 /**
  * The events that take an automatic attach back on its Expense, the document leaving for `to` (its Expense and new Bill):
  * each expected Bill gets back exactly what the attach and its Readings moved (movedBack; attachRefusal has checked it
- * can), then the leftover No bills are cut back as far as the Bills then exceed the Payment (leftoverCuts).
+ * can), then the lines Claimed without a bill are cut back as far as the Bills then exceed the Payment (leftoverCuts).
  */
 function attachUndone(slice: Slice, expense: ExpenseState, bill: BillState, to: { expenseId: string; billId: string }, over: Money | null): Event[] {
   const attach = bill.autoAttach!;
@@ -1401,20 +1411,20 @@ function takenBack(slice: Pick<Slice, "pointedAt">, expense: ExpenseState, bill:
   const back: Event[] = [
     { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId: to.expenseId, over },
     attach.as === "onto"
-      ? { type: "BillDocumentDetached", ...at, restored: attach.before, ...(slice.pointedAt?.some((p) => p.billId === bill.id && p.by === "parked") && { parkedTo: to.billId }) }
+      ? { type: "BillDocumentDetached", ...at, restored: attach.before, ...(pointedBy(slice, bill.id, "parked") && { parkedTo: to.billId }) }
       : { type: "BillWithdrawn", ...at, amount: bill.amount!, ...repointed(slice, bill.id, to.billId) },
     ...movedBack(expense, attach)!,
   ];
   return { back, left: back.reduce(apply, { newIds: [], expenses: { [expense.id]: expense } }).expenses[expense.id]! };
 }
 /**
- * A leftover No bill is claimed only for what the Payment leaves uncovered, so what Undo gave back past that comes off it
+ * A line Claimed without a bill is claimed only for what the Payment leaves uncovered, so what Undo gave back past that comes off it
  * again, latest first, as money given back reopens one no further (reopenUsedUp): never claimed twice when Bills since
  * cover the Payment. `left`: the Expense once the attach is taken back.
  */
 const leftoverCuts = (left: ExpenseState) => takeOff(left, pastPayment(left, 0), { leftoversOnly: true });
 /**
- * What Undo or Move of this automatic attach would cut off leftover No bills past what it gives back (leftoverCuts), each
+ * What Undo or Move of this automatic attach would cut off lines Claimed without a bill past what it gives back (leftoverCuts), each
  * by how much: so the Notice says it before either is chosen, as the result lists it after.
  */
 export type Cut = { readonly billId: string; readonly amount: Money; readonly change: "used_up" | "less" };
@@ -1955,7 +1965,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // Under ₹10 only "Close the order?" is asked, whose yes is Not claiming: that much written off (decision 55).
         const open = openPart(expense);
         const small = open > 0 && open < LEFTOVER_QUESTION_FROM.paise;
-        if (command.choice === "not_claiming" && small) return ok([{ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: "written_off", amount: { ...zero, paise: open } }]);
+        if (command.choice === "not_claiming" && small) {
+          return ok([{ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: "written_off", amount: { ...zero, paise: open }, small: true }]);
+        }
         if (command.choice !== "claim_without_bill" || open < LEFTOVER_QUESTION_FROM.paise) return rejectField("choice");
         return ok([leftover(expense, open, newId)]);
       }
@@ -1977,6 +1989,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok([{ type: "ExpectedBillClosedOut", ...at, choice: command.choice, amount: remainder }, made]);
     }
     case "UndoCloseOrder": {
+      if ("expenseId" in command) {
+        // Its latest small write-off, exactly: open again, whatever the Payment did since (never stranded, never twice).
+        const expense = own(slice.expenses, command.expenseId);
+        if (!expense) return reject("not_found");
+        const amount = expense.smallWriteOffs.at(-1);
+        if (!amount || expense.closedReason || expense.deleted) return reject("invalid_transition");
+        return ok([{ type: "SmallWriteOffWithdrawn", expenseId: expense.id, amount }]);
+      }
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       const { expense, bill } = found;
@@ -2184,12 +2204,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // A draft whose package was built (named); a draft always holds a Bill (D3), so it always has a line.
       if (claim.status !== "draft" || !claim.name) return reject("invalid_transition");
       if (!isDate(command.submittedOn)) return rejectField("submittedOn");
+      const onIt = Object.values(slice.expenses).filter((e) => e.bills.some((b) => b.claimId === claim.id));
       // Filing's over-coverage block holds for a Bill already on the draft too: a Same thing may have moved it there (W3).
-      if (Object.values(slice.expenses).some((e) => e.bills.some((b) => b.claimId === claim.id) && overCovered(e))) {
-        return { ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" };
-      }
+      if (onIt.some(overCovered)) return { ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" };
       // The last safety net (owner money rule: never claim the same money twice), whatever path lowered the Payment.
-      const past = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.claimId === claim.id) && claimedPast(e, (b) => b.claimId === claim.id));
+      const past = onIt.find((e) => claimedPast(e, (b) => b.claimId === claim.id));
       if (past) {
         const billIds = past.bills.filter((b) => b.claimId === claim.id).map((b) => b.id);
         return { ok: false, reason: "invalid_transition", detail: "over_payment", expenseId: past.id, billIds };
@@ -2579,8 +2598,10 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
   if (!found.ok) return found;
   const block = blockOf(slice, found.expense, found.bill);
   if (block?.reason === "no_amount") return rejectField("amount");
-  if (block?.reason === "bills_exceed_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason };
-  if (block?.reason === "over_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason, expenseId: block.expenseId, billIds: block.billIds };
+  if (block?.reason === "bills_exceed_payment" || block?.reason === "over_payment") {
+    const named = block.reason === "over_payment" && { expenseId: block.expenseId, billIds: block.billIds };
+    return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason, ...named };
+  }
   if (block) return { ok: false as const, ...block };
   if (draftMisfit(found.expense, fundId ?? found.expense.fundId) === "fund") return reject("invalid_transition"); // a Claim of another Fund
   return found;
@@ -3050,7 +3071,7 @@ export function apply(slice: Slice, event: Event): Slice {
             ...(event.samePaymentAs && { samePaymentAs: event.samePaymentAs }),
             bills: [],
             refunds: [],
-            writtenOff: zero,
+            writtenOff: zero, smallWriteOffs: [],
           },
         },
       };
@@ -3189,7 +3210,13 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "ExpenseRemainderWrittenOff": {
       const expense = slice.expenses[event.expenseId]!;
-      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: sum([expense.writtenOff, event.amount]) } } };
+      const small = event.small ? [...expense.smallWriteOffs, event.amount] : expense.smallWriteOffs;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: sum([expense.writtenOff, event.amount]), smallWriteOffs: small } } };
+    }
+    case "SmallWriteOffWithdrawn": {
+      const expense = slice.expenses[event.expenseId]!;
+      const smallWriteOffs = expense.smallWriteOffs.slice(0, -1);
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: minus(expense.writtenOff, event.amount), smallWriteOffs } } };
     }
     case "ExpenseClosed": {
       const expense = slice.expenses[event.expenseId]!;
