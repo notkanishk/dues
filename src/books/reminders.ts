@@ -52,6 +52,8 @@ export type AttentionItem =
       readonly billId: string;
       readonly otherClaimantId: string;
       readonly next: "offer" | "waiting" | "mark_payback" | "three_holders" | "both_paybacks" | "fix_expense" | "payback_not_open";
+      /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
+      readonly takenOffDraft?: true;
     }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
@@ -201,6 +203,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
             title: "Link as payback?",
             billId: s.billId,
             otherClaimantId: s.otherClaimantId,
+            ...(s.takenOffDraft && { takenOffDraft: true as const }),
             next:
               s.otherHolders > 1
                 ? "three_holders"

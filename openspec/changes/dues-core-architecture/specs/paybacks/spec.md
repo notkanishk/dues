@@ -121,6 +121,11 @@ The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match
 - **THEN** neither can add it to a Claim
 - **AND** both see "Link as payback?"
 
+#### Scenario: The first copy on a draft does not win
+- **WHEN** Claimant A's copy is on a draft Claim and Claimant B's upload of the same file arrives
+- **THEN** A's copy is taken off that draft (never off a submitted Claim), and A's "Link as payback?" says so
+- **AND** B's result shows nothing of A's
+
 #### Scenario: Linking releases the Bill
 - **WHEN** the link is confirmed
 - **THEN** only the Payback Expense holds the Bill and its Claimant can claim it

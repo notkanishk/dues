@@ -50,7 +50,7 @@ The system SHALL import the existing ledger rows (date, Bill number, description
 - **THEN** its report opens with the Claimant's name and email and the database host and name (never its user or password), and it refuses to run when no database is configured
 
 ### Requirement: When the check runs
-The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, when the number or amount of a Bill on a Claim is corrected, and when a Reading or an attach changes a Bill's number, amount or seller while it is on a Claim.
+The system SHALL run the duplicate check across all Claimants when an Expense is confirmed, when a Bill is attached, when an Amazon pick is made, when a Bill is added to a Claim, when the number or amount of a Bill on a Claim is corrected, when a Reading or an attach changes a Bill's number, amount, seller or file while it is on a Claim, and once more for every Bill on a Claim when it is submitted. Every run asks one rule, the number rules and the same file alike.
 
 #### Scenario: Run on attach
 - **WHEN** a Bill is attached
@@ -61,8 +61,12 @@ The system SHALL run the duplicate check across all Claimants when an Expense is
 - **THEN** the check runs
 
 #### Scenario: Run on a Reading or an attach to a Claim line
-- **WHEN** a Reading or an attached document gives a Bill on a draft Claim a new number, amount or seller
+- **WHEN** a Reading or an attached document gives a Bill on a draft Claim a new number, amount, seller or file
 - **THEN** the check runs, and a block refuses the change
+
+#### Scenario: Run on submit
+- **WHEN** a Claim is submitted while one of its Bills is blocked (a pair formed after it went on)
+- **THEN** the submit is refused, naming those Bills, and the Claim stays a draft
 
 #### Scenario: Run on correction
 - **WHEN** a Claimant corrects the number or amount of a Bill on a draft Claim

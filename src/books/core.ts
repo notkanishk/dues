@@ -584,7 +584,11 @@ export type Event =
   | { readonly type: "ExpectedBillReduced"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
   | { readonly type: "ExpectedBillIncreased"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
-  | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string }
+  /**
+   * sameFile: taken off its Draft Claim because another Claimant's upload of the same file made it a copy held by two (the
+   * first copy never wins, paybacks "Unlinked shared Bill blocks both Claimants"); its Link as payback? item says so.
+   */
+  | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string; readonly sameFile?: true }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
   | ClaimEvent
   /** Its Claim was reimbursed: its Claim line (amount) is appended to the Ledger, once per Bill (D9). */
@@ -819,6 +823,8 @@ export type BillState = {
   billDate: string | null;
   fulfilledOn: string | null;
   paperlessId: number | null;
+  /** Its document's file checksum (documents.checksum), the duplicate guard's same-file rule; absent or null: none known. */
+  checksum?: string | null;
   /** "differs from the document": edited after its document was attached, not yet confirmed against it. */
   differs: boolean;
   /** The seller and GSTIN its document's Readings give, or as confirmed; absent or null: none. */
@@ -974,6 +980,8 @@ export type Slice = {
    * UndoDeleteExpense: a live Bill of its Claimant now holding the file one of its Bills holds.
    */
   readonly sameFile?: string;
+  /** For LogDocument of a bill with a checksum: other Claimants' live Bills holding that file on a Draft Claim (sameFileOff). */
+  readonly firstCopies?: readonly string[];
   /** For DeleteExpense: the documents Intake parked as the same file as one of its Bills (document_problems.bill_id). */
   readonly parked?: readonly number[];
   /** For AcknowledgeNotice naming a document: the refused documents whose same file twice Notice on the Bill still stands. */
@@ -1226,7 +1234,7 @@ export function entryAttached(expense: ExpenseState | undefined, command: LogDoc
   const entry = expense && entryBill(expense);
   if (entry?.claim !== "draft") return undefined;
   const { kind, billNo, vendor, gstin } = documentBill(command);
-  return { ...entry, kind, billNo, ...(vendor && { vendor }), ...(gstin && { gstin }) };
+  return { ...entry, kind, billNo, paperlessId: command.paperlessId, checksum: command.checksum?.toLowerCase() ?? null, ...(vendor && { vendor }), ...(gstin && { gstin }) };
 }
 
 /**
@@ -1557,7 +1565,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   switch (command.type) {
     case "LogDocument":
-      return logDocument(slice, command, actor, now);
+      return sameFileOff(slice, command, logDocument(slice, command, actor, now));
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");
@@ -2213,6 +2221,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         const billIds = past.bills.filter((b) => b.claimId === claim.id).map((b) => b.id);
         return { ok: false, reason: "invalid_transition", detail: "over_payment", expenseId: past.id, billIds };
       }
+      // And the duplicate guard, asked again as it was when each Bill went on: a pair may have formed since (owner money rule).
+      const blocked = onIt.flatMap((e) => e.bills.filter((b) => b.claimId === claim.id && duplicateOf(slice, b.id)).map((b) => b.id));
+      if (blocked.length) return { ...duplicateOf(slice, blocked[0]!)!, billIds: blocked };
       const { total } = claimView(slice, claim.id)!;
       return ok(
         [{ type: "ClaimSubmitted", ...claimRef(claim), name: claim.name, submittedOn: command.submittedOn, total }],
@@ -2687,6 +2698,22 @@ function duplicateOf(slice: Slice, billId: string) {
   for (const blocker of ["ledger", "shared", "on_claim"] as const)
     if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker !== "on_claim" && whose) };
   return undefined;
+}
+
+/**
+ * A document's Bill that makes another Claimant's copy of its file held by two takes that copy off its Draft Claim (the
+ * first copy never wins, paybacks "Unlinked shared Bill blocks both Claimants"; never off a submitted Claim, which the shell
+ * never names): listed on that Claimant's Link as payback? item, never in the uploader's result (owner PB4).
+ */
+function sameFileOff(slice: Slice, command: LogDocument, decision: Decision): Decision {
+  if (!decision.ok || !slice.firstCopies?.length) return decision;
+  const holds = decision.events.some((e) => (e.type === "BillAdded" || e.type === "BillDocumentAttached") && e.paperlessId === command.paperlessId);
+  if (!holds) return decision;
+  const off = slice.firstCopies.flatMap((billId): Event[] => {
+    const expense = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === billId && b.claim === "draft"));
+    return expense ? [{ type: "BillRemovedFromClaim", billId, expenseId: expense.id, sameFile: true }] : [];
+  });
+  return ok([...decision.events, ...off], [...decision.jobs]);
 }
 
 /**

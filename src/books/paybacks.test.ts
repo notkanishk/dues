@@ -148,6 +148,121 @@ describe("Same file from two Claimants (owner Q10, 13 Dec 2026)", () => {
     expect(await itemsOf(world.dexter, "link_as_payback")).toEqual([]);
     expect((await books.execute(world.mickey, { type: "CreateClaim", billIds: [world.payback.billId] })).ok).toBe(true);
   });
+
+  /** These Bills on a Claim of the Claimant's: a draft, or named and submitted ("Sent it?" yes). Returns the Claim. */
+  const onClaim = async (actor: Actor, billIds: string[], submit = false) => {
+    const created = ok(await books.execute(actor, { type: "CreateClaim", billIds })).events[0];
+    if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
+    if (submit) {
+      await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
+      ok(await books.execute(actor, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    }
+    return created.claimId;
+  };
+  const claimOf = async (billId: string) => (await db.select({ claimId: bills.claimId }).from(bills).where(eq(bills.id, billId)))[0]?.claimId ?? null;
+
+  it("\"Add a bill\" onto a Draft Claim's entry asks the same-file rule: Mickey's ₹4,700 Bill was reimbursed, so Dexter's copy never goes on his Claim", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const mine = await holding(mickey, 470000, `ST-${randomInt(10 ** 9)}`, false, paperlessId);
+    await db.insert(documents).values({ paperlessId, claimantId: mickey.claimantId, billId: mine.billId, checksum });
+    const claimId = await onClaim(mickey, [mine.billId], true);
+    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-11-28" }));
+    // Dexter's ₹4,700 No bill line on his Draft Claim, and the same file, its number not read.
+    const [e, b] = ok(await books.execute(dexter, { type: "LogNoBillEntry", kind: "shop", amount: rupees(470000), paidOn: "2026-11-19", whatFor: "Stepper motors", payee: "Sample Tools" })).events;
+    if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected an entry");
+    await onClaim(dexter, [b.billId]);
+    const added = await books.execute(
+      { ...dexter, via: "intake" },
+      { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), checksum, read: { type: "bill", total: rupees(470000), billDate: "2026-11-21", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: e.expenseId }, billKind: "invoice" },
+    );
+    expect(added).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Mickey" });
+    expect((await db.select().from(bills).where(eq(bills.id, b.billId)))[0]).toMatchObject({ kind: "no_bill", paperlessId: null });
+  });
+
+  it("SubmitClaim is the last safety net: a Draft Claim holding a copy another Claimant holds by file is refused, naming the Bill", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const paise = randomInt(10 ** 9, 2 ** 47);
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const [mineId, theirsId] = [randomInt(10 ** 6, 2 ** 31 - 1), randomInt(10 ** 6, 2 ** 31 - 1)];
+    const theirs = await holding(dexter, paise, null, false, theirsId);
+    const claimId = await onClaim(dexter, [theirs.billId]);
+    // The pair forms behind the guard's back (a file taken before this rule, a backfilled checksum): only the submit sees it.
+    const mine = await holding(mickey, paise, `ST-${randomInt(10 ** 9)}`, false, mineId);
+    await db.insert(documents).values([
+      { paperlessId: theirsId, claimantId: dexter.claimantId, billId: theirs.billId, checksum },
+      { paperlessId: mineId, claimantId: mickey.claimantId, billId: mine.billId, checksum },
+    ]);
+    await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, claimId));
+    expect(await books.execute(dexter, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" })).toEqual({
+      ok: false,
+      reason: "blocked_duplicate",
+      blocker: "shared",
+      heldBy: "Mickey",
+      billIds: [theirs.billId],
+    });
+    expect((await db.select({ status: claimsTable.status }).from(claimsTable).where(eq(claimsTable.id, claimId)))[0]?.status).toBe("draft");
+  });
+
+  it("the first copy on a Draft Claim never wins: the second person's upload takes it off that draft, never off a submitted Claim, and its item says so", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const paise = randomInt(10 ** 9, 2 ** 47);
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const mine = await holding(mickey, paise, `ST-${randomInt(10 ** 9)}`, false, paperlessId);
+    await db.insert(documents).values({ paperlessId, claimantId: mickey.claimantId, billId: mine.billId, checksum });
+    const other = await holding(mickey, randomInt(10 ** 9, 2 ** 47), `ST-${randomInt(10 ** 9)}`, false, randomInt(10 ** 6, 2 ** 31 - 1));
+    const draftId = await onClaim(mickey, [mine.billId, other.billId]);
+
+    const taken = ok(await fileArrives(dexter, paise, randomInt(10 ** 6, 2 ** 31 - 1), checksum));
+    expect(JSON.stringify(taken)).not.toMatch(new RegExp(`${mine.billId}|${mine.expenseId}|${draftId}`)); // Mickey's, not Dexter's to see (PB4)
+    expect(await claimOf(mine.billId)).toBeNull();
+    expect(await claimOf(other.billId)).toBe(draftId); // the rest of Mickey's draft stays
+    expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: mine.billId, heldBy: "Dexter", takenOffDraft: true })]);
+    expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.not.objectContaining({ takenOffDraft: true })]);
+
+    // On a submitted Claim the first copy stays: it is claimed already, and the second is blocked as claimed.
+    const [minnie, courage] = [await named("Minnie"), await named("Courage")];
+    const sum = randomUUID().replaceAll("-", "").repeat(2);
+    const sentId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const sent = await holding(minnie, paise, `ST-${randomInt(10 ** 9)}`, false, sentId);
+    await db.insert(documents).values({ paperlessId: sentId, claimantId: minnie.claimantId, billId: sent.billId, checksum: sum });
+    const sentClaim = await onClaim(minnie, [sent.billId], true);
+    const copy = ok(await fileArrives(courage, paise, randomInt(10 ** 6, 2 ** 31 - 1), sum)).events.find((e) => e.type === "BillAdded") as { billId: string };
+    expect(await claimOf(sent.billId)).toBe(sentClaim);
+    expect(await books.execute(courage, { type: "CreateClaim", billIds: [copy.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Minnie" });
+  });
+
+  it("three people with one file: all are blocked, never two claimable, and each is told it is held by 3", async () => {
+    const world = await sameFile();
+    const courage = await named("Courage");
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const third = await holding(courage, world.paise, null, false, paperlessId);
+    await db.insert(documents).values({ paperlessId, claimantId: courage.claimantId, billId: third.billId, checksum: world.checksum });
+    for (const [actor, billId] of [[world.mickey, world.payback.billId], [world.dexter, world.theirs.billId], [courage, third.billId]] as const) {
+      expect(await books.execute(actor, { type: "CreateClaim", billIds: [billId] })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+      expect(await itemsOf(actor, "link_as_payback")).toEqual(expect.arrayContaining([expect.objectContaining({ billId, next: "three_holders" })]));
+    }
+    expect(await books.execute(world.mickey, offer(world.payback.billId))).toEqual({ ok: false, reason: "invalid_transition" });
+  });
+
+  it("a pair matched only by file: Dexter's no clears the offer and both stay blocked; a yes, then its Undo, holds both again", async () => {
+    const world = await sameFile();
+    ok(await books.execute(world.mickey, offer(world.payback.billId)));
+    ok(await books.execute(world.dexter, answer(world.theirs.billId, false)));
+    expect(await itemsOf(world.mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: world.payback.billId, next: "offer" })]);
+    expect(await itemsOf(world.dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: world.theirs.billId, next: "waiting" })]);
+    expect(await books.execute(world.dexter, { type: "CreateClaim", billIds: [world.theirs.billId] })).toMatchObject({ ok: false, blocker: "shared", heldBy: "Mickey" });
+
+    ok(await books.execute(world.mickey, offer(world.payback.billId)));
+    ok(await books.execute(world.dexter, answer(world.theirs.billId, true)));
+    ok(await books.execute(world.dexter, undo(world.theirs.billId)));
+    expect(await expenseRead(world.dexter, world.theirs.expenseId)).toMatchObject({ status: "open", paidBackBy: null });
+    expect(await itemsOf(world.mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: world.payback.billId, next: "offer" })]);
+    expect(await books.execute(world.mickey, { type: "CreateClaim", billIds: [world.payback.billId] })).toMatchObject({ ok: false, blocker: "shared", heldBy: "Dexter" });
+    expect(await books.execute(world.dexter, { type: "CreateClaim", billIds: [world.theirs.billId] })).toMatchObject({ ok: false, blocker: "shared", heldBy: "Mickey" });
+  });
 });
 
 describe("This was a Payback (PB6)", () => {

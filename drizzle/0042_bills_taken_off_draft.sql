@@ -1,0 +1,2 @@
+-- Additive. A Bill taken off its Draft Claim when another Claimant uploaded the same file (the first copy never wins, owner Q10).
+ALTER TABLE "bills" ADD COLUMN "taken_off_draft" boolean DEFAULT false NOT NULL;

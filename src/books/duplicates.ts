@@ -1,9 +1,9 @@
 // The duplicate guard's warnings (duplicate-guard "Warn rules", "Resolving a warning"): computed on read, as Reminders'
 // items are. Nothing is stored per warning; a warning exists while its pair matches and is not remembered as different.
 // Pure rules first, then the shell's loads, the ResolveDuplicate command and its write, as for Payment methods.
-import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { bills, claims, documents, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
+import { bills, claimants, claims, documents, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
 import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
@@ -251,61 +251,107 @@ export type SharedBill = DuplicateWarning & {
   readonly otherPayment: Money | null;
   /** How many Claimants hold the other side's Bill besides its own: more than one, and no link may be made (three holders). */
   readonly otherHolders: number;
+  /** This side was taken off its Draft Claim when the other side's same file arrived (BillRemovedFromClaim sameFile); absent: not. */
+  readonly takenOffDraft?: boolean;
 };
 
 /**
- * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
- * on, or that hold the same file (one checksum, owner Q10, 13 Dec 2026), as the Claim guard's `shared` block reads them
- * (books.ts duplicatesOf: not cancelled, numbered, the same amount, sellers as maySameSeller reads them; or one file,
- * whatever was read). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
- * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's
- * merged copy, or a Bill left on the Expense it closed as a duplicate.
+ * A Bill that still holds its number and its file for the duplicate guard, one rule for the number rules and the same-file
+ * rule: not cancelled, not merged into another, its Expense neither paid back (a colleague's copy is the Payback's Bill
+ * now, owner PB2) nor closed as a duplicate (a Bill left there is that duplicate's). Reads `bills` joined to `expenses`.
  */
-// ponytail: reads every live numbered or filed Bill on each call, as openWarnings does; index by amount and number form if it slows.
-export async function sharedBills(q: Q): Promise<SharedBill[]> {
-  const rows = await q
+export const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), live);
+
+/** A Bill as the duplicate guard's block reads it: whose, its number, amount and seller, and its file's checksum. */
+export type Held = { readonly id: string; readonly claimantId: string; readonly billNo: string | null; readonly paise: number | null; readonly seller: Seller | null; readonly checksum: string | null };
+
+/**
+ * The duplicate guard's block between two Bills, the one rule every path asks (duplicate-guard "Block rules"): the number
+ * rules block (both numbered, one amount, sellers as maySameSeller reads them), or two Claimants hold one file (one
+ * checksum, owner Q10, 13 Dec 2026), whatever either reading says. The Claimant's own same file is refused at attach
+ * instead (document-intake "Same file twice").
+ */
+export function heldTwice(a: Held, b: Held) {
+  if (a.id === b.id) return false;
+  if (a.checksum && a.checksum === b.checksum && a.claimantId !== b.claimantId) return true;
+  return a.billNo !== null && b.billNo !== null && a.paise !== null && a.paise === b.paise && compareBills({ billNo: a.billNo, paise: a.paise, seller: a.seller }, { billNo: b.billNo, paise: b.paise, seller: b.seller }) === "block";
+}
+
+/**
+ * Every live Bill (holdsItsFile) the guard could match with one of these: a numbered one of the same amount, or one holding
+ * the same file. One read, unscoped on purpose (design D6), with what both the Claim guard and the Payback prompt need.
+ */
+export async function liveBillsLike(q: Q, held: readonly Pick<Held, "billNo" | "paise" | "checksum">[]) {
+  const paise = [...new Set(held.flatMap((h) => (h.billNo !== null && h.paise !== null ? [h.paise] : [])))];
+  const sums = [...new Set(held.flatMap((h) => h.checksum ?? []))];
+  // One array parameter each (= any), so a long list never runs into Postgres's parameter limit.
+  return paise.length || sums.length
+    ? liveBills(q, or(paise.length ? and(isNotNull(bills.billNo), sql`${bills.amountPaise} = any(${sql.param(paise)}::bigint[])`) : undefined, sums.length ? sql`${documents.checksum} = any(${sql.param(sums)}::text[])` : undefined))
+    : [];
+}
+const liveBills = (q: Q, where: SQL | undefined) =>
+  q
     .select({
       id: bills.id,
       claimantId: expenses.claimantId,
       billNo: bills.billNo,
       paise: bills.amountPaise,
+      seller: sellerColumns,
+      checksum: documents.checksum,
+      claimId: bills.claimId,
+      submitted: sql<boolean>`${claims.status} is distinct from 'draft' and ${claims.id} is not null`,
+      name: claimants.name,
       payback: expenses.payback,
       offered: bills.paybackOffered,
       vendor: vendorOrPayee,
-      seller: sellerColumns,
       payment: expenses.amountPaise,
       currency: expenses.currency,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
-      checksum: documents.checksum,
+      takenOffDraft: bills.takenOffDraft,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
     .leftJoin(documents, eq(documents.paperlessId, bills.paperlessId))
-    .where(and(isNull(bills.cancelledAt), or(and(isNotNull(bills.billNo), isNotNull(bills.amountPaise)), isNotNull(documents.checksum)), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), live));
-  type Row = (typeof rows)[number];
-  const numbered = rows.filter((r) => r.billNo !== null && r.paise !== null);
-  const matched = new Map<string, [Row, Row]>(); // a pair the number rules and the file both match is one pair
-  for (const same of Map.groupBy(numbered, (r) => r.paise).values())
-    for (const a of same)
-      for (const b of same)
-        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: a.seller }, { billNo: b.billNo!, paise: b.paise!, seller: b.seller }) === "block") matched.set(`${a.id}:${b.id}`, [a, b]);
-  for (const same of Map.groupBy(rows.filter((r) => r.checksum), (r) => r.checksum).values())
-    for (const a of same) for (const b of same) if (a.claimantId !== b.claimantId) matched.set(`${a.id}:${b.id}`, [a, b]);
-  const pairs: Omit<SharedBill, "otherHolders">[] = [...matched.values()].map(([a, b]) => ({
-    billId: a.id,
-    claimantId: a.claimantId,
-    otherId: b.id,
-    otherClaimantId: b.claimantId,
-    payback: a.payback,
-    offered: a.offered,
-    vendor: a.vendor,
-    otherPayback: b.payback,
-    otherOffered: b.offered,
-    otherOpen: b.open,
-    otherPayment: money(b.payment, b.currency),
-  }));
-  const holders = new Map(Map.groupBy(pairs, (p) => p.billId).entries().map(([id, ps]) => [id, new Set(ps.map((p) => p.otherClaimantId)).size]));
-  const out: SharedBill[] = pairs.map((p) => ({ ...p, otherHolders: holders.get(p.otherId) ?? 0 }));
+    .leftJoin(claims, eq(claims.id, bills.claimId))
+    .leftJoin(claimants, eq(claimants.id, expenses.claimantId))
+    .where(and(where, holdsItsFile));
+
+/**
+ * Each of these Bills another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the guard blocks
+ * on (heldTwice), as the Claim guard's `shared` block reads them (books.ts duplicatesOf). One entry for each of these
+ * Bills' sides, so each is asked. Unscoped on purpose (design D6). A linked pair's merged copy sits on a paid-back Expense,
+ * so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's merged copy, or a Bill left on the
+ * Expense it closed as a duplicate.
+ */
+// ponytail: three reads per call (these Bills, what they match, what those match, for otherHolders), each by amount or
+// checksum (documents_checksum_idx), bounded by the Bills asked about; Home's and the attention list's Everyone view asks
+// about every Claimant's Bills. An index on bills (amount_paise) where bill_no is not null if that read slows.
+export async function sharedBills(q: Q, billIds: readonly string[]): Promise<SharedBill[]> {
+  if (!billIds.length) return [];
+  const asked = await liveBills(q, sql`${bills.id} = any(${sql.param([...billIds])}::uuid[])`);
+  const near = await liveBillsLike(q, asked);
+  const rows = [...new Map([...near, ...(await liveBillsLike(q, near))].map((r) => [r.id, r])).values()];
+  const pairsOf = (a: Held) => rows.filter((b) => a.claimantId !== b.claimantId && heldTwice(a, b));
+  const holders = (b: Held) => new Set(pairsOf(b).map((c) => c.claimantId)).size;
+  const out = asked.flatMap((a) =>
+    pairsOf(a).map(
+      (b): SharedBill => ({
+        billId: a.id,
+        claimantId: a.claimantId,
+        otherId: b.id,
+        otherClaimantId: b.claimantId,
+        payback: a.payback,
+        offered: a.offered,
+        vendor: a.vendor,
+        otherPayback: b.payback,
+        otherOffered: b.offered,
+        otherOpen: b.open,
+        otherPayment: money(b.payment, b.currency),
+        otherHolders: holders(b),
+        takenOffDraft: a.takenOffDraft,
+      }),
+    ),
+  );
   return out.sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
 }
 

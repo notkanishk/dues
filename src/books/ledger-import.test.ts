@@ -307,13 +307,17 @@ describe("ImportLedgerLines through Books", () => {
       const held = { reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" };
       expect(await books.execute(mickey, create(loose))).toEqual({ ok: false, ...held });
       expect(await blockOnHome(loose)).toEqual(held);
-      // On Dexter's Draft Claim (his copy went on before Mickey's existed), then submitted.
+      // On Dexter's Draft Claim (his copy went on before Mickey's existed); submitted, it is claimed. A Draft holding a copy
+      // another Claimant holds is never submitted (SubmitClaim asks the guard again), so Mickey's copy arrives after.
       const other = `SI-${randomUUID().slice(0, 8)}`;
       const claimId = (ok(await books.execute(dexter, create(await invoice(dexter, 118000, other)))).events[0] as { claimId: string }).claimId;
-      const mine = await invoice(mickey, 118000, other);
-      expect(await books.execute(mickey, create(mine))).toEqual({ ok: false, ...held });
+      const early = await invoice(mickey, 118000, other);
+      expect(await books.execute(mickey, create(early))).toEqual({ ok: false, ...held });
       await db.update(claims).set({ name: "2026/December1", nameMonth: "2026-12" }).where(eq(claims.id, claimId));
+      expect(await books.execute(dexter, { type: "SubmitClaim", claimId, submittedOn: "2026-12-05" })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
+      ok(await books.execute(mickey, { type: "ReturnBill", billId: early }));
       ok(await books.execute(dexter, { type: "SubmitClaim", claimId, submittedOn: "2026-12-05" }));
+      const mine = await invoice(mickey, 118000, other);
       const claimed = { reason: "blocked_duplicate", blocker: "shared", claimedBy: "Dexter" };
       expect(await books.execute(mickey, create(mine))).toEqual({ ok: false, ...claimed });
       expect(await blockOnHome(mine)).toEqual(claimed);
@@ -323,9 +327,9 @@ describe("ImportLedgerLines through Books", () => {
       const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
       const billNo = `SI-${randomUUID().slice(0, 8)}`;
       const claimId = (ok(await books.execute(dexter, create(await invoice(dexter, 118000, billNo)))).events[0] as { claimId: string }).claimId;
-      const mine = await invoice(mickey, 118000, billNo);
       await db.update(claims).set({ name: "2026/December2", nameMonth: "2026-12" }).where(eq(claims.id, claimId));
       ok(await books.execute(dexter, { type: "SubmitClaim", claimId, submittedOn: "2026-12-05" }));
+      const mine = await invoice(mickey, 118000, billNo);
       expect(await books.execute(mickey, create(mine))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Dexter" });
       ok(await books.execute(dexter, { type: "RecallClaim", claimId }));
       expect(await books.execute(mickey, create(mine))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
