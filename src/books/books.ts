@@ -180,6 +180,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         paidMoreReason: b.paidMoreReason,
         sentPaidMore: money(b.sentPaidMorePaise, b.currency),
         sentCover: money(b.sentCoverPaise, b.currency),
+        entryTaken: money(b.entryTakenPaise, b.currency),
         paidMoreFor: money(b.paidMoreForPaise, b.currency),
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
@@ -228,6 +229,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
       deleted: row.deletedAt !== null,
+      byMoveOf: row.removedByMoveOf,
       ...(row.source === "document" && { source: "document" as const }),
       vendor: row.vendor,
       orderRef: row.orderRef,
@@ -345,8 +347,12 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const closed = await tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.duplicateOf, command.expenseId));
       return [0, [command.expenseId, ...closed.map((r) => r.id)]];
     }
-    case "UndoDeleteExpense":
-      return [0, [command.expenseId]];
+    case "UndoDeleteExpense": {
+      // And the Expense now holding the bill whose Move removed it (owner N8): the Undo moves that bill back, as MoveBill would.
+      if (!isUuid(command.expenseId)) return [0, []];
+      const [row] = await tx.select({ billId: expenses.removedByMoveOf }).from(expenses).where(eq(expenses.id, command.expenseId));
+      return row?.billId ? [1, [command.expenseId, ...(await expenseOf(tx, bills, row.billId))]] : [0, [command.expenseId]];
+    }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
       // draft (C3).
@@ -455,6 +461,10 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
       return closeMoves(command).map(([billId]) => billId);
     case "RecallClaim": // none, but its Fund's draft, if one was made since, joins it (C3)
       return [];
+    case "UndoDeleteExpense": { // the bill a Move took from it moves back, as MoveBill's (N8)
+      const moved = expenses[command.expenseId]?.byMoveOf;
+      return moved ? [moved] : null;
+    }
     default:
       return null;
   }
@@ -479,7 +489,7 @@ async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Pro
 }
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
 // MoveBill: an Expense Intake made from the moved bill goes with it only while it holds no payment proof (owner N8).
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill"]);
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "UndoDeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = []] = await touches(tx, command);
@@ -976,6 +986,7 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseDeleted":
     case "ExpenseRestored":
     case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
     case "ExpenseRemainderWrittenOff":
     case "SmallWriteOffWithdrawn":
     case "PaybackLinked":
@@ -1117,6 +1128,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "DraftLineChanged":
     case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
       return; // a listing only: the line is derived (D3)
     case "ClaimReimbursed":
       await tx.update(claims).set({ status: "reimbursed", reimbursedOn: event.reimbursedOn, receivedPaise: event.received.paise }).where(eq(claims.id, event.claimId));
@@ -1228,7 +1240,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, entryTakenPaise: event.entryTaken?.paise ?? null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
@@ -1369,7 +1381,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "ExpenseDeleted":
     case "ExpenseRestored":
-      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null }).where(eq(expenses.id, event.expenseId));
+      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null, removedByMoveOf: (event.type === "ExpenseDeleted" && event.byMoveOf) || null }).where(eq(expenses.id, event.expenseId));
       return;
     case "PaybackOffered":
     case "PaybackOfferCleared":

@@ -73,6 +73,9 @@ export const expenses = pgTable(
     samePaymentAs: uuid("same_payment_as").references((): AnyPgColumn => expenses.id),
     // Deleted (DeleteExpense, owner H6): gone from every read and command until UndoDeleteExpense; the row and the audit stay.
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    // Deleted by the Move of this Bill (owner N8): Intake made it from that bill, and its Undo moves the bill back. No foreign
+    // key: a Bill withdrawn since leaves it pointing at nothing, and the Undo says the bill is gone.
+    removedByMoveOf: uuid("removed_by_move_of"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -206,6 +209,9 @@ export const bills = pgTable(
     sentPaidMorePaise: bigint("sent_paid_more_paise", { mode: "number" }),
     // Sent less the part a line Claimed without a bill claims (CoverSent, owner N17), while its Claim stands; null: not.
     sentCoverPaise: bigint("sent_cover_paise", { mode: "number" }),
+    // Moved onto a cash entry, what this line Claimed without a bill took off the entry's own No bill (owner N13 (b)); moving
+    // it off gives exactly this back. Null: it took none.
+    entryTakenPaise: bigint("entry_taken_paise", { mode: "number" }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d);
     // used_up, an invoice or a moved Bill covered it, so money given back reopens it.
@@ -255,6 +261,7 @@ export const bills = pgTable(
     check("bills_paid_more_for", sql`${t.paidMoreForPaise} is null or (${t.paidMoreForPaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_sent_paid_more", sql`${t.sentPaidMorePaise} is null or (${t.sentPaidMorePaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_sent_cover", sql`${t.sentCoverPaise} is null or ${t.sentCoverPaise} > 0`),
+    check("bills_entry_taken", sql`${t.entryTakenPaise} is null or ${t.entryTakenPaise} > 0`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key

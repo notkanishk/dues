@@ -1,2 +1,0 @@
-ALTER TABLE "bills" ADD COLUMN "sent_cover_paise" bigint;--> statement-breakpoint
-ALTER TABLE "bills" ADD CONSTRAINT "bills_sent_cover" CHECK ("bills"."sent_cover_paise" is null or "bills"."sent_cover_paise" > 0);

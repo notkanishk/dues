@@ -1,5 +1,5 @@
 {
-  "id": "db1bb2f3-48df-4d7e-bb51-9524eb844c98",
+  "id": "1c04d61d-21b0-4e67-8913-6e35f050dfa3",
   "prevId": "a73d8ae0-2545-4dc3-bb37-c02769a33713",
   "version": "7",
   "dialect": "postgresql",
@@ -247,6 +247,12 @@
         },
         "sent_cover_paise": {
           "name": "sent_cover_paise",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "entry_taken_paise": {
+          "name": "entry_taken_paise",
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
@@ -530,6 +536,10 @@
         "bills_sent_cover": {
           "name": "bills_sent_cover",
           "value": "\"bills\".\"sent_cover_paise\" is null or \"bills\".\"sent_cover_paise\" > 0"
+        },
+        "bills_entry_taken": {
+          "name": "bills_entry_taken",
+          "value": "\"bills\".\"entry_taken_paise\" is null or \"bills\".\"entry_taken_paise\" > 0"
         },
         "bills_confirmed_fields": {
           "name": "bills_confirmed_fields",
@@ -1268,6 +1278,12 @@
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "removed_by_move_of": {
+          "name": "removed_by_move_of",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },

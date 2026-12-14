@@ -4946,7 +4946,7 @@ describe("Money answers, 15 Dec 2026", () => {
     it("₹2,000.00 moved onto a ₹2,500.00 entry: the entry's No bill is lowered to ₹500.00, listed; the entry claims ₹2,500.00, never ₹4,500.00", () => {
       const { decision, slice } = moved(cashEntry(250000));
       expect(decision.ok && decision.events).toEqual([
-        { type: "BillMoved", billId: "n-1", fromExpenseId: "e-1", toExpenseId: "e-2" },
+        { type: "BillMoved", billId: "n-1", fromExpenseId: "e-1", toExpenseId: "e-2", entryTaken: rupees(200000) },
         { type: "ExpectedBillReduced", billId: "x-1", expenseId: "e-2", amount: rupees(50000) },
       ]);
       expect(openOf(slice, "e-2")).toEqual(rupees(0));
@@ -5062,7 +5062,7 @@ describe("Money answers, 15 Dec 2026", () => {
       { type: "BillMoved", billId: "i-1", fromExpenseId: "e-2", toExpenseId: "e-1" },
       { type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "used_up" },
       // The Expense Intake made from the invoice goes with it (round 2), so its ₹870.00 is never claimed again without a bill.
-      { type: "ExpenseDeleted", expenseId: "e-2", billMovedTo: "e-1" },
+      { type: "ExpenseDeleted", expenseId: "e-2", billMovedTo: "e-1", byMoveOf: "i-1" },
     ]);
     expect(openOf(slice, "e-1")).toEqual(rupees(-10000));
     expect(claimed(slice, "e-1")).toBe(497000); // ₹4,100.00 + ₹870.00, each once
@@ -5171,7 +5171,7 @@ describe("Money answers, 15 Dec 2026", () => {
       };
       it("the Expense Intake made from that invoice is removed with the Move, listed: nothing left to claim ₹870.00 twice", () => {
         const { decision, slice } = run(logged("document"), { type: "MoveBill", billId: "i-1", toExpenseId: "e-1" });
-        expect(decision.ok && decision.events).toContainEqual({ type: "ExpenseDeleted", expenseId: "e-2", billMovedTo: "e-1" });
+        expect(decision.ok && decision.events).toContainEqual({ type: "ExpenseDeleted", expenseId: "e-2", billMovedTo: "e-1", byMoveOf: "i-1" });
         expect(slice.expenses["e-2"]!.deleted).toBe(true);
         expect(claimed(slice, "e-1")).toBe(497000);
       });
@@ -5205,6 +5205,139 @@ describe("Money answers, 15 Dec 2026", () => {
         expect(decision.ok && decision.events.map((e) => e.type)).toEqual(["ExpenseCorrected"]);
         expect(openOf(after, "e-2")).toEqual(rupees(-50000));
         expect(run(slice, { type: "CorrectExpense", expenseId: "e-2", whatFor: "Bus" } as Command).decision).toEqual({ ok: false, reason: "locked" });
+      });
+    });
+
+    // Fix round 3 (PR #83 review): what sent bills were sent less comes off first; moves and undos give back exactly.
+    describe("round 3", () => {
+      // ₹1,000.00 Order: ₹700.00 + ₹300.00 without a bill sent on c-1; a ₹50.00 bill j-1 (unsent); the ₹400.00 bill k-1 sent on c-2 less ₹250.00.
+      const jUnsentKSent = () => {
+        const first = send(leftoverOrder(100000, 70000), ["b-2", "n-1"], "c-1").slice;
+        const sent = send(arrive(arrive(first, 5000, "j-1"), 40000, "k-1"), ["k-1"], "c-2");
+        expect(sent.decision.ok && sent.decision.events).toContainEqual({ type: "CoverSent", billId: "k-1", expenseId: "e-1", amount: rupees(25000) });
+        return sent.slice;
+      };
+      // A shop Expense e-5 paid ₹50.00 with no bill yet, for j-1 to move to.
+      const withShop = (slice: Slice): Slice => ({ ...slice, expenses: { ...slice.expenses, "e-5": expense({ id: "e-5", amount: rupees(5000), bills: [] }) } });
+
+      it("N17: the unsent ₹50.00 bill corrected to ₹500.00 claims ₹450.00: only ₹50.00 of the ₹300.00 is left once the ₹250.00 the ₹400.00 was sent less comes off; ₹1,600.00 in bills claimed once", () => {
+        const { decision, slice } = run(jUnsentKSent(), { type: "CorrectBill", billId: "j-1", amount: rupees(50000) });
+        expect(decision.ok).toBe(true);
+        expect(claimable(slice.expenses["e-1"]!, "j-1")).toEqual({ amount: rupees(45000), remark: "Bill ₹500.00; ₹50.00 already claimed without a bill" });
+        expect(claimView(slice, "c-2")!.total).toEqual(rupees(15000));
+        expect(claimed(slice, "e-1")).toBe(160000); // ₹700.00 + ₹300.00 + ₹150.00 + ₹450.00 = ₹700.00 + ₹500.00 + ₹400.00
+      });
+
+      it("N17: returning the fully covered ₹50.00 bill records no ₹0.00 Refund; the ₹50.00 the sent line now claims with no bill left is listed", () => {
+        const { decision } = run(jUnsentKSent(), { type: "ReturnBill", billId: "j-1" }, ["r-1"]);
+        expect(decision.ok && decision.events.filter((e) => e.type === "RefundExpected")).toEqual([]);
+        expect(decision.ok && decision.events).toContainEqual({ type: "SentLineDiffers", expenseId: "e-1", amount: rupees(5000), way: "claimed_twice" });
+      });
+
+      it("N17: the covered ₹50.00 bill moved out: its ₹50.00 cover goes to the later unsent ₹100.00 bill (claims ₹50.00), nothing listed", () => {
+        const slice = withShop(arrive(jUnsentKSent(), 10000, "m-1"));
+        expect(claimable(slice.expenses["e-1"]!, "m-1").amount).toEqual(rupees(10000));
+        const { decision, slice: after } = run(slice, { type: "MoveBill", billId: "j-1", toExpenseId: "e-5" });
+        expect(decision.ok && decision.events.map((e) => e.type)).not.toContain("SentLineDiffers");
+        expect(claimable(after.expenses["e-1"]!, "m-1")).toEqual({ amount: rupees(5000), remark: "Bill ₹100.00; ₹50.00 already claimed without a bill" });
+        expect(claimView(after, "c-2")!.total).toEqual(rupees(15000));
+        expect(claimed(after, "e-1")).toBe(120000); // ₹700.00 + ₹400.00 + ₹100.00 in bills, each claimed once
+      });
+
+      it("N17: the covered ₹50.00 bill moved out with no unsent bill to take its cover: the sent lines stay, the ₹50.00 claimed twice is listed and shows in the Order's Mismatch", () => {
+        const { decision, slice } = run(withShop(jUnsentKSent()), { type: "MoveBill", billId: "j-1", toExpenseId: "e-5" });
+        expect(decision.ok && decision.events).toContainEqual({ type: "SentLineDiffers", expenseId: "e-1", amount: rupees(5000), way: "claimed_twice" });
+        expect(claimView(slice, "c-1")!.total).toEqual(rupees(100000));
+        expect(claimView(slice, "c-2")!.total).toEqual(rupees(15000));
+        // ₹1,100.00 in bills against ₹1,000.00 paid, and ₹50.00 claimed twice: −₹150.00.
+        expect(openOf(slice, "e-1")).toEqual(rupees(-15000));
+      });
+
+      it("N17: an unsent bill moved out leaves a sent bill's ₹300.00 deduction more than the line can justify: it stays as sent; the ₹300.00 is listed and shows in the Mismatch", () => {
+        // The ₹300.00 sent alone; the ₹400.00 bill sent less all ₹300.00; the ₹700.00 bill still unsent, then moved out.
+        const alone = send(leftoverOrder(100000, 70000), ["n-1"], "c-1").slice;
+        const sent = send(arrive(alone, 40000, "k-1"), ["k-1"], "c-2");
+        expect(sent.decision.ok && sent.decision.events).toContainEqual({ type: "CoverSent", billId: "k-1", expenseId: "e-1", amount: rupees(30000) });
+        const shop = { ...sent.slice, expenses: { ...sent.slice.expenses, "e-5": expense({ id: "e-5", amount: rupees(70000), bills: [] }) } };
+        const { decision, slice } = run(shop, { type: "MoveBill", billId: "b-2", toExpenseId: "e-5" });
+        expect(decision.ok && decision.events).toContainEqual({ type: "SentLineDiffers", expenseId: "e-1", amount: rupees(30000), way: "sent_less" });
+        expect(claimView(slice, "c-2")!.total).toEqual(rupees(10000));
+        expect(openOf(slice, "e-1")).toEqual(rupees(60000));
+      });
+
+      describe("N8: undoing the delete of the Expense a Move removed", () => {
+        const moved = () => {
+          const split = run(order(487000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(410000), fulfilledOn: "2026-11-19" }, ["b-2"]).slice;
+          const read = { type: "bill", total: rupees(87000), billDate: "2026-11-19", vendor: "Gizmo Parts Bazaar", platform: null, orderRef: null, expenseId: null };
+          const logged = run({ ...split, candidates: [] }, { type: "LogDocument", paperlessId: 87, read, billKind: "invoice", billNo: "SI-87" } as Command, ["e-2", "i-1"], intake).slice;
+          const { decision, slice } = run(logged, { type: "MoveBill", billId: "i-1", toExpenseId: "e-1" });
+          expect(decision.ok && decision.events).toContainEqual({ type: "ExpenseDeleted", expenseId: "e-2", billMovedTo: "e-1", byMoveOf: "i-1" });
+          return slice;
+        };
+        it("brings the ₹870.00 invoice back onto it, listed: the ₹870.00 Payment has its bill again, nothing to claim twice, the Order expects its ₹770.00 again", () => {
+          const { decision, slice } = run(moved(), { type: "UndoDeleteExpense", expenseId: "e-2" });
+          expect(decision.ok && decision.events).toEqual([
+            { type: "ExpenseRestored", expenseId: "e-2" },
+            { type: "ExpectedBillReopened", billId: "b-1", expenseId: "e-1" },
+            { type: "BillMoved", billId: "i-1", fromExpenseId: "e-1", toExpenseId: "e-2" },
+          ]);
+          expect(openOf(slice, "e-2")).toEqual(rupees(0));
+          expect(claimed(slice, "e-2")).toBe(87000);
+          expect(run({ ...slice, expenses: { ...slice.expenses, "e-2": { ...slice.expenses["e-2"]!, whatFor: "Solder" } } }, { type: "CloseOrder", expenseId: "e-2", choice: "claim_without_bill" }, ["n-9"]).decision.ok).toBe(false);
+          expect(slice.expenses["e-1"]!.bills.find((b) => b.id === "b-1")).toMatchObject({ cancelled: false, amount: rupees(77000) });
+        });
+        it("is refused, saying why, while the ₹870.00 invoice is on a sent Claim", () => {
+          expect(run(onClaim(moved(), ["i-1"], "c-9", "submitted"), { type: "UndoDeleteExpense", expenseId: "e-2" }).decision).toEqual({ ok: false, reason: "invalid_transition", detail: "claimed", billIds: ["i-1"] });
+        });
+        it("is refused, saying why, once the ₹870.00 invoice is gone", () => {
+          const slice = moved();
+          const gone = { ...slice, expenses: { ...slice.expenses, "e-1": { ...slice.expenses["e-1"]!, bills: slice.expenses["e-1"]!.bills.filter((b) => b.id !== "i-1") } } };
+          expect(run(gone, { type: "UndoDeleteExpense", expenseId: "e-2" }).decision).toEqual({ ok: false, reason: "invalid_transition", detail: "bill_gone", billIds: ["i-1"] });
+        });
+      });
+
+      describe("N13: ₹2,000.00 then ₹1,000.00 lines moved onto the ₹2,500.00 cash entry, and back", () => {
+        // A second Order e-3 of ₹3,000.00: ₹2,000.00 invoice and ₹1,000.00 claimed without a bill (n-3).
+        const twoIn = () => {
+          const second = leftoverOrder(300000, 200000).expenses["e-1"]!;
+          const ids = (id: string) => ({ "b-1": "b-31", "b-2": "b-32", "n-1": "n-3" })[id] ?? id;
+          const e3 = { ...second, id: "e-3", bills: second.bills.map((b) => ({ ...b, id: ids(b.id), fromBillId: b.fromBillId && ids(b.fromBillId) })) };
+          const base = leftoverOrder(500000, 300000);
+          const first = run({ ...base, expenses: { ...base.expenses, "e-2": cashEntry(250000), "e-3": e3 } }, { type: "MoveBill", billId: "n-1", toExpenseId: "e-2" });
+          expect(first.decision.ok && first.decision.events).toContainEqual({ type: "BillMoved", billId: "n-1", fromExpenseId: "e-1", toExpenseId: "e-2", entryTaken: rupees(200000) });
+          const second2 = run(first.slice, { type: "MoveBill", billId: "n-3", toExpenseId: "e-2" });
+          // Only the entry's own ₹500.00 is taken (used up); the ₹2,000.00 moved line is never cut.
+          expect(second2.decision.ok && second2.decision.events).toEqual([
+            { type: "BillMoved", billId: "n-3", fromExpenseId: "e-3", toExpenseId: "e-2", entryTaken: rupees(50000) },
+            { type: "BillCancelled", billId: "x-1", expenseId: "e-2", reason: "used_up" },
+          ]);
+          expect(second2.slice.expenses["e-2"]!.bills.find((b) => b.id === "n-1")!.amount).toEqual(rupees(200000));
+          return second2.slice;
+        };
+        const ends = (slice: Slice) => {
+          expect(slice.expenses["e-2"]!.bills.filter((b) => !b.cancelled).map((b) => [b.id, b.amount!.paise])).toEqual([["x-1", 250000]]);
+          expect(openOf(slice, "e-2")).toEqual(rupees(0));
+          expect(openOf(slice, "e-1")).toEqual(rupees(0));
+          expect(openOf(slice, "e-3")).toEqual(rupees(0));
+        };
+        it("the ₹2,000.00 line back first, then the ₹1,000.00: the entry ends at its own ₹2,500.00, each Order open ₹0.00", () => {
+          const back1 = run(twoIn(), { type: "MoveBill", billId: "n-1", toExpenseId: "e-1" });
+          expect(back1.decision.ok && back1.decision.events).toEqual([
+            { type: "ExpectedBillReopened", billId: "x-1", expenseId: "e-2" },
+            { type: "ExpectedBillIncreased", billId: "x-1", expenseId: "e-2", amount: rupees(200000) },
+            { type: "BillMoved", billId: "n-1", fromExpenseId: "e-2", toExpenseId: "e-1" },
+          ]);
+          const back2 = run(back1.slice, { type: "MoveBill", billId: "n-3", toExpenseId: "e-3" });
+          expect(back2.decision.ok && back2.decision.events).toContainEqual({ type: "ExpectedBillIncreased", billId: "x-1", expenseId: "e-2", amount: rupees(250000) });
+          ends(back2.slice);
+        });
+        it("the ₹1,000.00 line back first, then the ₹2,000.00: the same", () => {
+          const back1 = run(twoIn(), { type: "MoveBill", billId: "n-3", toExpenseId: "e-3" });
+          expect(back1.decision.ok && back1.decision.events).toContainEqual({ type: "ExpectedBillReopened", billId: "x-1", expenseId: "e-2" });
+          const back2 = run(back1.slice, { type: "MoveBill", billId: "n-1", toExpenseId: "e-1" });
+          expect(back2.decision.ok && back2.decision.events).toContainEqual({ type: "ExpectedBillIncreased", billId: "x-1", expenseId: "e-2", amount: rupees(250000) });
+          ends(back2.slice);
+        });
       });
     });
   });

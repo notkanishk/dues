@@ -584,7 +584,11 @@ export type Event =
     }
   /** The first invoice's order number, saved on the Order so later invoices match on it (bill-matching, marketplaces). */
   | { readonly type: "OrderRefSaved"; readonly expenseId: string; readonly orderRef: string }
-  | { readonly type: "BillMoved"; readonly billId: string; readonly fromExpenseId: string; readonly toExpenseId: string }
+  /**
+   * entryTaken: an Order's line Claimed without a bill moved onto a cash entry took this much off the entry's own No bill
+   * (owner N13 (b)), and moving it off again gives exactly this back; absent: it took none.
+   */
+  | { readonly type: "BillMoved"; readonly billId: string; readonly fromExpenseId: string; readonly toExpenseId: string; readonly entryTaken?: Money }
   | { readonly type: "ExpectedBillReduced"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
   | { readonly type: "ExpectedBillIncreased"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
@@ -666,6 +670,12 @@ export type Event =
   /** A Move left a Payment the person recorded with no Bill (owner N8): listed, so its `amount` is never claimed unseen. Changes nothing. */
   | { readonly type: "PaymentLeftWithoutBill"; readonly expenseId: string; readonly amount: Money }
   /**
+   * A Move or a Return left the Order's sent lines Claimed without a bill differing from what its Bills now cover (owner N17,
+   * coverGap) by `amount`: "claimed_twice", the lines claim money the Bills claim too; "sent_less", Bills were sent less than
+   * the lines justify. The sent lines stay as sent; it is the Order's Mismatch. Listed only: changes nothing.
+   */
+  | { readonly type: "SentLineDiffers"; readonly expenseId: string; readonly amount: Money; readonly way: "claimed_twice" | "sent_less" }
+  /**
    * A Bill's Draft Claim line moved because its paid-more part did (S4: a corrected Payment, a recall, a Bill joining or leaving its
    * Expense, a refund or write-off), listed so no automatic money change goes unsaid. Changes nothing itself.
    */
@@ -690,6 +700,8 @@ export type Event =
       readonly fromDocument?: readonly DeletedDocument[];
       /** Removed by MoveBill (owner N8): Intake made it from the bill that now belongs to this Expense. */
       readonly billMovedTo?: string;
+      /** That bill (owner N8): its Undo moves it back onto this Expense. */
+      readonly byMoveOf?: string;
     }
   | { readonly type: "ExpenseRestored"; readonly expenseId: string }
   /**
@@ -829,8 +841,10 @@ export type Rejected = {
    * Order's close-out (UndoCloseOrder) instead.
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
    * DeleteExpense's "same_thing": it was closed as a duplicate by a Same thing (UndoKeepWhich undoes that).
+   * UndoDeleteExpense of an Expense a Move removed (N8): "claimed", the moved Bill (billIds) is on a submitted or reimbursed
+   * Claim; "bill_gone", it is cancelled or no longer there.
    */
-  readonly detail?: "future" | "claimed" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
+  readonly detail?: "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -872,6 +886,8 @@ export type BillState = {
   sentPaidMore?: Money | null;
   /** Sent less the part a line Claimed without a bill claims (CoverSent), while its Claim stands. Absent or null: not. */
   sentCover?: Money | null;
+  /** Moved onto a cash entry, what it took off the entry's own No bill (BillMoved.entryTaken, N13). Absent or null: none. */
+  entryTaken?: Money | null;
   cancelled: boolean;
   /** Cancelled as used up (GLOSSARY): an invoice or a moved Bill covered it; absent or false otherwise. */
   usedUp?: boolean;
@@ -956,6 +972,8 @@ export type ExpenseState = {
   samePaymentAs?: string | null;
   /** Deleted (DeleteExpense); absent or false: not. Only UndoDeleteExpense loads a deleted one. */
   deleted?: boolean;
+  /** Deleted by the Move of this Bill (ExpenseDeleted.byMoveOf, N8): its Undo moves the Bill back. Absent or null: not. */
+  byMoveOf?: string | null;
   /** Intake made it from a document (its Payment read off a bill, or a payment proof); absent: entered by a person. */
   source?: "document";
   /** Its shop and saved order number; absent: not loaded. */
@@ -1369,16 +1387,30 @@ const lowerEntry = (target: ExpenseState, entry: BillState, paise: number): Even
 /** An entry's own No bill: not an Order's leftover, nor a shortfall's (A3b). */
 const ownNoBill = (b: BillState) => b.kind === "no_bill" && b.fromBillId === null && !b.fromRefundId;
 /**
- * A line Claimed without a bill leaving a cash entry it lowered (lowerEntry): the entry's own No bill, live and off every
- * sent Claim, gets back as much, up to the Payment, so the entry is whole again (owner N13 (b)). One it used up is reopened
- * by moveExpected (reopenUsedUp).
+ * A cash entry's own No bill that Orders' lines Claimed without a bill moved onto it lower (owner N13 (b)): its one own No
+ * bill, live or used up by them, beside nothing but such lines. Undefined for any other Expense.
  */
-function entryLineBack(expense: ExpenseState, line: BillState): Event[] {
-  const live = expense.bills.filter((b) => !b.cancelled && b.id !== line.id);
-  const own = live[0];
-  if (!isLeftover(line) || live.length !== 1 || !own || !ownNoBill(own) || locked(own) || !own.amount || !expense.amount) return [];
-  const paise = Math.min(expense.amount.paise, own.amount.paise + line.amount!.paise);
-  return paise > own.amount.paise ? [{ type: "ExpectedBillIncreased", billId: own.id, expenseId: expense.id, amount: { ...own.amount, paise } }] : [];
+function ownLineOf(expense: ExpenseState): BillState | undefined {
+  const own = expense.bills.filter(ownNoBill);
+  const others = expense.bills.filter((b) => !b.cancelled && !ownNoBill(b));
+  return own.length === 1 && own[0]!.amount && others.every(isLeftover) ? own[0] : undefined;
+}
+/**
+ * A line Claimed without a bill leaving a cash entry (owner N13 (b)): the entry's own No bill gets back exactly what this
+ * line's Move took (entryTaken), reopened first if it was used up, so the entry is whole again whatever order lines leave in.
+ * Null when it is not such a line, so the Move gives back as any other does (moveExpected).
+ */
+function entryLineBack(expense: ExpenseState, line: BillState): Event[] | null {
+  const own = isLeftover(line) ? ownLineOf(expense) : undefined;
+  if (!own) return null;
+  // ponytail: an own No bill on a sent Claim stays as sent; what the line took then shows as the entry's Mismatch.
+  if (!line.entryTaken || locked(own)) return [];
+  const at = { billId: own.id, expenseId: expense.id };
+  const amount = sum([own.cancelled ? zero : own.amount!, line.entryTaken]);
+  return [
+    ...(own.cancelled ? [{ type: "ExpectedBillReopened" as const, ...at }] : []),
+    ...(amount.paise !== own.amount!.paise ? [{ type: "ExpectedBillIncreased" as const, ...at, amount }] : []),
+  ];
 }
 /**
  * What a Move leaves behind when it takes an Expense's last Bill (owner N8): an Expense Intake made from that very bill (its
@@ -1390,7 +1422,7 @@ function leftBehind(expense: ExpenseState, bill: BillState, out: readonly Event[
   if (rest || out.length || !expense.amount || expense.refunds.length || expense.writtenOff.paise || expense.payback || expense.paidBackBy) return [];
   const madeFromBill = expense.source === "document" && !expense.proofs?.length && expense.amount.paise === bill.amount!.paise;
   return madeFromBill
-    ? [{ type: "ExpenseDeleted", expenseId: expense.id, billMovedTo: toExpenseId }]
+    ? [{ type: "ExpenseDeleted", expenseId: expense.id, billMovedTo: toExpenseId, byMoveOf: bill.id }]
     : [{ type: "PaymentLeftWithoutBill", expenseId: expense.id, amount: expense.amount }];
 }
 /** A Bill's document with the values the Bill holds now, to land elsewhere (MoveAttach, MoveBill into an entry). */
@@ -1664,7 +1696,7 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const emptied = Object.values(after.claims ?? {})
     .filter((c) => c.status === "draft" && !held.has(c.id))
     .map((c): Event => ({ type: "DraftClaimRemoved", ...claimRef(c) }));
-  const lines = draftLinesChanged(slice, after);
+  const lines = [...draftLinesChanged(slice, after), ...(command.type === "MoveBill" || command.type === "ReturnBill" ? sentLinesDiffer(slice, after) : [])];
   return emptied.length || spent.length || lines.length ? ok([...decision.events, ...lines, ...spent, ...emptied], [...decision.jobs]) : decision;
 }
 
@@ -1808,11 +1840,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // goods never came: cancel instead
       if (stays(expense, bill)) return reject("invalid_transition");
       const [refundId] = slice.newIds as [string];
+      const back = claimableOf(expense, bill).amount!;
       return ok([
         // On a submitted Claim it stays on it, a line the university pays; any money owed back is sorted outside Dues (owner S1).
         ...cancelBill(expense.id, bill, "returned"),
-        // All of what it is claimed at comes back, paid more included (S4): stays() leaves no partial Refund on it.
-        { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: claimableOf(expense, bill).amount!, reason: "returned" },
+        // All of what it is claimed at comes back, paid more included (S4): stays() leaves no partial Refund on it. One a line
+        // Claimed without a bill covered whole claims ₹0.00: no Refund (N17); what that line then claims is listed (SentLineDiffers).
+        ...(back.paise > 0 ? [{ type: "RefundExpected" as const, refundId, expenseId: expense.id, billId: bill.id, amount: back, reason: "returned" as const }] : []),
       ]);
     }
     case "CorrectExpense": {
@@ -2165,8 +2199,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const { expense, bill } = found;
       if (!movable(expense, bill) || !bill.amount) return reject("invalid_transition");
       // A line Claimed without a bill moved off a cash entry gives its own No bill back what it took (owner N13 (b)).
-      const back = entryLineBack(expense, bill);
-      const out = back.length ? back : moveExpected(expense, bill.amount.paise);
+      const out = entryLineBack(expense, bill) ?? moveExpected(expense, bill.amount.paise);
       if (command.type === "DetachBill") {
         // Detach is on the Order page only (W2.9); a shop or service Bill moves instead (W4.3).
         if (expense.kind !== "online") return reject("invalid_transition");
@@ -2247,8 +2280,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // An Order's line claimed without a bill moved beside an entry's own No bill lowers it by as much, used up when that is
       // all of it, so the entry never claims the same money twice; on a sent Claim it stays as sent, the rest a Mismatch
       // (owner N13 (b), 15 Dec 2026). ponytail: only an Order's leftover, as decided; another entry's No bill still moves in beside.
-      const beside = isLeftover(bill) && entryTaking(target);
-      const into = beside ? lowerEntry(target, beside, bill.amount.paise) : coveredMore(target, bill.amount.paise);
+      // Each line takes only from the entry's own No bill, never from a line moved in before it, and records what it took, so
+      // moving it off gives exactly that back (entryLineBack).
+      const ownLine = isLeftover(bill) ? ownLineOf(target) : undefined;
+      const took = ownLine && !ownLine.cancelled && !locked(ownLine) ? Math.min(ownLine.amount!.paise, bill.amount.paise) : 0;
+      const into = ownLine ? (took ? lowerEntry(target, ownLine, took) : []) : coveredMore(target, bill.amount.paise);
+      const moved: Event = { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id, ...(took && { entryTaken: { ...bill.amount, paise: took } }) };
       // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off;
       // into another Fund, it then goes on that Fund's draft, made if none (C3).
       const misfit = draftMisfit(target, expense.fundId);
@@ -2258,7 +2295,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Moved to an Expense its Check names, the Check is answered; moved anywhere else, it stays open (claims "Moved to another
       // Fund with an open Check").
       const answered: Event[] = bill.couldAlsoBe?.includes(target.id) ? [{ type: "CheckCleared", billId: bill.id, expenseId: expense.id, by: "moved" }] : [];
-      return ok([...off, ...out, ...answered, { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id }, ...into, ...onto, ...emptied]);
+      return ok([...off, ...out, ...answered, moved, ...into, ...onto, ...emptied]);
     }
     case "RaiseCheck": {
       // Only Intake raises a Check, as it attaches the Bill (owner C2); a Claimant, an admin or a token is forbidden, first.
@@ -2614,7 +2651,18 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
             { name: "paperless.setTags", data: { expenseId: expense.id, ...READY_TAGS, ...(cancelled.length && { exceptBillIds: cancelled.map((b) => b.id) }) } },
             ...cancelled.map((b): Job => ({ name: "paperless.setTags", data: { billId: b.id, paperlessId: b.paperlessId!, addTags: [], removeTags: ["inbox"] } })),
           ];
-      return ok([{ type: "ExpenseRestored", expenseId: expense.id }], jobs);
+      const restored: Event = { type: "ExpenseRestored", expenseId: expense.id };
+      if (!expense.byMoveOf) return ok([restored], jobs);
+      // Removed by the Move of its bill (owner N8): the bill comes back with it, as MoveBill would bring it, so its Payment is
+      // never left to claim again without a bill. Refused while the bill is sent, or once it is gone.
+      const moved = findBill(slice, expense.byMoveOf);
+      const billIds = [expense.byMoveOf];
+      if (!moved.ok && moved.reason === "locked") return { ...reject("invalid_transition"), detail: "claimed", billIds };
+      if ((!moved.ok && moved.reason === "not_found") || (moved.ok && moved.bill.cancelled)) return { ...reject("invalid_transition"), detail: "bill_gone", billIds };
+      if (!moved.ok) return moved; // its Expense closed since: the Move back would be refused too
+      const back = decideOne(apply(slice, restored), { type: "MoveBill", billId: moved.bill.id, toExpenseId: expense.id }, actor, now);
+      if (!back.ok) return back;
+      return ok([restored, ...back.events], [...jobs, ...back.jobs]);
     }
     case "AnswerSamePayment": {
       const asker = own(slice.expenses, command.expenseId);
@@ -3098,33 +3146,66 @@ const claimableOf = (expense: ExpenseState, bill: BillState) => {
 };
 /**
  * What of a bill a line Claimed without a bill already claims (owner N17, 15 Dec 2026), so it claims only what it adds: claim
- * the higher of bill and payment, never twice. The lines' amount, less what the Payment leaves of them once the Bills are in,
- * comes off the Bills with a document after the last such line, in turn as they arrived: one on a sent Claim takes what it
- * was sent less (CoverSent), whatever changed since; each other takes what is left, up to its whole amount (it then claims
- * ₹0.00, and filing stops it, claimedPast) while every line is sent; a line still lowerable is lowered instead.
+ * the higher of bill and payment, never twice. The lines' amount, less what the Payment leaves of them once the Bills are in
+ * (coverPool), is what the Bills with a document after the last such line claim less in all. One on a sent Claim takes what
+ * it was sent less (CoverSent), whatever changed since, and that comes off first; the rest is shared among the others in turn
+ * as they arrived, each up to its whole amount (it then claims ₹0.00, and filing stops it, claimedPast) while every line is
+ * sent; a line still lowerable is lowered instead.
  */
 // ponytail: "after" is the Expense's Bill order (made order, UUIDv7); a Bill moved in from another Expense keeps its own place.
 function coverOf(expense: ExpenseState, bill: BillState): Money {
   if (locked(bill)) return bill.sentCover ?? zero;
-  if (!expense.amount || !bill.amount) return zero;
-  const leftovers = expense.bills.filter((b) => isLeftover(b) && !b.cancelled && !!b.amount);
-  if (!leftovers.length) return zero;
-  const own = expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn && !!b.amount);
-  const lastLine = expense.bills.indexOf(leftovers.at(-1)!);
-  const later = own.filter((b) => b.paperlessId !== null && expense.bills.indexOf(b) > lastLine);
-  if (!later.includes(bill)) return zero;
+  const at = coverPool(expense);
+  if (!at || !at.later.includes(bill)) return zero;
   const net = (b: BillState) => b.amount!.paise - netOff(expense, b.id).paise;
-  const linesPaise = leftovers.reduce((t, b) => t + b.amount!.paise, 0);
-  let pool = Math.min(linesPaise, linesPaise + own.reduce((t, b) => t + net(b), 0) - expense.amount.paise);
-  // A line off every sent Claim that would cover a bill whole is lowered instead (takeOff): the bill claims in full.
-  const lowerable = leftovers.some((b) => !locked(b));
-  for (const b of later) {
+  let pool = at.pool - sentCovers(expense);
+  for (const b of at.later.filter((b) => !locked(b))) {
     const upTo = Math.max(0, Math.min(pool, net(b)));
-    const take = locked(b) ? (b.sentCover?.paise ?? 0) : upTo === net(b) && lowerable ? 0 : upTo;
+    // A line off every sent Claim that would cover a bill whole is lowered instead (takeOff): the bill claims in full.
+    const take = upTo === net(b) && at.lowerable ? 0 : upTo;
     if (b === bill) return { ...zero, paise: take };
     pool -= take;
   }
   return zero;
+}
+/**
+ * What the lines Claimed without a bill stand for that the Bills now cover (N17): their amount, less what the Payment leaves of
+ * them once the Bills are in, never below zero; the Bills after the last line that claim less by it; and whether a line is
+ * still off every sent Claim (lowerable). Null with no line, or a blank Payment.
+ */
+function coverPool(expense: ExpenseState) {
+  if (!expense.amount) return null;
+  const leftovers = expense.bills.filter((b) => isLeftover(b) && !b.cancelled && !!b.amount);
+  if (!leftovers.length) return null;
+  const own = expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn && !!b.amount);
+  const lastLine = expense.bills.indexOf(leftovers.at(-1)!);
+  const later = own.filter((b) => b.paperlessId !== null && expense.bills.indexOf(b) > lastLine);
+  const linesPaise = leftovers.reduce((t, b) => t + b.amount!.paise, 0);
+  const billsPaise = own.reduce((t, b) => t + b.amount!.paise - netOff(expense, b.id).paise, 0);
+  const pool = Math.max(0, Math.min(linesPaise, linesPaise + billsPaise - expense.amount.paise));
+  return { pool, later, lowerable: leftovers.some((b) => !locked(b)) };
+}
+/**
+ * How far what the Bills claim less (coverOf) is from what the sent lines now stand for (coverPool), once every line is sent
+ * (a lowerable one is lowered instead): more, bills were sent less than the lines justify ("sent_less"); less, the lines claim
+ * money the Bills claim too ("claimed_twice"). Either way the sent lines stay as sent and it is the Order's Mismatch (N17).
+ */
+function coverGap(expense: ExpenseState): number {
+  const at = coverPool(expense);
+  if (!at || at.lowerable) return 0;
+  return at.later.reduce((t, b) => t + coverOf(expense, b).paise, 0) - at.pool;
+}
+/**
+ * The gap a Move or a Return opened between what sent lines claim and what the Bills now cover (coverGap), listed in its
+ * preview and result (SentLineDiffers): money claimed twice, or sent short, is never silent.
+ */
+function sentLinesDiffer(prior: Slice, after: Slice): Event[] {
+  return Object.values(after.expenses).flatMap((e): Event[] => {
+    const was = prior.expenses[e.id];
+    const gap = coverGap(e);
+    if (!was || gap === 0 || gap === coverGap(was)) return [];
+    return [{ type: "SentLineDiffers", expenseId: e.id, amount: { ...zero, paise: Math.abs(gap) }, way: gap > 0 ? "sent_less" : "claimed_twice" }];
+  });
 }
 /** What lines Claimed without a bill back for Bills sent less (CoverSent): never lowered below it while those stay sent. */
 const sentCovers = (expense: ExpenseState) => expense.bills.reduce((t, b) => t + (locked(b) ? (b.sentCover?.paise ?? 0) : 0), 0);
@@ -3408,6 +3489,7 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { sentCover: event.amount });
     case "DraftLineChanged":
     case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
       return slice;
     case "ClaimReimbursed":
       return claimMoved(slice, event.claimId, "reimbursed");
@@ -3478,7 +3560,10 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "ExpenseDeleted":
     case "ExpenseRestored":
-      return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, deleted: event.type === "ExpenseDeleted" } } };
+      return {
+        ...slice,
+        expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, deleted: event.type === "ExpenseDeleted", byMoveOf: (event.type === "ExpenseDeleted" && event.byMoveOf) || null } },
+      };
     case "ExpenseCorrected": {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
@@ -3517,7 +3602,7 @@ export function apply(slice: Slice, event: Event): Slice {
       const to = slice.expenses[event.toExpenseId]!;
       const found = from.bills.find((b) => b.id === event.billId)!;
       // Moved on, it is no longer the kept Expense's by a Same thing (its Undo counts one fewer, and refuses).
-      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null };
+      const bill = { ...found, movedFrom: event.type === "BillMovedFromDuplicate" ? event.fromExpenseId : null, entryTaken: (event.type === "BillMoved" && event.entryTaken) || null };
       return {
         ...slice,
         expenses: {

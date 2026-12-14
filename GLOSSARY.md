@@ -136,7 +136,7 @@ A Bill with no document, typed by the Claimant and claimed with a remark: a cash
 _Avoid_: Cash memo, self-bill
 
 **Claimed without a bill**:
-The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up. Once the line is sent on a Claim it stays exactly as sent; a later invoice then claims only what it adds beyond the line (the difference), and later invoices share the line in the order they arrive. Moved onto an Entry without a bill, the line lowers the entry's own No bill by as much, which reads "Claimed on the moved line"; moved off again, the entry gets it back.
+The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up. Once the line is sent on a Claim it stays exactly as sent; a later invoice then claims only what it adds beyond the line (the difference), and later invoices share the line in the order they arrive. Moved onto an Entry without a bill, the line lowers the entry's own No bill by as much (never another moved line), which reads "Claimed on the moved line"; moved off again, the entry gets back exactly what that line took.
 _Avoid_: Leftover No bill
 
 **Entry without a bill**:

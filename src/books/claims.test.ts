@@ -1323,6 +1323,10 @@ describe("Money answers, 15 Dec 2026", () => {
     expect(await expenseOf(mickey, cash.expenseId)).toMatchObject({ openAmount: rupees(0), bills: expect.arrayContaining([expect.objectContaining({ id: cash.billId, claimable: rupees(50000) }), expect.objectContaining({ id: order.leftoverId, claimable: rupees(200000) })]) });
     expect(await books.claim(mickey, draft)).toMatchObject({ ok: true, claim: { lines: [{ billId: cash.billId, amount: rupees(50000) }] } });
     expect(await expenseOf(mickey, order.expenseId)).toMatchObject({ openAmount: rupees(200000) });
+    // Moved back (round 3): the entry gets back exactly the ₹2,000.00 the Move took, read from the database.
+    ok(await books.execute(mickey, { type: "MoveBill", billId: order.leftoverId, toExpenseId: order.expenseId }));
+    expect(await expenseOf(mickey, cash.expenseId)).toMatchObject({ openAmount: rupees(0), bills: [expect.objectContaining({ id: cash.billId, claimable: rupees(250000) })] });
+    expect(await expenseOf(mickey, order.expenseId)).toMatchObject({ openAmount: rupees(0) });
   });
 
   it("N17: ₹700.00 and ₹300.00 without a bill sent, then the ₹400.00 invoice: the Order shows it claiming ₹100.00, which files on a new Claim; the ₹300.00 stays as sent", async () => {
@@ -1366,9 +1370,15 @@ describe("Money answers, 15 Dec 2026", () => {
     const [own, added] = ok(await books.execute(intake(mickey), { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read, billKind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}` })).events;
     if (own?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error(`expected its own Expense, got ${JSON.stringify(own)}`);
     const move = { type: "MoveBill", billId: added.billId, toExpenseId: logged.expenseId } as const;
-    const removed = { type: "ExpenseDeleted", expenseId: own.expenseId, billMovedTo: logged.expenseId };
+    const removed = { type: "ExpenseDeleted", expenseId: own.expenseId, billMovedTo: logged.expenseId, byMoveOf: added.billId };
     expect(await books.preview(mickey, move)).toMatchObject({ ok: true, events: expect.arrayContaining([removed]) });
     expect(ok(await books.execute(mickey, move)).events).toContainEqual(removed);
     expect(await books.expense(mickey, own.expenseId)).toMatchObject({ ok: false });
+    // Its delete undone (round 3): the ₹870.00 invoice comes back onto it, listed, so ₹870.00 is never open to claim twice.
+    const undo = { type: "UndoDeleteExpense", expenseId: own.expenseId } as const;
+    const back = { type: "BillMoved", billId: added.billId, fromExpenseId: logged.expenseId, toExpenseId: own.expenseId };
+    expect(await books.preview(mickey, undo)).toMatchObject({ ok: true, events: expect.arrayContaining([back]) });
+    expect(ok(await books.execute(mickey, undo)).events).toContainEqual(back);
+    expect(await expenseOf(mickey, own.expenseId)).toMatchObject({ openAmount: rupees(0), bills: [expect.objectContaining({ id: added.billId, claimable: rupees(87000) })] });
   });
 });
