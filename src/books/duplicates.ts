@@ -279,9 +279,38 @@ export type Incoming = Omit<Held, "id"> & { readonly id?: string };
  * instead (document-intake "Same file twice").
  */
 export function heldTwice(a: Incoming, b: Held) {
-  if (a.id === b.id) return false;
-  if (a.checksum && a.checksum === b.checksum && a.claimantId !== b.claimantId) return true;
-  return a.billNo !== null && b.billNo !== null && a.paise !== null && a.paise === b.paise && compareBills({ billNo: a.billNo, paise: a.paise, seller: a.seller }, { billNo: b.billNo, paise: b.paise, seller: b.seller }) === "block";
+  return a.id !== b.id && matchRules.some((rule) => {
+    const key = rule.keyOf(a);
+    return key !== null && key === rule.keyOf(b) && rule.holds(a, b);
+  });
+}
+
+/**
+ * heldTwice's rules, each with the key two bills must share before it can hold (one source for heldTwice and
+ * heldTwiceAmong's index): one file across two Claimants, or the number rules' block between two numbered bills of one amount.
+ */
+const matchRules: readonly { keyOf: (b: Incoming) => string | null; holds: (a: Incoming, b: Held) => boolean }[] = [
+  { keyOf: (b) => (b.checksum ? `file:${b.checksum}` : null), holds: (a, b) => a.claimantId !== b.claimantId },
+  {
+    keyOf: (b) => (b.billNo !== null && b.paise !== null ? `amount:${b.paise}` : null),
+    holds: (a, b) => a.paise !== null && b.paise !== null && compareBills({ billNo: a.billNo, paise: a.paise, seller: a.seller }, { billNo: b.billNo, paise: b.paise, seller: b.seller }) === "block",
+  },
+];
+const matchKeys = (b: Incoming) => matchRules.map((rule) => rule.keyOf(b)).filter((key) => key !== null);
+
+/**
+ * heldTwice over many rows: the rows it holds twice with a bill, in their order, each found by a key it shares with the bill
+ * (matchKeys) instead of a scan of every row, which is Bills × rows on an admin's Everyone view.
+ */
+export function heldTwiceAmong<T extends Held>(rows: readonly T[]) {
+  const rowsByKey = Map.groupBy(
+    rows.flatMap((row, index) => matchKeys(row).map((key) => ({ key, index }))),
+    (r) => r.key,
+  );
+  return (a: Incoming): T[] => {
+    const indexes = new Set(matchKeys(a).flatMap((key) => (rowsByKey.get(key) ?? []).map((r) => r.index)));
+    return [...indexes].sort((x, y) => x - y).map((i) => rows[i]!).filter((b) => heldTwice(a, b));
+  };
 }
 
 /**
@@ -338,8 +367,13 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
   const asked = await liveBills(q, sql`${bills.id} = any(${sql.param([...billIds])}::uuid[])`);
   const near = await liveBillsLike(q, asked);
   const rows = [...new Map([...near, ...(await liveBillsLike(q, near))].map((r) => [r.id, r])).values()];
-  const pairsOf = (a: Held) => rows.filter((b) => a.claimantId !== b.claimantId && heldTwice(a, b));
-  const holders = (b: Held) => new Set(pairsOf(b).map((c) => c.claimantId)).size;
+  const heldTwiceWith = heldTwiceAmong(rows);
+  const pairsOf = (a: Held) => heldTwiceWith(a).filter((b) => a.claimantId !== b.claimantId);
+  const holdersOf = new Map<string, number>();
+  const holders = (b: Held) => {
+    if (!holdersOf.has(b.id)) holdersOf.set(b.id, new Set(pairsOf(b).map((c) => c.claimantId)).size);
+    return holdersOf.get(b.id)!;
+  };
   const out = asked.flatMap((a) =>
     pairsOf(a).map(
       (b): Omit<SharedBill, "takenOffDraft"> => ({
@@ -359,7 +393,8 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
       }),
     ),
   );
-  const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: asked.find((a) => a.id === p.billId)!.expenseId, otherExpenseId: rows.find((b) => b.id === p.otherId)!.expenseId })));
+  const expenseOf = new Map([...asked, ...rows].map((r) => [r.id, r.expenseId]));
+  const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: expenseOf.get(p.billId)!, otherExpenseId: expenseOf.get(p.otherId)! })));
   return out.map((p, i) => ({ ...p, takenOffDraft: off[i]! })).sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
 }
 
@@ -370,7 +405,7 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
  * either Bill: a no, a withdrawal, a link; a link or its Undo on either Expense). A pair that comes apart and forms again
  * with another Bill is not said again.
  */
-// ponytail: one read of the pairs' audit entries, unindexed (audit_log has no entity_id index); add one if Home slows.
+// One read of the pairs' audit entries, by audit_log_entity_id_idx.
 async function takenOffDraft(q: Q, pairs: readonly { billId: string; expenseId: string; otherId: string; otherExpenseId: string }[]) {
   if (!pairs.length) return [];
   const ids = [...new Set(pairs.flatMap((p) => [p.billId, p.otherId, p.expenseId, p.otherExpenseId]))];
@@ -378,12 +413,14 @@ async function takenOffDraft(q: Q, pairs: readonly { billId: string; expenseId: 
     .select({ id: auditLog.id, at: auditLog.at, event: auditLog.event, entityId: auditLog.entityId, sameFile: sql<boolean>`coalesce((${auditLog.payload} ->> 'sameFile')::boolean, false)` })
     .from(auditLog)
     .where(sql`${auditLog.entityId} = any(${sql.param(ids)}::uuid[])`);
+  const entriesById = Map.groupBy(rows, (r) => r.entityId);
+  const entriesOf = (...ids: string[]) => ids.flatMap((id) => entriesById.get(id) ?? []);
   return pairs.map((p) => {
-    const moves = rows.filter((r) => r.entityId === p.billId && (r.event === "BillRemovedFromClaim" || r.event === "BillAddedToClaim"));
+    const moves = entriesOf(p.billId).filter((r) => r.event === "BillRemovedFromClaim" || r.event === "BillAddedToClaim");
     const last = moves.reduce<(typeof rows)[number] | undefined>((x, r) => (!x || r.id > x.id ? r : x), undefined);
     if (last?.event !== "BillRemovedFromClaim" || !last.sameFile) return false;
-    if (!rows.some((r) => r.entityId === p.otherId && r.at.getTime() === last.at.getTime())) return false;
-    return !rows.some(
+    if (!entriesOf(p.otherId).some((r) => r.at.getTime() === last.at.getTime())) return false;
+    return !entriesOf(...new Set([p.billId, p.otherId, p.expenseId, p.otherExpenseId])).some(
       (r) =>
         r.id > last.id &&
         ((r.event === "PaybackOfferCleared" && (r.entityId === p.billId || r.entityId === p.otherId)) ||

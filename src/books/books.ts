@@ -5,7 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
@@ -150,10 +150,15 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
   // Each Expense's Payment proofs, only for what reads them (NEEDS_DOCUMENTS).
   const proofRows = withDocuments ? await q.select().from(documents).where(inArray(documents.expenseId, found)) : [];
+  // Each row's own, by one lookup: a scan per Expense is Expenses × Bills, seconds on an admin's Everyone view.
+  const billsOf = Map.groupBy(billRows, (r) => r.bill.expenseId);
+  const refundsOf = Map.groupBy(refundRows, (r) => r.expenseId);
+  const writeOffsOf = Map.groupBy(writeOffRows, (w) => w.expenseId);
+  const proofsOf = Map.groupBy(proofRows, (d) => d.expenseId);
+  const writtenOffRefunds = new Set(writeOffRows.map((w) => w.refundId));
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
-    const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = billRows
-      .filter(({ bill: b }) => b.expenseId === row.id)
+    const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = (billsOf.get(row.id) ?? [])
       .map(({ bill: b, claimStatus, autoAttach, checksum }) => ({
         id: b.id,
         reference: b.reference,
@@ -190,8 +195,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         movedOff: b.movedOff,
         autoAttach,
       }));
-    const ownRefunds = refundRows
-      .filter((r) => r.expenseId === row.id)
+    const ownRefunds = (refundsOf.get(row.id) ?? [])
       .map((r) => ({
         id: r.id,
         reference: r.reference,
@@ -204,9 +208,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         receivedAmount: money(r.receivedPaise, r.currency), // null until received
         claimAs: r.claimAs as ClaimAs | null, // the refunds_claim_as check keeps it one of these, on a partial Refund only
         whileSent: r.whileSent,
-        writtenOff: writeOffRows.some((w) => w.refundId === r.id),
+        writtenOff: writtenOffRefunds.has(r.id),
       }));
-    const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id);
+    const ownWriteOffs = writeOffsOf.get(row.id) ?? [];
     // Oldest first (UUIDv7 keys), so UndoCloseOrder by its Order takes back the latest (SmallWriteOffWithdrawn).
     const smallWriteOffs = ownWriteOffs.filter((w) => w.smallWriteOff).sort((a, b) => (a.id < b.id ? -1 : 1)).map((w) => money(w.amountPaise, w.currency)!);
     const state: ExpenseState = {
@@ -224,7 +228,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       deleted: row.deletedAt !== null,
       vendor: row.vendor,
       orderRef: row.orderRef,
-      proofs: proofRows.filter((d) => d.expenseId === row.id).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
+      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
@@ -639,9 +643,10 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], ...groups: (readonly string[])[]) {
   const out: Record<string, Duplicate[]> = {};
   const whose: Record<string, Whose> = {};
+  const grouped = new Set(groups.flat());
   const asked = loaded.flatMap((expense) =>
     expense.bills
-      .filter((b) => groups.some((g) => g.includes(b.id)))
+      .filter((b) => grouped.has(b.id))
       .map((bill) => ({ expense, held: { id: bill.id, claimantId: expense.claimantId, billNo: bill.billNo, paise: bill.amount?.paise ?? null, seller: { vendor: bill.vendor, gstin: bill.gstin }, checksum: bill.checksum ?? null } satisfies Held })),
   );
   if (!asked.length) return { duplicates: out, whose };
@@ -654,14 +659,18 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
         .where(and(inArray(ledgerLines.amountPaise, amounts), isNotNull(ledgerLines.billNo)))
     : [];
   const near = await liveBillsLike(q, asked.map((a) => a.held));
+  const heldTwiceWith = heldTwiceAmong(near);
+  const linesOf = Map.groupBy(lines, (l) => l.paise);
   for (const group of groups) {
-    for (const { expense, held } of asked.filter((a) => group.includes(a.held.id))) {
-      const ledger = lines.filter((l) => held.billNo !== null && l.paise === held.paise && compareBills({ billNo: held.billNo, paise: held.paise, seller: held.seller }, { billNo: l.billNo, paise: l.paise, seller: null }) === "block");
-      const others = near.filter((o) => heldTwice(held, o));
+    const inGroup = new Set(group);
+    for (const { expense, held } of asked.filter((a) => inGroup.has(a.held.id))) {
+      const { billNo, paise } = held;
+      const ledger = billNo === null || paise === null ? [] : (linesOf.get(paise) ?? []).filter((l) => compareBills({ billNo, paise, seller: held.seller }, { billNo: l.billNo, paise: l.paise, seller: null }) === "block");
+      const others = heldTwiceWith(held);
       const found: Duplicate[] = [
         ...(ledger.length ? (["ledger"] as const) : []),
         ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
-        ...(others.some((o) => o.claimId !== null || group.includes(o.id)) ? (["on_claim"] as const) : []),
+        ...(others.some((o) => o.claimId !== null || inGroup.has(o.id)) ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[held.id] = found;
       // The first block's other Claimant, by name only: their Ledger line (imported history or a reimbursed Claim's) is
@@ -683,11 +692,20 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
  * the Bills its CreateClaim would send (Ready to file's billIds), as loadSlice does. Those are the Bills fileBlock passes
  * before the guard, less what the guard blocks; leaving those out lifts no block on the rest, since a block only lifts
  * as Bills leave (on_claim counts the others going on), so one question per Fund gives filing's answer.
+ *
+ * Asked for every Claimant shown at once (an admin's Everyone view): one File per Claimant and Fund, in one duplicatesOf,
+ * whose answer for a Bill reads only its own group, so it is each Claimant's answer.
+ *
+ * ponytail: each Claimant gets their own slice because fileBlock finds a Bill by scanning it, Bills × Expenses per
+ * Claimant; index the slice by Bill id if one Claimant's books grow that large.
  */
-async function fileBlockers(q: NodePgDatabase, loaded: readonly ExpenseState[]) {
-  const slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.id, e])) };
-  const ready = loaded.flatMap((e) => e.bills.filter((b) => fileBlock(slice, b.id) === null).map((b) => ({ fundId: e.fundId, billId: b.id })));
-  const found = await duplicatesOf(q, loaded, ...Map.groupBy(ready, (r) => r.fundId).values().map((g) => g.map((r) => r.billId)));
+async function fileBlockers(q: NodePgDatabase, claimants: readonly (readonly ExpenseState[])[]) {
+  const groups = claimants.flatMap((loaded) => {
+    const slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.id, e])) };
+    const ready = loaded.flatMap((e) => e.bills.filter((b) => fileBlock(slice, b.id) === null).map((b) => ({ fundId: e.fundId, billId: b.id })));
+    return [...Map.groupBy(ready, (r) => r.fundId).values().map((g) => g.map((r) => r.billId))];
+  });
+  const found = await duplicatesOf(q, claimants.flat(), ...groups);
   return { blockers: found.duplicates, whose: found.whose };
 }
 
@@ -879,10 +897,12 @@ async function attentionSnapshots(q: NodePgDatabase, actor: Actor, view: View) {
   const zones = new Map(
     claimantIds.length ? (await q.select({ id: claimantsTable.id, timeZone: claimantsTable.timeZone }).from(claimantsTable).where(inArray(claimantsTable.id, claimantIds))).map((r) => [r.id, r.timeZone]) : [],
   );
+  const loadedOf = Map.groupBy(loaded, (e) => e.state.claimantId);
+  const claimsOf = Map.groupBy(claimRows, (r) => r.claimantId);
   const snapshots = claimantIds.map((claimantId) => {
     const snapshot: AttentionSnapshot = {
-      expenses: loaded.filter((e) => e.state.claimantId === claimantId).map((e): AttentionExpense => ({ ...e.state, refunds: e.refunds, loggedAt: e.row.createdAt })),
-      claims: claimRows.filter((r) => r.claimantId === claimantId).map((r) => ({ ...claimStateOf(r), submittedOn: r.submittedOn })),
+      expenses: (loadedOf.get(claimantId) ?? []).map((e): AttentionExpense => ({ ...e.state, refunds: e.refunds, loggedAt: e.row.createdAt })),
+      claims: (claimsOf.get(claimantId) ?? []).map((r) => ({ ...claimStateOf(r), submittedOn: r.submittedOn })),
     };
     return { claimantId, zone: zones.get(claimantId) ?? DEFAULT_TIME_ZONE, snapshot };
   });
@@ -1934,11 +1954,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async home(actor: Actor, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
       const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
-      const lists = [];
-      for (const { claimantId, snapshot } of snapshots) {
-        // ponytail: two reads per Claimant shown (fileBlockers: one duplicatesOf for all their Funds); one for all if Home slows.
-        lists.push({ claimantId, ...homeLists({ ...snapshot, ...(await fileBlockers(db, snapshot.expenses)) }) });
-      }
+      // One duplicatesOf for every Claimant shown: two reads, however many Claimants the Everyone view holds.
+      const blocked = await fileBlockers(db, snapshots.map(({ snapshot }) => snapshot.expenses));
+      const lists = snapshots.map(({ claimantId, snapshot }) => ({ claimantId, ...homeLists({ ...snapshot, ...blocked }) }));
       return {
         ok: true as const,
         waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),

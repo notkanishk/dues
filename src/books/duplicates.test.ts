@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pairKey, possibleDuplicates, type Seen, similarVendor } from "./duplicates";
+import { type Held, heldTwice, heldTwiceAmong, type Incoming, pairKey, possibleDuplicates, type Seen, similarVendor } from "./duplicates";
 
 // The duplicate guard's warn rules, pure (duplicate-guard "Warn rules", "Resolving a warning"): Bills and Ledger lines in,
 // one warning per Bill it concerns out. One spec scenario per test; invented shops, ids in time order (UUIDv7-like).
@@ -196,5 +196,33 @@ describe("similarVendor (proposed rule, for the owner to confirm)", () => {
 
   it("two different names are not similar", () => {
     expect(similarVendor("Duckburg Components", "Gizmo Parts Bazaar")).toBe(false);
+  });
+});
+
+// heldTwiceAmong finds by index what heldTwice finds by scanning every row: the same Bills, in the rows' order.
+describe("heldTwiceAmong holds twice exactly the rows heldTwice does", () => {
+  const held = (id: string, s: Partial<Held> = {}): Held => ({ id, claimantId: DONALD, billNo: null, paise: 45000, seller: null, checksum: null, ...s });
+  const rows: Held[] = [
+    held("h-file-other-amount", { paise: 99000, checksum: "sum-a" }),
+    held("h-mickey-own-file", { claimantId: MICKEY, checksum: "sum-a" }),
+    held("h-unnumbered"),
+    held("h-empty-sum", { checksum: "" }),
+    held("h-gizmo", { billNo: "GPB-1042", seller: { vendor: "Gizmo Parts Bazaar" } }),
+    held("h-duckburg", { billNo: "GPB-1042", seller: { vendor: "Duckburg Components" } }),
+    held("h-file-gizmo", { billNo: "GPB-1042", seller: { vendor: "Gizmo Parts Bazaar" }, checksum: "sum-a" }),
+  ];
+  const mickey = (s: Partial<Incoming>): Incoming => ({ claimantId: MICKEY, billNo: null, paise: 45000, seller: null, checksum: null, ...s });
+  it.each<[string, Incoming, string[]]>([
+    ["same file, another amount: held twice", mickey({ paise: 12000, checksum: "sum-a" }), ["h-file-other-amount", "h-file-gizmo"]],
+    ["same amount, no number: nothing", mickey({}), []],
+    ["the same Claimant's own file is not held twice, only another Claimant's", { ...mickey({ checksum: "sum-a" }), claimantId: DONALD }, ["h-mickey-own-file"]],
+    ["an empty checksum matches no file", mickey({ checksum: "" }), []],
+    ["the same id is never held twice with itself", { ...rows[0]!, claimantId: MICKEY }, ["h-file-gizmo"]],
+    ["numbered, same amount, same seller: block", mickey({ billNo: "GPB-1042", seller: { vendor: "Gizmo Parts Bazaar" } }), ["h-gizmo", "h-file-gizmo"]],
+    ["numbered, same amount, another known seller: no block", mickey({ billNo: "GPB-1042", seller: { vendor: "Sprocket Supply" } }), []],
+  ])("%s", (_, bill, ids) => {
+    const found = heldTwiceAmong(rows)(bill);
+    expect(found.map((r) => r.id)).toEqual(ids);
+    expect(found).toEqual(rows.filter((b) => heldTwice(bill, b)));
   });
 });

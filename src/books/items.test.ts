@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, expenses } from "@/src/db/schema";
+import { bills, claimants, claims, documents, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, MAKERSPACE } from "./core";
 
@@ -42,6 +42,9 @@ const itemsOf = async (actor: Actor, now: Date, view?: "everyone") => {
   if (!read.ok) throw new Error(`expected items, got ${JSON.stringify(read)}`);
   return read.items.filter((i) => i.rule !== "possible_duplicate");
 };
+
+/** Ceilings on the Everyone view's reads (today Home 9, items 16), a few spare, so a new read is noticed rather than slipped in. */
+const [HOME_QUERIES, ITEMS_QUERIES] = [12, 20];
 
 beforeAll(() => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
@@ -209,4 +212,55 @@ describe("home(actor)", () => {
     expect(await waiting()).toEqual([mine.expenseId]);
     expect(await waiting("everyone")).toEqual([mine.expenseId, theirs.expenseId]);
   });
+
+  it("shows each Claimant's copy of one shared file as held by the other, on the Everyone view", async () => {
+    const named = async (name: string) => {
+      const actor = claimant();
+      await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}@example.org`, timeZone: "Asia/Kolkata" });
+      return actor;
+    };
+    const [mickey, donald] = [await named("Mickey"), await named("Donald")];
+    const sum = randomUUID().replaceAll("-", "").repeat(2); // one file, both Claimants' Bills in the Makerspace Fund
+    const withFile = async (actor: Actor) => {
+      const { billId } = await shop(actor);
+      const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+      await db.update(bills).set({ kind: "invoice", paperlessId }).where(eq(bills.id, billId));
+      await db.insert(documents).values({ paperlessId, claimantId: actor.claimantId, billId, checksum: sum });
+      return billId;
+    };
+    const [mine, theirs] = [await withFile(mickey), await withFile(donald)];
+    const read = await books.home({ ...mickey, roles: ["claimant", "admin"] }, "everyone");
+    if (!read.ok) throw new Error("expected Home");
+    const blockOf = (billId: string) => read.readyToFile.flatMap((f) => f.bills).find((b) => b.billId === billId)?.block;
+    // shared, never on_claim: each Claimant's File is asked on its own, so the other's Bill is not "going on with it".
+    expect(blockOf(mine)).toEqual({ reason: "blocked_duplicate", blocker: "shared", heldBy: "Donald" });
+    expect(blockOf(theirs)).toEqual({ reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
+  });
+
+  it("reads the Everyone view in the same number of queries for one Claimant or four", async () => {
+    const admin: Actor = { ...claimant(), roles: ["claimant", "admin"] };
+    const queries = async (read: () => Promise<unknown>) => {
+      const spy = vi.spyOn(pool, "query");
+      try {
+        await read();
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    // Numbered, so the duplicate guard reads for it (an unnumbered Bill with no file has nothing to match).
+    let paperlessId = 9_200_000;
+    const readyFor = async () => {
+      const ready = await shop(claimant());
+      await db.update(bills).set({ kind: "invoice", paperlessId: paperlessId++, billNo: `GPB-${randomUUID().slice(0, 8)}` }).where(eq(bills.id, ready.billId));
+    };
+    await readyFor();
+    const home = await queries(() => books.home(admin, "everyone"));
+    const items = await queries(() => books.items(admin, LOGGED, "everyone"));
+    for (let i = 0; i < 3; i++) await readyFor();
+    expect(await queries(() => books.home(admin, "everyone"))).toBe(home);
+    expect(await queries(() => books.items(admin, LOGGED, "everyone"))).toBe(items);
+    expect(home).toBeLessThanOrEqual(HOME_QUERIES);
+    expect(items).toBeLessThanOrEqual(ITEMS_QUERIES);
+  }, 30_000); // four reads of every Claimant's books, in a database the whole suite has filled
 });
