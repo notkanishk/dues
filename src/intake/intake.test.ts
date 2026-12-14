@@ -309,6 +309,25 @@ describe("Intake: what a reader leaves for review", () => {
     expect(await books.execute(actor, { type: "AcknowledgeNotice", billId: holder, paperlessId: again })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
+  it("Same file from two people: the second person's copy is taken in, not refused, and both are asked \"Link as payback?\" (owner Q10)", async () => {
+    const [first, second] = [await claimant(), await claimant()];
+    const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "470" });
+    const one = arrives(first.username, invoice, { type: "Invoice" });
+    expect(await handle(one)).toMatchObject({ kind: "logged" });
+    // The second copy is read with no bill number, so only the file ties the two.
+    const two = arrives(second.username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_date: "3 Dec 2026", grand_total: "470" }), { type: "Invoice", checksum: docs.get(one)!.checksum });
+    expect(await handle(two)).toMatchObject({ kind: "logged" });
+    expect(await notTaken(two)).toEqual([]);
+    expect(await books.notices(second.actor)).toEqual({ ok: true, notices: [] });
+    const asked = async (actor: Actor) => {
+      const r = await books.items(actor, clock);
+      if (!r.ok) throw new Error("items");
+      return r.items.filter((i) => i.rule === "link_as_payback");
+    };
+    expect(await asked(first.actor)).toEqual([expect.objectContaining({ heldBy: "Dexter", next: "mark_payback" })]);
+    expect(await asked(second.actor)).toEqual([expect.objectContaining({ heldBy: "Dexter", next: "mark_payback" })]);
+  });
+
   it("Same file twice whose holding Bill's Expense is then deleted: the delete queues its intake again, and its Undo never takes it back", async () => {
     const { actor, username } = await claimant();
     const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "460" });

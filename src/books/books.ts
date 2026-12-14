@@ -1,6 +1,6 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
@@ -607,8 +607,8 @@ const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), is
 
 /**
  * The duplicate guard's part of Claim eligibility (claims "Claim eligibility of Bills"), across all Claimants: a Ledger line
- * the number rules block on, another Claimant's live Bill they block on (no Payback link exists yet, so every such Bill
- * is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
+ * the number rules block on, another Claimant's live Bill they block on or that holds the same file (owner Q10, 13 Dec
+ * 2026; no Payback link exists yet, so every such Bill is unlinked), or any other live Bill they block on that is on a Claim or going on one in this command, the Claimant's
  * own included (duplicate-guard "Block rules": another Bill of any Claimant). Only "block" refuses: a "warn" is a
  * Possible duplicate attention item, read on its own (duplicates.ts). Unscoped on purpose (design D6); only which rule matched
  * leaves here, and, when the first block is another Claimant's Ledger line or Bill, that Claimant's name only (whose; design
@@ -618,25 +618,16 @@ const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), is
 // normalised number with an index if the Ledger outgrows that. A Bill's seller is its GSTIN and name (maySameSeller: the
 // same by either); a Ledger line's is unknown (it stores none). This guard is stricter than the bills_on_claim_number
 // constraint behind it (design D5), which reads one key per seller (billSeller) and so misses a GSTIN on one side only.
-// The same-file rule runs at attach (documentSlice); the Amazon shipment rule (sameShipment) waits for Amazon picks (tasks 5.2). A colleague's copy merged into a
+// The Claimant's own same-file rule runs at attach (documentSlice), another Claimant's copy here; the Amazon shipment rule (sameShipment) waits for Amazon picks (tasks 5.2). A colleague's copy merged into a
 // Payback, a copy merged by "Same thing" and a Bill left on a closed duplicate block nothing (holdsItsFile).
 async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseState[], billIds: readonly string[]) {
   const out: Record<string, Duplicate[]> = {};
   const whose: Record<string, Whose> = {};
   for (const expense of loaded) {
     for (const bill of expense.bills) {
-      if (!billIds.includes(bill.id) || bill.billNo === null || !bill.amount) continue;
-      const seen = { billNo: bill.billNo, paise: bill.amount.paise, seller: { vendor: bill.vendor, gstin: bill.gstin } };
-      const blocks = (billNo: string | null, seller: Seller | null = null) => compareBills(seen, { billNo, paise: seen.paise, seller }) === "block";
-      const ledger = (
-        await q
-          .select({ billNo: ledgerLines.billNo, claimantId: ledgerLines.claimantId, name: claimantsTable.name })
-          .from(ledgerLines)
-          .leftJoin(claimantsTable, eq(claimantsTable.id, ledgerLines.claimantId))
-          .where(and(eq(ledgerLines.amountPaise, seen.paise), isNotNull(ledgerLines.billNo)))
-      ).filter((l) => blocks(l.billNo));
-      const others = (
-        await q
+      if (!billIds.includes(bill.id)) continue;
+      const otherBills = (where: SQL | undefined) =>
+        q
           .select({
             billNo: bills.billNo,
             seller: sellerColumns,
@@ -649,8 +640,25 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
           .innerJoin(expenses, eq(bills.expenseId, expenses.id))
           .leftJoin(claims, eq(claims.id, bills.claimId))
           .leftJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId))
-          .where(and(eq(bills.amountPaise, seen.paise), isNotNull(bills.billNo), holdsItsFile, ne(bills.id, bill.id)))
-      ).filter((o) => blocks(o.billNo, o.seller));
+          .where(and(where, holdsItsFile, ne(bills.id, bill.id)));
+      // Another Claimant's live Bill holding this Bill's file, whatever either reading says (owner Q10, 13 Dec 2026): held
+      // by two, the shared block and the Payback prompt (sharedBills), never a refusal at upload.
+      const [file] = bill.paperlessId === null ? [] : await q.select({ checksum: documents.checksum }).from(documents).where(eq(documents.paperlessId, bill.paperlessId));
+      const sameFile = file?.checksum
+        ? await otherBills(and(ne(expenses.claimantId, expense.claimantId), inArray(bills.paperlessId, q.select({ id: documents.paperlessId }).from(documents).where(eq(documents.checksum, file.checksum)))))
+        : [];
+      const numbered = bill.billNo !== null && bill.amount ? { billNo: bill.billNo, paise: bill.amount.paise, seller: { vendor: bill.vendor, gstin: bill.gstin } } : null;
+      const blocks = (billNo: string | null, seller: Seller | null = null) => !!numbered && compareBills(numbered, { billNo, paise: numbered.paise, seller }) === "block";
+      const ledger = numbered
+        ? (
+            await q
+              .select({ billNo: ledgerLines.billNo, claimantId: ledgerLines.claimantId, name: claimantsTable.name })
+              .from(ledgerLines)
+              .leftJoin(claimantsTable, eq(claimantsTable.id, ledgerLines.claimantId))
+              .where(and(eq(ledgerLines.amountPaise, numbered.paise), isNotNull(ledgerLines.billNo)))
+          ).filter((l) => blocks(l.billNo))
+        : [];
+      const others = [...(numbered ? (await otherBills(and(eq(bills.amountPaise, numbered.paise), isNotNull(bills.billNo)))).filter((o) => blocks(o.billNo, o.seller)) : []), ...sameFile];
       const found: Duplicate[] = [
         ...(ledger.length ? (["ledger"] as const) : []),
         ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
@@ -748,7 +756,8 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
 
 /**
  * duplicate-guard "Same file": the Claimant's Bill that holds a file with this checksum (holdsItsFile), if any. Only the
- * Claimant's own: another Claimant's copy reaches the number rules' shared block and the Payback prompt (design, Open question 3).
+ * Claimant's own: another Claimant's copy is taken in and held by two, the shared block and the Payback prompt (owner Q10,
+ * 13 Dec 2026; duplicatesOf, sharedBills).
  */
 async function fileHolder(q: NodePgDatabase | Tx, claimantId: string, checksum: string) {
   const [row] = await q

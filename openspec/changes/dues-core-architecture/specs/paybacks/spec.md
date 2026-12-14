@@ -109,10 +109,15 @@ The system SHALL let either Claimant, and no admin for them, undo the link, reop
 - **THEN** the undo is allowed again
 
 ### Requirement: Unlinked shared Bill blocks both Claimants
-The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match) and no Payback link exists, block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
+The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match, or the same file, owner Q10, 13 Dec 2026) and no Payback link exists, block both from claiming it and show both "Link as payback?", and MUST NOT let the first Claimant to claim win. A Bill of a deleted Expense is held by no one (expense-tracking "Deleting an Expense"), and an Expense holding a Bill a colleague has offered to link cannot be deleted.
 
 #### Scenario: Both blocked
 - **WHEN** Claimants A and B each hold the same ₹900.00 Bill with no Payback link
+- **THEN** neither can add it to a Claim
+- **AND** both see "Link as payback?"
+
+#### Scenario: Same file, numbers read differently
+- **WHEN** Claimants A and B each hold a Bill with the same file, and the bill numbers were read differently or not at all
 - **THEN** neither can add it to a Claim
 - **AND** both see "Link as payback?"
 

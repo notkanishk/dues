@@ -3,7 +3,7 @@
 // Pure rules first, then the shell's loads, the ResolveDuplicate command and its write, as for Payment methods.
 import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { bills, claims, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
+import { bills, claims, documents, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
 import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
 import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
@@ -255,12 +255,13 @@ export type SharedBill = DuplicateWarning & {
 
 /**
  * Every Bill another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the number rules block
- * on, as the Claim guard's `shared` block reads them (books.ts duplicatesOf: not cancelled, numbered, the same amount,
- * sellers as maySameSeller reads them). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
+ * on, or that hold the same file (one checksum, owner Q10, 13 Dec 2026), as the Claim guard's `shared` block reads them
+ * (books.ts duplicatesOf: not cancelled, numbered, the same amount, sellers as maySameSeller reads them; or one file,
+ * whatever was read). One entry for each side, so both are asked. Unscoped on purpose (design D6). A linked pair's merged
  * copy sits on a paid-back Expense, so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's
  * merged copy, or a Bill left on the Expense it closed as a duplicate.
  */
-// ponytail: reads every live numbered Bill on each call, as openWarnings does; index by amount and number form if it slows.
+// ponytail: reads every live numbered or filed Bill on each call, as openWarnings does; index by amount and number form if it slows.
 export async function sharedBills(q: Q): Promise<SharedBill[]> {
   const rows = await q
     .select({
@@ -275,28 +276,34 @@ export async function sharedBills(q: Q): Promise<SharedBill[]> {
       payment: expenses.amountPaise,
       currency: expenses.currency,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
+      checksum: documents.checksum,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
-    .where(and(isNull(bills.cancelledAt), isNotNull(bills.billNo), isNotNull(bills.amountPaise), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), live));
-  const pairs: Omit<SharedBill, "otherHolders">[] = [];
-  for (const same of Map.groupBy(rows, (r) => r.paise).values())
+    .leftJoin(documents, eq(documents.paperlessId, bills.paperlessId))
+    .where(and(isNull(bills.cancelledAt), or(and(isNotNull(bills.billNo), isNotNull(bills.amountPaise)), isNotNull(documents.checksum)), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), isNull(bills.mergedInto), live));
+  type Row = (typeof rows)[number];
+  const numbered = rows.filter((r) => r.billNo !== null && r.paise !== null);
+  const matched = new Map<string, [Row, Row]>(); // a pair the number rules and the file both match is one pair
+  for (const same of Map.groupBy(numbered, (r) => r.paise).values())
     for (const a of same)
       for (const b of same)
-        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: a.seller }, { billNo: b.billNo!, paise: b.paise!, seller: b.seller }) === "block")
-          pairs.push({
-            billId: a.id,
-            claimantId: a.claimantId,
-            otherId: b.id,
-            otherClaimantId: b.claimantId,
-            payback: a.payback,
-            offered: a.offered,
-            vendor: a.vendor,
-            otherPayback: b.payback,
-            otherOffered: b.offered,
-            otherOpen: b.open,
-            otherPayment: money(b.payment, b.currency),
-          });
+        if (a.claimantId !== b.claimantId && compareBills({ billNo: a.billNo!, paise: a.paise!, seller: a.seller }, { billNo: b.billNo!, paise: b.paise!, seller: b.seller }) === "block") matched.set(`${a.id}:${b.id}`, [a, b]);
+  for (const same of Map.groupBy(rows.filter((r) => r.checksum), (r) => r.checksum).values())
+    for (const a of same) for (const b of same) if (a.claimantId !== b.claimantId) matched.set(`${a.id}:${b.id}`, [a, b]);
+  const pairs: Omit<SharedBill, "otherHolders">[] = [...matched.values()].map(([a, b]) => ({
+    billId: a.id,
+    claimantId: a.claimantId,
+    otherId: b.id,
+    otherClaimantId: b.claimantId,
+    payback: a.payback,
+    offered: a.offered,
+    vendor: a.vendor,
+    otherPayback: b.payback,
+    otherOffered: b.offered,
+    otherOpen: b.open,
+    otherPayment: money(b.payment, b.currency),
+  }));
   const holders = new Map(Map.groupBy(pairs, (p) => p.billId).entries().map(([id, ps]) => [id, new Set(ps.map((p) => p.otherClaimantId)).size]));
   const out: SharedBill[] = pairs.map((p) => ({ ...p, otherHolders: holders.get(p.otherId) ?? 0 }));
   return out.sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));

@@ -25,7 +25,7 @@ const ok = (result: Result): Extract<Result, { ok: true }> => {
   return result;
 };
 /** A shop payment whose one Bill is the invoice numbered billNo, with its document unless none. Returns the Bill. */
-const holding = async (actor: Actor, paise: number, billNo: string, payback: boolean, paperlessId: number | null = 7) => {
+const holding = async (actor: Actor, paise: number, billNo: string | null, payback: boolean, paperlessId: number | null = 7) => {
   const payee = payback ? "Dexter" : "Sample Tools";
   const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, payback, whatFor: "Stepper motors" })).events[1];
   if (added?.type !== "BillAdded") throw new Error("expected a Bill");
@@ -98,6 +98,55 @@ describe("Unlinked shared Bill blocks both Claimants", () => {
     const before = await auditCount();
     expect(await books.execute(mickey, offer(payback.billId))).toEqual({ ok: false, reason: "not_found" });
     expect(await auditCount()).toBe(before);
+  });
+});
+
+describe("Same file from two Claimants (owner Q10, 13 Dec 2026)", () => {
+  /** Mickey's and Dexter's Bills hold one file (one checksum) whose numbers no rule matches: Dexter's was not read. */
+  const sameFile = async ({ payback = true } = {}) => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const paise = randomInt(10 ** 9, 2 ** 47);
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const file = async (actor: Actor, billNo: string | null, isPayback: boolean) => {
+      const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+      const held = await holding(actor, paise, billNo, isPayback, paperlessId);
+      await db.insert(documents).values({ paperlessId, claimantId: actor.claimantId, billId: held.billId, checksum });
+      return held;
+    };
+    const mine = await file(mickey, `ST-${randomInt(10 ** 9)}`, payback);
+    const theirs = await file(dexter, null, false);
+    return { mickey, dexter, paise, checksum, payback: mine, theirs };
+  };
+
+  it("held by two people: neither can claim it, and both are asked \"Link as payback?\"", async () => {
+    const { mickey, dexter, payback, theirs } = await sameFile();
+    expect(await books.execute(mickey, { type: "CreateClaim", billIds: [payback.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
+    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
+    expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: payback.billId, heldBy: "Dexter", next: "offer" })]);
+    expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, heldBy: "Mickey", next: "waiting" })]);
+  });
+
+  it("the second person's upload is taken in, never refused, and the two copies are held by two", async () => {
+    const [dexter, minnie] = [await named("Dexter"), await named("Minnie")];
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const theirs = await holding(dexter, randomInt(10 ** 9, 2 ** 47), null, false, paperlessId);
+    await db.insert(documents).values({ paperlessId, claimantId: dexter.claimantId, billId: theirs.billId, checksum });
+    const taken = ok(await fileArrives(minnie, 45000, randomInt(10 ** 6, 2 ** 31 - 1), checksum));
+    const added = taken.events.find((e) => e.type === "BillAdded") as { billId: string } | undefined;
+    expect(added).toBeDefined();
+    expect(await itemsOf(minnie, "link_as_payback")).toEqual([expect.objectContaining({ billId: added!.billId, heldBy: "Dexter", next: "mark_payback" })]);
+    expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, heldBy: "Minnie", next: "mark_payback" })]);
+    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Minnie" });
+  });
+
+  it("Linking releases the Bill: once Dexter says yes, only Mickey's Payback holds it and Mickey can claim it", async () => {
+    const world = await sameFile();
+    ok(await books.execute(world.mickey, offer(world.payback.billId)));
+    ok(await books.execute(world.dexter, answer(world.theirs.billId, true)));
+    expect(await itemsOf(world.mickey, "link_as_payback")).toEqual([]);
+    expect(await itemsOf(world.dexter, "link_as_payback")).toEqual([]);
+    expect((await books.execute(world.mickey, { type: "CreateClaim", billIds: [world.payback.billId] })).ok).toBe(true);
   });
 });
 
