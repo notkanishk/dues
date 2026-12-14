@@ -321,6 +321,10 @@ The system SHALL store each extractor's result for a document as an append-only 
 - **WHEN** a Reading has grand total "2270-00"
 - **THEN** the proposed total is ₹2,270.00
 
+#### Scenario: Same file already read
+- **WHEN** a document arrives whose file this reader (same name, model and version) already read for another document
+- **THEN** the file is not read again: that Reading is kept as this document's Reading, for this document's own Claimant, and the same fold runs on it
+
 ### Requirement: Claimant's Claude Code as a reader, over MCP, reading only
 The system SHALL let every Claimant connect their own Claude Code to Dues through an MCP server authorised through Zitadel with an `extraction` scope, and this MCP server MUST be the only way a Claude Code reaches Dues. It SHALL offer tools to list the Claimant's unconfirmed Bills still to read, fetch a Bill's pages and submit a Reading, and SHALL let the connection see and submit only the Claimant's own Bills that are not confirmed. The connection MUST NOT confirm a Bill, build or send a Claim, or change anything but add a Reading. The sentence that starts a run is "read my bills"; near wordings work and there is no second command. A Claimant's Bills are read by a run only while unconfirmed; undoing a confirmation puts a Bill back.
 
