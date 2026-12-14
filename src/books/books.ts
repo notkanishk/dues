@@ -1381,6 +1381,8 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
       const unlinked: Unlinked = new Map();
       for (const event of decision.events) await write(tx, event, at, unlinked);
       for (const event of decision.events) if (event.type === "BillWithdrawn" && event.repointTo) await withdrawLast(tx, event.billId, event.repointTo);
+      // The Bill stays, waiting again; a document parked as its same file follows the document (its Bill written above).
+      for (const event of decision.events) if (event.type === "BillDocumentDetached" && event.parkedTo) await tx.update(documentProblems).set({ billId: event.parkedTo }).where(eq(documentProblems.billId, event.billId));
       for (const job of decision.jobs) await enqueue(tx, job);
       // The document is matched as if it named nothing; an admin is told, once it is taken (document-intake).
       if (command.type === "LogDocument" && slice.namedNotMine && !slice.linked) await noteDocument(tx, command.paperlessId, NAMED_NOT_MINE, at);

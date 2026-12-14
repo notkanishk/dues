@@ -718,7 +718,8 @@ export type Event =
    */
   | { readonly type: "DocumentUnlinked"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly toExpenseId: string; readonly over: Money | null }
   /** The Bill the document went onto waits for one again, with its values from before. */
-  | { readonly type: "BillDocumentDetached"; readonly billId: string; readonly expenseId: string; readonly restored: AttachedFields }
+  /** parkedTo: the Bill its document went to; a document parked as its same file points there instead (it follows the document). */
+  | { readonly type: "BillDocumentDetached"; readonly billId: string; readonly expenseId: string; readonly restored: AttachedFields; readonly parkedTo?: string }
   | { readonly type: "OrderRefCleared"; readonly expenseId: string; readonly orderRef: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
@@ -780,7 +781,8 @@ export type Rejected = {
    * Claim does not take it, is on a Draft Claim (billIds). Filing's
    * "bills_exceed_payment": the Bill's Expense, kept by a Same thing, shows more in Bills than its Payment (overCovered). UndoAttach's and
    * MoveAttach's "expected_changed": a waiting Bill can no longer take back exactly what the attach moved (movedBack).
-   * SubmitClaim's "over_payment": its lines would claim more of an Expense than the higher of its Payment and its own Bills.
+   * Filing's and SubmitClaim's "over_payment": these Bills (billIds) of an Expense (expenseId) would claim more of it than the
+   * higher of its Payment and its own Bills (claimedPast).
    * KeepWhich's "undo_close_out": the pair is a Move's invoice and the leftover No bill of the Order it left; undo that
    * Order's close-out (UndoCloseOrder) instead.
    * ImportLedgerLines' "partial_import": the batch would add rows (some or all of its own) to a Claimant with imported lines.
@@ -792,6 +794,8 @@ export type Rejected = {
   readonly claimedBy?: string;
   readonly heldBy?: string;
   readonly billIds?: readonly string[];
+  /** "over_payment" only: the Expense the Bills (billIds) would claim past the higher of its Payment and its own Bills. */
+  readonly expenseId?: string;
   /** KeepWhich only: keeping the other Expense instead would be taken. */
   readonly keepOther?: true;
 };
@@ -1368,8 +1372,9 @@ function movedBack(expense: ExpenseState, attach: AttachMoves): Event[] | null {
   }
   // One a Reading reopened that something else had used up is used up again, at the amount it had (moved, above).
   for (const billId of attach.reopened ?? []) {
-    if (!bills.some((b) => b.id === billId && takesExcess(b))) return null;
-    events.push({ type: "BillCancelled", billId, expenseId: expense.id, reason: "used_up" });
+    const b = bills.find((b) => b.id === billId && takesExcess(b));
+    if (!b) return null;
+    events.push(...cancelBill(expense.id, b, "used_up"));
   }
   return events;
 }
@@ -1396,7 +1401,7 @@ function takenBack(slice: Pick<Slice, "pointedAt">, expense: ExpenseState, bill:
   const back: Event[] = [
     { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId: to.expenseId, over },
     attach.as === "onto"
-      ? { type: "BillDocumentDetached", ...at, restored: attach.before }
+      ? { type: "BillDocumentDetached", ...at, restored: attach.before, ...(slice.pointedAt?.some((p) => p.billId === bill.id && p.by === "parked") && { parkedTo: to.billId }) }
       : { type: "BillWithdrawn", ...at, amount: bill.amount!, ...repointed(slice, bill.id, to.billId) },
     ...movedBack(expense, attach)!,
   ];
@@ -1506,14 +1511,13 @@ function takeOff(expense: ExpenseState, paise: number, { splitFrom, grown, lefto
     if (!b || left <= 0) continue;
     const at = { billId: b.id, expenseId: expense.id };
     if (b.amount!.paise > left) events.push({ type: "ExpectedBillReduced", ...at, amount: { ...b.amount!, paise: b.amount!.paise - left } });
-    // A draft line used up comes off its Draft first, as a cancelled Bill does (the Draft goes with its last line, decide).
-    else events.push(...(b.claim === "draft" ? [{ type: "BillRemovedFromClaim" as const, ...at }] : []), { type: "BillCancelled", ...at, reason: "used_up" });
+    else events.push(...cancelBill(expense.id, b, "used_up"));
     left -= b.amount!.paise;
   }
   return events;
 }
 /** An Order's leftover claimed as a No bill (Claim without a bill). */
-const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId !== null;
+export const isLeftover = (b: BillState) => b.kind === "no_bill" && b.fromBillId !== null;
 /**
  * A Bill an invoice's excess may come off, or its Undo give back to: still waiting for its document, or a leftover No bill
  * off every sent Claim. One on a Draft Claim is lowered too, the change listed in the result (never claimed twice); one on a
@@ -1666,9 +1670,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const cancelled = command.type === "ExpectRefund" ? command.amount : remainder;
       const [refundId] = slice.newIds as [string];
       return ok([
-        cancelled.paise === remainder.paise // everything left is cancelled: the expected Bill goes, its Refund covers the remainder
-          ? { type: "BillCancelled", billId: bill.id, expenseId: expense.id, reason: "cancelled" }
-          : { type: "ExpectedBillReduced", billId: bill.id, expenseId: expense.id, amount: minus(remainder, cancelled) },
+        ...(cancelled.paise === remainder.paise // everything left is cancelled: the expected Bill goes, its Refund covers the remainder
+          ? cancelBill(expense.id, bill, "cancelled")
+          : [{ type: "ExpectedBillReduced" as const, billId: bill.id, expenseId: expense.id, amount: minus(remainder, cancelled) }]),
         { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: cancelled, reason: "cancelled" },
       ]);
     }
@@ -1681,9 +1685,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (stays(expense, bill)) return reject("invalid_transition");
       const [refundId] = slice.newIds as [string];
       return ok([
-        ...offDraft(expense.id, [bill]),
         // On a submitted Claim it stays on it, a line the university pays; any money owed back is sorted outside Dues (owner S1).
-        { type: "BillCancelled", billId: bill.id, expenseId: expense.id, reason: "returned" },
+        ...cancelBill(expense.id, bill, "returned"),
         { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: bill.amount, reason: "returned" },
       ]);
     }
@@ -1897,7 +1900,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         take(
           bill.claim === "reimbursed"
             ? [{ type: "BillLeftOnClaim", billId: id, expenseId: expense.id, reason: command.reason }]
-            : [...offDraft(expense.id, [bill]), { type: "BillCancelled", billId: id, expenseId: expense.id, reason: "cancelled" }],
+            : cancelBill(expense.id, bill, "cancelled"),
         );
       }
       // A Move above gave money back and reopened a Bill used up (reopenUsedUp): one nobody chose about, so not claimed, as
@@ -1905,7 +1908,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       take(
         after.expenses[expense.id]!.bills
           .filter((b) => !b.cancelled && events.some((e) => e.type === "ExpectedBillReopened" && e.billId === b.id))
-          .map((b): Event => ({ type: "BillCancelled", billId: b.id, expenseId: expense.id, reason: "cancelled" })),
+          .flatMap((b) => cancelBill(expense.id, b, "cancelled")),
       );
       take(
         expected
@@ -1949,8 +1952,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         if (!found.ok) return found;
         const { expense } = found;
         if (expense.kind !== "online" || expense.draft) return reject("invalid_transition");
-        // Under ₹10 the question is skipped, as below (decision 55).
+        // Under ₹10 only "Close the order?" is asked, whose yes is Not claiming: that much written off (decision 55).
         const open = openPart(expense);
+        const small = open > 0 && open < LEFTOVER_QUESTION_FROM.paise;
+        if (command.choice === "not_claiming" && small) return ok([{ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: "written_off", amount: { ...zero, paise: open } }]);
         if (command.choice !== "claim_without_bill" || open < LEFTOVER_QUESTION_FROM.paise) return rejectField("choice");
         return ok([leftover(expense, open, newId)]);
       }
@@ -2184,8 +2189,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         return { ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" };
       }
       // The last safety net (owner money rule: never claim the same money twice), whatever path lowered the Payment.
-      if (Object.values(slice.expenses).some((e) => e.bills.some((b) => b.claimId === claim.id) && claimedPast(e, claim.id))) {
-        return { ok: false, reason: "invalid_transition", detail: "over_payment" };
+      const past = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.claimId === claim.id) && claimedPast(e, (b) => b.claimId === claim.id));
+      if (past) {
+        const billIds = past.bills.filter((b) => b.claimId === claim.id).map((b) => b.id);
+        return { ok: false, reason: "invalid_transition", detail: "over_payment", expenseId: past.id, billIds };
       }
       const { total } = claimView(slice, claim.id)!;
       return ok(
@@ -2210,8 +2217,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         { type: "ClaimRecalled", ...claimRef(claim) },
         // A Bill left on it when its Expense closed (Don't claim it) is handled as on a draft: off it and cancelled.
         ...leftBills.flatMap(({ e, b }): Event[] => [
-          { type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id },
-          { type: "BillCancelled", billId: b.id, expenseId: e.id, reason: "cancelled" },
+          { type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id }, // off the Claim recalled (not yet a draft)
+          ...cancelBill(e.id, b, "cancelled"),
         ]),
         // One returned after it was sent, a line only as sent, comes off: its expected Refund covers it, so refiled it would count twice.
         ...onIt.filter(({ b }) => b.cancelled).map(({ e, b }): Event => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id })),
@@ -2573,6 +2580,7 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
   const block = blockOf(slice, found.expense, found.bill);
   if (block?.reason === "no_amount") return rejectField("amount");
   if (block?.reason === "bills_exceed_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason };
+  if (block?.reason === "over_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason, expenseId: block.expenseId, billIds: block.billIds };
   if (block) return { ok: false as const, ...block };
   if (draftMisfit(found.expense, fundId ?? found.expense.fundId) === "fund") return reject("invalid_transition"); // a Claim of another Fund
   return found;
@@ -2584,7 +2592,9 @@ export type FileBlock =
   | { readonly reason: "needs_description"; readonly field: "whatFor" }
   | { readonly reason: "no_amount" }
   /** A Same thing's kept Expense whose Bills show more than its Payment, by how much: corrected first (W3). */
-  | { readonly reason: "bills_exceed_payment"; readonly amount: Money };
+  | { readonly reason: "bills_exceed_payment"; readonly amount: Money }
+  /** Filed, these Bills would claim more of their Expense than the higher of its Payment and its own Bills (claimedPast). */
+  | { readonly reason: "over_payment"; readonly expenseId: string; readonly billIds: readonly string[] };
 
 /**
  * Home's question of claimableBill's rule, for a Bill on Ready to file: why filing would not take it now, null when it
@@ -2619,7 +2629,9 @@ function blockOf(slice: Slice, expense: ExpenseState, bill: BillState): FileBloc
   if (!described(expense.whatFor)) return { reason: "needs_description", field: "whatFor" };
   if (!claimableOf(expense, bill).amount) return { reason: "no_amount" };
   const over = overCovered(expense);
-  return over ? { reason: "bills_exceed_payment", amount: over } : null;
+  if (over) return { reason: "bills_exceed_payment", amount: over };
+  // Never the same money twice: checked here, so such a Bill never reaches a Draft to strand the rest of it at SubmitClaim.
+  return claimedPast(expense, (b) => b.id === bill.id || b.claim === "draft") ? { reason: "over_payment", expenseId: expense.id, billIds: [bill.id] } : null;
 }
 
 /**
@@ -2637,13 +2649,13 @@ function overCovered(expense: ExpenseState): Money | null {
 }
 
 /**
- * Whether filing this Claim would take the Expense's claims (its lines on a sent Claim and on this one) past the higher of
- * its Payment and its own Bills (every live Bill but a leftover No bill): the same money claimed twice (SubmitClaim).
+ * Whether filing would take the Expense's claims (its lines on a sent Claim and those `filing`) past the higher of its
+ * Payment and its own Bills (every live Bill but a leftover No bill): the same money claimed twice (blockOf, SubmitClaim).
  */
-function claimedPast(expense: ExpenseState, claimId: string) {
+function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
   if (!expense.amount) return false;
   const total = (bills: readonly BillState[]) => bills.reduce((t, b) => t + (claimableOf(expense, b).amount?.paise ?? 0), 0);
-  const claimed = total(expense.bills.filter((b) => b.claimId === claimId || locked(b)));
+  const claimed = total(expense.bills.filter((b) => filing(b) || locked(b)));
   return claimed > Math.max(expense.amount.paise, total(expense.bills.filter((b) => !b.cancelled && !isLeftover(b) && b.fulfilledOn)));
 }
 
@@ -2661,10 +2673,13 @@ function duplicateOf(slice: Slice, billId: string) {
  * sum, and the total, rounded up to the rupee (claims "Total rounded up"). Null when the Claim is not in the slice.
  */
 export function claimView(slice: Slice, claimId: string) {
-  if (!own(slice.claims ?? {}, claimId)) return null;
+  const claim = own(slice.claims ?? {}, claimId);
+  if (!claim) return null;
+  // A cancelled line is never counted on a Draft (cancelBill takes it off first; this is the second guard). On a sent Claim
+  // one returned since stays as sent, a line the university pays (ReturnBill).
   const lines = Object.values(slice.expenses).flatMap((e) =>
     e.bills
-      .filter((b) => b.claimId === claimId)
+      .filter((b) => b.claimId === claimId && !(b.cancelled && claim.status === "draft"))
       .map((b) => {
         const line = claimable(e, b.id);
         // Never a line without an amount: claimableBill refuses one, and no correction blanks an amount.
@@ -2752,8 +2767,17 @@ const moveOntoDraft = (slice: Slice, claimantId: string, fundId: string, expense
   return joining.length ? ontoDraft(slice, claimantId, fundId, joining.map((b) => ({ billId: b.id, expenseId }))) : [];
 };
 /** Each of these Bills on a Draft Claim comes off it: ready again, recording no Claim (claims "Draft edits only"). */
-const offDraft = (expenseId: string, bills: readonly BillState[]): Event[] =>
+const offDraft = (expenseId: string, bills: readonly BillState[]): Extract<Event, { type: "BillRemovedFromClaim" }>[] =>
   onDraftClaim(bills).map((b) => ({ type: "BillRemovedFromClaim", billId: b.id, expenseId }));
+/**
+ * The one way a Bill is cancelled: off its Draft Claim first (the Draft goes with its last line, decide), so a cancelled Bill
+ * never sits on a draft to be claimed beside what cancelled it (owner money rule: never the same money twice). Every
+ * BillCancelled is made here.
+ */
+const cancelBill = (expenseId: string, bill: BillState, reason: "cancelled" | "returned" | "used_up"): Extract<Event, { type: "BillCancelled" | "BillRemovedFromClaim" }>[] => [
+  ...offDraft(expenseId, [bill]),
+  { type: "BillCancelled", billId: bill.id, expenseId, reason },
+];
 
 /**
  * A Bill on a submitted Claim locks it and its Expense's fields (design §1). Recalled to draft, it no longer does. Only a

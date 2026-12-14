@@ -682,6 +682,21 @@ describe("UndoAttach and MoveAttach while something points at the Bill", () => {
     expect(await billRow(billId)).toBeUndefined();
     expect((await db.select().from(documentProblems).where(eq(documentProblems.paperlessId, parked)))[0]).toMatchObject({ billId: own.billId });
   });
+  // Fix round 2 item 4: the invoice landed on an existing Bill, which stays (waiting again): the parked document still
+  // follows the document (spec: SHALL), by Undo and by Move.
+  it.each(["UndoAttach", "MoveAttach"] as const)("a document parked as the same file of an invoice onto the expected Bill: %s, and the parked document names the document's new Bill", async (type) => {
+    const mickey = claimant();
+    const order = await logged(mickey, "online", 487000);
+    const other = await logged(mickey, "shop", 487000, "Duckburg Components", "Wire");
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 487000));
+    expect(billId).toBe(order.billId); // onto the expected Bill itself
+    const parked = paperlessId();
+    await books.documentHeldBy(parked, billId);
+    const result = await books.execute(mickey, { type, billId, toExpenseId: other.expenseId });
+    const landed = type === "UndoAttach" ? unmatched(result).billId : attachedBill(result);
+    expect(await billRow(billId)).toMatchObject({ paperlessId: null }); // waiting for its invoice again
+    expect((await db.select().from(documentProblems).where(eq(documentProblems.paperlessId, parked)))[0]).toMatchObject({ billId: landed });
+  });
   it("a Bill split off it: Move takes it, and that Bill now points at the Bill it landed on", async () => {
     const mickey = claimant();
     await logged(mickey, "online", 487000);
