@@ -585,8 +585,9 @@ export type Event =
   /** A correction moved more onto an Order's expected Bill; amount is its new remainder (ExpectedBillReduced's twin). */
   | { readonly type: "ExpectedBillIncreased"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
   /**
-   * sameFile: taken off its Draft Claim because another Claimant's upload of the same file made it a copy held by two (the
-   * first copy never wins, paybacks "Unlinked shared Bill blocks both Claimants"); its Link as payback? item says so.
+   * sameFile: taken off its Draft Claim because an upload made it a copy held by two: another Claimant's of the same file
+   * (the first copy never wins), or this one's onto its entry, the file or number another Claimant's (owner Q10; paybacks
+   * "Unlinked shared Bill blocks both Claimants"); its Link as payback? item says so.
    */
   | { readonly type: "BillRemovedFromClaim"; readonly billId: string; readonly expenseId: string; readonly sameFile?: true }
   | { readonly type: "BillAddedToClaim"; readonly billId: string; readonly expenseId: string; readonly claimId: string }
@@ -1174,11 +1175,15 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   // logged as any other.
   const entry = namedOpen && entryBill(namedOpen);
   if (entry && !locked(entry)) {
-    // A number or seller given to a Bill on a Claim passes the guard, as a Reading's does (entryAttached).
+    // A number or seller given to a Bill on a Claim passes the guard, as a Reading's does (entryAttached). Another
+    // Claimant's copy, held or claimed, never refuses the upload (owner Q10, 13 Dec 2026): the document is taken and the
+    // line comes off its draft, held by two (sameFile), the Payback prompt's to settle. The Claimant's own copy still refuses.
     const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
-    if (duplicate) return duplicate;
+    const another = duplicate && ("heldBy" in duplicate || "claimedBy" in duplicate);
+    if (duplicate && !another) return duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
-    return ok([attached], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
+    const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
+    return ok([attached, ...off], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
   }
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review

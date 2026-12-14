@@ -161,24 +161,47 @@ describe("Same file from two Claimants (owner Q10, 13 Dec 2026)", () => {
   };
   const claimOf = async (billId: string) => (await db.select({ claimId: bills.claimId }).from(bills).where(eq(bills.id, billId)))[0]?.claimId ?? null;
 
-  it("\"Add a bill\" onto a Draft Claim's entry asks the same-file rule: Mickey's ₹4,700 Bill was reimbursed, so Dexter's copy never goes on his Claim", async () => {
+  /**
+   * Mickey's ₹4,700 Bill holding a file (on a draft, or reimbursed), and Dexter's ₹4,700 No bill line on his Draft Claim;
+   * then the same file arrives for Dexter's entry ("Add a bill"), its number not read. Returns the upload's result.
+   */
+  const entryGetsMickeysFile = async (mickeys: "draft" | "reimbursed") => {
     const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const checksum = randomUUID().replaceAll("-", "").repeat(2);
     const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
     const mine = await holding(mickey, 470000, `ST-${randomInt(10 ** 9)}`, false, paperlessId);
     await db.insert(documents).values({ paperlessId, claimantId: mickey.claimantId, billId: mine.billId, checksum });
-    const claimId = await onClaim(mickey, [mine.billId], true);
-    ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-11-28" }));
-    // Dexter's ₹4,700 No bill line on his Draft Claim, and the same file, its number not read.
+    const claimId = await onClaim(mickey, [mine.billId], mickeys === "reimbursed");
+    if (mickeys === "reimbursed") ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-11-28" }));
     const [e, b] = ok(await books.execute(dexter, { type: "LogNoBillEntry", kind: "shop", amount: rupees(470000), paidOn: "2026-11-19", whatFor: "Stepper motors", payee: "Sample Tools" })).events;
     if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected an entry");
     await onClaim(dexter, [b.billId]);
-    const added = await books.execute(
+    const upload = await books.execute(
       { ...dexter, via: "intake" },
       { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), checksum, read: { type: "bill", total: rupees(470000), billDate: "2026-11-21", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: e.expenseId }, billKind: "invoice" },
     );
-    expect(added).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Mickey" });
-    expect((await db.select().from(bills).where(eq(bills.id, b.billId)))[0]).toMatchObject({ kind: "no_bill", paperlessId: null });
+    return { mickey, dexter, mine, entry: b.billId, upload };
+  };
+
+  it("\"Add a bill\" onto a Draft Claim's entry with a file Mickey holds is taken in (owner Q10): Dexter's line comes off his draft, said in his result, and both are asked \"Link as payback?\"", async () => {
+    const { mickey, dexter, mine, entry, upload } = await entryGetsMickeysFile("draft");
+    const taken = ok(upload);
+    expect(taken.events).toContainEqual(expect.objectContaining({ type: "BillRemovedFromClaim", billId: entry, sameFile: true }));
+    // Mickey's first copy comes off his draft too, never shown in Dexter's result (PB4).
+    expect(taken.events.some((e) => "billId" in e && e.billId === mine.billId)).toBe(false);
+    expect([await claimOf(entry), await claimOf(mine.billId)]).toEqual([null, null]);
+    expect((await db.select().from(bills).where(eq(bills.id, entry)))[0]).toMatchObject({ kind: "invoice", paperlessId: expect.any(Number), takenOffDraft: true });
+    expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: entry, heldBy: "Mickey", next: "mark_payback", takenOffDraft: true })]);
+    expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: mine.billId, heldBy: "Dexter", next: "mark_payback", takenOffDraft: true })]);
+  });
+
+  it("\"Add a bill\" onto a Draft Claim's entry with a file Mickey was reimbursed for is taken in, but off any draft and never claimable", async () => {
+    const { dexter, mine, entry, upload } = await entryGetsMickeysFile("reimbursed");
+    expect(ok(upload).events).toContainEqual(expect.objectContaining({ type: "BillRemovedFromClaim", billId: entry, sameFile: true }));
+    expect(await claimOf(entry)).toBeNull();
+    expect(await claimOf(mine.billId)).not.toBeNull();
+    expect((await db.select().from(bills).where(eq(bills.id, entry)))[0]).toMatchObject({ kind: "invoice", paperlessId: expect.any(Number), takenOffDraft: true });
+    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [entry] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", claimedBy: "Mickey" });
   });
 
   it("SubmitClaim is the last safety net: a Draft Claim holding a copy another Claimant holds by file is refused, naming the Bill", async () => {
