@@ -2,6 +2,7 @@
 // shared secret and enqueues the document; the worker takes one job at a time (PR #56: reads hold one lock per host).
 import { timingSafeEqual } from "node:crypto";
 import type { PgBoss } from "pg-boss";
+import type { DocumentReason } from "@/src/books/books";
 import type { Job } from "@/src/books/core";
 import type { createIntake } from "./intake";
 
@@ -68,10 +69,32 @@ export async function sweepSignedOut(books: { setReaderSignedOut(signedOut: bool
   for (const paperlessId of await books.queueAwaitingReader()) await sendIntake(boss, paperlessId, SWEEP_PRIORITY);
 }
 
-/** A job pg-boss gave up on (the dead letter): noted for an admin, never dropped; the worker log holds its error. */
-export async function runDeadIntakeJob(books: { documentNotTaken(paperlessId: number, reason: string): Promise<void> }, job: IntakeJob) {
-  console.error(`intake: document ${job.paperlessId} failed past its retries; an admin sees it`);
-  await books.documentNotTaken(job.paperlessId, "failed");
+/**
+ * A job pg-boss gave up on (the dead letter): noted for an admin, never dropped, and logged with the error pg-boss kept
+ * from its last try (sourceOutput), so whoever runs the server finds it by the document's number. Only the error's
+ * message: never its stack or the document.
+ */
+export async function runDeadIntakeJob(books: { documentNotTaken(paperlessId: number, reason: DocumentReason): Promise<void> }, job: { data: IntakeJob; sourceOutput: object | null }) {
+  const message = (job.sourceOutput as { message?: unknown } | null)?.message;
+  const error = typeof message === "string" && message ? message.slice(0, 500) : "none recorded";
+  console.error(`intake: document ${job.data.paperlessId} failed past its retries; an admin sees it. Error: ${error}`);
+  await books.documentNotTaken(job.data.paperlessId, "failed");
+}
+
+/** A paperless document's number as an operator typed it: a whole positive number, else null. */
+export const documentNumber = (text: string | undefined) => (text && /^\s*\d+\s*$/.test(text) && Number(text) > 0 && Number.isSafeInteger(Number(text)) ? Number(text) : null);
+
+/**
+ * intake-resend (scripts/intake-resend.ts; books.ts RESEND_COMMAND): a document an admin's item says Dues could not take
+ * is sent to Intake again once its cause is fixed, as paperless's webhook sent it (Document Added fires once). Only a
+ * document Dues has a note on, and not one taken since; a job already waiting for it is not doubled (sendIntake's key).
+ */
+export async function resendIntake(books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, paperlessId: number) {
+  const doc = `Paperless document #${paperlessId}`;
+  if (await books.documentTaken(paperlessId)) return { sent: false, message: `${doc} is already in Dues, so nothing was sent.` };
+  if ((await books.documentProblem(paperlessId)) === null) return { sent: false, message: `Dues has no note on ${doc}, so nothing was sent. Check the number: it is the one in the admin's item.` };
+  if ((await sendIntake(boss, paperlessId)) === null) return { sent: false, message: `${doc} is already waiting to be taken in, so nothing more was sent.` };
+  return { sent: true, message: `${doc} is sent to Dues again; the worker takes it in shortly.` };
 }
 
 /** The header paperless's webhook workflow sends the shared secret in (task 3.13 sets it up). */

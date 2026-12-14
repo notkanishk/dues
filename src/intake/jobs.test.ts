@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { createIntake, IntakeOutcome } from "./intake";
-import { type IntakeJob, INTAKE_QUEUE, NEW_BILL_PRIORITY, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, SWEEP_PRIORITY, sweepSignedOut, webhook } from "./jobs";
+import { documentNumber, type IntakeJob, INTAKE_QUEUE, NEW_BILL_PRIORITY, resendIntake, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, SWEEP_PRIORITY, sweepSignedOut, webhook } from "./jobs";
 
 // The paperless webhook and the intake job (task 3.8; PR #56 "What 3.7 must wire"). No database: fakes only.
 
@@ -96,9 +96,59 @@ describe("intake job", () => {
     expect(sent).toEqual([]);
   });
 
-  it("a job pg-boss gave up on is left for an admin, never dropped", async () => {
+  it("a job pg-boss gave up on is left for an admin, never dropped, and its error is logged with the document's number", async () => {
     const noted: [number, string][] = [];
-    await runDeadIntakeJob({ documentNotTaken: async (id: number, reason: string) => void noted.push([id, reason]) }, { paperlessId: 7, attempt: 1 });
-    expect(noted).toEqual([[7, "failed"]]);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sourceOutput = { name: "Error", message: "intake: paperless forbidden for document 7", stack: "Error: at take (intake.ts:1)" };
+      await runDeadIntakeJob({ documentNotTaken: async (id, reason) => void noted.push([id, reason]) }, { data: { paperlessId: 7, attempt: 1 }, sourceOutput });
+      await runDeadIntakeJob({ documentNotTaken: async (id, reason) => void noted.push([id, reason]) }, { data: { paperlessId: 8, attempt: 1 }, sourceOutput: null });
+      expect(logged.mock.calls).toEqual([
+        ["intake: document 7 failed past its retries; an admin sees it. Error: intake: paperless forbidden for document 7"],
+        ["intake: document 8 failed past its retries; an admin sees it. Error: none recorded"],
+      ]);
+    } finally {
+      logged.mockRestore();
+    }
+    expect(noted).toEqual([[7, "failed"], [8, "failed"]]);
+  });
+});
+
+describe("intake-resend: an operator sends a document Dues could not take to Intake again", () => {
+  const boss = (waiting = false) => {
+    const sent: { name: string; data: unknown; options: unknown }[] = [];
+    return { sent, boss: { createQueue: async () => {}, send: async (name: string, data?: object | null, options?: object) => (sent.push({ name, data, options }), waiting ? null : "id") } as never };
+  };
+  const books = (notes: Record<number, string>, taken: number[] = []) => ({
+    documentTaken: async (id: number) => taken.includes(id),
+    documentProblem: async (id: number) => notes[id] ?? null,
+  });
+
+  it("sends a noted document's first job, as the webhook would", async () => {
+    const { sent, boss: b } = boss();
+    expect(await resendIntake(books({ 12: "paperless_unavailable" }), b, 12)).toEqual({ sent: true, message: "Paperless document #12 is sent to Dues again; the worker takes it in shortly." });
+    expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 12, attempt: 1, priority: NEW_BILL_PRIORITY }, options: { singletonKey: "document:12", priority: NEW_BILL_PRIORITY } }]);
+  });
+
+  it("refuses, plainly, a document Dues has no note on, sending nothing", async () => {
+    const { sent, boss: b } = boss();
+    expect(await resendIntake(books({}), b, 99)).toEqual({ sent: false, message: "Dues has no note on Paperless document #99, so nothing was sent. Check the number: it is the one in the admin's item." });
+    expect(sent).toEqual([]);
+  });
+
+  it("does nothing for a document already taken", async () => {
+    const { sent, boss: b } = boss();
+    expect(await resendIntake(books({ 12: "Expense ID on the bill isn't one of yours" }, [12]), b, 12)).toEqual({ sent: false, message: "Paperless document #12 is already in Dues, so nothing was sent." });
+    expect(sent).toEqual([]);
+  });
+
+  it("says so when a job for it already waits: nothing doubled", async () => {
+    const { boss: b } = boss(true);
+    expect(await resendIntake(books({ 12: "queued" }), b, 12)).toEqual({ sent: false, message: "Paperless document #12 is already waiting to be taken in, so nothing more was sent." });
+  });
+
+  it("reads only a whole positive number as the document", () => {
+    expect(["12", " 12 "].map(documentNumber)).toEqual([12, 12]);
+    expect(["", "0", "-3", "1.5", "12abc", "#12", undefined].map(documentNumber)).toEqual([null, null, null, null, null, null, null]);
   });
 });

@@ -10,16 +10,22 @@ The system SHALL receive a webhook from paperless-ngx for every added document, 
 #### Scenario: Owner matched by email only
 - **WHEN** the document's paperless-ngx owner has the email of exactly one Claimant, ignoring case
 - **THEN** that Claimant is the owner
-- **AND** an owner with no email, an email no Claimant has, or one several Claimants share is an unknown owner; the email's local part or a similar address never decides
+- **AND** an owner with no email, an email no Claimant has, or one several Claimants share is no match, each told apart for an admin (owner N1, 15 Dec 2026); the email's local part or a similar address never decides
 
 #### Scenario: Unknown owner
 - **WHEN** a webhook announces a document whose owner is not a Claimant
 - **THEN** the system creates nothing from it
-- **AND** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it (never a code), until it is taken
+- **AND** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it (never a code), until it is taken: no owner in Paperless, an owner with no email, an email no one in Dues has (the owner signs in to Dues once), or one several people in Dues share (each gets their own email) each have their own sentence
 
 #### Scenario: Never dropped
 - **WHEN** a document cannot be taken: Books refuses it, paperless-ngx stays unavailable past a bounded number of tries, or its job fails past its retries
 - **THEN** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it, or that nothing is needed; a reason with no words of its own gets a safe generic sentence, never its code (owner N1, 15 Dec 2026)
+- **AND** a job that failed past its retries has its error logged by the worker on a line naming the document, and its sentence says so
+
+#### Scenario: Sent again
+- **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the only way, since paperless calls Dues once per document
+- **THEN** the document is sent to Intake again as a new one, and its sentence names that command
+- **AND** a document Dues has no note on, or has taken since, is refused plainly and nothing is sent; a job already waiting for it is not doubled
 
 #### Scenario: Repeated webhook
 - **WHEN** the same document ID is announced twice
@@ -141,6 +147,8 @@ The system SHALL consult duplicate-guard before attaching a Bill, and a file alr
 #### Scenario: Same file twice
 - **WHEN** a document with the checksum of a file already linked to a Bill of the same Claimant arrives
 - **THEN** it is not attached to a second Bill and the Claimant is told which Bill holds it
+- **AND** an admin sees "Same file as bill R", saying nothing is needed
+- **AND** once the Expense holding that Bill is deleted, the admin sees "Waiting to be taken in" until Dues takes the document in
 
 #### Scenario: Same file from two people
 - **WHEN** a document with the checksum of a file already linked to another Claimant's Bill arrives
@@ -178,7 +186,7 @@ The system SHALL attach a document carrying the Expense ID custom field directly
 #### Scenario: Expense ID that is not the Claimant's
 - **WHEN** a document carries an Expense ID that is another Claimant's or no Expense's
 - **THEN** it is matched as if it named none
-- **AND** an admin sees "Expense ID on the bill isn't one of yours" for it
+- **AND** an admin sees "Check Paperless document #N" for it, saying Dues ignored its Expense ID field and matched it as usual
 
 ### Requirement: Intake channels
 The system SHALL treat documents from the phone uploader share menu, web upload, a per-Claimant mail rule and the maintainer's folder drop identically once they reach paperless-ngx.

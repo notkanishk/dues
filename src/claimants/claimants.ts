@@ -102,15 +102,15 @@ export async function sessionActor(db: NodePgDatabase, claimantId: string, at: D
 }
 
 /**
- * The Claimant a paperless user stands for (design §7; document-intake "Owner decides the Claimant"): the one whose email
- * is the paperless user's, whole and ignoring case. Null for no email, no such Claimant, or several: a document is never
- * filed under a guessed Claimant, so never by the email's local part or a lookalike domain.
+ * The Claimants a paperless user could stand for (design §7; document-intake "Owner decides the Claimant"): the one whose email
+ * is the paperless user's, whole and ignoring case. Returns at most two: none, the one, or two of several (Intake parks
+ * those, never guessing), so never by the email's local part or a lookalike domain.
  */
-export async function claimantForPaperlessUser(db: NodePgDatabase, email: string | null): Promise<string | null> {
-  const wanted = email?.trim().toLowerCase();
-  if (!wanted) return null;
+export async function claimantsForPaperlessUser(db: NodePgDatabase, email: string): Promise<string[]> {
+  const wanted = email.trim().toLowerCase();
+  if (!wanted) return [];
   const rows = await db.select({ id: claimants.id }).from(claimants).where(sql`lower(${claimants.email}) = ${wanted}`).limit(2);
-  return rows.length === 1 ? rows[0]!.id : null;
+  return rows.map((r) => r.id);
 }
 
 /** The dev demo login's people: fictional, one per access outcome. */

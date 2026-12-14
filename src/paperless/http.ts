@@ -164,6 +164,7 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       if (!root) return mismatch(`document ${id} has no root version`);
       const document: PaperlessDocument = {
         id: d.id,
+        owner: d.owner,
         ownerEmail: owner.value?.email?.trim() || null,
         checksum: root.checksum,
         mime: d.mime_type,
