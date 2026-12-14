@@ -510,9 +510,9 @@ describe("Intake: the same file read once", () => {
     const dexter = await claimant();
     // Were it read, it would be "couldn't read": the values below can only come from the first Reading.
     const two = arrives(dexter.username, { status: "contract_mismatch", reason: "invalid" }, { type: "Invoice", checksum: docs.get(one)!.checksum });
-    const before = extracts;
+    const readsSoFar = extracts;
     expect(await handle(two)).toMatchObject({ kind: "logged" });
-    expect(extracts).toBe(before); // no paid read
+    expect(extracts).toBe(readsSoFar); // no paid read
     expect(await billOf(two)).toMatchObject({ amountPaise: 53000, billDate: "2026-12-03", vendor: "Sample Tools", billNo: (await billOf(one))!.billNo });
     expect(await db.select().from(readings).where(eq(readings.paperlessId, two))).toEqual([
       expect.objectContaining({ checksum: docs.get(one)!.checksum, extractor: "scripted", model: "none", version: "1", by: "provider", claimantId: dexter.actor.claimantId }),
@@ -523,9 +523,9 @@ describe("Intake: the same file read once", () => {
     await firstCopy();
     const dexter = await claimant();
     const two = arrives(dexter.username, invoice(), { type: "Invoice" });
-    const before = extracts;
+    const readsSoFar = extracts;
     expect(await handle(two)).toMatchObject({ kind: "logged" });
-    expect(extracts).toBe(before + 1);
+    expect(extracts).toBe(readsSoFar + 1);
   });
 
   it("the same file is read again by another version of the reader", async () => {
@@ -538,7 +538,7 @@ describe("Intake: the same file read once", () => {
     expect(asked).toBe(1);
   });
 
-  it("a reused Reading is logged while the reader is signed out", async () => {
+  it("while the reader is signed out the document waits, even when the same file was read before", async () => {
     const one = await firstCopy();
     const dexter = await claimant();
     const two = arrives(dexter.username, { status: "contract_mismatch", reason: "invalid" }, { type: "Invoice", checksum: docs.get(one)!.checksum });
@@ -546,8 +546,8 @@ describe("Intake: the same file read once", () => {
     await out.read({ images: [], pages: [] }, 1); // refused: signed out from now on
     expect(out.signedOut).toBe(true);
     const signedOut = createIntake({ books, readings: createReadings(db), claimantFor, paperless, reader: out, pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
-    expect(await signedOut.handleDocument(two, 1)).toMatchObject({ kind: "logged" });
-    expect(await billOf(two)).toMatchObject({ amountPaise: 53000, vendor: "Sample Tools" });
+    expect(await signedOut.handleDocument(two, 1)).toMatchObject({ kind: "deferred", reason: "signed_out" });
+    expect(await billOf(two)).toBeUndefined();
   });
 });
 

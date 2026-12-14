@@ -54,7 +54,7 @@ export function createReadings(db: NodePgDatabase) {
      * holds the same file holds the same values. Pulled Readings only; a pushed one is a Claimant's own.
      */
     // ponytail: no index on readings.checksum; a scan is fine at a lab's volume, add one if this shows up slow.
-    async readBefore(checksum: string, source: ReaderSource): Promise<RawExtraction | null> {
+    async earlierReading(checksum: string, source: ReaderSource): Promise<RawExtraction | null> {
       const [row] = await db
         .select({ extraction: readings.extraction })
         .from(readings)
