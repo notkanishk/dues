@@ -224,8 +224,11 @@ export type BillCloseChoice =
 export type CloseOrder = { readonly type: "CloseOrder"; readonly choice: CloseChoice } & ({ readonly billId: string } | { readonly expenseId: string });
 export type CloseChoice = "refund_coming" | "claim_without_bill" | "not_claiming";
 const CLOSE_CHOICES: readonly string[] = ["refund_coming", "claim_without_bill", "not_claiming"] satisfies CloseChoice[];
-/** Undoes CloseOrder from the Order page (W2.9): what it made is taken back and the remainder is expected again. */
-export type UndoCloseOrder = { readonly type: "UndoCloseOrder"; readonly billId: string };
+/**
+ * Undoes CloseOrder from the Order page (W2.9): what it made is taken back and the remainder is expected again. Named by
+ * its Order (expenseId), the leftover under ₹10 its "Close the order?" wrote off is open again.
+ */
+export type UndoCloseOrder = { readonly type: "UndoCloseOrder" } & ({ readonly billId: string } | { readonly expenseId: string });
 /**
  * "Move to another payment" (W2.9): a Fulfilled Bill belongs to another of the Claimant's Expenses. While either Expense
  * still expects goods, its expected Bill takes the difference (moving it back undoes an auto-attach's split).
@@ -657,9 +660,10 @@ export type Event =
   | { readonly type: "ExpenseRestored"; readonly expenseId: string }
   /**
    * A close that keeps a Bill (D2): the Open amount left once the other Bills are cancelled or
-   * moved joins Σ written off, with the close reason.
+   * moved joins Σ written off, with the close reason. leftover: "Close the order?" on an Order's leftover under ₹10 with
+   * no Bill expected (CloseOrder by its Order), which its Undo takes back (LeftoverWriteOffWithdrawn).
    */
-  | { readonly type: "ExpenseRemainderWrittenOff"; readonly expenseId: string; readonly reason: CloseReason; readonly amount: Money }
+  | { readonly type: "ExpenseRemainderWrittenOff"; readonly expenseId: string; readonly reason: CloseReason; readonly amount: Money; readonly leftover?: true }
   /** "No more invoices": the expected Bill stops waiting; amount is the remainder it held. */
   | { readonly type: "ExpectedBillClosedOut"; readonly billId: string; readonly expenseId: string; readonly choice: CloseChoice; readonly amount: Money }
   /** Not claiming: the closed-out remainder joins Σ written off. */
@@ -672,6 +676,7 @@ export type Event =
    */
   | { readonly type: "BillWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money; readonly repointTo?: string }
   | { readonly type: "RemainderWriteOffWithdrawn"; readonly billId: string; readonly expenseId: string; readonly amount: Money }
+  | { readonly type: "LeftoverWriteOffWithdrawn"; readonly expenseId: string; readonly amount: Money }
   | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string }
   // Payback links (owner PB1–PB6). Each changes one Claimant's books, named by expenseId, so its audit entry is theirs (D6).
   | { readonly type: "MarkedAsPayback"; readonly expenseId: string }
@@ -921,6 +926,8 @@ export type ExpenseState = {
   refunds: RefundState[];
   /** Σ written off: Refunds written off on closing, and remainders "Not claiming" closed out (W2.9). */
   writtenOff: Money;
+  /** The part of writtenOff an Order's "Close the order?" wrote off with no Bill expected, its Undo's; absent: none. */
+  leftoverWrittenOff?: Money;
 };
 /**
  * Who holds what blocks a Bill, when that is another Claimant (duplicate-guard "Cross-Claimant disclosure"): already claimed
@@ -1957,7 +1964,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // Under ₹10 only "Close the order?" is asked, whose yes is Not claiming: that much written off (decision 55).
         const open = openPart(expense);
         const small = open > 0 && open < LEFTOVER_QUESTION_FROM.paise;
-        if (command.choice === "not_claiming" && small) return ok([{ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: "written_off", amount: { ...zero, paise: open } }]);
+        if (command.choice === "not_claiming" && small) {
+          return ok([{ type: "ExpenseRemainderWrittenOff", expenseId: expense.id, reason: "written_off", amount: { ...zero, paise: open }, leftover: true }]);
+        }
         if (command.choice !== "claim_without_bill" || open < LEFTOVER_QUESTION_FROM.paise) return rejectField("choice");
         return ok([leftover(expense, open, newId)]);
       }
@@ -1979,6 +1988,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok([{ type: "ExpectedBillClosedOut", ...at, choice: command.choice, amount: remainder }, made]);
     }
     case "UndoCloseOrder": {
+      if ("expenseId" in command) {
+        // Its leftover written off, all of it: open again, whatever the Payment did since (never stranded, never twice).
+        const expense = own(slice.expenses, command.expenseId);
+        if (!expense) return reject("not_found");
+        const amount = expense.leftoverWrittenOff;
+        if (!amount?.paise || expense.closedReason || expense.deleted) return reject("invalid_transition");
+        return ok([{ type: "LeftoverWriteOffWithdrawn", expenseId: expense.id, amount }]);
+      }
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       const { expense, bill } = found;
@@ -3192,7 +3209,12 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "ExpenseRemainderWrittenOff": {
       const expense = slice.expenses[event.expenseId]!;
-      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: sum([expense.writtenOff, event.amount]) } } };
+      const leftover = event.leftover && { leftoverWrittenOff: sum([expense.leftoverWrittenOff ?? zero, event.amount]) };
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: sum([expense.writtenOff, event.amount]), ...leftover } } };
+    }
+    case "LeftoverWriteOffWithdrawn": {
+      const expense = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, writtenOff: minus(expense.writtenOff, event.amount), leftoverWrittenOff: zero } } };
     }
     case "ExpenseClosed": {
       const expense = slice.expenses[event.expenseId]!;

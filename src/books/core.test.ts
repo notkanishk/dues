@@ -4644,7 +4644,7 @@ describe("auto-attach Undo and Move", () => {
     const delivered = { expenses: { "e-1": order({ id: "e-1", bills: [bill({ id: "w-1", amount: rupees(487000), fulfilledOn: "2026-11-19" })] }) }, newIds: [] } as Slice;
     const read = invoiceOn(delivered, 486900, 41, ["n-1", "b-1"]);
     const closed = run({ ...read.after, candidates: undefined, newIds: ["n-9"] }, { type: "CloseOrder", expenseId: "e-1", choice: "not_claiming" });
-    expect(closed.events).toEqual([{ type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(100) }]);
+    expect(closed.events).toEqual([{ type: "ExpenseRemainderWrittenOff", expenseId: "e-1", reason: "written_off", amount: rupees(100), leftover: true }]);
     expect(deriveExpense(closed.after.expenses["e-1"]!).openAmount).toEqual(rupees(0));
     const reimbursed = { ...closed.after, expenses: { "e-1": { ...closed.after.expenses["e-1"]!, bills: closed.after.expenses["e-1"]!.bills.map((b) => ({ ...b, claim: "reimbursed" as const, claimId: "c-1" })) } } };
     expect(deriveExpense(reimbursed.expenses["e-1"]!).status).toBe("settled");

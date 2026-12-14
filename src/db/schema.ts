@@ -292,7 +292,8 @@ export const refunds = pgTable(
 // A row names exactly one of: a Refund written off on closing (refund_id), the expected Bill whose remainder "Not
 // claiming" closed (bill_id, W2.9; undo of Not claiming removes that row), or the close reason of a close that kept a
 // Bill and wrote off the Open amount left (close_reason; expense-tracking "Closing an Expense" (D2)). Migration 0019
-// loosened write_offs_names_one from two kinds to these three.
+// loosened write_offs_names_one from two kinds to these three. leftover: a close_reason row "Close the order?" wrote off for
+// an Order's leftover under ₹10 with no Bill expected (CloseOrder by its Order), the one its Undo removes.
 export const writeOffs = pgTable(
   "write_offs",
   {
@@ -301,6 +302,7 @@ export const writeOffs = pgTable(
     refundId: uuid("refund_id").unique(), // a Refund is written off once, and only on its own Expense (the key below)
     billId: uuid("bill_id").unique(), // an expected Bill's remainder likewise, once and on its own Expense
     closeReason: text("close_reason"),
+    leftover: boolean("leftover").notNull().default(false),
     amountPaise: amountPaise().notNull(),
     currency: currency(),
     createdAt: createdAt(),
@@ -309,6 +311,7 @@ export const writeOffs = pgTable(
     check("write_offs_amount", sql`${t.amountPaise} > 0`),
     check("write_offs_names_one", sql`num_nonnulls(${t.refundId}, ${t.billId}, ${t.closeReason}) = 1`),
     check("write_offs_close_reason", sql`${t.closeReason} in (${closeReasons})`),
+    check("write_offs_leftover", sql`not ${t.leftover} or ${t.closeReason} = 'written_off'`),
     foreignKey({ name: "write_offs_refund_expense_fk", columns: [t.refundId, t.expenseId], foreignColumns: [refunds.id, refunds.expenseId] }),
     foreignKey({ name: "write_offs_bill_expense_fk", columns: [t.billId, t.expenseId], foreignColumns: [bills.id, bills.expenseId] }),
     index("write_offs_expense_id_idx").on(t.expenseId),

@@ -201,7 +201,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         whileSent: r.whileSent,
         writtenOff: writeOffRows.some((w) => w.refundId === r.id),
       }));
-    const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id).map((w) => money(w.amountPaise, w.currency)!);
+    const ownWriteOffs = writeOffRows.filter((w) => w.expenseId === row.id);
+    const leftover = ownWriteOffs.filter((w) => w.leftover).map((w) => money(w.amountPaise, w.currency)!);
     const state: ExpenseState = {
       id: row.id,
       claimantId: row.claimantId,
@@ -228,7 +229,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       paymentMethodId: row.paymentMethodId,
       bills: ownBills,
       refunds: ownRefunds,
-      writtenOff: sum(ownWriteOffs), // Σ written off (FUNCTIONAL §1), every row summed
+      writtenOff: sum(ownWriteOffs.map((w) => money(w.amountPaise, w.currency)!)), // Σ written off (FUNCTIONAL §1), every row summed
+      ...(leftover.length && { leftoverWrittenOff: sum(leftover) }),
     };
     return { row, bills: ownBills, refunds: ownRefunds, state };
   });
@@ -265,11 +267,12 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [1, await expenseOf(tx, bills, command.billId)];
     case "CloseOrder": // by its expected Bill, or by the Order for what nothing covers
       return [1, "billId" in command ? await expenseOf(tx, bills, command.billId) : [command.expenseId]];
+    case "UndoCloseOrder": // by its closed-out Bill, or by the Order for its leftover written off
+      return [0, "billId" in command ? await expenseOf(tx, bills, command.billId) : [command.expenseId]];
     case "CorrectBill":
     case "ConfirmDiffers":
     case "ConfirmFields":
     case "ReviseExtraction":
-    case "UndoCloseOrder":
     case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
     case "RaiseCheck": // the Expenses it names load under their owners' locks, as MoveBill's target does
@@ -900,6 +903,7 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseDeleted":
     case "ExpenseRestored":
     case "ExpenseRemainderWrittenOff":
+    case "LeftoverWriteOffWithdrawn":
     case "PaybackLinked":
     case "PaybackLinkUndone":
     case "MarkedAsPayback":
@@ -1236,6 +1240,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.insert(writeOffs).values({
         expenseId: event.expenseId,
         closeReason: event.reason,
+        leftover: event.leftover ?? false,
         amountPaise: event.amount.paise,
         currency: event.amount.currency,
         createdAt: at,
@@ -1244,6 +1249,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     // Undo takes the row back; the audit log keeps that it existed (design D2).
     case "RemainderWriteOffWithdrawn":
       await tx.delete(writeOffs).where(eq(writeOffs.billId, event.billId));
+      return;
+    case "LeftoverWriteOffWithdrawn":
+      await tx.delete(writeOffs).where(and(eq(writeOffs.expenseId, event.expenseId), eq(writeOffs.leftover, true)));
       return;
     case "RefundWithdrawn":
       await tx.delete(refunds).where(eq(refunds.id, event.refundId));

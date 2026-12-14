@@ -667,6 +667,47 @@ describe("Claim without a bill with nothing expected (CloseOrder by its Order)",
     ok(await books.execute(mickey, { type: "UndoCloseOrder", billId: noBill }));
     expect(await billRow(noBill)).toBeUndefined();
   });
+
+  // Final verify of PR #76, item 2: "Each choice SHALL be undoable", the under-₹10 write-off by its Order too.
+  const smallLeftover = async () => {
+    const mickey = claimant();
+    const paise = randomInt(300000, 900000);
+    const order = await logged(mickey, "online", paise);
+    expect(attachedBill(await invoice(mickey, paperlessId(), paise))).toBe(order.billId); // covered in full, nothing expected
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: order.expenseId, amount: rupees(paise + 500) }));
+    const written = ok(await books.execute(mickey, { type: "CloseOrder", expenseId: order.expenseId, choice: "not_claiming" }));
+    expect(written.events).toEqual([{ type: "ExpenseRemainderWrittenOff", expenseId: order.expenseId, reason: "written_off", amount: rupees(500), leftover: true }]);
+    return { mickey, paise, order };
+  };
+  const openOf = async (actor: Actor, expenseId: string) => {
+    const read = await books.expense(actor, expenseId);
+    if (!read.ok) throw new Error("expected the Expense");
+    return read.expense.openAmount;
+  };
+  it("₹5.00 left with nothing expected, Close the order (Not claiming), then Undo: the ₹5.00 is open again and asked again; a second Undo is refused", async () => {
+    const { mickey, order } = await smallLeftover();
+    expect(await openOf(mickey, order.expenseId)).toEqual(rupees(0));
+    expect(ok(await books.execute(mickey, { type: "UndoCloseOrder", expenseId: order.expenseId })).events).toEqual([
+      { type: "LeftoverWriteOffWithdrawn", expenseId: order.expenseId, amount: rupees(500) },
+    ]);
+    expect(await openOf(mickey, order.expenseId)).toEqual(rupees(500));
+    expect(await books.execute(mickey, { type: "UndoCloseOrder", expenseId: order.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
+    ok(await books.execute(mickey, { type: "CloseOrder", expenseId: order.expenseId, choice: "not_claiming" })); // and can be answered again
+    expect(await openOf(mickey, order.expenseId)).toEqual(rupees(0));
+  });
+  it("written off, then the Payment corrected up ₹3.00 and down below the bill: Undo takes back exactly the ₹5.00 written off, never stranded or doubled", async () => {
+    const { mickey, paise, order } = await smallLeftover();
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: order.expenseId, amount: rupees(paise + 800) }));
+    expect(await openOf(mickey, order.expenseId)).toEqual(rupees(300));
+    ok(await books.execute(mickey, { type: "UndoCloseOrder", expenseId: order.expenseId }));
+    expect(await openOf(mickey, order.expenseId)).toEqual(rupees(800)); // the whole uncovered part, written off nowhere
+    // Corrected back down to the invoice: the ₹5.00 written off now overshoots; Undo leaves the Order exactly covered.
+    const other = await smallLeftover();
+    ok(await books.execute(other.mickey, { type: "CorrectExpense", expenseId: other.order.expenseId, amount: rupees(other.paise) }));
+    expect(await openOf(other.mickey, other.order.expenseId)).toEqual(rupees(-500));
+    ok(await books.execute(other.mickey, { type: "UndoCloseOrder", expenseId: other.order.expenseId }));
+    expect(await openOf(other.mickey, other.order.expenseId)).toEqual(rupees(0));
+  });
 });
 
 // Fix round 1 P2: an automatic attach's Bill split off or added goes on Undo and Move; what points at it follows the
