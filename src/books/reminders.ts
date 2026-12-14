@@ -194,9 +194,13 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const askable = (billId: string) => snapshot.expenses.some((e) => e.bills.some((b) => b.id === billId && linkable(e, b)));
   // The offer's own gate (core OfferPaybackLink): the Payback's Expense a draft or closed refuses it.
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
-  for (const s of snapshot.shared ?? [])
+  for (const s of snapshot.shared ?? []) {
+    const asked = s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId);
+    // A pair one side of which is claimed already (a submitted or reimbursed Claim) is not asked "Link as payback?": the
+    // other copy is blocked as "claimed by", on Ready to file as in the refusal. An offer already made is still answered.
+    if (s.claimed && !asked) continue;
     items.push(
-      s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId)
+      asked
         ? { rule: "paid_you_back", title: "Paid you back?", billId: s.billId, otherClaimantId: s.otherClaimantId, amount: s.otherPayment, vendor: s.vendor }
         : {
             rule: "link_as_payback",
@@ -222,6 +226,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
                             : "fix_expense",
           },
     );
+  }
   return items;
 }
 

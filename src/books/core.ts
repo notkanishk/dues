@@ -1183,7 +1183,8 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     if (duplicate && !another) return duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
     const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
-    return ok([attached, ...off], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
+    // Off its draft before it takes the number, so no two lines on Claims ever hold one number (bills_on_claim_number).
+    return ok([...off, attached], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
   }
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review
@@ -2214,10 +2215,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "SubmitClaim": {
       const claim = own(slice.claims ?? {}, command.claimId);
       if (!claim) return reject("not_found");
-      // A draft whose package was built (named); a draft always holds a Bill (D3), so it always has a line.
+      // A draft whose package was built (named), with a line: a draft always holds a Bill (D3), and one that holds none
+      // however it was left so is never sent.
       if (claim.status !== "draft" || !claim.name) return reject("invalid_transition");
       if (!isDate(command.submittedOn)) return rejectField("submittedOn");
       const onIt = Object.values(slice.expenses).filter((e) => e.bills.some((b) => b.claimId === claim.id));
+      if (!onIt.length) return reject("invalid_transition");
       // Filing's over-coverage block holds for a Bill already on the draft too: a Same thing may have moved it there (W3).
       if (onIt.some(overCovered)) return { ok: false, reason: "invalid_transition", detail: "bills_exceed_payment" };
       // The last safety net (owner money rule: never claim the same money twice), whatever path lowered the Payment.

@@ -253,14 +253,18 @@ export type SharedBill = DuplicateWarning & {
   readonly otherHolders: number;
   /** This side was taken off its Draft Claim when the other side's same file arrived (BillRemovedFromClaim sameFile); absent: not. */
   readonly takenOffDraft?: boolean;
+  /** Either side is on a submitted or reimbursed Claim: claimed already, so no link settles it (only the Claim guard's block). */
+  readonly claimed: boolean;
 };
 
 /**
  * A Bill that still holds its number and its file for the duplicate guard, one rule for the number rules and the same-file
  * rule: not cancelled, not merged into another, its Expense neither paid back (a colleague's copy is the Payback's Bill
  * now, owner PB2) nor closed as a duplicate (a Bill left there is that duplicate's). Reads `bills` joined to `expenses`.
+ * ownsItsFile: the same, a paid-back copy included, still its Claimant's own file (the same-file refusal, books.ts fileHolder).
  */
-export const holdsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf), live);
+export const ownsItsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.duplicateOf), live);
+export const holdsItsFile = and(ownsItsFile, isNull(expenses.paidBackBy));
 
 /** A Bill as the duplicate guard's block reads it: whose, its number, amount and seller, and its file's checksum. */
 export type Held = { readonly id: string; readonly claimantId: string; readonly billNo: string | null; readonly paise: number | null; readonly seller: Seller | null; readonly checksum: string | null };
@@ -293,6 +297,7 @@ const liveBills = (q: Q, where: SQL | undefined) =>
   q
     .select({
       id: bills.id,
+      expenseId: bills.expenseId,
       claimantId: expenses.claimantId,
       billNo: bills.billNo,
       paise: bills.amountPaise,
@@ -349,6 +354,7 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
         otherPayment: money(b.payment, b.currency),
         otherHolders: holders(b),
         takenOffDraft: a.takenOffDraft,
+        claimed: a.submitted || b.submitted,
       }),
     ),
   );

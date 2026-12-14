@@ -129,7 +129,16 @@ The system SHALL, when two Claimants hold the same Bill (a duplicate-guard match
 #### Scenario: Add a bill onto a line on a draft, the file another Claimant's
 - **WHEN** Claimant B adds a bill to a line on B's draft Claim, and that file or its number is held by Claimant A's Bill
 - **THEN** the bill is taken in, never refused: B's line comes off the draft, B's result and B's "Link as payback?" say so
-- **AND** when A's copy is on a submitted or reimbursed Claim, B's line stays off any draft and cannot be claimed, naming A as having claimed it
+- **AND** A's copy on a draft comes off it too, by file or by number alike, and a draft left with no line is removed
+- **AND** when A's copy is on a submitted or reimbursed Claim, B's line stays off any draft and cannot be claimed, naming A as having claimed it, on Ready to file as in the refusal; neither is asked "Link as payback?", which no link could settle
+
+#### Scenario: Taken off the draft is said once
+- **WHEN** a Bill was taken off a draft because the other copy arrived
+- **THEN** its "Link as payback?" says so only until the pair is answered (a link, a no, a withdrawn offer, the link's Undo) or comes apart, and never again
+
+#### Scenario: The payer's own file again after a link
+- **WHEN** the payer's copy was linked into a colleague's Payback and the payer uploads the same file again
+- **THEN** it is refused as the payer's own same file, and the Payback's line stays where it is
 
 #### Scenario: Linking releases the Bill
 - **WHEN** the link is confirmed
