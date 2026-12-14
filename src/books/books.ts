@@ -1040,16 +1040,57 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
   return null;
 }
 
-/** The admin's one item while the bill reader is signed out (owner H3, 14 Dec 2026). */
-export const READER_SIGNED_OUT = "The bill reader is signed out: an admin runs dues-claude-login on the server";
+/**
+ * The admin's one item while the bill reader is signed out (owner H3, 14 Dec 2026). dues-claude-login is a root command
+ * on the Dues host (deploy/host/bootstrap.sh), so whoever runs the server signs it in, not any admin.
+ */
+export const READER_SIGNED_OUT = {
+  title: "The bill reader is signed out",
+  text: "No documents are read until it is signed in again: whoever runs the Dues server runs dues-claude-login on it, and the documents that waited are then read.",
+} as const;
 /** Intake's reason for a document that waits on a signed-out reader (read.ts couldnt_read); the sweep marks it QUEUED. */
 const SIGNED_OUT = "signed_out";
 const QUEUED = "queued";
 /** What an admin reads for a document waiting on the reader, signed out or queued by the sweep: never the raw codes. */
 export const WAITING_TO_BE_READ = "Waiting to be read";
 
-/** The admin's note on a document whose Expense ID is not one of its Claimant's. */
+/** The note (a stored reason, kept as written) on a document whose Expense ID is not one of its Claimant's. */
 export const NAMED_NOT_MINE = "Expense ID on the bill isn't one of yours";
+
+/**
+ * Who acts on a document Dues will not take again by itself: paperless's webhook fires on Document Added only
+ * (FUNCTIONAL §5), so a fix in paperless or Dues re-takes nothing until the document is sent to the webhook again.
+ */
+const SERVER = "ask whoever runs the Dues server";
+/**
+ * The admin's words for each reason Intake or Books stores in document_problems (owner N1, 15 Dec 2026: "give correct
+ * and clear information always"): what is true now, and what fixes it or that nothing is needed. Never the code.
+ * parked (intake.ts take), failed (jobs.ts runDeadIntakeJob), "<reason>: <field>" (a LogDocument refusal).
+ */
+const BAD_AMOUNT = `The bill reader read its amount as zero, less than zero or not in rupees, so Dues couldn't log it: ${SERVER} to look into it.`;
+const DOCUMENT_WORDS: Readonly<Record<string, string>> = {
+  no_owner: `It has no owner in Paperless, or its owner has no email: set its owner to the person who paid, then ${SERVER} to send it to Dues again.`,
+  unknown_owner: `Its owner's email in Paperless matches no one in Dues, or more than one person: the owner signs in to Dues once with that email (or set its owner to someone who has), then ${SERVER} to send it to Dues again.`,
+  // paperless answers not found for a document the service account may not see (tasks 3.13), as for a deleted one.
+  not_found: `Paperless says there is no such document: if it was deleted, nothing to do; if not, Dues isn't allowed to see it, so ${SERVER} to give Dues access and send it to Dues again.`,
+  paperless_unavailable: `Dues couldn't reach Paperless for hours and stopped trying: once Paperless works, ${SERVER} to send it to Dues again.`,
+  failed: `Dues hit an error taking it in and stopped trying: ${SERVER} to find the error in the server's log, fix it and send it to Dues again.`,
+  // isPayment refused what was read: not INR, or not above zero.
+  "validation: amount": BAD_AMOUNT,
+  "validation: total": BAD_AMOUNT,
+};
+
+/** A document_problems row as an admin reads it. heldBy: the same file twice, the Bill that holds it (its Reference). */
+export function documentNote({ paperlessId, reason, heldBy }: { paperlessId: number; reason: string; heldBy: { reference: string; released: boolean } | null }) {
+  const doc = `Paperless document #${paperlessId}`;
+  if (reason === SIGNED_OUT || reason === QUEUED) return { title: WAITING_TO_BE_READ, text: `${doc} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` };
+  // DeleteExpense queued its intake job (core.ts "held no longer"): the document is taken on that job.
+  if (heldBy?.released) return { title: "Waiting to be taken in", text: `Bill ${heldBy.reference}, which held the same file, was deleted, so Dues is taking ${doc} in now; nothing to do.` };
+  if (heldBy) return { title: `Same file as bill ${heldBy.reference}`, text: `${doc} is the same file as bill ${heldBy.reference}, already in Dues, so it wasn't added twice; nothing to do, its owner was told in Dues.` };
+  if (reason === NAMED_NOT_MINE)
+    return { title: `Check ${doc}`, text: "Dues took it in, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense." };
+  return { title: `Couldn't take in ${doc}`, text: DOCUMENT_WORDS[reason] ?? `Dues couldn't take it in: ${SERVER} to look into it.` };
+}
 
 /**
  * A note on a paperless document for an admin (document_problems: its latest reason). unlessTaken: only while no Bill or
@@ -1938,7 +1979,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
       const problems = everyone
         ? await db
-            .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, released: isNotNull(expenses.deletedAt) })
+            .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, reference: bills.reference, released: isNotNull(expenses.deletedAt) })
             .from(documentProblems)
             .leftJoin(bills, eq(bills.id, documentProblems.billId))
             .leftJoin(expenses, eq(expenses.id, bills.expenseId))
@@ -1948,8 +1989,17 @@ export function createBooks({ db, now, enqueue }: Deps) {
       // recorded for the sweep at sign-in but are not listed one by one. ponytail: Dues learns of a sign-out only when a
       // read is refused, so with nothing to read, no item; a periodic `dues-claude-status` check would show it sooner.
       const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
-      const notTaken = problems.filter((p) => !(signedOut && p.reason === SIGNED_OUT)).map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.released ? `${p.reason}, whose Expense was deleted` : p.reason === SIGNED_OUT || p.reason === QUEUED ? WAITING_TO_BE_READ : p.reason, since: p.since, claimantId: null }));
-      const reader = signedOut ? [{ rule: "reader_signed_out" as const, title: READER_SIGNED_OUT, claimantId: null }] : [];
+      // bill_id is set only for the same file twice (documentHeldBy), and follows the holding Bill through a withdraw.
+      const notTaken = problems
+        .filter((p) => !(signedOut && p.reason === SIGNED_OUT))
+        .map((p) => ({
+          rule: "document_not_taken" as const,
+          ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true } }),
+          paperlessId: p.paperlessId,
+          since: p.since,
+          claimantId: null,
+        }));
+      const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];
       return { ok: true as const, items: [...items, ...reader, ...notTaken] };
     },
 

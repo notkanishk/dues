@@ -130,7 +130,7 @@ export const documents = pgTable(
 );
 
 // paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
-// its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+// its latest reason, shown to an admin in plain words (books.ts documentNote, never the code) until the document is taken (documents).
 // bill_id: for the same file twice (document-intake), the Claimant's Bill that holds the file; notice: whether its Notice
 // to that Bill's Claimant still stands (acknowledged once, never raised again for the same Bill).
 export const documentProblems = pgTable("document_problems", {

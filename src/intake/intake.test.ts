@@ -73,7 +73,7 @@ async function claimant(email = `dexter-${randomUUID().slice(0, 8)}@lab.example.
   return { actor: { claimantId: row!.id, roles: ["claimant"], via: "session" }, username: email };
 }
 const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
-/** The admin's "Couldn't take in document" items for this document. */
+/** The admin's items for this document Dues could not take (document_not_taken). */
 const notTaken = async (id: DocumentId) => {
   const r = await books.items(admin, clock, "everyone");
   if (!r.ok) throw new Error("items");
@@ -184,14 +184,28 @@ describe("Intake: payment confirmations (3.7)", () => {
   it("an owner who is not a Claimant: nothing is created, and an admin sees the document", async () => {
     const id = arrives("mandark-not-a-claimant@lab.example.org", read({ grand_total: "10" }));
     expect(await handle(id)).toEqual({ kind: "parked", reason: "unknown_owner" });
-    expect(await notTaken(id)).toMatchObject([{ title: "Couldn't take in document", reason: "unknown_owner", claimantId: null }]);
+    expect(await notTaken(id)).toMatchObject([{ title: `Couldn't take in Paperless document #${id}`, text: expect.stringContaining("matches no one in Dues"), claimantId: null }]);
     expect(await notTaken(id)).toHaveLength(1); // the same document again is one item
     const ownerless = arrives(null, read({ grand_total: "10" }));
     expect(await handle(ownerless)).toEqual({ kind: "parked", reason: "no_owner" });
-    expect(await notTaken(ownerless)).toMatchObject([{ reason: "no_owner" }]);
+    expect(await notTaken(ownerless)).toMatchObject([{ text: expect.stringContaining("It has no owner in Paperless") }]);
     // Only an admin on the Everyone view sees them.
     const own = await books.items(admin, clock);
     expect(own.ok && own.items.some((i) => i.rule === "document_not_taken")).toBe(false);
+  });
+
+  it("an admin never reads a raw code: every stored reason, and an unknown one, comes as a title and a sentence", async () => {
+    const reasons = ["no_owner", "unknown_owner", "not_found", "paperless_unavailable", "failed", "validation: amount", "validation: checksum", "forbidden", "queued", "some_future_code"];
+    const ids = reasons.map((reason) => [arrives(null, read({})), reason] as const);
+    await Promise.all(ids.map(([id, reason]) => books.documentNotTaken(id, reason)));
+    const listed = await books.items(admin, clock, "everyone");
+    if (!listed.ok) throw new Error("items");
+    for (const [id, reason] of ids) {
+      const item = listed.items.find((i) => i.rule === "document_not_taken" && i.paperlessId === id);
+      expect(item).toMatchObject({ title: expect.any(String), text: expect.any(String) });
+      expect(item).not.toHaveProperty("reason");
+      for (const words of [item!.title, (item as { text: string }).text]) expect(words).not.toContain(reason);
+    }
   });
 
   it("matches the owner only by the whole email, any case: never by its local part, never on another domain, never one of several", async () => {
@@ -300,7 +314,7 @@ describe("Intake: what a reader leaves for review", () => {
     const before = extracts;
     expect(await handle(again)).toEqual({ kind: "rejected", reason: "blocked_duplicate", blocker: "file", billIds: [holder] });
     expect(extracts).toBe(before); // never a paid read
-    expect(await notTaken(again)).toMatchObject([{ reason: `same file as ${reference}` }]);
+    expect(await notTaken(again)).toMatchObject([{ title: `Same file as bill ${reference}` }]);
     const noticesOf = async () => {
       const r = await books.notices(actor);
       if (!r.ok) throw new Error("notices");
@@ -347,7 +361,7 @@ describe("Intake: what a reader leaves for review", () => {
     expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
     // The parked document is sent to Intake again, as paperless's webhook would, in the delete's own transaction.
     expect((ok(await books.execute(actor, { type: "DeleteExpense", expenseId: holder.expenseId })) as { jobs: readonly unknown[] }).jobs).toContainEqual({ name: "intake", data: { paperlessId: again, attempt: 1 } });
-    expect(await notTaken(again)).toMatchObject([{ reason: `same file as ${reference}, whose Expense was deleted` }]);
+    expect(await notTaken(again)).toMatchObject([{ title: "Waiting to be taken in", text: expect.stringContaining(`Bill ${reference}, which held the same file, was deleted`) }]);
     const taken = await handle(again);
     if (taken.kind !== "logged") throw new Error(`expected it taken, got ${JSON.stringify(taken)}`);
     expect(await notTaken(again)).toEqual([]);
@@ -525,7 +539,7 @@ describe("Intake: references and outages", () => {
     const flaky = createIntake({ books, readings: createReadings(db), claimantFor, paperless: down, reader: reader(extractor), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
     expect(await flaky.handleDocument(id, 1, 0)).toEqual({ kind: "retry", afterMs: 30 * 60_000, attempt: 1, outages: 1 });
     expect(await flaky.handleDocument(id, 1, 19)).toEqual({ kind: "parked", reason: "paperless_unavailable" });
-    expect(await notTaken(id)).toMatchObject([{ reason: "paperless_unavailable" }]);
+    expect(await notTaken(id)).toMatchObject([{ text: expect.stringContaining("couldn't reach Paperless") }]);
   });
 
   it("one document logged at once twice, by one Claimant or two, is taken once (the lock, then the documents key)", async () => {
@@ -580,13 +594,13 @@ describe("Intake: what an Expense ID or a reference names (review round 2)", () 
     const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Mart", bill_number: "SM-2", bill_date: "2 Dec 2026", grand_total: "700.00" }), { type: "Invoice", fields: { "Expense ID": others.reference } });
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     expect(await expensesOf(actor)).toHaveLength(1);
-    expect(await notTaken(id)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+    expect(await notTaken(id)).toMatchObject([{ title: `Check Paperless document #${id}`, text: expect.stringContaining("names no expense of its owner's") }]);
     const missing = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "5.00", bill_number: "923456789013" }), { fields: { "Expense ID": "E-99999999" } });
     expect(await handle(missing)).toMatchObject({ kind: "logged" });
-    expect(await notTaken(missing)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+    expect(await notTaken(missing)).toMatchObject([{ title: `Check Paperless document #${missing}` }]);
     // A repeat webhook (while the first job ran): skipped as taken, and the admin's note stays.
     expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" });
-    expect(await notTaken(id)).toMatchObject([{ reason: "Expense ID on the bill isn't one of yours" }]);
+    expect(await notTaken(id)).toMatchObject([{ title: `Check Paperless document #${id}` }]);
   });
 
   it("an Expense ID naming the Claimant's own deleted Expense: matched as usual, with no admin note", async () => {
@@ -650,7 +664,7 @@ describe("Intake: the reader signed out (PR #56; owner H3, H4, 14 Dec 2026)", ()
     expect(await expensesOf(actor)).toEqual([]);
     expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toEqual([]);
     expect(await problemOf(id)).toBe("signed_out"); // recorded for the sweep at the next sign-in
-    expect(await readerItems()).toEqual([{ rule: "reader_signed_out", title: READER_SIGNED_OUT, claimantId: null }]);
+    expect(await readerItems()).toEqual([{ rule: "reader_signed_out", ...READER_SIGNED_OUT, claimantId: null }]);
     expect(await notTaken(id)).toEqual([]); // the one item stands for every waiting document
     expect(await readerItems("own")).toEqual([]); // an admin's Everyone view only
     // Signed in again (a fresh worker, a fresh reader): the same document is read and logged, and the item clears.
@@ -669,9 +683,9 @@ describe("Intake: the reader signed out (PR #56; owner H3, H4, 14 Dec 2026)", ()
     expect(await readerItems()).toHaveLength(1);
     await books.setReaderSignedOut(false); // the worker starts (dues-claude-login recreates it)
     expect(await readerItems()).toEqual([]);
-    expect(await notTaken(id)).toMatchObject([{ reason: "Waiting to be read" }]); // no longer covered by the reader's item
+    expect(await notTaken(id)).toMatchObject([{ title: "Waiting to be read", text: `Paperless document #${id} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` }]); // no longer covered by the reader's item
     await books.queueAwaitingReader(); // the sweep queues it
-    expect(await notTaken(id)).toMatchObject([{ reason: "Waiting to be read" }]); // never the raw "queued"
+    expect(await notTaken(id)).toMatchObject([{ title: "Waiting to be read", text: `Paperless document #${id} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` }]); // never the raw "queued"
   });
 
   it("a Claim form is never deferred for the reader: it is not read", async () => {
