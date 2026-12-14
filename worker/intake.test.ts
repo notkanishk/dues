@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { claimants } from "@/src/db/schema";
-import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, sendIntake } from "@/src/intake/jobs";
+import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, sendIntake, whyNotTaken } from "@/src/intake/jobs";
 import { createWriteBackQueue, WRITE_BACK } from "@/src/reactions/paperless";
 import { intakeBooks } from "./intake";
 
@@ -80,6 +80,9 @@ describe("the intake queue (pg-boss)", () => {
     await boss.fail(queue, job!.id, new Error(`intake: paperless forbidden for document ${id}`));
     const dead = (await boss.fetch<IntakeJob>(INTAKE_DEAD, { includeMetadata: true, batchSize: 50 })).find((j) => j.data.paperlessId === id);
     expect(dead?.sourceOutput).toMatchObject({ message: `intake: paperless forbidden for document ${id}` });
+    // whyNotTaken prints it for whoever runs the server (intake-resend.js <N> why); another document has none.
+    expect(await whyNotTaken(boss, id)).toBe(`intake: paperless forbidden for document ${id}`);
+    expect(await whyNotTaken(boss, nextId++)).toBeNull();
     await boss.deleteQueue(queue);
   });
 });

@@ -96,16 +96,17 @@ describe("intake job", () => {
     expect(sent).toEqual([]);
   });
 
-  it("a job pg-boss gave up on is left for an admin, never dropped, and its error is logged with the document's number", async () => {
+  it("a job pg-boss gave up on is left for an admin, never dropped, and logged with the document's number and the error's kind only", async () => {
     const noted: [number, string][] = [];
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const sourceOutput = { name: "Error", message: "intake: paperless forbidden for document 7", stack: "Error: at take (intake.ts:1)" };
+      // A database error's message carries the bill's values: it must never reach the log.
+      const sourceOutput = { name: "DrizzleQueryError", message: "Failed query: insert …\nparams: Mickey Mouse,2100.00", stack: "Error: at take (intake.ts:1)" };
       await runDeadIntakeJob({ documentNotTaken: async (id, reason) => void noted.push([id, reason]) }, { data: { paperlessId: 7, attempt: 1 }, sourceOutput });
       await runDeadIntakeJob({ documentNotTaken: async (id, reason) => void noted.push([id, reason]) }, { data: { paperlessId: 8, attempt: 1 }, sourceOutput: null });
       expect(logged.mock.calls).toEqual([
-        ["intake: document 7 failed past its retries; an admin sees it. Error: intake: paperless forbidden for document 7"],
-        ["intake: document 8 failed past its retries; an admin sees it. Error: none recorded"],
+        ["intake: document 7 failed past its retries; an admin sees it. Error kind: DrizzleQueryError"],
+        ["intake: document 8 failed past its retries; an admin sees it. Error kind: none recorded"],
       ]);
     } finally {
       logged.mockRestore();

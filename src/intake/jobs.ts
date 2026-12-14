@@ -70,15 +70,23 @@ export async function sweepSignedOut(books: { setReaderSignedOut(signedOut: bool
 }
 
 /**
- * A job pg-boss gave up on (the dead letter): noted for an admin, never dropped, and logged with the error pg-boss kept
- * from its last try (sourceOutput), so whoever runs the server finds it by the document's number. Only the error's
- * message: never its stack or the document.
+ * A job pg-boss gave up on (the dead letter): noted for an admin, never dropped, and logged with the document's number and
+ * the error's kind only. Never its message: a database error's message carries the values read from the bill. The whole
+ * error stays on the dead job for 60 days, which `intake-resend.js <N> why` prints (whyNotTaken).
  */
 export async function runDeadIntakeJob(books: { documentNotTaken(paperlessId: number, reason: DocumentReason): Promise<void> }, job: { data: IntakeJob; sourceOutput: object | null }) {
-  const message = (job.sourceOutput as { message?: unknown } | null)?.message;
-  const error = typeof message === "string" && message ? message.slice(0, 500) : "none recorded";
-  console.error(`intake: document ${job.data.paperlessId} failed past its retries; an admin sees it. Error: ${error}`);
+  const name = (job.sourceOutput as { name?: unknown } | null)?.name;
+  const kind = typeof name === "string" && /^\w{1,60}$/.test(name) ? name : "none recorded";
+  console.error(`intake: document ${job.data.paperlessId} failed past its retries; an admin sees it. Error kind: ${kind}`);
   await books.documentNotTaken(job.data.paperlessId, "failed");
+}
+
+/** The error a document's last dead job kept (60 days), for whoever runs the server; null when none is kept. */
+export async function whyNotTaken(boss: Pick<PgBoss, "findJobs">, paperlessId: number) {
+  const dead = await boss.findJobs<IntakeJob>(INTAKE_DEAD, { data: { paperlessId } });
+  const last = dead.sort((a, b) => b.createdOn.getTime() - a.createdOn.getTime())[0];
+  const message = (last?.sourceOutput as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" && message ? message : null;
 }
 
 /** A paperless document's number as an operator typed it: a whole positive number, else null. */

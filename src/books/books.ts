@@ -1100,9 +1100,9 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   // paperless answers not found for a document the service account may not see (tasks 3.13), as for a deleted one.
   not_found: (id) => `Paperless says there is no such document. If it was deleted, nothing to do. If not, Dues' Paperless account isn't allowed to see it: a Paperless admin gives that account access, then ${resend(id)}`,
   paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${resend(id)}`,
-  // runDeadIntakeJob logs the job's error with the document's number.
+  // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>
-    `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server finds the error in the Dues worker's log (its line names Paperless document #${id}), fixes its cause, then sends it again with: ${RESEND_COMMAND} ${id}`,
+    `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} ${id} why, fixes its cause, then sends it again with: ${RESEND_COMMAND} ${id}`,
   // isPayment refused what was read. ponytail: Intake passes only a rupee total above zero (valuesOf, parseRupees), so
   // these come only if that changes; a second read that differs logs the bill with its amount blank, for its owner.
   "validation: amount": BAD_AMOUNT,

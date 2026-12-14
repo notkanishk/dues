@@ -74,7 +74,7 @@ docker compose --env-file .image.env exec worker bun intake-resend.js <N>
 
 It sends only a document Dues has a note on and has not taken since, and never doubles a job already waiting for it; it says which, and exits 0 only when it sent. The worker then takes the document in as a new one.
 
-A document whose job failed past its retries ("Dues hit an error taking it in") has its error in the worker's log, on a line naming the document: `docker compose --env-file .image.env logs worker | grep "document <N> failed"`. The line holds the error's message only, never the document.
+A document whose job failed past its retries ("Dues hit an error taking it in") keeps its error for 60 days: `docker compose --env-file .image.env exec worker bun intake-resend.js <N> why` prints it and sends nothing. The error can hold values read from the bill, so it stays in the database and this terminal: the worker's log names only the document and the error's kind (`document <N> failed past its retries … Error kind: …`).
 
 ## How a deploy runs
 

@@ -55,10 +55,10 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
     expect(note("paperless_unavailable")).toEqual({ title: COULDNT, text: `Dues couldn't reach Paperless for about 10 hours and stopped trying. Once Paperless works, ${resend}` });
   });
 
-  it("failed: the error is in the worker's log, under the document's number", () => {
+  it("failed: the error is kept with the failed job, read with the resend command's why", () => {
     expect(note("failed")).toEqual({
       title: COULDNT,
-      text: `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server finds the error in the Dues worker's log (its line names Paperless document #12), fixes its cause, then sends it again with: ${RESEND_COMMAND} 12`,
+      text: `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} 12 why, fixes its cause, then sends it again with: ${RESEND_COMMAND} 12`,
     });
   });
 
