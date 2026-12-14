@@ -39,7 +39,7 @@ export type IntakeDeps = {
   /** One per worker process (read.ts): it holds the signed-out state. */
   reader: ReturnType<typeof reader>;
   /** The Readings store: each Reading is kept, and what is logged is the fold over all of a document's Readings. */
-  readings: Pick<ReturnType<typeof createReadings>, "add" | "of">;
+  readings: Pick<ReturnType<typeof createReadings>, "add" | "of" | "earlierReading">;
   pageText: PageText;
   now: () => Date;
 };
@@ -95,19 +95,26 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     // again under the lock (LogDocument).
     const heldBy = await books.fileHeldBy(claimantId, doc.checksum);
     if (heldBy) return { kind: "rejected", reason: "blocked_duplicate", blocker: "file", billIds: [heldBy] };
+    // The same file this reader already read for another document (someone else's copy): its Reading is reused, not paid
+    // for again.
+    const earlier = await readings.earlierReading(doc.checksum, billReader.source);
 
     const file = await paperless.download(paperlessId, "original");
     if (file.status === "unavailable") return down();
     if (file.status !== "ok") throw new Error(`intake: paperless ${file.status} downloading document ${paperlessId}`);
     const pages = await pageText.read({ bytes: file.value, mime: doc.mime, checksum: doc.checksum });
     const textLayer = Array.isArray(pages) && pages.some((p) => p.words.length > 0);
-    const outcome = await billReader.read({ images: await imagesOf(file.value, doc.mime, textLayer), pages }, attempt);
+    // The file is still downloaded when reused: the fold locates the values on its pages (page text is cached by checksum).
+    const outcome = earlier ? ({ kind: "reading", extraction: earlier } as const) : await billReader.read({ images: await imagesOf(file.value, doc.mime, textLayer), pages }, attempt);
     if (outcome.kind === "retry") return { kind: "retry", afterMs: outcome.afterMs, attempt: attempt + 1, outages };
     if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: read once signed in
 
     const at = now();
     const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
     if (outcome.kind === "reading") {
+      // ponytail: a reused Reading is stored as the provider's Reading of this document, with no link to the one it was
+      // copied from; add a link if a wrong Reading ever needs tracing to its copies. The reuse key ignores the page-text
+      // source (fine with one page-text config).
       await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, by: "provider", claimantId, extraction: outcome.extraction });
     }
     // ponytail: the first invoice of a file only
