@@ -722,8 +722,10 @@ export type Event =
    * more than its Payment that Expense's Bills show then, as KeepWhich reports it; null when they do not.
    */
   | { readonly type: "DocumentUnlinked"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly toExpenseId: string; readonly over: Money | null }
-  /** The Bill the document went onto waits for one again, with its values from before. */
-  /** parkedTo: the Bill its document went to; a document parked as its same file points there instead (it follows the document). */
+  /**
+   * The Bill the document went onto waits for one again, with its values from before. parkedTo: the Bill its document went
+   * to; a document parked as its same file points there instead (it follows the document).
+   */
   | { readonly type: "BillDocumentDetached"; readonly billId: string; readonly expenseId: string; readonly restored: AttachedFields; readonly parkedTo?: string }
   | { readonly type: "OrderRefCleared"; readonly expenseId: string; readonly orderRef: string };
 
@@ -1351,9 +1353,10 @@ function heldRefusal(slice: Pick<Slice, "expenses" | "peers" | "pointedAt">, bil
   if (by.has("merged") || Object.values(slice.expenses).some((e) => e.bills.some((b) => b.mergedInto === bill.id))) return { ...reject("invalid_transition"), detail: "kept" };
   return null;
 }
+/** Whether something points at this Bill by one of these ways (Slice.pointedAt). */
+const pointedBy = (slice: Pick<Slice, "pointedAt">, billId: string, ...by: PointedAt["by"][]) => !!slice.pointedAt?.some((p) => p.billId === billId && by.includes(p.by));
 /** A Bill whose row goes while a Bill split off it or a parked document points at it: they point at `to`, its document's Bill now. */
-const repointed = (slice: Pick<Slice, "pointedAt">, billId: string, to: string) =>
-  slice.pointedAt?.some((p) => p.billId === billId && (p.by === "split" || p.by === "parked")) ? { repointTo: to } : {};
+const repointed = (slice: Pick<Slice, "pointedAt">, billId: string, to: string) => (pointedBy(slice, billId, "split", "parked") ? { repointTo: to } : {});
 
 /**
  * What Undo moves back onto (or off) each waiting Bill the attach moved (AutoAttach.moved), exactly: an expected one, a
@@ -1408,7 +1411,7 @@ function takenBack(slice: Pick<Slice, "pointedAt">, expense: ExpenseState, bill:
   const back: Event[] = [
     { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId: to.expenseId, over },
     attach.as === "onto"
-      ? { type: "BillDocumentDetached", ...at, restored: attach.before, ...(slice.pointedAt?.some((p) => p.billId === bill.id && p.by === "parked") && { parkedTo: to.billId }) }
+      ? { type: "BillDocumentDetached", ...at, restored: attach.before, ...(pointedBy(slice, bill.id, "parked") && { parkedTo: to.billId }) }
       : { type: "BillWithdrawn", ...at, amount: bill.amount!, ...repointed(slice, bill.id, to.billId) },
     ...movedBack(expense, attach)!,
   ];
@@ -2599,8 +2602,10 @@ export function claimableBill(slice: Slice, billId: string, fundId: string | und
   if (!found.ok) return found;
   const block = blockOf(slice, found.expense, found.bill);
   if (block?.reason === "no_amount") return rejectField("amount");
-  if (block?.reason === "bills_exceed_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason };
-  if (block?.reason === "over_payment") return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason, expenseId: block.expenseId, billIds: block.billIds };
+  if (block?.reason === "bills_exceed_payment" || block?.reason === "over_payment") {
+    const named = block.reason === "over_payment" && { expenseId: block.expenseId, billIds: block.billIds };
+    return { ok: false as const, reason: "invalid_transition" as const, detail: block.reason, ...named };
+  }
   if (block) return { ok: false as const, ...block };
   if (draftMisfit(found.expense, fundId ?? found.expense.fundId) === "fund") return reject("invalid_transition"); // a Claim of another Fund
   return found;

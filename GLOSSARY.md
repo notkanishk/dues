@@ -96,7 +96,7 @@ A Bill whose goods have all arrived (or whose service is done). Only Fulfilled B
 _Avoid_: Delivered, complete
 
 **Used up** (of a Bill):
-A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or an Order's leftover No bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a leftover No bill, never more than it was.
+A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was.
 _Avoid_: Consumed, absorbed, fulfilled
 
 **Check**:
@@ -134,6 +134,10 @@ _Avoid_: UPI receipt, screenshot
 **No bill**:
 A Bill with no document, typed by the Claimant and claimed with a remark: a cash payment, or the part of an Order's Payment no invoice covers. A document added later turns it into a normal Bill.
 _Avoid_: Cash memo, self-bill
+
+**Claimed without a bill**:
+The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up.
+_Avoid_: Leftover No bill
 
 **Entry without a bill**:
 An Expense logged with one No bill for its whole Payment, such as an auto fare paid in cash. "Entry" means only this; a Claim line or a Statement line is never an entry.
