@@ -622,7 +622,8 @@ describe("Expense moved while its Bill is on a draft", () => {
     await refusedLeavesNoTrace(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: t.expenseId }, { ok: false, reason: "blocked_duplicate", blocker: "ledger" });
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: a.billId }, { billId: b.billId }] } });
     const events = ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: t.expenseId })).events;
-    expect(events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "DocumentUnlinked", "BillWithdrawn", "BillDocumentAttached", "ClaimCreated", "BillAddedToClaim"]);
+    // The Payment its Claimant recorded stays, listed with no bill left (owner N8).
+    expect(events.map((e) => e.type)).toEqual(["BillRemovedFromClaim", "DocumentUnlinked", "BillWithdrawn", "BillDocumentAttached", "ClaimCreated", "BillAddedToClaim", "PaymentLeftWithoutBill"]);
     const created = events.find((e) => e.type === "ClaimCreated");
     const travelDraft = created?.type === "ClaimCreated" ? created.claimId : "";
     expect(await books.claim(mickey, travelDraft)).toMatchObject({ ok: true, claim: { fundId: travel, lines: [{ billId: tBill.billId, expenseId: t.expenseId }] } });
@@ -831,7 +832,7 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { status: "submitted", name, label: name, submittedOn: "2026-11-25", total: rupees(124100), reimbursedOn: null, received: null } });
     expect(await statusOf(mickey, b.expenseId)).toEqual(["claimed"]);
     // Edit blocked after submission: the Expense is locked.
-    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId: b.expenseId, amount: rupees(120000) })).toEqual({ ok: false, reason: "locked" });
+    expect(await books.execute(mickey, { type: "CorrectExpense", expenseId: b.expenseId, payee: "Courage Hardware" })).toEqual({ ok: false, reason: "locked" });
 
     expect(ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" })).events.map((e) => e.type)).toEqual([
       "BillReimbursed",
@@ -1337,5 +1338,37 @@ describe("Money answers, 15 Dec 2026", () => {
     const claimId = await sentClaim(mickey, added.billId);
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: added.billId, amount: rupees(10000) }] } });
     expect((await expenseOf(mickey, order.expenseId)).bills.find((b) => b.id === order.leftoverId)).toMatchObject({ claimable: rupees(30000), status: "claimed" });
+  });
+
+  // Round 2: what SubmitClaim fixed for the ₹400.00 invoice is stored, so later changes never reach the sent line.
+  it("N17: the ₹700.00 invoice returned after both Claims are sent: the ₹400.00 invoice's sent line still reads ₹100.00, from the database", async () => {
+    const mickey = claimant();
+    const orderRef = `OD-${randomUUID()}`;
+    const order = await leftoverOrder(mickey, 100000, 70000, orderRef);
+    await sentClaim(mickey, order.billId, order.leftoverId);
+    const read = { type: "bill", total: rupees(40000), billDate: "2026-11-20", vendor: "Gizmo Parts Bazaar", platform: null, orderRef, expenseId: null } as const;
+    const added = ok(await books.execute(intake(mickey), { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read, billKind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}` })).events[0];
+    if (added?.type !== "BillAdded") throw new Error("expected the invoice");
+    const claimId = await sentClaim(mickey, added.billId);
+    expect(await db.select({ sentCoverPaise: bills.sentCoverPaise }).from(bills).where(eq(bills.id, added.billId))).toEqual([{ sentCoverPaise: 30000 }]);
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: order.billId }));
+    expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: added.billId, amount: rupees(10000) }] } });
+    ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
+    expect(await db.select({ sentCoverPaise: bills.sentCoverPaise }).from(bills).where(eq(bills.id, added.billId))).toEqual([{ sentCoverPaise: null }]);
+  });
+
+  it("N8: a ₹870.00 invoice Intake logged as its own Expense, moved onto its Order: that Expense is removed in the same Move, listed", async () => {
+    const mickey = claimant();
+    const [logged] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(487000), paidOn: "2026-10-01", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
+    if (logged?.type !== "ExpenseLogged") throw new Error("expected an Order");
+    // Paid weeks before the bill's date: Matching offers the Order nothing, so Intake logs the bill as its own Expense.
+    const read = { type: "bill", total: rupees(87000), billDate: "2026-11-19", vendor: "Courage Wires", platform: null, orderRef: null, expenseId: null } as const;
+    const [own, added] = ok(await books.execute(intake(mickey), { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read, billKind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}` })).events;
+    if (own?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error(`expected its own Expense, got ${JSON.stringify(own)}`);
+    const move = { type: "MoveBill", billId: added.billId, toExpenseId: logged.expenseId } as const;
+    const removed = { type: "ExpenseDeleted", expenseId: own.expenseId, billMovedTo: logged.expenseId };
+    expect(await books.preview(mickey, move)).toMatchObject({ ok: true, events: expect.arrayContaining([removed]) });
+    expect(ok(await books.execute(mickey, move)).events).toContainEqual(removed);
+    expect(await books.expense(mickey, own.expenseId)).toMatchObject({ ok: false });
   });
 });

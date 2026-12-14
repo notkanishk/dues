@@ -127,15 +127,19 @@ The system SHALL show, wherever an open Expense appears, exactly one reason it i
 - **THEN** its reason is in claim
 
 ### Requirement: Expense corrections and their lock
-The system SHALL keep an Expense's amount, payee, date and Payment method editable until one of its Bills is on a submitted Claim, SHALL write each edit to the audit log, and MUST refuse these edits once any of its Bills is on a submitted Claim.
+The system SHALL keep an Expense's amount, payee, date and Payment method editable until one of its Bills is on a submitted Claim, SHALL write each edit to the audit log, and MUST refuse these edits once any of its Bills is on a submitted Claim, except the Payment's amount (owner N10, 15 Dec 2026): corrected while a line is sent, every line on a submitted Claim SHALL stay exactly as sent (an entry's own No bill included, which no longer follows its Payment), lines on a Draft Claim SHALL follow, each change listed in the result, and the Expense SHALL show any difference as a Mismatch; filing MUST still never claim more than the higher of the Payment and the Bills.
 
 #### Scenario: Edit before submission
 - **WHEN** a Claimant corrects a Payment amount while no Bill is on a submitted Claim
 - **THEN** the amount changes and an audit entry is written
 
 #### Scenario: Edit blocked after submission
-- **WHEN** a Claimant edits the amount of an Expense with a Bill on a submitted Claim
+- **WHEN** a Claimant edits the payee or date of an Expense with a Bill on a submitted Claim
 - **THEN** the system refuses
+
+#### Scenario: Payment corrected while a line is sent
+- **WHEN** a ₹5,000.00 Order's ₹2,000.00 Claimed without a bill is on a submitted Claim, its ₹3,000.00 invoice on a Draft Claim, and the Payment is corrected to ₹4,000.00
+- **THEN** the correction is made, the ₹2,000.00 stays as sent, ₹1,000.00 shows as a Mismatch, and the Draft Claim is not filed while it would claim ₹5,000.00 of a ₹4,000.00 Payment with ₹3,000.00 in Bills
 
 #### Scenario: Unlocked by recall
 - **WHEN** the only Claim holding its Bills is recalled to draft
@@ -402,7 +406,7 @@ The system SHALL start an online Expense with one expected Bill for the full Pay
 - **THEN** it splits the expected Bill the same way
 
 ### Requirement: The Order page
-The system SHALL show an online Expense as an Order page: at the top the Payment (amount, date, method, proof, order number); then each Bill (amount, seller, status, and what its Claim line claims) with Move to another payment, Detach (the Bill becomes its own invoice-only Expense) and Edit (opens review); then "Still expected ₹x" with "Item cancelled" (expects a Refund of that amount, and "Refund received" when it lands) and "No more invoices", which SHALL ask "₹270 of this order has no invoice. What happened?" (see "Closing what is left of an Order"). A leftover under ₹10 (for example ₹1 from rounding or a coupon) SHALL skip that question and prompt "₹1 left. Close the order?", and MUST NOT be closed silently. A Bill another bill used up SHALL read "Covered by another bill", never "cancelled" (owner N9, 15 Dec 2026). A line Claimed without a bill moved onto an entry without a bill SHALL lower the entry's own No bill by as much (used up when that is all of it), listed before confirm and in the result, so the entry never claims the same money twice; never refused, and on a sent Claim the entry's line stays as sent, the rest a Mismatch (owner N13 (b), 15 Dec 2026). A bill with no order number that became its own invoice-only Expense SHALL be joined to its Order by hand with Move to another payment (owner N8, 15 Dec 2026).
+The system SHALL show an online Expense as an Order page: at the top the Payment (amount, date, method, proof, order number); then each Bill (amount, seller, status, and what its Claim line claims) with Move to another payment, Detach (the Bill becomes its own invoice-only Expense) and Edit (opens review); then "Still expected ₹x" with "Item cancelled" (expects a Refund of that amount, and "Refund received" when it lands) and "No more invoices", which SHALL ask "₹270 of this order has no invoice. What happened?" (see "Closing what is left of an Order"). A leftover under ₹10 (for example ₹1 from rounding or a coupon) SHALL skip that question and prompt "₹1 left. Close the order?", and MUST NOT be closed silently. A Bill another bill used up SHALL read "Covered by another bill", never "cancelled" (owner N9, 15 Dec 2026). A line Claimed without a bill moved onto an entry without a bill SHALL lower the entry's own No bill by as much (used up when that is all of it), listed before confirm and in the result, so the entry never claims the same money twice; never refused, and on a sent Claim the entry's line stays as sent, the rest a Mismatch (owner N13 (b), 15 Dec 2026). Moved off that entry again, the line SHALL give the entry's own No bill back as much, listed, so it is an entry without a bill again; an entry's own No bill a moved line used up whole SHALL read "Claimed on the moved line", never "Covered by another bill" (no bill covered it). A bill with no order number that became its own invoice-only Expense SHALL be joined to its Order by hand with Move to another payment (owner N8, 15 Dec 2026); a Move that takes the last Bill of an Expense Intake made from that bill SHALL remove that Expense in the same Move, listed before confirm and in the result; a Payment the person recorded SHALL stay, nothing refused, listed as paid with no bill left on it.
 
 #### Scenario: Page contents
 - **WHEN** a Claimant opens an Order with a Payment of ₹4,870.00 and one Bill of ₹2,100.00
@@ -420,10 +424,13 @@ The system SHALL show an online Expense as an Order page: at the top the Payment
 #### Scenario: A line Claimed without a bill moved onto a cash entry
 - **WHEN** ₹2,000.00 Claimed without a bill on an Order is moved onto a ₹2,500.00 entry without a bill whose No bill is on a Draft Claim
 - **THEN** the entry's No bill is lowered to ₹500.00, listed before confirm and in the result, the entry claims ₹2,500.00 in all, and the Order shows ₹2,000.00 open
+- **AND** moved back onto the Order, the entry's No bill is ₹2,500.00 again, listed, and it is an entry without a bill again; one the line used up whole reads "Claimed on the moved line" (no bill covered it) until it comes back
 
 #### Scenario: A bill with no order number joined by hand
 - **WHEN** a ₹870.00 invoice with no order number became its own Expense, and the Claimant moves it onto the ₹4,870.00 Order whose ₹4,100.00 invoice left ₹770.00 expected
-- **THEN** the expected ₹770.00 is used up, ₹100.00 shows as a Mismatch, and each invoice is claimed once; the invoice-only Expense is left with its ₹870.00 Payment and no Bill, for the Claimant to delete
+- **THEN** the expected ₹770.00 is used up, ₹100.00 shows as a Mismatch, and each invoice is claimed once
+- **AND** the Expense Intake made from that invoice is removed in the same Move, listed before confirm and in the result: "The ₹870 entry made from this bill is removed: the bill now belongs to <Order>" (proposed words), so its ₹870.00 is never claimed again without a bill
+- **AND** had the Claimant recorded that Payment, it stays and nothing is refused; the Move lists "₹870 paid with no bill left on <Expense>" (proposed words)
 
 #### Scenario: Covered by another bill
 - **WHEN** an invoice covers a delivered Bill completely

@@ -204,6 +204,8 @@ export const bills = pgTable(
     paidMoreForPaise: bigint("paid_more_for_paise", { mode: "number" }),
     // Sent at its Payment (S4, PaidMoreSent): how much over its own amount, fixed while its Claim stands; cleared by a recall.
     sentPaidMorePaise: bigint("sent_paid_more_paise", { mode: "number" }),
+    // Sent less the part a line Claimed without a bill claims (CoverSent, owner N17), while its Claim stands; null: not.
+    sentCoverPaise: bigint("sent_cover_paise", { mode: "number" }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     // Why it was cancelled: returned is for good (expense-tracking, Return before submission); cancelled may be undone (2.13d);
     // used_up, an invoice or a moved Bill covered it, so money given back reopens it.
@@ -252,6 +254,7 @@ export const bills = pgTable(
     check("bills_paid_more_reason", sql`char_length(${t.paidMoreReason}) between 1 and ${sql.raw(String(PAID_MORE_REASON_MAX))}`),
     check("bills_paid_more_for", sql`${t.paidMoreForPaise} is null or (${t.paidMoreForPaise} > 0 and ${t.paidMoreReason} is not null)`),
     check("bills_sent_paid_more", sql`${t.sentPaidMorePaise} is null or (${t.sentPaidMorePaise} > 0 and ${t.paidMoreReason} is not null)`),
+    check("bills_sent_cover", sql`${t.sentCoverPaise} is null or ${t.sentCoverPaise} > 0`),
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
