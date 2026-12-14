@@ -58,6 +58,7 @@ import {
   type RefundStatus,
   type Rejected,
   type ReviseExtraction,
+  type PointedAt,
   entryAttached,
   revision,
   revisedSeller,
@@ -445,17 +446,17 @@ const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
 const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
- * Slice.pointedAt for these Bills: those another row still points at (a Bill split off it or its leftover, a copy merged
- * into it, a document parked as the same file), so the core refuses to take one away rather than the database.
+ * Slice.pointedAt for these Bills: each another row still points at, and by what (a Bill split off it or its leftover, a
+ * document parked as the same file, a copy merged into it or paid back into it), so the core decides, never the database.
  */
-async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Promise<string[]> {
+async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Promise<PointedAt[]> {
   if (!ids.length) return [];
-  const { rows } = await tx.execute<{ id: string }>(sql`
-    select ${bills.fromBillId} as id from ${bills} where ${inArray(bills.fromBillId, [...ids])} and ${bills.fromBillId} <> ${bills.id}
-    union select ${bills.mergedInto} from ${bills} where ${inArray(bills.mergedInto, [...ids])}
-    union select ${bills.paidBackInto} from ${bills} where ${inArray(bills.paidBackInto, [...ids])}
-    union select ${documentProblems.billId} from ${documentProblems} where ${inArray(documentProblems.billId, [...ids])}`);
-  return rows.map((r) => r.id);
+  const { rows } = await tx.execute<PointedAt>(sql`
+    select ${bills.fromBillId} as "billId", 'split' as by from ${bills} where ${inArray(bills.fromBillId, [...ids])} and ${bills.fromBillId} <> ${bills.id}
+    union select ${bills.mergedInto}, 'merged' from ${bills} where ${inArray(bills.mergedInto, [...ids])}
+    union select ${bills.paidBackInto}, 'paid_back' from ${bills} where ${inArray(bills.paidBackInto, [...ids])}
+    union select ${documentProblems.billId}, 'parked' from ${documentProblems} where ${inArray(documentProblems.billId, [...ids])}`);
+  return rows;
 }
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
 const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense"]);
@@ -1001,6 +1002,16 @@ async function takeDocument(tx: Tx, paperlessId: number, expenseId: string, link
   await tx.delete(documentProblems).where(eq(documentProblems.paperlessId, paperlessId)); // taken: no longer an admin's
 }
 
+/**
+ * A Bill's row going while a Bill split off it or a document parked as its same file points at it (BillWithdrawn's
+ * repointTo): they point at the Bill its document went to, written earlier in the command, then the row goes.
+ */
+async function withdrawLast(tx: Tx, billId: string, to: string) {
+  await tx.update(bills).set({ fromBillId: to }).where(eq(bills.fromBillId, billId));
+  await tx.update(documentProblems).set({ billId: to }).where(eq(documentProblems.billId, billId));
+  await tx.delete(bills).where(eq(bills.id, billId));
+}
+
 /** One command's unlinked documents, by paperless ID: the checksum each had, for the attach that takes it anew. */
 type Unlinked = Map<number, string | null>;
 
@@ -1241,6 +1252,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(refunds).set({ claimAs: "net", whileSent: false }).where(eq(refunds.id, event.refundId));
       return;
     case "BillWithdrawn":
+      if (event.repointTo) return; // last, once its document's Bill is written (withdrawLast)
       await tx.delete(bills).where(eq(bills.id, event.billId));
       return;
     case "ExpenseClosed":
@@ -1368,6 +1380,7 @@ async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: stri
     commit: async () => {
       const unlinked: Unlinked = new Map();
       for (const event of decision.events) await write(tx, event, at, unlinked);
+      for (const event of decision.events) if (event.type === "BillWithdrawn" && event.repointTo) await withdrawLast(tx, event.billId, event.repointTo);
       for (const job of decision.jobs) await enqueue(tx, job);
       // The document is matched as if it named nothing; an admin is told, once it is taken (document-intake).
       if (command.type === "LogDocument" && slice.namedNotMine && !slice.linked) await noteDocument(tx, command.paperlessId, NAMED_NOT_MINE, at);

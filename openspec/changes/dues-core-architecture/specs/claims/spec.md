@@ -444,6 +444,10 @@ The system SHALL move a draft Claim to submitted when the Claimant marks it subm
 - **WHEN** a draft Claim has no Claim lines
 - **THEN** it cannot be submitted
 
+#### Scenario: Never the same money twice
+- **WHEN** a draft Claim's lines would take an Expense's claims (its lines on sent Claims and on this one) above the higher of its Payment and its own Bills (every Bill but a line claimed without a bill)
+- **THEN** it is not submitted, refused with the plain reason "over_payment", and nothing changes (owner money rule: never claim the same money twice; the last safety net behind lowering such a line)
+
 ### Requirement: Recall
 The system SHALL let a Claimant recall a submitted Claim to draft for editing and resending, a recalled Claim MUST keep its name, its documents MUST go back to `reimb:ready` keeping the Claim field, and resubmitting SHALL update the submitted-on date to the latest submission.
 

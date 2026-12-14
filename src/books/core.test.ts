@@ -1018,12 +1018,13 @@ describe("Open amount and settled invariants, for any generated slice", () => {
         const fulfilledBill = command.type === "CorrectBill" && !!e1Before.bills.find((b) => b.id === command.billId)?.fulfilledOn;
         // A Bill grown takes what the Payment leaves uncovered first, as an attach does; only the rest comes off the expected Bill.
         const openBefore = deriveExpense(e1Before).openAmount;
-        const grownBy = fulfilledBill && command.amount ? command.amount.paise - e1Before.bills.find((b) => b.id === command.billId)!.amount!.paise : 0;
-        const absorbs = e1Before.bills.some((b) => !b.cancelled && !b.fulfilledOn && !b.claim && b.amount!.paise > grownBy - (openBefore?.paise ?? 0));
-        // A Payment shrunk past what is still expected uses the expected Bill up; the rest is a Mismatch, never refused.
-        const waitingFor = e1Before.bills.filter((b) => !b.cancelled && !b.fulfilledOn && !b.claim).reduce((t, b) => t + b.amount!.paise, 0);
+        // A Payment shrunk likewise covers more: what it leaves uncovered goes first (fix round 1 P2).
         const shrunk = command.type === "CorrectExpense" && command.expenseId === "e-1" && command.amount ? e1Before.amount!.paise - command.amount.paise : 0;
-        if (expecting && decision.events.length && shrunk > waitingFor) {
+        const grownBy = fulfilledBill && command.amount ? command.amount.paise - e1Before.bills.find((b) => b.id === command.billId)!.amount!.paise : Math.max(0, shrunk);
+        const absorbs = e1Before.bills.some((b) => !b.cancelled && !b.fulfilledOn && !b.claim && b.amount!.paise > grownBy - (openBefore?.paise ?? 0));
+        // A Payment shrunk past what is still expected and uncovered uses the expected Bill up; the rest is a Mismatch, never refused.
+        const waitingFor = e1Before.bills.filter((b) => !b.cancelled && !b.fulfilledOn && !b.claim).reduce((t, b) => t + b.amount!.paise, 0);
+        if (expecting && decision.events.length && shrunk > waitingFor + Math.max(0, openBefore?.paise ?? 0)) {
           expect(slice.expenses["e-1"]!.bills.some((b) => !b.cancelled && !b.fulfilledOn && !b.claim)).toBe(false);
           seen.shrunkPast++;
         } else if (expecting && (command.type === "CorrectExpense" || fulfilledBill) && (grownBy <= 0 || (openBefore && openBefore.paise >= 0 && absorbs))) {
@@ -1666,6 +1667,65 @@ describe("CorrectExpense", () => {
       { type: "BillCancelled", billId: "b-1", expenseId: "e-1", reason: "used_up" },
     ]);
     expect(derived(after).openAmount).toEqual(rupees(-50000)); // a Mismatch once its invoice is in
+  });
+
+  // ₹5,000.00 Order: a ₹3,000.00 Bill delivered (b-2) and the ₹2,000.00 left claimed without a bill (n-1).
+  const claimedWithoutBill = () => {
+    const split = run(order(500000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(300000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;
+    return run(split, { type: "CloseOrder", billId: "b-1", choice: "claim_without_bill" }, ["n-1"]).slice;
+  };
+  const onClaim = (slice: Slice, billIds: string[], status: ClaimStatus): Slice => ({
+    ...slice,
+    expenses: { "e-1": { ...slice.expenses["e-1"]!, bills: slice.expenses["e-1"]!.bills.map((b) => (billIds.includes(b.id) ? { ...b, claim: status, claimId: "c-1" } : b)) } },
+    claims: { "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE, status, name: "2026/December1" } },
+  });
+  // Fix round 1 P1 (owner money rule: never claim the same money twice): a line claimed without a bill on a Draft Claim is
+  // lowered like one off every Claim, the change listed in the result; on a submitted Claim it stays, a Mismatch.
+  it("₹2,000.00 claimed without a bill on a Draft Claim, Payment corrected from ₹5,000.00 to ₹4,000.00: the draft line is lowered to ₹1,000.00, listed", () => {
+    const { decision, slice: after } = run(onClaim(claimedWithoutBill(), ["n-1"], "draft"), correct({ amount: rupees(400000) }));
+    expect(decision.ok && decision.events).toEqual([
+      { type: "ExpenseCorrected", expenseId: "e-1", changes: { amount: { from: rupees(500000), to: rupees(400000) } } },
+      { type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(100000) },
+    ]);
+    expect(derived(after).openAmount).toEqual(rupees(0));
+    expect(claimView(after, "c-1")!.total).toEqual(rupees(100000));
+  });
+  it("that draft line used up whole (Payment to ₹3,000.00): it comes off the Draft, which goes with its last line", () => {
+    const { decision } = run(onClaim(claimedWithoutBill(), ["n-1"], "draft"), correct({ amount: rupees(300000) }));
+    expect(decision.ok && decision.events.slice(1)).toEqual([
+      { type: "BillRemovedFromClaim", billId: "n-1", expenseId: "e-1" },
+      { type: "BillCancelled", billId: "n-1", expenseId: "e-1", reason: "used_up" },
+      { type: "DraftClaimRemoved", claimId: "c-1", claimantId: mickey.claimantId, fundId: MAKERSPACE },
+    ]);
+  });
+  it("on a submitted Claim the Payment is locked, and a ₹1,000.00 Bill moved in leaves the line at ₹2,000.00: ₹1,000.00 shows as a Mismatch", () => {
+    const submitted = onClaim(claimedWithoutBill(), ["n-1"], "submitted");
+    expect(run(submitted, correct({ amount: rupees(400000) })).decision).toEqual({ ok: false, reason: "locked" });
+    const logged = decide({ ...submitted, newIds: ["e-2", "b-9"] }, logExpense("shop", 100000), mickey, now);
+    if (!logged.ok) throw new Error("expected Ok");
+    const two = logged.events.reduce(apply, submitted);
+    const { decision, slice: after } = run(two, { type: "MoveBill", billId: "b-9", toExpenseId: "e-1" });
+    expect(decision.ok && decision.events.filter((e) => "billId" in e && e.billId === "n-1")).toEqual([]);
+    expect(derived(after).openAmount).toEqual(rupees(-100000));
+  });
+  // Fix round 1 P1, last safety net: a Claim whose lines would take the Order past the higher of its Payment and its Bills
+  // is never filed.
+  it("SubmitClaim refuses a Claim whose lines would claim ₹5,000.00 of a ₹4,000.00 Order with ₹3,000.00 in Bills (over_payment); ₹4,000.00 files", () => {
+    const drafted = onClaim(claimedWithoutBill(), ["b-2", "n-1"], "draft");
+    const over: Slice = { ...drafted, expenses: { "e-1": { ...drafted.expenses["e-1"]!, amount: rupees(400000) } } };
+    const submit = { type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-11-20" } as const;
+    expect(run(over, submit).decision).toEqual({ ok: false, reason: "invalid_transition", detail: "over_payment" });
+    const fits: Slice = { ...over, expenses: { "e-1": { ...over.expenses["e-1"]!, bills: over.expenses["e-1"]!.bills.map((b) => (b.id === "n-1" ? { ...b, amount: rupees(100000) } : b)) } } };
+    expect(run(fits, submit).decision.ok).toBe(true);
+  });
+  // Fix round 1 P2 (never lose money silently): a Payment corrected down takes off only what the Bills then exceed it by.
+  it("₹2,000.00 claimed without a bill, Payment ₹5,000.00 corrected to ₹5,100.00 (₹100.00 Mismatch) and back: the line stays ₹2,000.00", () => {
+    const up = run(claimedWithoutBill(), correct({ amount: rupees(510000) })).slice;
+    expect(derived(up).openAmount).toEqual(rupees(10000));
+    const { decision, slice: back } = run(up, correct({ amount: rupees(500000) }));
+    expect(decision.ok && decision.events).toHaveLength(1);
+    expect(back.expenses["e-1"]!.bills.find((b) => b.id === "n-1")!.amount).toEqual(rupees(200000));
+    expect(derived(back).openAmount).toEqual(rupees(0));
   });
 
   it("corrects payee and paid-on date together; a value kept as it was is left out of the event", () => {
@@ -4365,6 +4425,64 @@ describe("auto-attach Undo and Move", () => {
     expect(deriveExpense(undone.after.expenses["e-1"]!).openAmount).toEqual(rupees(0));
   });
 
+  // Fix round 1 P2 (owner: never claim the same money twice; side effects shown before confirm): an Invoice used up the ₹870.00
+  // claimed without a bill, and another ₹870.00 Invoice since covers it. Undo gives the leftover back only what the Payment
+  // then leaves uncovered (nothing), and the Notice says so before Undo is chosen.
+  it("Undo gives a leftover No bill back only up to the Payment, and the Notice lists that cut before confirm", () => {
+    const closed = run({ ...waitingParts(false), newIds: ["n-1"] }, { type: "CloseOrder", billId: "b-0", choice: "claim_without_bill" });
+    const onto = invoiceOn({ ...closed.after, newIds: [] }, 400000, 41, ["x-1", "b-1"]);
+    const first = run({ ...onto.after, candidates: undefined, newIds: [] }, { type: "ReviseExtraction", billId: "w-1", total: rupees(487000) } as Command, intake);
+    expect(first.events.find((e) => e.type === "AutoAttached")).toMatchObject({ attach: { as: "onto", usedUp: ["n-1"] } });
+    const withRef = { ...first.after, candidates: undefined, expenses: { "e-1": { ...first.after.expenses["e-1"]!, orderRef: "OD-7" } } };
+    const second = invoiceOn(withRef, 87000, 42, ["x-2", "b-2"], "OD-7"); // its order number: under a Check, ₹870.00 over
+    expect(live(second.after)).toEqual([["w-1", 487000, true], ["b-2", 87000, true]]);
+    const said = notices(Object.values(second.after.expenses)).find((n) => n.billId === "w-1");
+    expect(said).toMatchObject({ changed: [{ billId: "n-1", amount: rupees(87000), change: "used_up" }], onUndo: [{ billId: "n-1", amount: rupees(87000), change: "used_up" }] });
+    const undone = run({ ...second.after, candidates: undefined, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "w-1" });
+    expect(undone.events).toEqual(expect.arrayContaining([{ type: "ExpectedBillReopened", billId: "n-1", expenseId: "e-1" }, { type: "BillCancelled", billId: "n-1", expenseId: "e-1", reason: "used_up" }]));
+    expect(live(undone.after)).toEqual([["w-1", 400000, false], ["b-2", 87000, true]]);
+    expect(deriveExpense(undone.after.expenses["e-1"]!).openAmount).toEqual(rupees(0));
+  });
+  // Fix round 1 P2 (owner: automatic changes shown before confirm and in the result): a Bill moved into an Order cuts its
+  // leftover No bill; the preview (decide) and the result list that cut, the line and its new amount.
+  it("a ₹500.00 Bill moved into an Order with ₹870.00 claimed without a bill: the preview lists that line lowered to ₹370.00", () => {
+    const closed = run({ ...waitingParts(false), newIds: ["n-1"] }, { type: "CloseOrder", billId: "b-0", choice: "claim_without_bill" });
+    const wire = order({ id: "e-7", kind: "shop", amount: rupees(50000), bills: [bill({ id: "m-7", kind: "invoice", amount: rupees(50000), billNo: "M-7", billDate: "2026-11-19", fulfilledOn: "2026-11-19", paperlessId: 70 })] });
+    const preview = decide({ ...closed.after, expenses: { ...closed.after.expenses, "e-7": wire }, newIds: [] }, { type: "MoveBill", billId: "m-7", toExpenseId: "e-1" }, mickey, now);
+    expect(preview.ok && preview.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(37000) });
+  });
+  // takeOff, through several leftovers latest first: a Payment corrected down lowers the latest leftover, then the one before.
+  it("₹500.00 then ₹300.00 claimed without a bill, Payment corrected down by ₹600.00: the ₹300.00 is used up and the ₹500.00 lowered to ₹200.00", () => {
+    const parts = { expenses: { "e-1": order({ id: "e-1", bills: [bill({ id: "b-0", amount: rupees(50000) }), bill({ id: "w-1", kind: "invoice", amount: rupees(437000), billNo: "SI-40", billDate: "2026-11-19", fulfilledOn: "2026-11-19", paperlessId: 40 })] }) }, newIds: [] } as Slice;
+    const closed = run({ ...parts, newIds: ["n-1"] }, { type: "CloseOrder", billId: "b-0", choice: "claim_without_bill" });
+    const raised = run({ ...closed.after, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(517000) } as Command);
+    const second = run({ ...raised.after, newIds: ["n-2"] }, { type: "CloseOrder", expenseId: "e-1", choice: "claim_without_bill" });
+    expect(live(second.after)).toEqual([["w-1", 437000, true], ["n-1", 50000, false], ["n-2", 30000, false]]);
+    const lowered = run({ ...second.after, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(457000) } as Command);
+    expect(lowered.events.slice(1)).toEqual([
+      { type: "BillCancelled", billId: "n-2", expenseId: "e-1", reason: "used_up" },
+      { type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(20000) },
+    ]);
+  });
+
+  // Fix round 1 P3: a Bill used up again drops only the moves made since a Reading reopened it, never the attach's own.
+  it("₹1,000.00 splits a ₹2,000.00 expected Bill, a ₹1,200.00 Bill moved in uses it up; Readings of ₹700.00 then ₹1,000.00 leave Undo as it was: refused, nothing lost", () => {
+    const wire = order({ id: "e-7", kind: "shop", amount: rupees(120000), paidOn: "2026-11-19", bills: [bill({ id: "m-7", kind: "invoice", amount: rupees(120000), billNo: "M-7", billDate: "2026-11-19", fulfilledOn: "2026-11-19", paperlessId: 70 })] });
+    const parts = { expenses: { "e-1": order({ id: "e-1", amount: rupees(200000), bills: [bill({ id: "b-0", amount: rupees(200000) })] }), "e-7": wire }, newIds: [] } as Slice;
+    const split = invoiceOn(parts, 100000, 41, ["n-1", "b-1"]);
+    const moved = run({ ...split.after, candidates: undefined, newIds: [] }, { type: "MoveBill", billId: "m-7", toExpenseId: "e-1" });
+    const undo = (s: Slice) => decide({ ...s, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "b-1" }, mickey, now);
+    const refused = { ok: false, reason: "invalid_transition", detail: "expected_changed" };
+    expect(undo(moved.after)).toEqual(refused);
+    const less = run({ ...moved.after, newIds: [] }, { type: "ReviseExtraction", billId: "b-1", total: rupees(70000) } as Command, intake);
+    expect(amountOf(less.after, "e-1", "b-0")).toBe(10000); // waiting again for what came back past the excess
+    const again = run({ ...less.after, newIds: [] }, { type: "ReviseExtraction", billId: "b-1", total: rupees(100000) } as Command, intake);
+    expect(live(again.after)).toEqual([["b-1", 100000, true], ["m-7", 120000, true]]);
+    expect(again.after.expenses["e-1"]!.bills.find((b) => b.id === "b-1")!.autoAttach).toMatchObject({ moved: [{ billId: "b-0", paise: -100000 }] });
+    expect(undo(again.after)).toEqual(refused);
+    expect(notices(Object.values(again.after.expenses))).toEqual([]);
+  });
+
   // Round 4 P1: a Bill moved into an entry goes onto its No bill, as MoveAttach and "Add a bill" do: never claimed beside it.
   it("MoveBill of a ₹2,100.00 invoice into a ₹4,870.00 cash entry: the entry's No bill becomes that invoice, ₹2,770.00 open, never ₹6,970.00 claimed", () => {
     const cash = order({ id: "e-8", kind: "shop", amount: rupees(487000), whatFor: "Solder", bills: [bill({ id: "b-8", kind: "no_bill", amount: rupees(487000), fulfilledOn: "2026-11-20", remarks: "No bill (cash)" })] });
@@ -4464,6 +4582,15 @@ describe("auto-attach Undo and Move", () => {
     const late = invoiceOn({ ...claimed.after, newIds: [] }, 87000, 42, ["n-2", "b-2"]);
     expect(claimsOf(late.after)).toBe(487000);
   });
+  // Fix round 1 P3: under ₹10 the question is skipped ("Close the order?", decision 55), by the Order as by its expected Bill.
+  it("₹1.00 of the Payment uncovered with nothing expected: Claim without a bill is refused, as under ₹10 by the expected Bill", () => {
+    const delivered = { expenses: { "e-1": order({ id: "e-1", bills: [bill({ id: "w-1", amount: rupees(487000), fulfilledOn: "2026-11-19" })] }) }, newIds: [] } as Slice;
+    const read = invoiceOn(delivered, 486900, 41, ["n-1", "b-1"]);
+    expect(deriveExpense(read.after.expenses["e-1"]!).openAmount).toEqual(rupees(100));
+    expect(decide({ ...read.after, candidates: undefined, newIds: ["n-9"] }, { type: "CloseOrder", expenseId: "e-1", choice: "claim_without_bill" }, mickey, now)).toEqual({ ok: false, reason: "validation", field: "choice" });
+    const ten = invoiceOn(delivered, 486000, 41, ["n-1", "b-1"]);
+    expect(decide({ ...ten.after, candidates: undefined, newIds: ["n-9"] }, { type: "CloseOrder", expenseId: "e-1", choice: "claim_without_bill" }, mickey, now).ok).toBe(true);
+  });
   it("Claim without a bill on an Order with nothing uncovered, a shop payment, or a blank Payment is refused", () => {
     expect(decide({ expenses: { "e-1": solder }, newIds: ["n-9"] }, { type: "CloseOrder", expenseId: "e-1", choice: "claim_without_bill" }, mickey, now)).toEqual({ ok: false, reason: "validation", field: "choice" });
     expect(decide({ expenses: { "e-1": solder }, newIds: ["n-9"] }, { type: "CloseOrder", expenseId: "e-1", choice: "not_claiming" }, mickey, now)).toEqual({ ok: false, reason: "validation", field: "choice" });
@@ -4478,8 +4605,9 @@ describe("auto-attach Undo and Move", () => {
   // Expense the steps touch (Undo and Detach make new ones), what it claims never exceeds the higher of its Payment and its
   // invoices' own total; money given back to the Order while it holds a Bill used up never leaves it uncovered; and once
   // the Claimant claims without a bill (the expected Bill closed out, or any part of the Payment nothing covers) with
-  // nothing else waiting, the Order claims exactly that higher value (money gaps item 6).
-  it("no sequence of attach, Reading, Payment correction, Undo, close-out, Move or Detach claims more or less than the higher of Payment and invoices once closed out, or strands money given back", () => {
+  // nothing else waiting, the Order claims exactly that higher value (money gaps item 6). Fix round 1: with its Bills
+  // put on Draft Claims and submitted, and the totals over every Expense the steps touch (e-1, e-8, e-9 and those made).
+  it("no sequence of attach, Reading, Payment correction, Undo, close-out, Move, Detach, Draft or submit claims more or less than the higher of Payment and invoices once closed out, or strands money given back", () => {
     let seed = 20261214;
     const random = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
     const pick = <T,>(xs: readonly T[]) => xs[Math.floor(random() * xs.length)]!;
@@ -4489,10 +4617,13 @@ describe("auto-attach Undo and Move", () => {
       const live = e.bills.filter((b) => !b.cancelled && b.amount);
       const invoices = live.filter((b) => b.paperlessId !== null).reduce((t, b) => t + b.amount!.paise, 0);
       const claims = live.filter((b) => b.paperlessId !== null || b.kind === "no_bill").reduce((t, b) => t + b.amount!.paise, 0);
-      return { claims, bound: Math.max(e.amount!.paise, invoices), waits: live.some((b) => b.paperlessId === null && b.kind !== "no_bill") };
+      // A No bill on a sent Claim stays as sent: past the bound it is a Mismatch for the owner, never cut (owner money rule).
+      const sent = live.filter((b) => b.kind === "no_bill" && (b.claim === "submitted" || b.claim === "reimbursed")).reduce((t, b) => t + b.amount!.paise, 0);
+      return { claims, sent, bound: Math.max(e.amount!.paise, invoices), waits: live.some((b) => b.paperlessId === null && b.kind !== "no_bill") };
     };
+    const total = (s: Slice) => Object.values(s.expenses).reduce((t, e) => t + claimOf(e).claims, 0);
     let ids = 0;
-    const seen = { MoveBill: 0, DetachBill: 0, MoveAttach: 0, UndoAttach: 0, CorrectExpense: 0, reopened: 0, claimedUncovered: 0, closedOut: 0 };
+    const seen = { MoveBill: 0, DetachBill: 0, MoveAttach: 0, UndoAttach: 0, CorrectExpense: 0, AddBill: 0, SubmitClaim: 0, draftLowered: 0, reopened: 0, claimedUncovered: 0, closedOut: 0 };
     for (let run_ = 0; run_ < 400; run_++) {
       // The Order e-1, and another ₹4,870.00 Order e-9 still expecting it all, a Move can take an invoice to.
       let slice: Slice = { ...waitingParts(random() < 0.5), candidates: undefined };
@@ -4500,12 +4631,15 @@ describe("auto-attach Undo and Move", () => {
       // And a ₹4,870.00 cash entry e-8 a MoveBill can take an invoice into (round 4 P1: never claimed beside its No bill).
       slice = { ...slice, expenses: { ...slice.expenses, "e-8": order({ id: "e-8", kind: "shop", paidOn: "2026-11-10", bills: [bill({ id: "b-8", kind: "no_bill", amount: rupees(487000), fulfilledOn: "2026-11-10", remarks: "No bill (cash)" })] }) } };
       const steps: string[] = [];
-      for (let step = 0; step < 10; step++) {
+      for (let step = 0; step < 12; step++) {
+        // One Draft Claim of the Fund at a time, named as its package build names it: a new one once the last is sent or gone.
+        const draftId = Object.values(slice.claims ?? {}).find((c) => c.status === "draft")?.id ?? `c-${run_}-${step}`;
+        slice = { ...slice, claims: { ...slice.claims, [draftId]: { id: draftId, claimantId: mickey.claimantId, fundId: "f-1", status: "draft", name: `2026/December${step}` } } };
         const e = slice.expenses["e-1"]!;
         const docs = e.bills.filter((b) => !b.cancelled && b.paperlessId !== null);
         // The invoice that went onto the expected Bill itself (b-0) moves too: what it leaves uncovered is claimed without a bill.
         const movable = docs;
-        const op = pick(["invoice", "invoice", "reading", "pay", "undo", "close", "close", "reopen", "move", "detach", "moveAttach"] as const);
+        const op = pick(["invoice", "invoice", "reading", "pay", "undo", "close", "close", "reopen", "move", "detach", "moveAttach", "add", "add", "submit"] as const);
         const id = ++ids;
         let command: Command | null = null;
         let actor = mickey;
@@ -4529,23 +4663,30 @@ describe("auto-attach Undo and Move", () => {
         } else if (op === "move" && movable.length) command = { type: "MoveBill", billId: pick(movable).id, toExpenseId: pick(["e-9", "e-8"]) };
         else if (op === "detach" && movable.length) command = { type: "DetachBill", billId: pick(movable).id };
         else if (op === "moveAttach" && movable.length) command = { type: "MoveAttach", billId: pick(movable).id, toExpenseId: "e-9" };
+        else if (op === "add") {
+          const ready = e.bills.filter((b) => !b.cancelled && !b.claim && b.fulfilledOn && (b.paperlessId !== null || b.kind === "no_bill"));
+          if (ready.length) command = { type: "AddBill", claimId: draftId, billId: pick(ready).id };
+        } else if (op === "submit") command = { type: "SubmitClaim", claimId: draftId, submittedOn: "2026-11-20" };
         if (!command) continue;
         const before = slice.expenses["e-1"]!;
+        const totalBefore = total(slice);
         const d = decide({ ...slice, newIds: [`x-${id}`, `y-${id}`] }, command, actor, now);
         steps.push(`${JSON.stringify(command)} ${d.ok ? "ok" : "refused"}`);
         if (d.ok) {
           slice = { ...d.events.reduce(apply, { ...slice, newIds: [] }), candidates: undefined };
           if (command.type in seen) seen[command.type as keyof typeof seen]++;
           if (command.type === "CloseOrder") seen["expenseId" in command ? "claimedUncovered" : "closedOut"]++;
+          if (d.events.some((ev) => (ev.type === "ExpectedBillReduced" || ev.type === "BillCancelled") && before.bills.find((b) => b.id === ev.billId)?.claim === "draft")) seen.draftLowered++;
           if (d.events.some((ev) => ev.type === "ExpectedBillReopened") && command.type !== "UndoCloseOrder" && command.type !== "UndoAttach") seen.reopened++;
         }
         const fail = (why: string) => {
           throw new Error(`${why}:\n${steps.join("\n")}`);
         };
-        // (b) Never above the bound, on any Expense, at any step.
+        // (b) Never above the bound, on any Expense, at any step, a Draft Claim's lines included; only a No bill already sent
+        // stays past it (a Mismatch).
         for (const after of Object.values(slice.expenses)) {
-          const { claims, bound } = claimOf(after);
-          if (claims > bound) fail(`${after.id} claims ₹${claims / 100} on a ₹${after.amount!.paise / 100} Payment, bound ₹${bound / 100}`);
+          const { claims, sent, bound } = claimOf(after);
+          if (claims - sent > bound) fail(`${after.id} claims ₹${claims / 100} on a ₹${after.amount!.paise / 100} Payment, bound ₹${bound / 100}`);
         }
         // (a) Money given back (a Move, a Detach, a smaller Reading) while the Order holds a waiting Bill used up is never
         // stranded: the Order's Open amount does not rise above zero. (A leftover No bill takes back no more than its own.)
@@ -4558,6 +4699,11 @@ describe("auto-attach Undo and Move", () => {
         // never below its Payment, whatever was moved, detached, read or corrected before.
         const { claims, bound, waits } = claimOf(order);
         if (d.ok && command.type === "CloseOrder" && !waits && claims !== bound) fail(`closed out, e-1 claims ₹${claims / 100} of ₹${bound / 100}`);
+        // (e) A Payment corrected down covers what it left uncovered first: it never cuts a Bill while some stays uncovered.
+        const dropped = command.type === "CorrectExpense" && d.ok && command.amount ? before.amount!.paise - command.amount.paise : 0;
+        if (dropped > 0 && openOf(order) > Math.max(0, openOf(before) - dropped)) fail(`a Payment ₹${dropped / 100} lower left e-1 ₹${openOf(order) / 100} uncovered`);
+        // (d) A close-out never takes money off another Expense: over all of them, what is claimed only rises, by what e-1 gained.
+        if (d.ok && command.type === "CloseOrder" && total(slice) - totalBefore !== claims - claimOf(before).claims) fail(`a close-out moved ₹${(total(slice) - totalBefore) / 100} over all Expenses`);
       }
     }
     // The steps that give money back are reached, so the bound is checked on them and not on refusals alone.
@@ -4663,7 +4809,7 @@ describe("auto-attach Undo and Move", () => {
 
   it("Undo is refused, saying so, when the expected Bill can no longer give back what a Reading moved onto it", () => {
     const read = run(addedOnParts(), { type: "ReviseExtraction", billId: "b-1", total: rupees(200000) } as Command, intake);
-    const corrected = run({ ...read.after, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(397000) } as Command);
+    const corrected = run({ ...read.after, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", amount: rupees(307000) } as Command);
     expect(amountOf(corrected.after, "e-1", "b-0")).toBe(7000);
     expect(decide({ ...corrected.after, newIds: ["n-2", "n-3"] }, { type: "UndoAttach", billId: "b-1" }, mickey, now)).toEqual({ ok: false, reason: "invalid_transition", detail: "expected_changed" });
   });

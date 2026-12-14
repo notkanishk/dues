@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { bills, claims, documents, expenses, ledgerLines } from "@/src/db/schema";
+import { bills, claims, documentProblems, documents, expenses, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type BillState, type Command, decide, type ExpenseState, type Job, type Slice } from "./core";
 import { notices } from "./reminders";
@@ -386,13 +386,25 @@ describe("Undo and Move refused where a Payback or a merge depends on the Bill; 
     expect(notices([bought])).toEqual([expect.objectContaining({ billId: "b-1", vendor: "Gizmo Parts Bazaar", stillExpected: rupees(30000) })]);
   });
 
+  // Fix round 1 P2: each refusal says why in plain words (detail): "payback" or "kept". Only these two stay refusals: the
+  // other copy sits on a closed Expense until its own Undo, so it cannot point anywhere else.
   it.each([
-    ["a colleague's copy merged into it (a confirmed Payback link)", { expenses: { "e-1": bought }, peers: { "b-1": [{ claimantId: "c-2", payback: false, merged: true as const }] } }],
-    ["offered to link as a Payback", { expenses: { "e-1": expense({ id: "e-1", bills: [{ ...attached, paybackOffered: true }] }) } }],
-    ["a duplicate's copy merged into it (Same thing)", { expenses: { "e-1": bought, "e-2": expense({ id: "e-2", closedReason: "duplicate", bills: [bill({ id: "b-3", kind: "invoice", paperlessId: 41, mergedInto: "b-1" })] }) } }],
-  ])("%s: both refused, and no Notice", (_, slice) => {
-    expect(refused(slice)).toEqual([{ ok: false, reason: "invalid_transition" }, { ok: false, reason: "invalid_transition" }]);
-    expect(notices(Object.values(slice.expenses), "peers" in slice ? slice.peers : {})).toEqual([]);
+    ["a colleague's copy merged into it (a confirmed Payback link)", "payback", { expenses: { "e-1": bought }, peers: { "b-1": [{ claimantId: "c-2", payback: false, merged: true as const }] } }],
+    ["offered to link as a Payback", "payback", { expenses: { "e-1": expense({ id: "e-1", bills: [{ ...attached, paybackOffered: true }] }) } }],
+    ["a duplicate's copy merged into it (Same thing)", "kept", { expenses: { "e-1": bought, "e-2": expense({ id: "e-2", closedReason: "duplicate", bills: [bill({ id: "b-3", kind: "invoice", paperlessId: 41, mergedInto: "b-1" })] }) } }],
+    ["a copy paid back into it, found by what points at it", "payback", { expenses: { "e-1": bought }, pointedAt: [{ billId: "b-1", by: "paid_back" as const }] }],
+    ["a copy merged into it outside the slice, found by what points at it", "kept", { expenses: { "e-1": bought }, pointedAt: [{ billId: "b-1", by: "merged" as const }] }],
+  ])("%s: both refused (%s), and no Notice", (_, detail, slice) => {
+    expect(refused(slice)).toEqual([{ ok: false, reason: "invalid_transition", detail }, { ok: false, reason: "invalid_transition", detail }]);
+    expect(notices(Object.values(slice.expenses), "peers" in slice ? slice.peers : {}, "pointedAt" in slice ? slice.pointedAt : [])).toEqual([]);
+  });
+  // Fix round 1 P2: a Bill split off it or a document parked as its same file follows the document; never a refusal.
+  it.each([["a Bill split off it", "split"], ["a document parked as the same file", "parked"]] as const)("%s: both taken, re-pointed to the document's new Bill; the Notice stands", (_, by) => {
+    const slice = { expenses: { "e-1": bought, "e-9": expense({ id: "e-9", bills: [bill({ id: "b-9", amount: rupees(45000) })], amount: rupees(45000) }) }, pointedAt: [{ billId: "b-1", by }] };
+    const [undone, moved] = refused(slice);
+    expect(undone).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "BillWithdrawn", billId: "b-1", expenseId: "e-1", amount: rupees(45000), repointTo: "n-2" }]) });
+    expect(moved).toMatchObject({ ok: true, events: expect.arrayContaining([{ type: "BillWithdrawn", billId: "b-1", expenseId: "e-1", amount: rupees(45000), repointTo: "b-9" }]) });
+    expect(notices(Object.values(slice.expenses), {}, slice.pointedAt)).toMatchObject([{ billId: "b-1" }]);
   });
 });
 
@@ -588,9 +600,10 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
   });
 });
 
-// Money gaps item 2: a Move into an entry takes the moved Bill's row away (its document goes onto the entry's No bill), so it is
-// refused, as MoveAttach's, while another row still points at that Bill; never a database error, and nothing changes.
-describe("MoveBill into an entry, refused while something points at the Bill", () => {
+// Money gaps item 2, fix round 1 P2: a Move into an entry takes the moved Bill's row away (its document goes onto the entry's
+// No bill). What still points at that Bill follows the document there (a Bill split off it, a document parked as its same
+// file); only a copy merged into it is refused ("kept"); never a database error, and a refusal changes nothing.
+describe("MoveBill into an entry while something points at the Bill", () => {
   const entry = async (actor: Actor, paise: number) => {
     const [e] = ok(await books.execute(actor, { type: "LogNoBillEntry", kind: "shop", amount: rupees(paise), paidOn: "2026-11-20", whatFor: "Soldering tips", payee: "Gizmo Parts Bazaar" })).events;
     if (e?.type !== "ExpenseLogged") throw new Error("expected an entry");
@@ -605,28 +618,30 @@ describe("MoveBill into an entry, refused while something points at the Bill", (
     await db.insert(documents).values({ paperlessId: id, claimantId: mickey.claimantId, billId: shop.billId, createdAt: NOW });
     return { mickey, shop, id, cash: await entry(mickey, 210000) };
   };
-  const refusedUnchanged = async (mickey: Actor, billId: string, toExpenseId: string) => {
-    const before = await billRow(billId);
-    expect(await books.execute(mickey, { type: "MoveBill", billId, toExpenseId })).toEqual({ ok: false, reason: "invalid_transition" });
-    expect(await billRow(billId)).toEqual(before);
-  };
+  const entryBill = async (expenseId: string) => (await db.select().from(bills).where(eq(bills.expenseId, expenseId)))[0]!.id;
 
-  it("a copy merged into it (Same thing kept it)", async () => {
+  it("a copy merged into it (Same thing kept it): refused, saying so, nothing changed", async () => {
     const { mickey, shop, cash } = await parts();
     const copy = await logged(mickey, "shop", 210000, "Gizmo Parts Bazaar");
     await db.update(bills).set({ mergedInto: shop.billId }).where(eq(bills.id, copy.billId));
-    await refusedUnchanged(mickey, shop.billId, cash);
+    const before = await billRow(shop.billId);
+    expect(await books.execute(mickey, { type: "MoveBill", billId: shop.billId, toExpenseId: cash })).toEqual({ ok: false, reason: "invalid_transition", detail: "kept" });
+    expect(await billRow(shop.billId)).toEqual(before);
   });
-  it("a Bill split off it", async () => {
+  it("a Bill split off it: it moves, and that Bill now points at the entry's Bill", async () => {
     const { mickey, shop, cash } = await parts();
     const placed = await logged(mickey, "online", 300000);
     await db.update(bills).set({ fromBillId: shop.billId }).where(eq(bills.id, placed.billId));
-    await refusedUnchanged(mickey, shop.billId, cash);
+    ok(await books.execute(mickey, { type: "MoveBill", billId: shop.billId, toExpenseId: cash }));
+    expect(await billRow(shop.billId)).toBeUndefined();
+    expect(await billRow(placed.billId)).toMatchObject({ fromBillId: await entryBill(cash) });
   });
-  it("a document parked as the same file", async () => {
+  it("a document parked as the same file: it moves, and the parked document's same-file Notice now names the entry's Bill", async () => {
     const { mickey, shop, cash } = await parts();
-    await books.documentHeldBy(paperlessId(), shop.billId);
-    await refusedUnchanged(mickey, shop.billId, cash);
+    const parked = paperlessId();
+    await books.documentHeldBy(parked, shop.billId);
+    ok(await books.execute(mickey, { type: "MoveBill", billId: shop.billId, toExpenseId: cash }));
+    expect((await db.select().from(documentProblems).where(eq(documentProblems.paperlessId, parked)))[0]).toMatchObject({ billId: await entryBill(cash) });
   });
   it("with nothing pointing at it, it moves: the entry's No bill takes the document", async () => {
     const { mickey, shop, id, cash } = await parts();
@@ -638,7 +653,7 @@ describe("MoveBill into an entry, refused while something points at the Bill", (
 
 // Money gaps item 6: Claim without a bill by the Order, for what nothing covers with no Bill expected; Undo takes it back.
 describe("Claim without a bill with nothing expected (CloseOrder by its Order)", () => {
-  it("₹4,870.00 invoice onto the expected Bill, moved to another Order: the Order claims ₹4,870.00 as a No bill; Undo removes it", async () => {
+  it("an invoice onto the expected Bill itself, moved to another Order: the Order claims its whole Payment as a No bill; Undo removes it", async () => {
     const mickey = claimant();
     const paise = randomInt(300000, 900000);
     const order = await logged(mickey, "online", paise);
@@ -651,5 +666,44 @@ describe("Claim without a bill with nothing expected (CloseOrder by its Order)",
     expect(await billRow(noBill)).toMatchObject({ kind: "no_bill", amountPaise: paise, expenseId: order.expenseId, fromBillId: noBill, remarks: "No invoice from seller" });
     ok(await books.execute(mickey, { type: "UndoCloseOrder", billId: noBill }));
     expect(await billRow(noBill)).toBeUndefined();
+  });
+});
+
+// Fix round 1 P2: an automatic attach's Bill split off or added goes on Undo and Move; what points at it follows the
+// document to its new Bill. Only a copy merged into it refuses ("kept"), and the Notice then offers no Undo.
+describe("UndoAttach and MoveAttach while something points at the Bill", () => {
+  it("a document parked as the same file: Undo takes it, and the parked document now names the document's own new Bill", async () => {
+    const mickey = claimant();
+    await logged(mickey, "online", 487000);
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const parked = paperlessId();
+    await books.documentHeldBy(parked, billId);
+    const own = unmatched(await books.execute(mickey, { type: "UndoAttach", billId }));
+    expect(await billRow(billId)).toBeUndefined();
+    expect((await db.select().from(documentProblems).where(eq(documentProblems.paperlessId, parked)))[0]).toMatchObject({ billId: own.billId });
+  });
+  it("a Bill split off it: Move takes it, and that Bill now points at the Bill it landed on", async () => {
+    const mickey = claimant();
+    await logged(mickey, "online", 487000);
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    const placed = await logged(mickey, "online", 300000);
+    await db.update(bills).set({ fromBillId: billId }).where(eq(bills.id, placed.billId));
+    const landed = attachedBill(ok(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })));
+    expect(await billRow(placed.billId)).toMatchObject({ fromBillId: landed });
+  });
+  it("a copy merged into it: both refused (kept), nothing changed, and the Notice offers no Undo", async () => {
+    const mickey = claimant();
+    await logged(mickey, "online", 487000);
+    const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
+    const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
+    expect((await noticesOf(mickey)).map((n) => n.billId)).toEqual([billId]);
+    const copy = await logged(mickey, "shop", 210000, "Gizmo Parts Bazaar");
+    await db.update(bills).set({ mergedInto: billId }).where(eq(bills.id, copy.billId));
+    const before = await billRow(billId);
+    expect(await books.execute(mickey, { type: "UndoAttach", billId })).toEqual({ ok: false, reason: "invalid_transition", detail: "kept" });
+    expect(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: other.expenseId })).toEqual({ ok: false, reason: "invalid_transition", detail: "kept" });
+    expect(await billRow(billId)).toEqual(before);
+    expect(await noticesOf(mickey)).toEqual([]);
   });
 });
