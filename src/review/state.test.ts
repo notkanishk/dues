@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReviewBill } from "./bill-review";
-import { asGstin, billMore, fieldStop, overLimit, paidMore, stops, worst } from "./state";
+import { asGstin, billMore, fieldStop, overLimit, paidMore, stops, totalOpen, worst } from "./state";
 
 // Spec test 1: the screen prints the comp's figures (src/money/money.test.ts, src/dates/dates.test.ts); GSTINs parse as the comp's did.
 // Spec test 2 (the words for the five bills at rest) is app/bills/review/text.test.ts.
@@ -107,5 +107,12 @@ describe("S4: paid more than the bill (owner, 14 Dec 2026)", () => {
     const said = { ...b, reason: "Photocopies added at the counter" };
     expect(stops(said, { bills: [said] })).toEqual(["total", "date"]);
     expect(fieldStop(said, "total", { bills: [said] })).toBe(true);
+  });
+  it("the total stays open (Edit total shown) until a Bill paid more is confirmed, its reason saved or not", async () => {
+    const asked = await twin(30000, 35000);
+    const said = await twin(30000, 35000, { reason: "Driver charged a night fare" });
+    const done = await twin(30000, 35000, { reason: "Driver charged a night fare", confirmed: true });
+    const eq = await twin(30000, 30000);
+    expect([asked, said, done, eq].map((b) => totalOpen(b, { bills: [b] }))).toEqual([true, true, false, false]);
   });
 });

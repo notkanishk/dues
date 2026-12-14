@@ -60,7 +60,7 @@ export function evText(b: ReviewBill, bills: readonly ReviewBill[], phone = fals
   return [W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : gapWords(b, bills)].filter(Boolean).join(W.J);
 }
 
-/** S4: how the total of a Bill that is its Payment's only invoice stands to it, when they differ; "" otherwise.
+/** S4: how the total of a Bill that is its Payment's only Bill stands to it, when they differ; "" otherwise.
  *  ev: after the evidence's state word · confirmed: a confirmed total's second line · spoken: in the total's group name. */
 export function gapWords(b: ReviewBill, bills: readonly ReviewBill[], form: "ev" | "confirmed" | "spoken" = "ev"): string {
   const r = payRel(b, bills);
@@ -68,7 +68,7 @@ export function gapWords(b: ReviewBill, bills: readonly ReviewBill[], form: "ev"
   const [paid, bill] = { ev: [W.PAID.more, W.PAID.billMore], confirmed: [W.PAID.confirmedMore, W.PAID.confirmedBillMore], spoken: [W.PAID.spokenMore, W.PAID.spokenBillMore] }[form];
   return (r.less ? paid : bill)(formatRupees(r.by));
 }
-/** A confirmed total that differs from its Payment, said under "Confirmed": the tally's words for one of several invoices. */
+/** A confirmed total that differs from its Payment, said under "Confirmed": the tally's words for one of several Bills in a file. */
 export const confirmedSecond = (b: ReviewBill, bills: readonly ReviewBill[]) =>
   b.invoiceOf ? (payRel(b, bills).k === "diff" ? payText(b, bills) : "") : gapWords(b, bills, "confirmed");
 

@@ -38,10 +38,10 @@ export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a
 /** The Bill's pages carry a text layer (the page's words), so a value can be pointed at by its words. */
 export const hasText = (b: ReviewBill) => !!b.pages?.some((p) => p.words !== null);
 
-/** The Bills paid by one Payment: this one and the other invoices in its file. */
+/** The Bills paid by one Payment: this one and the other Bills in its file. */
 export const sameExpense = (b: ReviewBill, bills: readonly ReviewBill[]) => bills.filter((m) => m.expenseRef === b.expenseRef);
 
-/** How a Bill's total stands to its Payment: the invoices of one file together. `by` is the gap, `less` its side. */
+/** How a Bill's total stands to its Payment: the Bills of one file together. `by` is the gap, `less` its side. */
 export type PayRel = { k: "none" | "part" | "eq" } | { k: "diff"; by: Money; less: boolean };
 export function payRel(b: ReviewBill, bills: readonly ReviewBill[]): PayRel {
   const p = b.payment.amount.paise;
@@ -51,20 +51,23 @@ export function payRel(b: ReviewBill, bills: readonly ReviewBill[]): PayRel {
   return { k: "diff", by: { paise: Math.abs(p - t), currency: "INR" }, less: t < p };
 }
 
-/** S4 (owner, 14 Dec 2026), for a Bill that is its Payment's only invoice: the Payment is more than the total. The
+/** S4 (owner, 14 Dec 2026), for a Bill that is its Payment's only Bill: the Payment is more than the total. The
  *  Claimant says why before confirming, and the Payment is what is claimed. */
 export const paidMore = (b: ReviewBill, bills: readonly ReviewBill[]) => gapSide(b, bills) === "paid";
 /** S4: the total is more than the Payment. Said in red, never a stop: the bill is what is claimed. */
 export const billMore = (b: ReviewBill, bills: readonly ReviewBill[]) => gapSide(b, bills) === "bill";
 function gapSide(b: ReviewBill, bills: readonly ReviewBill[]) {
+  // ponytail: the screen's test, as the spec states it; the books rule (separate PR, feat/paid-more-books) must match it
   if (b.invoiceOf || (b.reading === "reading" && !b.fields.total.confirmed)) return null;
   const r = payRel(b, bills);
   return r.k === "diff" ? (r.less ? "paid" : "bill") : null;
 }
 /** S4: paid more and no reason saved: the hero's stop, after any stop of the total's own. */
 export const needsReason = (b: ReviewBill, bills: readonly ReviewBill[]) => paidMore(b, bills) && !b.reason;
+/** S4: the total's detail stays open: its own stop, or a Bill paid more and not yet confirmed ("Edit total" stays). */
+export const totalOpen = (b: ReviewBill, ctx: Ctx) => isStop(b, "total", ctx) || (paidMore(b, ctx.bills) && !b.confirmed);
 
-/** The Payment-disagreement stop: since S4, only for one of several invoices in a file (the tally says how the sum stands). */
+/** The Payment-disagreement stop: since S4, only for one of several Bills in a file (the tally says how the sum stands). */
 export function conflict(b: ReviewBill, k: FieldKey, bills: readonly ReviewBill[]): boolean {
   const f = b.fields[k];
   if (f.value === null) return false;

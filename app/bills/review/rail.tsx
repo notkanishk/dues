@@ -5,7 +5,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { type FieldKey, REASON_MAX, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
 import { formatRupees, type Money, parseAmount, stripCurrency, sum } from "@/src/money/money";
-import { type Ctx, conflict, disp, type Focus, figures, isStop, paidMore, payRel, pendingOf, reasonOnly, sameExpense } from "@/src/review/state";
+import { type Ctx, conflict, disp, type Focus, figures, isStop, paidMore, payRel, pendingOf, reasonOnly, sameExpense, totalOpen } from "@/src/review/state";
 import { Glyph, LimitGlyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
 import { confirmedSecond, evText, fmtD, BILL_LIMIT_TEXT, gapWords, overWords, payText, primaryInfo, stateText, valueText } from "./text";
@@ -141,7 +141,8 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
   );
 }
 
-type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void };
+/** The editors' three commands: a field's value, cancel, and the S4 reason. */
+export type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void };
 
 function Val({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
   const f = fld(v, k);
@@ -165,19 +166,19 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
   const p = pend(v, k);
   const conf = f.confirmed && conflict(b, k, v.ctx.bills);
   // S4: on a Bill paid more, "Edit total" stays until the Bill is confirmed, the total's own confirm included
-  const s4 = k === "total" && paidMore(b, v.ctx.bills) && !b.confirmed;
+  const keepEdit = k === "total" && totalOpen(b, v.ctx);
   const acts: React.ReactNode[] = [];
-  if ((!f.confirmed || s4) && !p) {
+  if ((!f.confirmed || keepEdit) && !p) {
     if (!f.confirmed && !v.ui.locating && b.pages && (ds === "unlocated" || ds === "missing" || (ds === "conflict" && !f.box)))
       acts.push(
         <button key="l" type="button" className="lnk" data-act="locate" data-key={k}>
           {W.ACT.point} <span className="kh" aria-hidden="true">{W.KEY.point}</span>
         </button>,
       );
-    if ((isStop(b, k, v.ctx) || s4) && f.value !== null && !f.candidates)
+    if ((isStop(b, k, v.ctx) || keepEdit) && f.value !== null && !f.candidates)
       acts.push(
         <button key="e" type="button" className="lnk" data-act="edit" data-key={k}>
-          {s4 ? W.ACT.editTotal : W.ACT.edit} <span className="kh" aria-hidden="true">{W.KEY.edit}</span>
+          {k === "total" && paidMore(b, v.ctx.bills) ? W.ACT.editTotal : W.ACT.edit} <span className="kh" aria-hidden="true">{W.KEY.edit}</span>
         </button>,
       );
     if (!f.confirmed && f.state === "missing" && !f.required)
@@ -328,8 +329,8 @@ function Ev({ v, c = "" }: { v: FieldView; c?: string }) {
 }
 
 /** S4: a Bill paid more than its total asks why under it, over the editor's own pocket. Always the field, empty or
- *  saved, so nothing moves when it is answered. Enter saves (an empty answer saves nothing), Esc puts back what was
- *  saved; either way the primary has focus after. */
+ *  saved, so nothing moves when it is answered. Leaving the field saves what was typed (owner question N21); a blank
+ *  answer saves nothing and puts back what was saved. Enter leaves for the primary; Esc first puts back what was saved. */
 export function Why({ v, save }: { v: FieldView; save(reason: string): void }) {
   const b = v.b;
   if (!paidMore(b, v.ctx.bills) || b.fields.total.value === null) return null;
@@ -339,9 +340,14 @@ export function Why({ v, save }: { v: FieldView; save(reason: string): void }) {
     e.preventDefault();
     e.stopPropagation();
     const inp = e.currentTarget;
-    if (e.key === "Escape") inp.value = b.reason ?? "";
-    inp.ownerDocument.querySelector<HTMLElement>('[data-key="confirm"]')?.focus();
-    if (e.key === "Enter" && inp.value.trim()) save(inp.value);
+    if (e.key === "Escape" || !inp.value.trim()) inp.value = b.reason ?? "";
+    inp.ownerDocument.querySelector<HTMLElement>('[data-key="confirm"]')?.focus(); // the blur below saves
+  };
+  const onBlur = (e: React.FocusEvent<HTMLInputElement>) => {
+    const inp = e.currentTarget;
+    const reason = inp.value.trim();
+    if (!reason) inp.value = b.reason ?? "";
+    else if (reason !== b.reason) save(reason);
   };
   return (
     <div className="why">
@@ -361,6 +367,7 @@ export function Why({ v, save }: { v: FieldView; save(reason: string): void }) {
         readOnly={v.ui.busy}
         defaultValue={b.reason ?? ""}
         onKeyDown={onKey}
+        onBlur={onBlur}
       />
       <p className="hint" id="why-h">
         {W.PAID.help(formatRupees(b.payment.amount))}
@@ -396,7 +403,7 @@ export function CropSlot({ v, k, h, cand, act, right }: { v: FieldView; k: Field
 /** Laptop rail (comp 1069-1077): chips, vendor, hero, tally, date, bill number, GSTIN, Payment line, undo link. */
 export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolean }) {
   const b = v.b;
-  const stop = isStop(b, "total", v.ctx) || (paidMore(b, v.ctx.bills) && !b.confirmed);
+  const stop = totalOpen(b, v.ctx);
   return (
     <>
       <Seg v={v} />
@@ -570,7 +577,7 @@ function Cell({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
 /** The phone's column: vendor, chips, hero, tally, a crop per field, "View whole bill", Payment line, undo, the peek. */
 export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed; canUndo: boolean; next: ReviewBill | null; noText: boolean }) {
   const b = v.b;
-  const stop = isStop(b, "total", v.ctx) || (paidMore(b, v.ctx.bills) && !b.confirmed);
+  const stop = totalOpen(b, v.ctx);
   const vds = disp(b, "vendor", v.ctx.bills);
   const hero = (
     <section className={cls(v, "total", "B-hero")} data-key="total" data-hover="total" tabIndex={0} role="group" aria-label={groupLabel(v, "total")}>

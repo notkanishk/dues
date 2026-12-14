@@ -13,7 +13,7 @@ import { Docket } from "./docket";
 import { Brand, Glyph, LimitGlyph, Mark } from "./marks";
 import { drawLeader, useLeader, useViewer } from "./page-view";
 import { type ViewHooks, type Viewer, type ViewState } from "./viewer";
-import { Column, Foot, Rail, type UI } from "./rail";
+import { Column, type Ed, Foot, Rail, type UI } from "./rail";
 import { UndoHistory } from "./undo-history";
 import { BILL_LIMIT_TEXT, markName } from "./text";
 import * as W from "./words";
@@ -403,7 +403,7 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
 
 // ---------- laptop ----------
 
-type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void }; vwRef: React.RefObject<Viewer | null> };
+type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: Ed; vwRef: React.RefObject<Viewer | null> };
 
 const viewerReason = (s: Store) => (["busy", "none", "help", "focus-back"].includes(s.reason) ? "none" : s.reason);
 
