@@ -438,4 +438,13 @@ describe("Shares and picks, round 4 (owner decisions on PR #84, 15 Dec 2026)", (
     const said = await books.notices(dexter);
     expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "pick_ended", title: "The pick for this bill ended", billId: dexters })]);
   });
+
+  it("3. Dexter deletes his picked Expense and undoes it: his Notice never says \"You claim this bill\" again (the pick ended)", async () => {
+    const { dexter, dexters } = await pickedThenJohnny();
+    const [expense] = await db.select({ id: bills.expenseId }).from(bills).where(eq(bills.id, dexters));
+    ok(await books.execute(dexter, { type: "DeleteExpense", expenseId: expense!.id }));
+    ok(await books.execute(dexter, { type: "UndoDeleteExpense", expenseId: expense!.id }));
+    const said = await books.notices(dexter);
+    expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "pick_ended", title: "The pick for this bill ended", billId: dexters })]);
+  });
 });

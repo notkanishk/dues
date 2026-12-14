@@ -392,3 +392,18 @@ describe("Ageing in the Claimant's zone", () => {
     expect(attentionItems(snapshot({ expenses: [expense({ paidOn: "2026-12-01" })] }), justAfterMidnight, "UTC")).toEqual([]);
   });
 });
+
+describe("a newcomer after a pick (PR #84 round 4 verify)", () => {
+  const r = (paise: number) => ({ paise, currency: "INR" as const });
+  const row = (otherClaimantId: string, picked: boolean) => ({
+    billId: "bJ", otherClaimantId, otherOffered: false, otherPayback: false, otherOpen: true, payback: false, offered: false, claimed: false,
+    otherHolders: 1, otherPayment: r(600000), vendor: "Sample Tools", ...(picked && { otherPicked: true }),
+    shares: { own: true, others: "none", left: r(600000), unsaid: ["B", "D"], fit: false },
+  });
+  it("is told an admin picked, whichever holder's row comes first (never asked to wait for shares that can't free it)", () => {
+    for (const shared of [[row("D", true), row("B", false)], [row("B", false), row("D", true)]]) {
+      const items = itemsFor({ shared } as unknown as Partial<AttentionSnapshot>);
+      expect(items.filter((i) => i.rule === "link_as_payback")).toEqual([expect.objectContaining({ billId: "bJ", next: "picked" })]);
+    }
+  });
+});

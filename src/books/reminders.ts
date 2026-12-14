@@ -206,6 +206,8 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   // The offer's own gate (core OfferPaybackLink): the Payback's Expense a draft or closed refuses it.
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
   const shown = new Set<string>(); // Bills held by three or more, or with a share said: one item each
+  // A copy an admin passed by for another holder's: told so whichever holder's row comes first (never "wait for shares").
+  const pickedFor = new Set((snapshot.shared ?? []).filter((s) => s.otherPicked).map((s) => s.billId));
   for (const s of snapshot.shared ?? []) {
     if (s.shares?.fit || s.picked) continue; // each claims their own share, or an admin picked this copy: nobody blocks it
     const asked = s.otherOffered && s.otherPayback && s.otherOpen && s.otherHolders === 1 && askable(s.billId);
@@ -213,7 +215,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     // other copy is blocked as "claimed by", on Ready to file as in the refusal. An offer already made is still answered.
     if (s.claimed && !asked) continue;
     const share = shareNext(s);
-    const many = s.otherPicked ? ("picked" as const) : (share ?? (s.otherHolders > 1 ? ("share_or_pick" as const) : null));
+    const many = pickedFor.has(s.billId) ? ("picked" as const) : (share ?? (s.otherHolders > 1 ? ("share_or_pick" as const) : null));
     if (many && !asked) {
       if (shown.has(s.billId)) continue;
       shown.add(s.billId);

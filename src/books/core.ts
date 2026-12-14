@@ -1667,10 +1667,11 @@ function picksEnded(prior: Slice, after: Slice): Event[] | Rejected {
     else if (!now || changed) ends.add(id);
   }
   if (sent.size) return { ok: false, reason: "locked", detail: "claimed", billIds: [...sent] };
-  // The picked copy's own "You claim this bill" ends with it, listed like the others' (owner, 15 Dec 2026), unless it went.
+  // The picked copy's own "You claim this bill" ends with it, listed like the others' (owner, 15 Dec 2026): a deleted one's
+  // too, so undoing the delete never brings back a Notice that is no longer true (Notices show only for live Expenses).
   const picked = [...ends].flatMap((id): Event[] => {
     const e = holderOf(after, id);
-    return e && !e.deleted ? [{ type: "PickEnded", billId: id, expenseId: e.id, claimantId: e.claimantId, pickedBillId: id }] : [];
+    return e ? [{ type: "PickEnded", billId: id, expenseId: e.id, claimantId: e.claimantId, pickedBillId: id }] : [];
   });
   return [...(prior.passedOver ?? []).filter((p) => ends.has(p.pickedBillId)).map((p): Event => ({ type: "PickEnded", ...p })), ...picked];
 }
