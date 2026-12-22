@@ -2,14 +2,18 @@
 // shared secret and enqueues the document; the worker takes one job at a time (PR #56: reads hold one lock per host).
 import { timingSafeEqual } from "node:crypto";
 import type { PgBoss } from "pg-boss";
+import type { DocumentReason } from "@/src/books/books";
 import type { Job } from "@/src/books/core";
 import type { createIntake } from "./intake";
 
 export const INTAKE_QUEUE = "intake" satisfies Job["name"]; // Books enqueues to it too (DeleteExpense)
 /** A job that threw past pg-boss's own retries: kept here 60 days, and noted for an admin (runDeadIntakeJob). */
 export const INTAKE_DEAD = "intake-dead";
-/** outages: how often paperless was unavailable for this document (PAPERLESS_RETRY); absent: none yet. */
-export type IntakeJob = { paperlessId: number; attempt: number; outages?: number };
+/**
+ * outages: how often paperless was unavailable for this document (PAPERLESS_RETRY); absent: none yet. priority: the
+ * first job's pg-boss priority, kept by its retries; absent: a job queued before it was carried (pg-boss's default, 0).
+ */
+export type IntakeJob = { paperlessId: number; attempt: number; outages?: number; priority?: number };
 
 type Boss = Pick<PgBoss, "createQueue" | "send">;
 
@@ -29,29 +33,76 @@ export async function createIntakeQueues(boss: Boss) {
 /** One waiting intake job per document (the queue's `short` policy); Books' enqueue keys its intake jobs the same. */
 export const intakeKey = (paperlessId: number) => `document:${paperlessId}`;
 
+/** pg-boss priority (higher first) of a new document's job: a sweep backlog never delays a new bill. */
+export const NEW_BILL_PRIORITY = 1;
+/** pg-boss priority of a job the sweep at sign-in queues: below every new bill. */
+export const SWEEP_PRIORITY = 0;
+
 /** A document's first job; null when one already waits for it (a repeated webhook). */
-export const sendIntake = (boss: Boss, paperlessId: number) =>
-  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1 } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId) });
+export const sendIntake = (boss: Boss, paperlessId: number, priority = NEW_BILL_PRIORITY) =>
+  boss.send(INTAKE_QUEUE, { paperlessId, attempt: 1, priority } satisfies IntakeJob, { singletonKey: intakeKey(paperlessId), priority });
 
 /**
- * One job: Intake takes the document; a retry or a deferral is the next job, `afterMs` later, carrying its attempt and
- * outages (READ_RETRY, PAPERLESS_RETRY). A throw is not an attempt: it reaches pg-boss, which retries the job and then
- * dead-letters it.
+ * One job: Intake takes the document; a retry is the next job, `afterMs` later, carrying its attempt and outages
+ * (READ_RETRY, PAPERLESS_RETRY). A deferral (the reader signed out) queues nothing: the sweep reads it at the next sign-in.
+ * A throw is not an attempt: it reaches pg-boss, which retries the job and then dead-letters it.
  */
 export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss: Boss, job: IntakeJob) {
   const outcome = await intake.handleDocument(job.paperlessId, job.attempt, job.outages ?? 0);
-  if (outcome.kind === "retry" || outcome.kind === "deferred") {
-    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.kind === "retry" ? outcome.outages : (job.outages ?? 0) };
-    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: intakeKey(job.paperlessId) });
+  if (outcome.kind === "retry") {
+    const next: IntakeJob = { paperlessId: job.paperlessId, attempt: outcome.attempt, outages: outcome.outages, priority: job.priority };
+    await boss.send(INTAKE_QUEUE, next, { startAfter: Math.ceil(outcome.afterMs / 1000), singletonKey: intakeKey(job.paperlessId), priority: job.priority });
   }
   if (outcome.kind === "rejected" || outcome.kind === "parked") console.warn(`intake: document ${job.paperlessId} ${outcome.kind}: ${outcome.reason}`);
   return outcome;
 }
 
-/** A job pg-boss gave up on (the dead letter): noted for an admin, never dropped; the worker log holds its error. */
-export async function runDeadIntakeJob(books: { documentNotTaken(paperlessId: number, reason: string): Promise<void> }, job: IntakeJob) {
-  console.error(`intake: document ${job.paperlessId} failed past its retries; an admin sees it`);
-  await books.documentNotTaken(job.paperlessId, "failed");
+/**
+ * The sweep (owner H4, 14 Dec 2026), run at worker start: a sign-in (dues-claude-login) recreates the worker, so the
+ * reader's signed-out mark is cleared and every document that waited on it is read again, once, as a first read, below new
+ * bills. A document taken since is skipped by Intake, so a confirmed Bill is never read again. Still signed out: the first
+ * read is refused, the mark is set again and the rest wait again. Accepted (owner, 14 Dec 2026): attempt 1, so a document's
+ * read retries (READ_RETRY) start over once per sign-in.
+ */
+export async function sweepSignedOut(books: { setReaderSignedOut(signedOut: boolean): Promise<void>; queueAwaitingReader(): Promise<number[]> }, boss: Boss) {
+  await books.setReaderSignedOut(false);
+  for (const paperlessId of await books.queueAwaitingReader()) await sendIntake(boss, paperlessId, SWEEP_PRIORITY);
+}
+
+/**
+ * A job pg-boss gave up on (the dead letter): noted for an admin, never dropped, and logged with the document's number and
+ * the error's kind only. Never its message: a database error's message carries the values read from the bill. The whole
+ * error stays on the dead job for 60 days, which `intake-resend.js <N> why` prints (whyNotTaken).
+ */
+export async function runDeadIntakeJob(books: { documentNotTaken(paperlessId: number, reason: DocumentReason): Promise<void> }, job: { data: IntakeJob; sourceOutput: object | null }) {
+  const name = (job.sourceOutput as { name?: unknown } | null)?.name;
+  const kind = typeof name === "string" && /^\w{1,60}$/.test(name) ? name : "none recorded";
+  console.error(`intake: document ${job.data.paperlessId} failed past its retries; an admin sees it. Error kind: ${kind}`);
+  await books.documentNotTaken(job.data.paperlessId, "failed");
+}
+
+/** The error a document's last dead job kept (60 days), for whoever runs the server; null when none is kept. */
+export async function whyNotTaken(boss: Pick<PgBoss, "findJobs">, paperlessId: number) {
+  const dead = await boss.findJobs<IntakeJob>(INTAKE_DEAD, { data: { paperlessId } });
+  const last = dead.sort((a, b) => b.createdOn.getTime() - a.createdOn.getTime())[0];
+  const message = (last?.sourceOutput as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" && message ? message : null;
+}
+
+/** A paperless document's number as an operator typed it: a whole positive number, else null. */
+export const documentNumber = (text: string | undefined) => (text && /^\s*\d+\s*$/.test(text) && Number(text) > 0 && Number.isSafeInteger(Number(text)) ? Number(text) : null);
+
+/**
+ * intake-resend (scripts/intake-resend.ts; books.ts RESEND_COMMAND): a document an admin's item says Dues could not take
+ * is sent to Intake again once its cause is fixed, as paperless's webhook sent it (Document Added fires once). Only a
+ * document Dues has a note on, and not one taken since; a job already waiting for it is not doubled (sendIntake's key).
+ */
+export async function resendIntake(books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, paperlessId: number) {
+  const doc = `Paperless document #${paperlessId}`;
+  if (await books.documentTaken(paperlessId)) return { sent: false, message: `${doc} is already in Dues, so nothing was sent.` };
+  if ((await books.documentProblem(paperlessId)) === null) return { sent: false, message: `Dues has no note on ${doc}, so nothing was sent. Check the number: it is the one in the admin's item.` };
+  if ((await sendIntake(boss, paperlessId)) === null) return { sent: false, message: `${doc} is already waiting to be taken in, so nothing more was sent.` };
+  return { sent: true, message: `${doc} is sent to Dues again; the worker takes it in shortly.` };
 }
 
 /** The header paperless's webhook workflow sends the shared secret in (task 3.13 sets it up). */

@@ -75,7 +75,7 @@ const labelOf = async (actor: Actor, claimId: string) => {
 /** Paperless holding every document as a 400-byte PDF; none at all when `gone`. */
 const paperlessWith = (gone = false): PackageDeps["paperless"] => ({
   async getDocument(id) {
-    return gone ? { status: "not_found" } : { status: "ok", value: { id, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12" } };
+    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12" } };
   },
   async download(id, kind) {
     if (kind !== "original") throw new Error("the mail carries originals");

@@ -64,6 +64,18 @@ The worker runs the CLI on untrusted bills, so `compose.yaml` confines it: no Li
 
 Anthropic's terms ask services that act for other people to use a Console API key; the owner chose the subscription token knowing this (3 Dec 2026), and switching is one `dues-claude-login`.
 
+## Sending a document to Dues again
+
+paperless calls Dues once, when a document is added. A document Dues could not take shows on an admin's Everyone view as "Couldn't take in Paperless document #N", with what fixes it. Once that is fixed (its owner set in Paperless, Paperless back up, and so on), send it again, as root in `/opt/dues`:
+
+```
+docker compose --env-file .image.env exec worker bun intake-resend.js <N>
+```
+
+It sends only a document Dues has a note on and has not taken since, and never doubles a job already waiting for it; it says which, and exits 0 only when it sent. The worker then takes the document in as a new one.
+
+A document whose job failed past its retries ("Dues hit an error taking it in") keeps its error for 60 days: `docker compose --env-file .image.env exec worker bun intake-resend.js <N> why` prints it and sends nothing. The error can hold values read from the bill, so it stays in the database and this terminal: the worker's log names only the document and the error's kind (`document <N> failed past its retries … Error kind: …`).
+
 ## How a deploy runs
 
 A push to `main` (or a manual run of the `deploy` workflow) does this:

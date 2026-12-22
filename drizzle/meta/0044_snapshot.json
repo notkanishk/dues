@@ -1,5 +1,5 @@
 {
-  "id": "1c04d61d-21b0-4e67-8913-6e35f050dfa3",
+  "id": "2621460c-eb82-4ee8-b5e4-3240f3928cba",
   "prevId": "a73d8ae0-2545-4dc3-bb37-c02769a33713",
   "version": "7",
   "dialect": "postgresql",
@@ -241,18 +241,6 @@
         },
         "sent_paid_more_paise": {
           "name": "sent_paid_more_paise",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "sent_cover_paise": {
-          "name": "sent_cover_paise",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "entry_taken_paise": {
-          "name": "entry_taken_paise",
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
@@ -532,14 +520,6 @@
         "bills_sent_paid_more": {
           "name": "bills_sent_paid_more",
           "value": "\"bills\".\"sent_paid_more_paise\" is null or (\"bills\".\"sent_paid_more_paise\" > 0 and \"bills\".\"paid_more_reason\" is not null)"
-        },
-        "bills_sent_cover": {
-          "name": "bills_sent_cover",
-          "value": "\"bills\".\"sent_cover_paise\" is null or \"bills\".\"sent_cover_paise\" > 0"
-        },
-        "bills_entry_taken": {
-          "name": "bills_entry_taken",
-          "value": "\"bills\".\"entry_taken_paise\" is null or \"bills\".\"entry_taken_paise\" >= 0"
         },
         "bills_confirmed_fields": {
           "name": "bills_confirmed_fields",
@@ -1278,12 +1258,6 @@
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "removed_by_move_of": {
-          "name": "removed_by_move_of",
-          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -2158,6 +2132,37 @@
       },
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.reader_signed_out": {
+      "name": "reader_signed_out",
+      "schema": "",
+      "columns": {
+        "one": {
+          "name": "one",
+          "type": "boolean",
+          "primaryKey": true,
+          "notNull": true,
+          "default": true
+        },
+        "since": {
+          "name": "since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "reader_signed_out_one_row": {
+          "name": "reader_signed_out_one_row",
+          "value": "\"reader_signed_out\".\"one\""
+        }
+      },
       "isRLSEnabled": false
     },
     "public.readings": {

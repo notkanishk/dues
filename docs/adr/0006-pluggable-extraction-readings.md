@@ -1,5 +1,9 @@
 # Pluggable extraction: Readings from pulled providers and pushed Claude Code
 
+> **Amended 15 Dec 2026 (owner N1):** the signed-out item's words, in [the 14 Dec amendment](#amendment-14-dec-2026-one-reader): whoever runs the Dues server signs the reader in, not any admin.
+>
+> **Amended 14 Dec 2026 (owner Q15, Q16, Q18), see [the amendment](#amendment-14-dec-2026-one-reader) below:** one reader, the Claude Code CLI on the server on the latest Opus, reads each bill once. No model-family votes, no Readings from a Claimant's own Claude Code, and no reader's name shown to a person. The history below stands as written.
+>
 > **Amended 3 Dec 2026 (owner decisions C1–C4), see [the amendment](#amendment-3-dec-2026-the-claude-code-cli-reads-every-bill) below:** the pulled reader is the Claude Code CLI on the server (`claude-cli` Adapter, Claude Opus 5.5), for every Claimant's bills, with no opt-in. It replaces the `openai-compatible` Adapter and BharatCode. The push path, Readings and the fold are unchanged.
 >
 > **Superseded in part by [ADR 0007](0007-typescript-only-modular-reading-pipeline.md) (2026-11-21):** highlight boxes and grounding now come from PageText (PDF text layer or PP-OCRv6) plus the Locator, not from paperless's OCR text and word positions. Providers, Readings and the fold are unchanged.
@@ -39,3 +43,11 @@ The owner decided (C1–C4, 27 Nov and 3 Dec 2026): "just replace bharatcode wit
 - **Later.** An `openai-compatible` Adapter (for example Gemma on the makerspace GPU) can return as another Adapter behind the same port, with its own privacy rule then.
 - **Gate.** Opus 5.5 through the CLI has not yet been scored on the gold set; the swap rule of ADR 0007 applies before it reads real bills.
 
+## Amendment, 14 Dec 2026: one reader
+
+The owner decided (Q15, Q18): one reader, the server's Claude Code CLI on the latest Opus, reads each bill once; "nothing else needed". Q16: no reader's name reaches a person. This amends the decision above and the 3 Dec amendment; their text is kept as history.
+
+- **No push path.** A Claimant's own Claude Code no longer reads over MCP: no plugin, no MCP server, no consent page, no Disconnect. The Readings store accepts only Intake's Reading (`by: provider`); the `claude_code` value stays allowed by the table's check for rows already written, and none were.
+- **No model-family votes.** With one reader there is no second family to agree: cross-family agreement, `familyOf` and "Two readings agree" are removed. The `readings.family` column stays, written empty, until a migration drops it. The Consequences above about agreement between families and self-declared model names no longer apply.
+- **Unchanged.** Readings stay append-only and folded into one proposal; a second Reading of one document (for example after a reader change) still only adds care. Validators, not the reader, decide what stops.
+- **Signed out (owner H3, H4).** A refused read marks the reader signed out (`reader_signed_out`): an admin sees one item, ~~"The bill reader is signed out: an admin runs dues-claude-login on the server"~~ *Amended 15 Dec 2026 (owner N1):* "The bill reader is signed out", whose sentence says whoever runs the Dues server runs `dues-claude-login` on it (a root command on the host, not something any admin can do), until the worker restarts (each `dues-claude-login` recreates it) or a read succeeds. The documents that waited are read again once, by a sweep at worker start, behind any new bill; their read retries start afresh, accepted.
