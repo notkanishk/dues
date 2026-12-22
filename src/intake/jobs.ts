@@ -94,7 +94,8 @@ export const documentNumber = (text: string | undefined) => (text && /^\s*\d+\s*
 
 /**
  * intake-resend (scripts/intake-resend.ts; books.ts RESEND_COMMAND): a document an admin's item says Dues could not take
- * is sent to Intake again once its cause is fixed, as paperless's webhook sent it (Document Added fires once). Only a
+ * is sent to Intake again once its cause is fixed, as paperless's webhook sent it (the backup once Document Updated calls
+ * too, owner P4). Only a
  * document Dues has a note on, and not one taken since; a job already waiting for it is not doubled (sendIntake's key).
  */
 export async function resendIntake(books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, paperlessId: number) {

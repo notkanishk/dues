@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Intake from paperless-ngx
-The system SHALL receive a webhook from paperless-ngx for every added document, SHALL read the document and its OCR text through the paperless-ngx API with a service-account token, and SHALL treat the document's paperless-ngx owner as the Claimant it belongs to. Documents arrive stored under the uploader's own paperless-ngx user with the tag `inbox` and type Payment proof when shared from a phone.
+The system SHALL receive a webhook from paperless-ngx for every added or updated document (one workflow, both triggers, the same body, so Dues cannot tell the two apart and SHALL be right for either: owner P4, 22 Dec 2026), SHALL read the document and its OCR text through the paperless-ngx API with a service-account token, and SHALL treat the document's paperless-ngx owner as the Claimant it belongs to. Documents arrive stored under the uploader's own paperless-ngx user with the tag `inbox` and type Payment proof when shared from a phone.
 
 #### Scenario: Owner decides the Claimant
 - **WHEN** a webhook announces a document owned by Claimant A
@@ -23,9 +23,17 @@ The system SHALL receive a webhook from paperless-ngx for every added document, 
 - **AND** a job that failed past its retries has its error logged by the worker on a line naming the document, and its sentence says so
 
 #### Scenario: Sent again
-- **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the only way, since paperless calls Dues once per document
+- **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the backup once Paperless also calls on "Document Updated"
 - **THEN** the document is sent to Intake again as a new one, and its sentence names that command
 - **AND** a document Dues has no note on, or has taken since, is refused plainly and nothing is sent; a job already waiting for it is not doubled
+
+#### Scenario: Fixed in Paperless
+- **WHEN** a document Dues could not take is changed in Paperless (its owner set, say), and Paperless calls again
+- **THEN** Intake tries to take it again exactly as `intake-resend` would: never taken twice, the same-file rule holding
+
+#### Scenario: Dues' own write-back
+- **WHEN** Paperless calls again for a document Dues has taken and whose file is unchanged (Dues' own write-back of tags and fields is an update too)
+- **THEN** nothing changes, nothing is read, nothing is queued and nothing is noted, so no call leads to another
 
 #### Scenario: Repeated webhook
 - **WHEN** the same document ID is announced twice

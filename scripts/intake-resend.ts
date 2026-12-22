@@ -1,5 +1,5 @@
 // intake-resend (owner N1, 15 Dec 2026): sends a paperless document an admin's item says Dues could not take to Intake
-// again, once its cause is fixed (paperless's webhook fires on Document Added only). It is in the image, beside worker.js;
+// again, once its cause is fixed (a fix in Dues, or in paperless before its workflow fires on Document Updated). It is in the image, beside worker.js;
 // on the host, as root in /opt/dues (deploy/README.md, books.ts RESEND_COMMAND):
 //   docker compose --env-file .image.env exec worker bun intake-resend.js <paperless document number> [why]
 // Exits 0 when sent, 1 when nothing was sent (taken already, no note on it, or a job already waiting), 2 on a bad number.

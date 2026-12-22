@@ -5,13 +5,13 @@ import { createBooks, type DocumentReason, READER_SIGNED_OUT } from "@/src/books
 import { claimantsForPaperlessUser } from "@/src/claimants/claimants";
 import type { Actor, LogExpense } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, documentProblems, documents, expenses, readings } from "@/src/db/schema";
+import { auditLog, bills, claimants, documentProblems, documents, expenses, readings } from "@/src/db/schema";
 import type { Annotation, DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { ExtractResult, RawExtraction } from "@/src/reading/extractor";
 import { cannedPageText } from "@/src/reading/page-text";
 import { reader } from "@/src/reading/read";
 import { createReadings } from "@/src/reading/store";
-import { WRITE_BACK } from "@/src/reactions/paperless";
+import { WRITE_BACK, writeBack } from "@/src/reactions/paperless";
 import { createIntake, imagesOf, orderRefIn } from "./intake";
 import { sweepSignedOut } from "./jobs";
 
@@ -815,6 +815,55 @@ describe("Intake: the reader signed out (PR #56; owner H3, H4, 14 Dec 2026)", ()
     const boss = { createQueue: async () => {}, send: async (_q: string, data: object | null) => (sent.push((data as { paperlessId: number }).paperlessId), "id") } as never;
     await sweepSignedOut(books, boss); // the next worker start
     expect(sent).toEqual(expect.arrayContaining([a, b])); // pg-boss's singletonKey drops a send for a job already waiting
+  });
+});
+
+describe("Intake: Paperless calls again when a document changes (owner P4, 22 Dec 2026)", () => {
+  // Paperless's Dues workflow calls on "Document Added" and "Document Updated" with the same body, so Intake cannot tell
+  // the two apart and must be right for both.
+  const auditOf = (actor: Actor) => db.select().from(auditLog).where(eq(auditLog.ownerId, actor.claimantId));
+
+  it("Dues' own write-back fires \"updated\": the call that follows changes nothing, reads nothing and queues nothing (no loop)", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "640" }), { type: "Invoice" });
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const queued = jobs.filter((j) => (j as { name: string }).name === WRITE_BACK && (j as { data: { paperlessId?: number } }).data.paperlessId === id);
+    expect(queued).toHaveLength(1);
+    // The write-back runs against Paperless, which then fires "Document Updated" for the same document.
+    const annotated: DocumentId[] = [];
+    await writeBack({ db, paperless: { ...paperless, annotate: async (doc) => (annotated.push(doc), { status: "ok", value: undefined }) } })((queued[0] as { data: never }).data);
+    expect(annotated).toEqual([id]);
+    const [jobsBefore, readsBefore, auditBefore] = [jobs.length, extracts, (await auditOf(actor)).length];
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" });
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" });
+    expect(jobs.length).toBe(jobsBefore); // no write-back again, so no "updated" again
+    expect(extracts).toBe(readsBefore); // never a paid read
+    expect((await auditOf(actor)).length).toBe(auditBefore);
+    expect(await problemOf(id)).toBeUndefined(); // nothing for an admin
+  });
+
+  it("a document Dues could not take is taken once it is fixed in Paperless, as intake-resend takes it", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(null, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "650" }), { type: "Invoice" });
+    expect(await handle(id)).toEqual({ kind: "parked", reason: "no_owner" });
+    docs.set(id, { ...docs.get(id)!, owner: 3, ownerEmail: username }); // its owner set in Paperless: "Document Updated"
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect(await problemOf(id)).toBeUndefined();
+    expect(await expensesOf(actor)).toHaveLength(1);
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" }); // never taken twice
+  });
+
+  it("the same-file rule still holds on a call again: a refused copy stays refused, and is not read", async () => {
+    const { username } = await claimant();
+    const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "660" });
+    const first = arrives(username, invoice, { type: "Invoice" });
+    await handle(first);
+    const again = arrives(username, invoice, { type: "Invoice", checksum: docs.get(first)!.checksum });
+    expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
+    const before = extracts;
+    expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
+    expect(extracts).toBe(before);
+    expect(await problemOf(again)).toBe("same_file");
   });
 });
 

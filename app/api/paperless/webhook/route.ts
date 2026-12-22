@@ -1,7 +1,8 @@
 import { PgBoss } from "pg-boss";
 import { createIntakeQueues, sendIntake, webhook } from "@/src/intake/jobs";
 
-// paperless's "Document Added" webhook (design §11, task 3.8): the shared secret, then the document's intake job.
+// paperless's webhook, on "Document Added" and "Document Updated" alike (design §11, task 3.8; owner P4): the shared
+// secret, then the document's intake job. Intake is right for either: the body does not say which.
 export const dynamic = "force-dynamic";
 
 // One sender per web process, started on the first webhook; a failed start is tried again on the next.

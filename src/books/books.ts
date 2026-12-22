@@ -1072,9 +1072,9 @@ export type RefusedReason = Rejected["reason"] | `${Rejected["reason"]}: ${strin
 export type DocumentReason = typeof SIGNED_OUT | typeof QUEUED | ParkedReason | "failed" | "same_file" | typeof NAMED_NOT_MINE | RefusedReason;
 
 /**
- * Who acts on a document Dues will not take again by itself: paperless's webhook fires on Document Added only
- * (FUNCTIONAL §5), so a fix in paperless or Dues re-takes nothing until the document is sent again, by a root command on
- * the Dues host (scripts/intake-resend.ts, deploy/README.md).
+ * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
+ * again, by a root command on the Dues host (scripts/intake-resend.ts, deploy/README.md). A fix in paperless is picked up
+ * by itself once its workflow also fires on Document Updated (owner P4, FUNCTIONAL §5); until then the command is the way.
  */
 export const WHOEVER_RUNS_DUES = "whoever runs the Dues server";
 /** What that person types, as root in /opt/dues on the host, followed by the paperless document's number. */

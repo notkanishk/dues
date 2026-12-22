@@ -66,13 +66,29 @@ Anthropic's terms ask services that act for other people to use a Console API ke
 
 ## Sending a document to Dues again
 
-paperless calls Dues once, when a document is added. A document Dues could not take shows on an admin's Everyone view as "Couldn't take in Paperless document #N", with what fixes it. Once that is fixed (its owner set in Paperless, Paperless back up, and so on), send it again, as root in `/opt/dues`:
+paperless calls Dues when a document is added, and, once its Dues workflow has the second trigger below, when one is updated. A document Dues could not take shows on an admin's Everyone view as "Couldn't take in Paperless document #N", with what fixes it. Once that is fixed (its owner set in Paperless, Paperless back up, and so on), send it again, as root in `/opt/dues`:
 
 ```
 docker compose --env-file .image.env exec worker bun intake-resend.js <N>
 ```
 
 It sends only a document Dues has a note on and has not taken since, and never doubles a job already waiting for it; it says which, and exits 0 only when it sent. The worker then takes the document in as a new one.
+
+### The Paperless workflow change for "document updated" (owner P4, 22 Dec 2026)
+
+One change, in Paperless, by whoever runs it (a Paperless admin), once this build is on prod. Back up the workflow first (Workflows → the Dues workflow → note its triggers, action and body, or export it).
+
+1. Workflows → open the existing Dues workflow (the one whose Webhook action posts to `https://<APP_HOST>/api/paperless/webhook` with the `x-dues-webhook-secret` header).
+2. Add a trigger: **Document Updated**, with the same filters as its Document Added trigger (none, if it has none). Change nothing else: not the action, the URL, the header or the body.
+3. Save. To check it: change the owner of a document Dues could not take (its admin item names it); within a minute the item is gone and the document is in Dues.
+
+Paperless sends both triggers the same body (`doc_url`), so Dues cannot tell an add from an update and does not need to:
+
+- a document Dues has not taken (no owner, say) is taken again exactly as `intake-resend` would take it, so a fix made in Paperless is picked up by itself; `intake-resend` stays as the backup;
+- a document Dues has taken whose file is unchanged changes nothing: Dues' own write-back of tags and fields fires "updated" too, and that call reads nothing and queues nothing, so there is no loop;
+- adding a new version of a document's file fires "updated" on the document (Paperless runs no workflow for the version itself).
+
+To undo it, remove the Document Updated trigger; Dues then hears of documents only when they are added, as before.
 
 A document whose job failed past its retries ("Dues hit an error taking it in") keeps its error for 60 days: `docker compose --env-file .image.env exec worker bun intake-resend.js <N> why` prints it and sends nothing. The error can hold values read from the bill, so it stays in the database and this terminal: the worker's log names only the document and the error's kind (`document <N> failed past its retries … Error kind: …`).
 
