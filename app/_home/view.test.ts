@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import { bounds, segments } from "./tube";
+import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, UNDO_COMMANDS } from "./view";
+import * as W from "./words";
+
+// Home spec tests 1, 2, 6, 7 (at three and four), 8, 9 and 15, on Home as data. Fictional people, shops and money.
+const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
+const fund = { id: "f-1", name: "Makerspace", chip: "Makerspace · Advance", whatForHint: "" };
+const expense = (id: string, ref: string, more: Partial<ExpenseRead> = {}) =>
+  ({ id, reference: ref, amount: rs(6400), payee: "Sample Electronics", vendor: null, whatFor: "Soldering stations", fundId: "f-1", paidOn: "2026-12-06", bills: [], ...more }) as unknown as ExpenseRead;
+const raw = (items: Item[] = [], more: Partial<Raw> = {}): Raw => ({
+  name: "Kim Possible",
+  today: "2026-12-22",
+  items,
+  notices: [],
+  home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [] },
+  advances: [{ fundId: "f-1", name: "Makerspace", total: rs(50000), left: rs(6800), state: "amber" }],
+  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null } as unknown as Raw["prompt"],
+  expenses: new Map([
+    ["e-1", expense("e-1", "E-1")],
+    ["e-2", expense("e-2", "E-2")],
+    ["e-3", expense("e-3", "E-3")],
+  ]),
+  claims: new Map(),
+  ...more,
+});
+const it_ = (i: Record<string, unknown>) => ({ claimantId: "c-1", reference: "B-1", ...i }) as unknown as Item;
+const payback = it_({ rule: "paid_you_back", title: "Paid you back?", billId: "b-1", paidBackBy: "Mickey", amount: rs(900), vendor: "Sample Tools" });
+const late = (expenseId: string, days: number) => it_({ rule: "invoice_waiting", title: "Invoice waiting", expenseId, days });
+const mismatch = it_({ rule: "mismatch", title: "Mismatch", expenseId: "e-1", amount: rs(100) });
+const waitingOn = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-9", heldBy: "Dexter", next: "waiting" });
+
+describe("Needs you", () => {
+  it("1: the status line reads Nothing needs you, 1 thing, 3 things", () => {
+    expect(W.status(needsCount(homeView(raw()).needs))).toBe("Nothing needs you");
+    expect(W.status(needsCount(homeView(raw([payback])).needs))).toBe("1 thing needs you");
+    expect(W.status(needsCount(homeView(raw([payback, mismatch, late("e-2", 16)])).needs))).toBe("3 things need you");
+  });
+
+  it("5: rows waiting on someone else stay listed, last, but never count", () => {
+    const some = homeView(raw([waitingOn, payback])).needs;
+    expect(some.map((r) => r.key)).toEqual(["paid_you_back:b-1", "link_as_payback:b-9"]);
+    expect(W.status(needsCount(some))).toBe("1 thing needs you");
+    const only = homeView(raw([waitingOn])).needs;
+    expect(only).toHaveLength(1);
+    expect(W.status(needsCount(only))).toBe("Nothing needs you");
+  });
+
+  it("6: rows Home can't answer yet are things to fix: no question glyph, no buttons, a sentence that says what is wrong", () => {
+    const dup = it_({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-3", otherId: "b-4", reference: "B-12", otherReference: "B-9" });
+    const mark = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-5", heldBy: "Dexter", next: "mark_payback" });
+    const pick = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-6", heldBy: "Dexter", next: "share_or_pick" });
+    const rows = homeView(raw([late("e-2", 16), dup, mark, pick, payback])).needs;
+    expect(rows.map((r) => r.key)).toEqual(["paid_you_back:b-1", "possible_duplicate:b-3:b-4", "link_as_payback:b-5", "link_as_payback:b-6", "invoice_waiting:e-2"]);
+    for (const r of rows.slice(1, 4)) {
+      expect([r.glyph, r.group, r.answers]).toEqual(["low", "fix", []]);
+      expect(W.plain(r.text)).not.toMatch(/\?/);
+    }
+  });
+
+  it("2: two-way questions, then fixes, then late with the longest wait first, then waiting on someone", () => {
+    const rows = homeView(raw([waitingOn, late("e-2", 15), mismatch, late("e-3", 30), payback])).needs;
+    expect(rows.map((r) => r.key)).toEqual(["paid_you_back:b-1", "mismatch:e-1", "invoice_waiting:e-3", "invoice_waiting:e-2", "link_as_payback:b-9"]);
+  });
+
+  it("names the payment first and keeps the money in the sentence (owner question 5)", () => {
+    const [row] = homeView(raw([late("e-2", 16)])).needs;
+    expect(row.title).toBe("Bill still missing");
+    expect(W.plain(row.text)).toBe("₹6,400.00 for Soldering stations, paid 16 days ago. Add the bill.");
+  });
+
+  it("answers a two-way question on Home with its two commands", () => {
+    const [row] = homeView(raw([payback])).needs;
+    expect(row.answers).toEqual([
+      { label: "Yes", command: { type: "AnswerPaybackLink", billId: "b-1", answer: "yes" } },
+      { label: "No", command: { type: "AnswerPaybackLink", billId: "b-1", answer: "no" } },
+    ]);
+    const check = homeView(raw([it_({ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1", reference: "B-12", couldAlsoBe: ["e-3"] })])).needs[0];
+    expect(W.plain(check.text)).toBe("Bill B-12 went on E-1. It could be E-3.");
+    expect(check.answers.map((a) => a.label)).toEqual(["Yes, E-1", "Move to E-3"]);
+  });
+
+  it("9: no row carries a link or a page to open (those pages do not exist yet)", () => {
+    const view = homeView(raw([payback, mismatch, late("e-2", 16)]));
+    for (const r of view.needs) expect(Object.keys(r)).not.toEqual(expect.arrayContaining(["href"]));
+    expect(JSON.stringify(view)).not.toMatch(/href|\/expenses\/|\/claims\//);
+  });
+
+  it("8: never a Check N bills row while bill review reads sample bills", () => {
+    expect(JSON.stringify(homeView(raw([payback, mismatch])))).not.toMatch(/Check \d+ bills?/);
+  });
+});
+
+describe("words", () => {
+  it("7: with no name, never 'they has' or 'they both'; never 'screenshot'", () => {
+    expect(W.plain(W.RESULT.paidBackNo(null))).not.toMatch(/they has/);
+    expect(W.plain(W.NEED.payback.both(null))).not.toMatch(/\bthey\b/);
+    const refs = { bill: () => null, expense: () => "E-2", purpose: () => null };
+    expect(W.plain(W.changeLine({ type: "ProofMovedFromDuplicate", paperlessId: 1, fromExpenseId: "e-1", toExpenseId: "e-2" } as never, refs, "now")!)).toBe("Its proof of payment moves to E-2.");
+  });
+});
+
+describe("Done for you", () => {
+  const added = (billId: string) =>
+    ({ notice: "invoice_added", title: "Invoice added", expenseId: "e-1", billId, amount: rs(2100), vendor: "Acme Online", whatFor: "Stepper drivers", stillExpected: rs(2770), changed: [], onUndo: [], reference: "B-40" }) as unknown as NoticeRead;
+  const sameFile = { notice: "same_file", title: "Same file twice", paperlessId: 12, billId: "b-2", reference: "B-431" } as unknown as NoticeRead;
+
+  it("words each message and offers OK on every one, Undo only on a bill Dues added", () => {
+    const done = homeView(raw([], { notices: [added("b-1"), sameFile] })).done;
+    expect(done.map((d) => [d.title, d.text.map(W.plain)])).toEqual([
+      [null, ["₹2,100.00 bill added to Acme Online, Stepper drivers. Still waiting for ₹2,770.00."]],
+      ["You sent this file twice", ["It is already bill B-431, so Dues kept one. Nothing for you to do."]],
+    ]);
+    expect(done.map((d) => d.ok)).toEqual([
+      { type: "AcknowledgeNotice", billId: "b-1" },
+      { type: "AcknowledgeNotice", billId: "b-2", paperlessId: 12 },
+    ]);
+    expect(done.map((d) => d.undo?.type ?? null)).toEqual(["UndoAttach", null]);
+  });
+
+  it("6: every Undo Home can offer is one of the six undo commands", () => {
+    const view = homeView(raw([payback, mismatch], { notices: [added("b-1"), added("b-2"), sameFile] }));
+    const undos = view.done.flatMap((d) => (d.undo ? [d.undo.type] : []));
+    expect(undos.length).toBeGreaterThan(0);
+    for (const u of undos) expect(UNDO_COMMANDS).toContain(u);
+  });
+});
+
+describe("Advance and lists", () => {
+  it("one block per Fund with an advance; none for a Fund without one", () => {
+    const two = raw([], {
+      advances: [
+        { fundId: "f-1", name: "Makerspace", total: rs(50000), left: rs(6800), state: "amber" },
+        { fundId: "f-2", name: "Travel grant", total: null, left: null, state: "hidden" },
+        { fundId: "f-3", name: "Workshop", total: rs(1000), left: rs(-300), state: "red" },
+      ],
+    });
+    const blocks = homeView(two).advances;
+    expect(blocks.map((b) => [b.fund, b.state, W.plain(b.line)])).toEqual([
+      ["Makerspace", "amber", "13.6% left of ₹50,000.00"],
+      ["Workshop", "red", "₹300.00 of your own money spent"],
+    ]);
+    expect(homeView(raw([], { advances: [] })).advances).toEqual([]);
+  });
+
+  // Round 4 (decided, replaces round 3's A2): a bill that waits for an answer counts in Ready and the row says so; the
+  // Ready part is exact, every bill and the draft.
+  const p = (paise: number) => ({ paise, currency: "INR" as const });
+  const file = (more: Record<string, unknown>) => ({ fundId: "f-1", bills: [], billIds: [], total: p(0), notEstimated: p(0), estimated: p(0), canFile: false, draft: null, ...more });
+  it("R4: a fund whose bills all wait for an answer has a Ready row that says so, at the full figure; never \"0 bills\"", () => {
+    const blocked = file({ bills: [{ billId: "b-1", block: { reason: "needs_description", field: "whatFor" }, amount: p(90_000), estimated: false }] });
+    const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [blocked], filedAwaitingMoney: [] } as never }));
+    expect(v.ready).toEqual([{ key: "f-1", fund: "Makerspace", line: "1 bill: 1\u00a0needs your answer.", amount: p(90_000) }]);
+    expect(v.advances[0].amounts.ready.paise).toBe(90_000);
+  });
+  it("R4: the Ready line counts bills to check and bills that need an answer apart", () => {
+    expect([W.readyLine(3, 0), W.readyLine(3, 1), W.readyLine(5, 1, 2), W.readyLine(2, 0, 1)]).toEqual(["3 bills.", "3 bills: 1\u00a0to check.", "5 bills: 1\u00a0to check, 2\u00a0need your answer.", "2 bills: 1\u00a0needs your answer."]);
+  });
+  it("R4: a Waiting row holds only what still waits for a bill, and says how much has its bill", () => {
+    const order = expense("e-1", "E-1", { amount: p(487_000), payee: "Sample Tools", whatFor: "Solder" });
+    const v = homeView(raw([], { expenses: new Map([["e-1", order]]), home: { waitingForInvoice: [{ expenseId: "e-1", amount: p(277_000) }], readyToFile: [], filedAwaitingMoney: [] } as never }));
+    expect([v.waiting[0].amount, v.waiting[0].part && W.plain(v.waiting[0].part)]).toEqual([p(277_000), "₹2,100.00 of ₹4,870.00 has its bill."]);
+    expect(v.advances[0].amounts.waiting.paise).toBe(277_000);
+  });
+  it("A1: the Ready part is exact to the paisa and holds a draft claim's bills too; the row keeps the rounded-up total", () => {
+    const both = file({ bills: [{ billId: "b-1", block: null, amount: p(44_025), estimated: false }], billIds: ["b-1"], canFile: true, total: p(44_100), notEstimated: p(44_025), draft: { claimId: "c-1", billIds: ["b-2"], total: p(20_000), notEstimated: p(20_000), estimated: p(0) } });
+    const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [both], filedAwaitingMoney: [] } as never }));
+    expect(v.ready.map((r) => r.amount?.paise)).toEqual([44_100]);
+    expect(v.advances[0].amounts.ready.paise).toBe(64_025);
+    expect(v.advances[0].parts.ready).toBe(64_025);
+  });
+
+  it("R5: Sent is the claim's exact lines, not its rounded-up total, so the parts foot to the paisa", () => {
+    const claims = new Map([["k-1", { id: "k-1", label: "2026/December1", fundId: "f-1", total: p(236_100), exact: p(236_025), bills: 1, submittedOn: "2026-12-04" }]]);
+    const v = homeView(raw([], { claims, home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [{ claimId: "k-1" }] } as never }));
+    expect(v.advances[0].amounts.sent.paise).toBe(236_025);
+    expect(v.sent[0].amount?.paise).toBe(236_100);
+  });
+  it("R5: what Out holds beyond the three lists is said under the tube, never dropped; none when it foots", () => {
+    const gap = homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never })).advances[0];
+    expect(gap.gap && W.plain(gap.gap)).toBe("₹200.00 of what's out is on none of these lists: a refund still to come, a claim paid short, or a closed payment.");
+    const over = file({ bills: [{ billId: "b-1", block: null, amount: p(30_000), estimated: false }] });
+    const more = homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never, home: { waitingForInvoice: [], readyToFile: [over], filedAwaitingMoney: [] } as never })).advances[0];
+    expect(more.gap && W.plain(more.gap)).toBe("Your bills come to ₹100.00 more than you paid; the claim asks for the bills.");
+    const even = file({ bills: [{ billId: "b-1", block: null, amount: p(20_000), estimated: false }] });
+    expect(homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never, home: { waitingForInvoice: [], readyToFile: [even], filedAwaitingMoney: [] } as never })).advances[0].gap).toBeNull();
+  });
+
+  it("15: the tube's boundaries match the board at 350 for the amber day", () => {
+    expect(bounds(350, { left: 6800, waiting: 9170, ready: 9185, sent: 24845 })).toEqual([0, 48, 112, 176, 350]);
+    expect(segments(bounds(350, { left: 50000, waiting: 0, ready: 0, sent: 0 }), 8, false).map((s) => s.cls)).toEqual(["lit", "em"]);
+  });
+});

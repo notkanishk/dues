@@ -818,6 +818,10 @@ The system SHALL present Home as three lists, Waiting for invoice (open Expenses
 - **WHEN** a Claimant opens Home
 - **THEN** they see Waiting for invoice, Ready to file and Filed awaiting money
 
+#### Scenario: The Advance's parts add up to Out (Home round 4, decided)
+- **WHEN** a Claimant's Advance has ₹41,105.00 out, a ₹4,870.00 order with a ₹2,100.00 bill added, a no-bill payment with no What for and a bill waiting on "Did Mickey pay you back?"
+- **THEN** every rupee of Out sits in exactly one part, to the paisa: Waiting for invoice holds only what still waits for a bill (₹2,770.00 of that order), and a ready Bill that cannot be filed until the Claimant answers (a block, an open Check, a newer file) counts in Ready to file, whose File says how many need an answer
+
 #### Scenario: Draft Claim in its Fund's File
 - **WHEN** a Claimant has a draft Claim of the Makerspace Fund holding two Bills and one more ready Bill of that Fund
 - **THEN** Ready to file shows one Makerspace File holding the ready Bill with its total and the draft Claim with its own total

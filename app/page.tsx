@@ -1,20 +1,36 @@
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { claimants } from "@/src/claimants";
+import type { Viewport } from "next";
+import { Home } from "./_home/home";
+import { homeActor, loadHome } from "./_home/load";
+import * as W from "./_home/words";
+import "./_home/home.css";
 
 export const dynamic = "force-dynamic";
 
-// Placeholder Home: who is signed in, and the way out.
-export default async function Home() {
-  const actor = await claimants().authenticate({ headers: await headers() });
-  if (typeof actor === "string") redirect(actor === "forbidden" ? "/login?refused=1" : "/login");
-  const { name } = await claimants().profile(actor);
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#111312" },
+    { media: "(prefers-color-scheme: light)", color: "#E8E6EE" },
+  ],
+};
+
+/** Home (build spec 22 Dec 2026): what needs you, what Dues did, the advance and the three lists; always your own. */
+export default async function HomePage() {
+  const actor = await homeActor();
+  const view = await loadHome(actor).catch((e: unknown) => {
+    console.error("home: load failed", e);
+    return null;
+  });
+  if (view) return <Home view={view} />;
   return (
-    <main>
-      <p>{name}</p>
-      <form action="/auth/sign-out" method="post">
-        <button type="submit">Sign out</button>
-      </form>
-    </main>
+    <div className="home">
+      <main className="page">
+        <div className="region" role="alert">
+          <p className="l2">{W.LOAD_FAILED}</p>
+          <a className="tbtn" href="/">
+            {W.TRY_AGAIN}
+          </a>
+        </div>
+      </main>
+    </div>
   );
 }

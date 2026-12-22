@@ -1,0 +1,302 @@
+// Home as data: Books' reads in, the page's rows out (pure, so order, words and which actions exist are tested without a
+// database). Only "own" reads come in (Q12: Home never widens, an admin's included).
+import type { createBooks } from "@/src/books/books";
+import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
+import { claimTotal, minus, type Money, sum } from "@/src/money/money";
+import type { Parts } from "./tube";
+import * as W from "./words";
+
+export type Books = ReturnType<typeof createBooks>;
+type Ok<T> = Extract<Awaited<T>, { ok: true }>;
+export type Item = Ok<ReturnType<Books["items"]>>["items"][number];
+export type NoticeRead = Ok<ReturnType<Books["notices"]>>["notices"][number];
+export type HomeRead = Omit<Ok<ReturnType<Books["home"]>>, "ok">;
+export type AdvanceRead = Ok<ReturnType<Books["advances"]>>["advances"][number];
+export type ExpenseRead = Ok<ReturnType<Books["expense"]>>["expense"];
+/** total: rounded up, as the claim shows it; exact: its lines to the paisa, for the tube. */
+export type ClaimRead = { readonly id: string; readonly label: string; readonly fundId: string; readonly total: Money | null; readonly exact: Money | null; readonly bills: number; readonly submittedOn: string | null };
+export type PromptRead = Omit<Ok<ReturnType<Books["prompt"]>>, "ok">;
+
+/** The only commands Home sends (the server action checks every one again). */
+export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch | MoveBill | OfferPaybackLink | CorrectExpense | AcknowledgeNotice | UndoAttach | UndoPaybackLink | UndoKeepWhich | LogExpense | LogNoBillEntry;
+/** The six commands that undo (facts 4). Home offers Undo only through these; it reaches three of them. */
+export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "UndoPaybackLink", "UndoKeepWhich", "UndoDeleteExpense", "UndoAttach"] as const;
+
+export type Answer = { readonly label: string; readonly command: HomeCommand };
+export type Glyph = "check" | "low" | "age";
+/** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
+export type Group = "question" | "fix" | "late" | "waiting";
+const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
+export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
+/** A Needs-you row. No row opens a page yet (owner question 4: those pages do not exist), so none carries a link. */
+export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
+export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
+export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
+/** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
+export type WaitRow = { readonly key: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
+export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
+export type SentRow = { readonly key: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
+export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
+export type HomeView = {
+  readonly name: string;
+  readonly needs: readonly NeedRow[];
+  readonly done: readonly DoneRow[];
+  readonly advances: readonly AdvanceView[];
+  readonly waiting: readonly WaitRow[];
+  readonly ready: readonly ReadyRow[];
+  readonly sent: readonly SentRow[];
+  /** purpose: the preselected Purpose and its Fund (sent only while that Fund is chosen); paymentMethodId: the person's
+   * default method (their own "Cash"), or none. */
+  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: { readonly id: string; readonly fundId: string } | null; readonly paymentMethodId: string | null; readonly today: string };
+};
+
+export type Raw = {
+  readonly name: string;
+  readonly today: string; // YYYY-MM-DD in the Claimant's zone
+  readonly items: readonly Item[];
+  readonly notices: readonly NoticeRead[];
+  readonly home: HomeRead;
+  readonly advances: readonly AdvanceRead[];
+  readonly prompt: PromptRead;
+  readonly expenses: ReadonlyMap<string, ExpenseRead>;
+  readonly claims: ReadonlyMap<string, ClaimRead>;
+};
+
+const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+const dayMonth = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
+export const shortDate = (d: string) => dayMonth.format(new Date(`${d}T00:00:00Z`));
+const totalOf = (m: readonly (Money | null | undefined)[]) => sum(m.filter((x): x is Money => !!x));
+
+/** What the status line counts: rows the person can act on. Rows waiting on someone else stay listed but never count. */
+export const needsCount = (rows: readonly Pick<NeedRow, "group">[]) => rows.filter((r) => r.group !== "waiting").length;
+
+
+/** The expense ids Home needs read to word its rows (the server reads each with books.expense). */
+export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRead[], home: HomeRead): string[] {
+  const ids = new Set<string>(home.waitingForInvoice.map((w) => w.expenseId));
+  for (const i of items) {
+    if (i.rule === "needs_description") i.expenseIds.forEach((id) => ids.add(id));
+    else if ("expenseId" in i && typeof i.expenseId === "string") ids.add(i.expenseId);
+    if (i.rule === "same_payment") ids.add(i.otherId);
+    if (i.rule === "check_match") i.couldAlsoBe.forEach((id) => ids.add(id));
+  }
+  for (const n of notices) if ("expenseId" in n && n.expenseId) ids.add(n.expenseId);
+  return [...ids];
+}
+
+type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
+const P = W.NEED.payback;
+/** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and
+ * share_or_pick wait for their buttons (owner and designer), so they sit with the things to fix and say what is wrong. */
+const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.Line; group: Group }> = {
+  offer: (n) => ({ text: P.offer(n), group: "question" }),
+  waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
+  share_waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
+  mark_payback: () => ({ text: P.mark(), group: "fix" }),
+  share_or_pick: () => ({ text: P.shareOrPick(), group: "fix" }),
+  both_paybacks: (n) => ({ text: P.both(n), group: "fix" }),
+  fix_expense: (n) => ({ text: P.fix(n), group: "fix" }),
+  payback_not_open: (n) => ({ text: P.notOpen(n), group: "fix" }),
+  picked: () => ({ text: P.picked(), group: "fix" }),
+  say_share: (_n, left) => ({ text: P.sayShare(left), group: "fix" }),
+  shares_too_much: () => ({ text: P.tooMuch(), group: "fix" }),
+};
+
+export function homeView(raw: Raw): HomeView {
+  const ex = (id: string) => raw.expenses.get(id) ?? null;
+  const ref = (id: string) => ex(id)?.reference ?? null;
+  const pay = (id: string) => {
+    const e = ex(id);
+    return e && { amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee };
+  };
+  // What of a payment still waits for a bill (its Bills with no document), else its whole amount: never what has its bill.
+  const waits = new Map(raw.home.waitingForInvoice.map((w) => [w.expenseId, w.amount]));
+  const waitingPay = (id: string) => {
+    const p = pay(id);
+    const w = waits.get(id);
+    return p && w?.paise ? { ...p, amount: w } : p;
+  };
+  const billPay = (expenseId: string, billId: string) => {
+    const p = pay(expenseId);
+    const b = ex(expenseId)?.bills.find((x) => x.id === billId);
+    return p && b?.amount ? { ...p, amount: b.amount } : p;
+  };
+  const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
+
+  const needs = raw.items
+    .flatMap((i): (NeedRow & { days: number })[] => {
+      const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: W.Line }, more: Partial<NeedRow> = {}, d = 0) => [{ key: `${i.rule}:${key}`, group, days: d, glyph, title: w.title, text: w.text, answers: [], ...more }];
+      switch (i.rule) {
+        case "paid_you_back": {
+          const w = W.NEED.paidYouBack(i.paidBackBy, i.amount, i.vendor);
+          return row(i.billId, "question", "check", w, {
+            name: i.paidBackBy,
+            answers: [
+              { label: w.answers[0], command: { type: "AnswerPaybackLink", billId: i.billId, answer: "yes" } },
+              { label: w.answers[1], command: { type: "AnswerPaybackLink", billId: i.billId, answer: "no" } },
+            ],
+          });
+        }
+        case "same_payment": {
+          const w = W.NEED.samePayment(i.reference, i.otherReference, pay(i.expenseId));
+          return row(i.expenseId, "question", "check", w, {
+            answers: [
+              { label: w.answers[0], command: { type: "AnswerSamePayment", expenseId: i.expenseId, answer: "same" } },
+              { label: w.answers[1], command: { type: "AnswerSamePayment", expenseId: i.expenseId, answer: "different" } },
+            ],
+          });
+        }
+        case "check_match": {
+          const on = ref(i.expenseId) ?? "";
+          const could = i.couldAlsoBe.flatMap((id) => (ref(id) ? [{ id, ref: ref(id)! }] : []));
+          const w = W.NEED.checkMatch(i.reference, on, could.map((c) => c.ref));
+          return row(i.billId, "question", "check", w, {
+            answers: [{ label: w.yes(on), command: { type: "ConfirmMatch", billId: i.billId } }, ...could.map((c) => ({ label: w.move(c.ref), command: { type: "MoveBill", billId: i.billId, toExpenseId: c.id } as MoveBill }))],
+          });
+        }
+        case "possible_duplicate": {
+          // Not answered on Home yet ("Same" asks which payment stays, KeepWhich): a thing to fix, words only.
+          const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
+          return row(`${i.billId}:${i.otherId}`, "fix", "low", W.NEED.duplicate(i.reference, "otherReference" in i ? (i.otherReference ?? null) : null, by));
+        }
+        case "link_as_payback": {
+          const off = i.takenOffDraft ? [P.offDraft] : [];
+          const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null);
+          return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
+            name: i.heldBy,
+            answers: i.next === "offer" ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }] : [],
+          });
+        }
+        case "mismatch":
+          return row(i.expenseId, "fix", "low", W.NEED.mismatch(i.amount, pay(i.expenseId)?.payee ?? null));
+        case "couldnt_read": {
+          const e = ex(i.expenseId);
+          return row(i.expenseId, "fix", "low", W.NEED.couldntRead(e && (e.vendor ?? e.payee) ? [`${e.vendor ?? e.payee}${e.paidOn ? `, paid ${shortDate(e.paidOn)}` : ""}`] : []));
+        }
+        case "needs_description": {
+          const list = i.expenseIds.flatMap((id) => {
+            const e = ex(id);
+            return e ? [{ expenseId: id, reference: e.reference, amount: e.amount, payee: e.vendor ?? e.payee, paidOn: e.paidOn }] : [];
+          });
+          const w = W.NEED.needsDescription(i.expenseIds.length);
+          return row("all", "fix", "low", w, { whatFor: list, whatForLabel: w.open });
+        }
+        case "draft_waiting":
+          return row(i.expenseId, "fix", "low", W.NEED.draftWaiting(i.reference));
+        case "newer_file":
+        case "shared_returned":
+          return row(i.billId, "fix", "low", { title: i.title, text: [i.text] });
+        case "goods_late":
+          return row(`${i.expenseId}:${i.billId}`, "late", "age", W.NEED.goodsLate(W.lead(billPay(i.expenseId, i.billId)), i.days), {}, i.days);
+        case "refund_owed":
+          return row(i.refundId, "late", "age", W.NEED.refundOwed(i.days), {}, i.days);
+        case "invoice_waiting":
+          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days), {}, i.days);
+        case "claim_unpaid":
+          return row(i.claimId, "late", "age", W.NEED.claimUnpaid(raw.claims.get(i.claimId)?.label ?? i.reference, i.days), {}, i.days);
+        default:
+          return []; // the Everyone view's admin items never reach an "own" read
+      }
+    })
+    .map((r, n) => ({ r, n }))
+    .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
+    .map(({ r: { days: _d, ...r } }) => r);
+
+  const done = raw.notices.map((n): DoneRow => {
+    const ok: AcknowledgeNotice = n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : { type: "AcknowledgeNotice", billId: n.billId };
+    const key = `${n.notice}:${n.billId}:${"paperlessId" in n ? n.paperlessId : ""}`;
+    switch (n.notice) {
+      case "invoice_added":
+        return { key, title: null, text: [W.DONE.billAdded(n.amount, n.vendor, n.whatFor, n.stillExpected), ...n.changed.map((c) => W.DONE.changed(c.amount, c.change, c.billIs === "claimed_without_bill"))], ok, undo: { type: "UndoAttach", billId: n.billId } };
+      case "same_file": {
+        const w = W.DONE.sameFile(n.reference);
+        return { key, title: w.title, text: [w.text], ok, undo: null };
+      }
+      case "different_bill":
+        return { key, title: n.title, text: [[n.text]], ok, undo: null };
+      case "picked_you": {
+        const w = W.DONE.pickedYou(n.pickedBy, n.reference, ("shareCleared" in n && n.shareCleared) || null);
+        return { key, title: w.title, text: [w.text], ok, undo: null };
+      }
+      case "picked_other": {
+        const w = W.DONE.pickedOther(n.claimedBy, n.reference, "takenOffDraft" in n && !!n.takenOffDraft);
+        return { key, title: w.title, text: [w.text], ok, undo: null };
+      }
+      case "pick_ended": {
+        const w = W.DONE.pickEnded(n.reference);
+        return { key, title: w.title, text: [w.text], ok, undo: null };
+      }
+    }
+  });
+
+  // The three lists, and per Fund what the tube splits: waiting (what was paid), ready (to claim) and sent (claimed).
+  const waiting = raw.home.waitingForInvoice.flatMap((w): (WaitRow & { fundId: string })[] => {
+    const e = ex(w.expenseId);
+    if (!e) return [];
+    const amount = w.amount.paise ? w.amount : e.amount;
+    const part = e.amount && amount && amount.paise < e.amount.paise ? W.hasItsBill(minus(e.amount, amount), e.amount) : null;
+    return [{ key: w.expenseId, fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount, part, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
+  });
+  // Round 4 (decided): a Bill that waits for the person's answer (blocked) counts in Ready, and the row says how many.
+  const ready = raw.home.readyToFile.flatMap((f) => {
+    const n = f.bills.length + (f.draft?.billIds.length ?? 0);
+    if (!n) return [];
+    const toCheck = f.bills.filter((b) => b.estimated && !b.block).length;
+    const answer = f.bills.filter((b) => b.block).length;
+    // The Bills' full figure, rounded up as a claim's, blocked ones included, else (only a draft claim) the draft's; never the two summed (owner FL3).
+    const own = f.bills.flatMap((b) => b.amount ?? []);
+    const amount = own.length ? claimTotal(own) : (f.draft?.total ?? null);
+    // The tube's part is exact paise, every Bill and the draft together: the row's total is rounded up, the advance is not.
+    const exact = sum([...own, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
+    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact }];
+  });
+  const sent = raw.home.filedAwaitingMoney.flatMap((c) => {
+    const claim = raw.claims.get(c.claimId);
+    if (!claim) return [];
+    const on = claim.submittedOn ?? raw.today;
+    return [{ key: c.claimId, fundId: claim.fundId, label: claim.label, days: days(on, raw.today), line: W.sentFrom(fundName.get(claim.fundId) ?? "", claim.bills), amount: claim.total, exact: claim.exact ?? claim.total, on: shortDate(on) }];
+  });
+
+  const advances = raw.advances.flatMap((a): AdvanceView[] => {
+    if (a.state === "hidden" || !a.total || !a.left) return []; // no advance on this Fund: no block
+    const w = totalOf(waiting.filter((r) => r.fundId === a.fundId).map((r) => r.amount));
+    const r = totalOf(ready.filter((x) => x.fundId === a.fundId).map((x) => x.exact));
+    const s = totalOf(sent.filter((x) => x.fundId === a.fundId).map((x) => x.exact));
+    // ponytail: the tube splits left + the three lists; "Out" is the advance's own (total less left). What Out holds beyond
+    // them (a refund to come, a claim paid short, a closed payment; or bills above what was paid) is said under the tube, not
+    // drawn. A segment per reason if the owner wants Out drawn whole.
+    const out = minus(a.total, a.left);
+    const off = out.paise - (w.paise + r.paise + s.paise);
+    return [
+      {
+        fundId: a.fundId,
+        fund: a.name,
+        state: a.state,
+        left: a.left,
+        total: a.total,
+        line: W.advanceLine(a.left, a.total),
+        parts: { left: a.left.paise, waiting: w.paise, ready: r.paise, sent: s.paise },
+        amounts: { waiting: w, ready: r, sent: s, out },
+        gap: off === 0 ? null : W.outGap({ ...out, paise: off }),
+      },
+    ];
+  });
+
+  const preselected = raw.prompt.purposes.find((p) => p.id === raw.prompt.preselectedPurposeId);
+  return {
+    name: raw.name,
+    needs,
+    done,
+    advances,
+    waiting: waiting.map(({ fundId: _f, ...w }) => w),
+    ready: ready.map(({ fundId: _f, exact: _x, ...r }) => r),
+    sent: sent.map(({ fundId: _f, exact: _x, ...s }) => s),
+    sheet: {
+      funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name })),
+      fundId: raw.prompt.preselectedFundId,
+      purpose: preselected ? { id: preselected.id, fundId: preselected.fundId } : null,
+      paymentMethodId: raw.prompt.preselectedPaymentMethodId,
+      today: raw.today,
+    },
+  };
+}

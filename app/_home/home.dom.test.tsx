@@ -1,0 +1,233 @@
+// @vitest-environment happy-dom
+// Home in a real DOM (happy-dom), driven as a person would: spec tests 4, 7 and 10, and the sheet's amount line.
+import { act as run } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ActResult } from "./act";
+import { Home, PaymentSheet } from "./home";
+import { homeView, type Item, type NoticeRead, type Raw } from "./view";
+import * as W from "./words";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+type Call = { command: Record<string, unknown>; fingerprint?: string; key?: string };
+const calls: Call[] = [];
+let answer: ActResult = { ok: false };
+/** Answers given in turn before `answer`; an Error is a failed network call. */
+const queue: (ActResult | Error)[] = [];
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
+vi.mock("./actions", () => ({
+  act: async (command: Record<string, unknown>, fingerprint?: string, key?: string) => {
+    calls.push({ command, fingerprint, key });
+    const a = queue.shift() ?? answer;
+    if (a instanceof Error) throw a;
+    return a;
+  },
+}));
+const preview = (lines: W.Line[] = [], fingerprint = "fp-1") => ({ ok: true, state: "preview", lines, fingerprint }) as const;
+const done = (lines: W.Line[] = []) => ({ ok: true, state: "done", lines, undo: null }) as const;
+
+const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
+const fund = { id: "f-1", name: "Makerspace", chip: "Makerspace · Advance", whatForHint: "" };
+const raw = (items: Item[] = [], notices: NoticeRead[] = [], prompt: Partial<Raw["prompt"]> = {}): Raw => ({
+  name: "Kim Possible",
+  today: "2026-12-22",
+  items,
+  notices,
+  home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [] },
+  advances: [],
+  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, ...prompt } as unknown as Raw["prompt"],
+  expenses: new Map(),
+  claims: new Map(),
+});
+const payback = { claimantId: "c-1", reference: "B-1", rule: "paid_you_back", title: "Paid you back?", billId: "b-1", paidBackBy: "Mickey", amount: rs(900), vendor: "Sample Tools" } as unknown as Item;
+const notice = (i: number) => ({ notice: "picked_other", title: "Picked", billId: `b-${i}`, reference: `B-${i}`, claimedBy: "Mickey" }) as unknown as NoticeRead;
+
+async function mount(node: React.ReactNode) {
+  document.body.replaceChildren();
+  const host = document.body.appendChild(document.createElement("div"));
+  await run(async () => createRoot(host).render(node));
+  return host;
+}
+const button = (host: HTMLElement, text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+const click = (el: HTMLElement) => run(async () => void el.click());
+
+beforeEach(() => {
+  calls.length = 0;
+  queue.length = 0;
+  answer = { ok: false };
+});
+const waitingOn = { claimantId: "c-1", reference: "B-9", rule: "link_as_payback", title: "Link as payback?", billId: "b-9", heldBy: "Dexter", next: "waiting" } as unknown as Item;
+
+describe("the status line", () => {
+  it("5: counts only rows the person can act on; with only waiting rows it reads Nothing needs you, the rows below it", async () => {
+    const some = await mount(<Home view={homeView(raw([payback, waitingOn]))} />);
+    expect(some.querySelector("h1")!.textContent).toBe("1 thing needs you");
+    const only = await mount(<Home view={homeView(raw([waitingOn]))} />);
+    expect(only.querySelector("h1")!.textContent).toBe("Nothing needs you");
+    expect(only.querySelector("#needs")!.textContent).toContain("Waiting for Dexter's answer.");
+  });
+});
+
+describe("Done for you", () => {
+  it("7: OK to all shows over three messages, not at three", async () => {
+    expect(button(await mount(<Home view={homeView(raw([], [1, 2, 3].map(notice)))} />), W.OK_ALL)).toBeUndefined();
+    expect(button(await mount(<Home view={homeView(raw([], [1, 2, 3, 4].map(notice)))} />), W.OK_ALL)).toBeDefined();
+  });
+});
+
+describe("a two-way answer", () => {
+  it("4: the pressed answer keeps its place and stays pressed while This also happens shows", async () => {
+    answer = preview([["E-49 is closed: Mickey paid you back."]]);
+    const host = await mount(<Home view={homeView(raw([payback]))} />);
+    const yes = button(host, "Yes")!;
+    await click(yes);
+    expect(button(host, "Yes")).toBe(yes); // the same element: nothing re-rendered it away
+    expect(yes.getAttribute("aria-pressed")).toBe("true");
+    expect(host.textContent).toContain(W.ALSO);
+    expect(document.activeElement?.textContent).toBe(W.GO_AHEAD);
+  });
+});
+
+describe("the + Payment sheet", () => {
+  const sheet = (onClose: (l?: readonly W.Line[]) => void = () => {}, view = homeView(raw())) => mount(<PaymentSheet mode="pay" s={view.sheet} opener={null} onClose={onClose} />);
+  const type = (input: HTMLInputElement, value: string) =>
+    run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+  it("10: an empty amount says what to type and puts the caret in the field; nothing is sent", async () => {
+    const host = await sheet();
+    await click(button(host, W.ADD_PAYMENT)!);
+    const amt = host.querySelector<HTMLInputElement>("#amt")!;
+    expect(host.querySelector("#amt-m")!.textContent).toBe(W.AMOUNT_ERROR);
+    expect(document.activeElement).toBe(amt);
+    expect(calls).toEqual([]);
+  });
+
+  it("a fixed amount takes the error away, and over ₹10,000 warns without blocking", async () => {
+    const host = await sheet();
+    await click(button(host, W.ADD_PAYMENT)!);
+    const amt = host.querySelector<HTMLInputElement>("#amt")!;
+    await type(amt, "12500");
+    expect(host.querySelector("#amt-m")!.textContent).not.toContain(W.AMOUNT_ERROR);
+    expect(host.querySelector("#amt-m")!.textContent).toContain(W.LIMIT.tag);
+    expect(amt.getAttribute("aria-invalid")).toBeNull();
+  });
+});
+
+describe("saving a sheet", () => {
+  const type = (input: HTMLInputElement, value: string) =>
+    run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const flush = () => run(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const open = async (mode: "pay" | "nobill", view = homeView(raw()), onClose: (l?: readonly W.Line[]) => void = () => {}) => {
+    const host = await mount(<PaymentSheet mode={mode} s={view.sheet} opener={null} onClose={onClose} />);
+    await type(host.querySelector<HTMLInputElement>("#amt")!, "260");
+    return host;
+  };
+  const press = async (host: HTMLElement) => {
+    await click(button(host, W.ADD_PAYMENT)!);
+    await flush();
+  };
+
+  it("1: a retry after a failed save sends the same key; after a save succeeds, the next draft gets a new one", async () => {
+    queue.push(new Error("offline"));
+    const host = await open("nobill");
+    await press(host);
+    expect(host.textContent).toMatch(/Nothing changed/);
+    queue.push(preview(), done());
+    await press(host);
+    expect(calls).toHaveLength(3);
+    expect(new Set(calls.map((c) => c.key)).size).toBe(1);
+    calls.length = 0;
+    queue.push(preview(), done());
+    await press(await open("nobill"));
+    expect(calls[1].key).toBeTruthy();
+    const first = calls[1].key;
+    calls.length = 0;
+    queue.push(preview(), done());
+    await press(await open("nobill"));
+    expect(calls[1].key).not.toBe(first);
+  });
+
+  it("2: the preview's lines show before anything is saved; Add payment again saves with its fingerprint; the toast lists what was done", async () => {
+    let closed: readonly W.Line[] | undefined;
+    queue.push(preview([["It goes under O-week."]], "fp-trip"));
+    const host = await open("nobill", homeView(raw()), (l) => (closed = l));
+    await press(host);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].fingerprint).toBeUndefined();
+    expect(host.querySelector(".sh-also")!.textContent).toContain("It goes under O-week.");
+    queue.push(done([["It went under O-week."]]));
+    await press(host);
+    expect(calls[1].fingerprint).toBe("fp-trip");
+    expect(closed!.map(W.plain)).toEqual(["Payment added.", "It went under O-week.", "Nothing for you to do."]);
+  });
+
+  it("A4: a replayed save closes with what was saved, and the change that was not instead of Nothing for you to do", async () => {
+    let closed: readonly W.Line[] | undefined;
+    const saved = { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replaySaved(rs(260), "Auto"), notSaved: W.notSaved(["what you paid"]) } } as const;
+    queue.push(saved);
+    await press(await open("nobill", homeView(raw()), (l) => (closed = l)));
+    expect(closed!.map(W.plain)).toEqual(["Payment added: ₹260.00 to Auto.", "Your later change to what you paid was not saved."]);
+    queue.push({ ...saved, replay: { ...saved.replay, notSaved: null } });
+    await press(await open("nobill", homeView(raw()), (l) => (closed = l)));
+    expect(closed!.map(W.plain)).toEqual(["Payment added: ₹260.00 to Auto.", "Nothing for you to do."]);
+  });
+
+  it("2: with nothing beyond the payment, one press saves; no line the engine did not give", async () => {
+    let closed: readonly W.Line[] | undefined;
+    queue.push(preview([], "fp-0"), done());
+    const host = await open("pay", homeView(raw()), (l) => (closed = l));
+    expect(host.querySelector(".sh-also")!.textContent).toBe("");
+    await press(host);
+    expect(calls.map((c) => c.fingerprint)).toEqual([undefined, "fp-0"]);
+    expect(closed!.map(W.plain)).toEqual(["Payment added.", "Add its bill when you have it."]);
+  });
+
+  it("8: sends the person's payment method, and the preselected purpose only when it belongs to the chosen fund", async () => {
+    const trip = { purposes: [{ id: "p-1", name: "O-week", fundId: "f-1" }], preselectedPurposeId: "p-1", preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    queue.push(preview([], "fp-0"), done());
+    await press(await open("nobill", homeView(raw([], [], trip))));
+    expect(calls[0].command).toMatchObject({ fundId: "f-1", purposeId: "p-1", paymentMethodId: "m-1" });
+    calls.length = 0;
+    const elsewhere = { ...trip, purposes: [{ id: "p-1", name: "O-week", fundId: "f-2" }] } as Partial<Raw["prompt"]>;
+    queue.push(preview([], "fp-0"), done());
+    await press(await open("nobill", homeView(raw([], [], elsewhere))));
+    expect(calls[0].command).toMatchObject({ purposeId: null, paymentMethodId: "m-1" });
+  });
+});
+
+describe("the What for? sheet", () => {
+  it("1: a retry sends the same key for the same payment; the next payment gets its own", async () => {
+    const e = (id: string, ref: string) => [id, { id, reference: ref, amount: rs(260), payee: "Auto", vendor: null, whatFor: null, fundId: "f-1", paidOn: "2026-12-20", bills: [] }] as const;
+    const view = homeView({ ...raw([{ claimantId: "c-1", reference: "E-1", rule: "needs_description", title: "Needs description", expenseIds: ["e-1", "e-2"] } as unknown as Item]), expenses: new Map([e("e-1", "E-1"), e("e-2", "E-2")]) as unknown as Raw["expenses"] });
+    const host = await mount(<Home view={view} />);
+    await click(button(host, "What for?")!);
+    const input = document.querySelector<HTMLInputElement>("#wf-in")!;
+    await run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Auto to Sample Tools");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const save = () => run(async () => void (button(document.body, W.WHAT_FOR.save)!.click(), await new Promise((r) => setTimeout(r, 0))));
+    queue.push(new Error("offline"));
+    await save();
+    queue.push(preview(), done());
+    await save();
+    expect(calls.map((c) => c.command.expenseId)).toEqual(["e-1", "e-1", "e-1"]);
+    expect(new Set(calls.map((c) => c.key)).size).toBe(1);
+    const first = calls[0].key;
+    const input2 = document.querySelector<HTMLInputElement>("#wf-in")!;
+    await run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input2, "Solder");
+      input2.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    queue.push(preview(), done());
+    await save();
+    expect(calls.slice(3).map((c) => c.command.expenseId)).toEqual(["e-2", "e-2"]);
+    expect(calls[3].key).not.toBe(first);
+  });
+});

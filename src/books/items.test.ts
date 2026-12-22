@@ -143,11 +143,11 @@ describe("home(actor)", () => {
     const read = await books.home(mickey);
     expect(read).toEqual({
       ok: true,
-      waitingForInvoice: [{ expenseId: waiting.expenseId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^E-\d+$/) }],
+      waitingForInvoice: [{ expenseId: waiting.expenseId, amount: rupees(25000), claimantId: mickey.claimantId, reference: expect.stringMatching(/^E-\d+$/) }],
       readyToFile: [
         {
           fundId: MAKERSPACE,
-          bills: [{ billId: ready.billId, block: null, estimated: true, reference: expect.stringMatching(/^B-\d+$/) }],
+          bills: [{ billId: ready.billId, block: null, amount: rupees(25000), estimated: true, reference: expect.stringMatching(/^B-\d+$/) }],
           billIds: [ready.billId],
           total: rupees(25000),
           notEstimated: rupees(0),
