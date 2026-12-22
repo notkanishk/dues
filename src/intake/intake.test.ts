@@ -1090,6 +1090,26 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
   });
 });
 
+describe("Intake: a file too big to read (22 Dec 2026)", () => {
+  it("is parked with an admin line, not retried or dead-lettered, and nothing is read", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "BIG-1", bill_date: "3 Dec 2026", grand_total: "640" }), { type: "Invoice" });
+    const big = { ...paperless, download: async () => ({ status: "too_big" as const }) };
+    const bigIntake = createIntake({ books, readings: createReadings(db), claimantsFor, paperless: big, reader: reader(extractor), pageText: cannedPageText({ name: "canned", model: "none", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    const before = extracts;
+    expect(await bigIntake.handleDocument(id, 1)).toEqual({ kind: "parked", reason: "too_big" });
+    expect(extracts).toBe(before);
+    expect(await expensesOf(actor)).toEqual([]);
+    expect(await problemOf(id)).toBe("too_big");
+    expect(await notTaken(id)).toEqual([
+      expect.objectContaining({
+        title: `Couldn't take in Paperless document #${id}`,
+        text: "Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Its owner adds a smaller copy (a lighter scan or photo) to Paperless as a new document, and Dues takes that in by itself.",
+      }),
+    ]);
+  });
+});
+
 describe("orderRefIn", () => {
   it.each([
     ["Order Number: 402-1234567-7654321", "402-1234567-7654321"],

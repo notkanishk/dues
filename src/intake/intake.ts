@@ -20,7 +20,7 @@ export type IntakeOutcome =
   /**
    * Nothing created, and an admin is shown why: no paperless owner, or one with no email; an owner whose email no
    * Claimant has, or several share (document-intake "Unknown owner"); paperless no longer has it, or paperless stayed down
-   * past PAPERLESS_RETRY.
+   * past PAPERLESS_RETRY; its file is over MAX_BYTES (too_big).
    */
   | { kind: "parked"; reason: ParkedReason }
   /** Ask again after afterMs, as this read attempt and paperless outage count (a read attempt counts only when the reader was asked). */
@@ -110,6 +110,8 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
 
     const file = await paperless.download(paperlessId, "original");
     if (file.status === "unavailable") return down();
+    // Over MAX_BYTES: no retry makes it smaller, so it is parked for an admin, never retried or dead-lettered.
+    if (file.status === "too_big") return { kind: "parked", reason: "too_big" };
     if (file.status !== "ok") throw new Error(`intake: paperless ${file.status} downloading document ${paperlessId}`);
     const pages = await pageText.read({ bytes: file.value, mime: doc.mime, checksum: doc.checksum });
     const textLayer = Array.isArray(pages) && pages.some((p) => p.words.length > 0);

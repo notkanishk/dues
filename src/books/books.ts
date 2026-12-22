@@ -5,6 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
+import { MAX_BYTES } from "@/src/reading/page-text";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
@@ -1102,7 +1103,7 @@ export const WAITING_TO_BE_READ = "Waiting to be read";
 export const NAMED_NOT_MINE = "Expense ID on the bill isn't one of yours";
 
 /** Why Intake parked a document (intake.ts take): nothing was created from it. */
-export type ParkedReason = "no_owner" | "owner_no_email" | "unknown_owner" | "owner_email_shared" | "not_found" | "paperless_unavailable";
+export type ParkedReason = "no_owner" | "owner_no_email" | "unknown_owner" | "owner_email_shared" | "not_found" | "paperless_unavailable" | "too_big";
 /** A LogDocument refusal as Intake stores it: its reason, with the field or the duplicate guard's blocker when it has one. */
 export type RefusedReason = Rejected["reason"] | `${Rejected["reason"]}: ${string}`;
 /**
@@ -1139,6 +1140,9 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
     `Its owner's email in Paperless belongs to more than one person in Dues, so Dues can't tell whose it is. Whoever manages Dues sign-in gives each person their own email, and anyone whose email changed signs in to Dues once; then ${resend(id)}`,
   // paperless answers not found for a document the service account may not see (tasks 3.13), as for a deleted one.
   not_found: (id) => `Paperless says there is no such document. If it was deleted, nothing to do. If not, Dues' Paperless account isn't allowed to see it: a Paperless admin gives that account access, then ${resend(id)}`,
+  // A new version of the same document is not read again until Paperless's "Document Updated" trigger is on (owner P4),
+  // so the words name a new document, which Paperless's "Document Added" sends either way.
+  too_big: () => `Its file is over ${MAX_BYTES / 1024 / 1024} MB, the most Dues reads, so Dues didn't read it. Its owner adds a smaller copy (a lighter scan or photo) to Paperless as a new document, and Dues takes that in by itself.`,
   paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${resend(id)}`,
   // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>

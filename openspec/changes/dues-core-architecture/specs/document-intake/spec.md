@@ -35,6 +35,10 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 - **WHEN** Paperless calls again for a document Dues has taken and whose file is unchanged (Dues' own write-back of tags and fields is an update too)
 - **THEN** nothing changes, nothing is read, nothing is queued and nothing is noted, so no call leads to another
 
+#### Scenario: File too big
+- **WHEN** a document's file is over 50 MB, the most Dues reads
+- **THEN** nothing is read or created, it is not retried, and an admin reads why and that its owner adds a smaller copy as a new document, which Dues takes in by itself
+
 #### Scenario: Repeated webhook
 - **WHEN** the same document ID is announced twice
 - **THEN** it is processed once
