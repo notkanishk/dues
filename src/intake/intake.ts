@@ -1,8 +1,8 @@
 // Intake (design §5, document-intake; tasks 3.7, 3.8): one paperless document in, one Books command out. It hides
 // fetching the document, owner → Claimant, the reader call and its retry, converting what was read, the Payment method
 // hints; Books decides under the Claimant's lock what the document means (LogDocument, design D5).
-import type { createBooks, Result } from "@/src/books/books";
-import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, todayIn } from "@/src/books/core";
+import type { createBooks, ParkedReason, RefusedReason, Result } from "@/src/books/books";
+import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, type Rejected, todayIn } from "@/src/books/core";
 import { jpegWithin, pageJpeg } from "@/src/images/jpeg";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { Money } from "@/src/money/money";
@@ -17,24 +17,25 @@ export type IntakeOutcome =
   /** linked: taken already (a repeated webhook); own_upload: a document Dues made (a Claim form). */
   | { kind: "skipped"; reason: "linked" | "own_upload" }
   /**
-   * Nothing created, and an admin is shown why: no paperless owner (or one with no email), an owner who is not exactly one
-   * Claimant (document-intake "Unknown owner"), paperless no longer has it, or paperless stayed down past PAPERLESS_RETRY.
+   * Nothing created, and an admin is shown why: no paperless owner, or one with no email; an owner whose email no
+   * Claimant has, or several share (document-intake "Unknown owner"); paperless no longer has it, or paperless stayed down
+   * past PAPERLESS_RETRY.
    */
-  | { kind: "parked"; reason: "no_owner" | "unknown_owner" | "not_found" | "paperless_unavailable" }
+  | { kind: "parked"; reason: ParkedReason }
   /** Ask again after afterMs, as this read attempt and paperless outage count (a read attempt counts only when the reader was asked). */
   | { kind: "retry"; afterMs: number; attempt: number; outages: number }
-  /** The reader is signed out: nothing is logged; ask again after afterMs with the same attempt, so it is read once signed in. */
-  | { kind: "deferred"; reason: "signed_out"; afterMs: number; attempt: number }
+  /** The reader is signed out: nothing is logged; the document waits for the sweep at the next sign-in (jobs.ts sweepSignedOut). */
+  | { kind: "deferred"; reason: "signed_out" }
   /**
    * Books refused the command: a bug, or a document Books cannot take; left for an admin (it keeps `inbox`). blocker and
    * billIds: what the duplicate guard matched (blocked_duplicate); for the same file, the Claimant's Bill that holds it.
    */
-  | { kind: "rejected"; reason: string; field?: string; blocker?: string; billIds?: readonly string[] };
+  | { kind: "rejected"; reason: Rejected["reason"]; field?: string; blocker?: Rejected["blocker"]; billIds?: readonly string[] };
 
 export type IntakeDeps = {
-  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "fileHeldBy" | "documentHeldBy">;
-  /** Claimants' `claimantForPaperlessUser`: the one Claimant with exactly this email, else null. */
-  claimantFor: (email: string | null) => Promise<string | null>;
+  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "documentSkipped" | "fileHeldBy" | "documentHeldBy" | "setReaderSignedOut">;
+  /** Claimants' `claimantsForPaperlessUser`: the Claimants with exactly this email, at most two (none, one, or several). */
+  claimantsFor: (email: string) => Promise<string[]>;
   paperless: Paperless;
   /** One per worker process (read.ts): it holds the signed-out state. */
   reader: ReturnType<typeof reader>;
@@ -44,10 +45,11 @@ export type IntakeDeps = {
   now: () => Date;
 };
 
+/** A refusal as stored for an admin: its reason, with the field it names or the duplicate guard's blocker (books.ts DOCUMENT_WORDS). */
+const refused = ({ reason, field, blocker }: Extract<IntakeOutcome, { kind: "rejected" }>): RefusedReason => (field || blocker ? `${reason}: ${field || blocker}` : reason);
+
 /** How often, and how far apart, a document is fetched again while paperless is unavailable (READ_RETRY's shape): about 10 hours. */
 export const PAPERLESS_RETRY = { attempts: 20, afterMs: 30 * 60_000 } as const;
-/** How long a document waits while the reader is signed out before Intake looks again (a sign-in restarts the worker). */
-export const SIGNED_OUT_RECHECK_MS = 15 * 60_000;
 /** paperless's own document type for a Claim form Dues uploaded (FUNCTIONAL §5). */
 const CLAIM_FORM = "Claim form";
 /** Marketplaces whose payments are online orders (W1.4: Amazon, Robu, Blinkit → online). */
@@ -57,7 +59,7 @@ const MARKETPLACES = ["amazon", "flipkart", "robu", "blinkit", "zepto", "swiggy 
 const MAX_SIDE = 2048;
 const READER_PAGES = 4;
 
-export function createIntake({ books, claimantFor, paperless, reader: billReader, readings, pageText, now }: IntakeDeps) {
+export function createIntake({ books, claimantsFor, paperless, reader: billReader, readings, pageText, now }: IntakeDeps) {
   return {
     /**
      * Takes one paperless document, safe to call any number of times for it. `attempt` counts this document's reads
@@ -67,18 +69,18 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
      */
     async handleDocument(paperlessId: DocumentId, attempt = 1, outages = 0): Promise<IntakeOutcome> {
       const outcome = await take(paperlessId, attempt, outages);
+      if (outcome.kind === "skipped") await books.documentSkipped(paperlessId); // e.g. a Claim form that once waited on the reader
+      if (outcome.kind === "deferred") await books.setReaderSignedOut(true);
       // The same file twice: the admin's note names the Bill that holds it, and its Claimant is told (a Notice).
       if (outcome.kind === "rejected" && outcome.blocker === "file" && outcome.billIds?.[0]) await books.documentHeldBy(paperlessId, outcome.billIds[0]);
-      else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred")
-        await books.documentNotTaken(paperlessId, outcome.kind === "rejected" && outcome.field ? `${outcome.reason}: ${outcome.field}` : outcome.reason);
+      else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred") await books.documentNotTaken(paperlessId, outcome.kind === "rejected" ? refused(outcome) : outcome.reason);
       return outcome;
     },
   };
 
   async function take(paperlessId: DocumentId, attempt: number, outages: number): Promise<IntakeOutcome> {
     if (await books.documentTaken(paperlessId)) return { kind: "skipped", reason: "linked" };
-    const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out", afterMs: SIGNED_OUT_RECHECK_MS, attempt };
-    if (billReader.signedOut) return signedOut;
+    const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out" };
     const down = (): IntakeOutcome =>
       outages + 1 >= PAPERLESS_RETRY.attempts ? { kind: "parked", reason: "paperless_unavailable" } : { kind: "retry", afterMs: PAPERLESS_RETRY.afterMs, attempt, outages: outages + 1 };
     const got = await paperless.getDocument(paperlessId);
@@ -87,14 +89,19 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     if (got.status !== "ok") throw new Error(`intake: paperless ${got.status} for document ${paperlessId}`);
     const doc = got.value;
     if (doc.type === CLAIM_FORM) return { kind: "skipped", reason: "own_upload" };
-    if (!doc.ownerEmail) return { kind: "parked", reason: "no_owner" };
-    const claimantId = await claimantFor(doc.ownerEmail);
+    if (doc.owner === null) return { kind: "parked", reason: "no_owner" };
+    if (!doc.ownerEmail) return { kind: "parked", reason: "owner_no_email" };
+    const [claimantId, another] = await claimantsFor(doc.ownerEmail);
     if (!claimantId) return { kind: "parked", reason: "unknown_owner" };
+    if (another) return { kind: "parked", reason: "owner_email_shared" };
     const actor: Actor = { claimantId, roles: ["claimant"], via: "intake" };
     // A file already on one of the Claimant's Bills is never downloaded or read again (a read is paid); Books checks it
     // again under the lock (LogDocument).
     const heldBy = await books.fileHeldBy(claimantId, doc.checksum);
     if (heldBy) return { kind: "rejected", reason: "blocked_duplicate", blocker: "file", billIds: [heldBy] };
+    // Only a document that would be read waits on a signed-out reader; a Claim form, an unowned or a held file never does.
+    // A file read before for someone else waits too (#79: kept, so nothing is taken while the reader is out).
+    if (billReader.signedOut) return signedOut;
     // The same file this reader already read for another document (someone else's copy): its Reading is reused, not paid
     // for again.
     const earlier = await readings.earlierReading(doc.checksum, billReader.source);
@@ -107,15 +114,16 @@ export function createIntake({ books, claimantFor, paperless, reader: billReader
     // The file is still downloaded when reused: the fold locates the values on its pages (page text is cached by checksum).
     const outcome = earlier ? ({ kind: "reading", extraction: earlier } as const) : await billReader.read({ images: await imagesOf(file.value, doc.mime, textLayer), pages }, attempt);
     if (outcome.kind === "retry") return { kind: "retry", afterMs: outcome.afterMs, attempt: attempt + 1, outages };
-    if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: read once signed in
+    if (outcome.kind === "couldnt_read" && outcome.reason === "signed_out") return signedOut; // nothing logged: swept once signed in
 
     const at = now();
     const today = todayIn(DEFAULT_TIME_ZONE, at); // ponytail: the project's zone; Books judges the date again in the Claimant's
     if (outcome.kind === "reading") {
-      // ponytail: a reused Reading is stored as the provider's Reading of this document, with no link to the one it was
+      await books.setReaderSignedOut(false); // a read succeeded: the reader is signed in
+      // ponytail: a reused Reading is stored as the reader's Reading of this document, with no link to the one it was
       // copied from; add a link if a wrong Reading ever needs tracing to its copies. The reuse key ignores the page-text
       // source (fine with one page-text config).
-      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, by: "provider", claimantId, extraction: outcome.extraction });
+      await readings.add({ paperlessId, checksum: doc.checksum, source: billReader.source, claimantId, extraction: outcome.extraction });
     }
     // ponytail: the first invoice of a file only
     const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;

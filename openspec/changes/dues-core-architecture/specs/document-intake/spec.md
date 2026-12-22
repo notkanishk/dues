@@ -10,16 +10,22 @@ The system SHALL receive a webhook from paperless-ngx for every added document, 
 #### Scenario: Owner matched by email only
 - **WHEN** the document's paperless-ngx owner has the email of exactly one Claimant, ignoring case
 - **THEN** that Claimant is the owner
-- **AND** an owner with no email, an email no Claimant has, or one several Claimants share is an unknown owner; the email's local part or a similar address never decides
+- **AND** an owner with no email, an email no Claimant has, or one several Claimants share is no match, each told apart for an admin (owner N1, 15 Dec 2026); the email's local part or a similar address never decides
 
 #### Scenario: Unknown owner
 - **WHEN** a webhook announces a document whose owner is not a Claimant
 - **THEN** the system creates nothing from it
-- **AND** an admin sees "Couldn't take in document" for it, with the reason, until it is taken
+- **AND** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it (never a code), until it is taken: no owner in Paperless, an owner with no email, an email no one in Dues has (the owner signs in to Dues once), or one several people in Dues share (each gets their own email) each have their own sentence
 
 #### Scenario: Never dropped
 - **WHEN** a document cannot be taken: Books refuses it, paperless-ngx stays unavailable past a bounded number of tries, or its job fails past its retries
-- **THEN** an admin sees "Couldn't take in document" for it, with the reason
+- **THEN** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it, or that nothing is needed; a reason with no words of its own gets a safe generic sentence, never its code (owner N1, 15 Dec 2026)
+- **AND** a job that failed past its retries has its error logged by the worker on a line naming the document, and its sentence says so
+
+#### Scenario: Sent again
+- **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the only way, since paperless calls Dues once per document
+- **THEN** the document is sent to Intake again as a new one, and its sentence names that command
+- **AND** a document Dues has no note on, or has taken since, is refused plainly and nothing is sent; a job already waiting for it is not doubled
 
 #### Scenario: Repeated webhook
 - **WHEN** the same document ID is announced twice
@@ -141,6 +147,8 @@ The system SHALL consult duplicate-guard before attaching a Bill, and a file alr
 #### Scenario: Same file twice
 - **WHEN** a document with the checksum of a file already linked to a Bill of the same Claimant arrives
 - **THEN** it is not attached to a second Bill and the Claimant is told which Bill holds it
+- **AND** an admin sees "Same file as bill R", saying nothing is needed
+- **AND** once the Expense holding that Bill is deleted, the admin sees "Waiting to be taken in" until Dues takes the document in
 
 #### Scenario: Same file from two people
 - **WHEN** a document with the checksum of a file already linked to another Claimant's Bill arrives
@@ -178,7 +186,7 @@ The system SHALL attach a document carrying the Expense ID custom field directly
 #### Scenario: Expense ID that is not the Claimant's
 - **WHEN** a document carries an Expense ID that is another Claimant's or no Expense's
 - **THEN** it is matched as if it named none
-- **AND** an admin sees "Expense ID on the bill isn't one of yours" for it
+- **AND** an admin sees "Check Paperless document #N" for it, saying Dues ignored its Expense ID field and matched it as usual
 
 ### Requirement: Intake channels
 The system SHALL treat documents from the phone uploader share menu, web upload, a per-Claimant mail rule and the maintainer's folder drop identically once they reach paperless-ngx.
@@ -228,7 +236,7 @@ The system SHALL, the first time a payee that is a person (not a shop) appears, 
 - **WHEN** the payee is a shop
 - **THEN** no question is asked
 ### Requirement: One bill reader, swappable
-The system SHALL read every Claimant's documents with the Claude Code CLI on the server (the `claude-cli` Adapter, owner decision C1), with no opt-in, behind the Extractor port, so that another reader, such as a future internal one on the makerspace GPU, is added as another Adapter without changing its callers. The system SHALL stop sending documents to a reader that answers `refused` until someone signs it in again, and SHALL retry a reading that answered `unavailable` later, a bounded number of times.
+The system SHALL read every Claimant's documents with the Claude Code CLI on the server (the `claude-cli` Adapter, owner decision C1), with no opt-in, behind the Extractor port, so that another reader, such as a future internal one on the makerspace GPU, is added as another Adapter without changing its callers. The system SHALL stop sending documents to a reader that answers `refused` until someone signs it in again, and SHALL retry a reading that answered `unavailable` later, a bounded number of times. One reader reads each bill once, on the latest Claude Opus (owner Q15, Q18, 14 Dec 2026); no reader's name reaches a person (Q16). A Claimant's own Claude Code reading over MCP is dropped (owner Q15, 14 Dec 2026), with its connection, consent page, terminal report and connect line.
 
 #### Scenario: Every bill
 - **WHEN** any Claimant uploads a bill
@@ -237,7 +245,18 @@ The system SHALL read every Claimant's documents with the Claude Code CLI on the
 #### Scenario: Signed-out reader
 - **WHEN** the reader answers `refused`
 - **THEN** it is sent no more documents until someone signs it in again
-- **AND** nothing is logged from a document meanwhile: it waits, its read attempts unspent, and is read once the reader is signed in again; the worker heartbeat and an admin's "Couldn't take in document" say the reader is signed out
+- **AND** nothing is logged from a document meanwhile: it waits, recorded for the sweep; the worker heartbeat says the reader is signed out
+- **AND** an admin's Everyone view shows exactly one item, "The bill reader is signed out", whose sentence says whoever runs the Dues server runs `dues-claude-login` on it, from the refused read until the worker starts again or a read succeeds (owner H3), in place of an item for each waiting document
+- **AND** only a document that would be read waits: a Claim form Dues uploaded, a document with no or an unknown owner, or a file already on a Bill is handled as when signed in; a skipped document no longer waits, and any other admin note on it stays
+- **AND** Dues learns of a sign-out only when a read is refused: with no document to read, no item shows
+
+#### Scenario: Signed in again
+- **WHEN** whoever runs the Dues server runs `dues-claude-login` on it (a root command on the host), which recreates the worker
+- **THEN** the admin's item clears, and every document that waited is queued once, as a sweep, to be read again (owner H4); a restart during the sweep queues them again, and a job already waiting for a document is not doubled
+- **AND** until it is read, an admin's Everyone view shows each waiting document as "Waiting to be read", with nothing to do
+- **AND** a new bill's job, and its retries, go before the sweep's, so a sweep backlog never delays it
+- **AND** a swept document starts its read retries afresh: retry counts reset once per sign-in (accepted, owner 14 Dec 2026)
+- **AND** a document whose Bill was taken meanwhile, a confirmed one included, is never read again
 
 #### Scenario: Reader unavailable
 - **WHEN** the reader answers `unavailable` for a document
@@ -248,10 +267,10 @@ The system SHALL read every Claimant's documents with the Claude Code CLI on the
 - **THEN** new documents can be read by it with no change to the code that asks for a reading
 
 ### Requirement: Readings and proposals
-The system SHALL store each extractor's result for a document as an append-only Reading recording the extractor name, model, version, whether it was pulled or pushed and by whom, SHALL treat a repeated submission from the same extractor version as the same Reading, and SHALL build the proposal shown to the Claimant from all Readings of the document. Readings MUST only propose: a value the Claimant confirmed (in Bill review only, never by Intake or MCP), a Bill on a submitted Claim, or the amount of a Bill on a Draft Claim, MUST NOT change. A Reading is kept only for the document's own Claimant, and a pushed Reading only once Dues has taken the document; its printed values are kept clipped as Intake keeps them. The seller and GSTIN a document's Readings give land on its Bill in the same step that logs it. A second Reading only adds care: it MUST NOT remove a stop or confirm anything. Where the provider could not read a field, a Claude Code Reading fills it like any single Reading.
+The system SHALL store each extractor's result for a document as an append-only Reading recording the extractor name, model and version, SHALL treat a repeated submission from the same extractor version as the same Reading, and SHALL build the proposal shown to the Claimant from all Readings of the document. Readings MUST only propose: a value the Claimant confirmed (in Bill review only, never by Intake), a Bill on a submitted Claim, or the amount of a Bill on a Draft Claim, MUST NOT change. A Reading is kept only for the document's own Claimant, and only the server's reader makes one (no Claimant's Reading is accepted, owner Q15); its printed values are kept clipped as Intake keeps them. The seller and GSTIN a document's Readings give land on its Bill in the same step that logs it. A second Reading (a document read before a reader change) only adds care: it MUST NOT remove a stop or confirm anything.
 
 #### Scenario: Two readers agree
-- **WHEN** a provider and the Claimant's Claude Code both read total 1180.25/- and Bill number SI-0042 for a document
+- **WHEN** two Readings of a document both read total 1180.25/- and Bill number SI-0042
 - **THEN** both fields are proposed with the value both read, carry no mark of who read them, and still wait for the Claimant's confirmation
 
 #### Scenario: Agreement removes no stop
@@ -260,7 +279,7 @@ The system SHALL store each extractor's result for a document as an append-only 
 
 #### Scenario: Two readers differ
 - **WHEN** they read totals of ₹700.00 and ₹7,000.00
-- **THEN** the total stops showing both values, each named by who read it ("your Claude Code" for the Claimant's own, the provider's name otherwise), and neither is accepted automatically
+- **THEN** the total stops showing both values, naming no reader (one reader reads, owner 14 Dec 2026), and neither is accepted automatically
 
 #### Scenario: Only four fields stop on a difference
 - **WHEN** two Readings differ on total, date, bill number or GSTIN
@@ -284,13 +303,9 @@ The system SHALL store each extractor's result for a document as an append-only 
 - **WHEN** two dates or two bill numbers differ
 - **THEN** the candidates are ordered as in the approved review design (Bill review UX §2.6), with no new default rule: the date nearest the Payment's first, the bill number printed under an invoice label first
 
-#### Scenario: Two readings agree, on a total that stops
-- **WHEN** a printed bill's total already stops and the two readers are of different known model families and agree on it
-- **THEN** the line "Two readings agree" shows beside the total
-
-#### Scenario: Two readings agree, nowhere else
-- **WHEN** the readers agree on a date, a bill number, a handwritten bill's field, or a field that does not stop
-- **THEN** no "Two readings agree" line shows
+#### Scenario: No "Two readings agree"
+- **WHEN** two Readings of a document agree on any field
+- **THEN** no "Two readings agree" line shows: one reader reads, so there is no second model family to agree (owner, 14 Dec 2026)
 
 #### Scenario: Late Reading never overwrites
 - **WHEN** a Reading arrives after the Claimant confirmed the total
@@ -324,135 +339,3 @@ The system SHALL store each extractor's result for a document as an append-only 
 #### Scenario: Same file already read
 - **WHEN** a document arrives whose file this reader (same name, model and version) already read for another document
 - **THEN** the file is not read again: that Reading is kept as this document's Reading, for this document's own Claimant, and the same fold runs on it
-
-### Requirement: Claimant's Claude Code as a reader, over MCP, reading only
-The system SHALL let every Claimant connect their own Claude Code to Dues through an MCP server authorised through Zitadel with an `extraction` scope, and this MCP server MUST be the only way a Claude Code reaches Dues. It SHALL offer tools to list the Claimant's unconfirmed Bills still to read, fetch a Bill's pages and submit a Reading, and SHALL let the connection see and submit only the Claimant's own Bills that are not confirmed. The connection MUST NOT confirm a Bill, build or send a Claim, or change anything but add a Reading. The sentence that starts a run is "read my bills"; near wordings work and there is no second command. A Claimant's Bills are read by a run only while unconfirmed; undoing a confirmation puts a Bill back.
-
-#### Scenario: Read my bills
-- **WHEN** a Claimant types "read my bills" into Claude Code with the Dues plugin installed and connected
-- **THEN** Claude Code reads each unconfirmed Bill, submits a Reading for it, and the Claimant confirms in Dues
-
-#### Scenario: Confirmed Bills are not re-read
-- **WHEN** a Claimant has confirmed a Bill and runs "read my bills"
-- **THEN** that Bill is not offered to the run
-
-#### Scenario: Undo puts a Bill back
-- **WHEN** the Claimant undoes a Bill's confirmation
-- **THEN** the next run offers it again
-
-#### Scenario: Any Claimant, including the maintainer
-- **WHEN** the maintainer connects their Claude Code
-- **THEN** the connection has the same tools and the same limits as any Claimant's
-
-#### Scenario: Another Claimant's document
-- **WHEN** the connection asks for a document owned by another Claimant
-- **THEN** the answer is not found
-
-#### Scenario: Nothing but a Reading
-- **WHEN** the connection tries to confirm a Bill or build or send a Claim
-- **THEN** the system has no such tool and refuses
-
-#### Scenario: Repeat run
-- **WHEN** a run is repeated or resumed after it was cut short
-- **THEN** a Reading already made by the same extractor version is the same Reading and nothing doubles
-
-#### Scenario: Model name is self-declared
-- **WHEN** the same Claimant submits two Readings claiming different models of the same family
-- **THEN** they count as one vote for agreement
-
-### Requirement: One connection per Claimant, ended by Disconnect on the server
-The system SHALL keep one connection per Claimant, shown in Settings as connected since and the last read (date and count), and SHALL end it with one Disconnect that applies to every computer at once: Dues records a cut-off time and its MCP server MUST refuse every token issued before it. Readings already made MUST stay. The Claimant gets no run log; the audit log holds it.
-
-#### Scenario: Connected once, on many computers
-- **WHEN** a Claimant connects a second computer
-- **THEN** Settings still shows one connection
-
-#### Scenario: Disconnect cuts off every computer
-- **WHEN** the Claimant presses Disconnect
-- **THEN** a cut-off time is recorded, a token issued before it is refused, and Settings says "Disconnected. Your Claude Code can no longer read your bills. Readings it already made stay."
-
-#### Scenario: Removing the server on the computer is not Disconnect
-- **WHEN** the Claimant only removes the MCP server from one computer
-- **THEN** the tokens already issued still work until Disconnect
-
-#### Scenario: Readings survive
-- **WHEN** the Claimant disconnects
-- **THEN** the Readings already made stay on their Bills
-
-#### Scenario: Connecting again
-- **WHEN** the Claimant connects after a Disconnect
-- **THEN** tokens issued after the cut-off are accepted
-
-#### Scenario: Phone
-- **WHEN** a Claimant is not connected and opens Settings on a phone
-- **THEN** it shows "Connect from your computer." with no line to copy
-
-### Requirement: Dues' own consent page
-The system SHALL show its own consent page around the sign-in redirect when a Claude Code connects, because Zitadel has no per-application consent screen. The page SHALL say in plain words that Claude Code sends the pages of the Claimant's bills to Anthropic under their own account, that it can read their unconfirmed bills and propose values, that it cannot confirm a bill or build or send a Claim, and that they can disconnect any time in Settings, and SHALL offer "Allow" and "Don't allow". A computer that was allowed MUST NOT be asked again until Disconnect.
-
-#### Scenario: Allow
-- **WHEN** the Claimant presses Allow
-- **THEN** the page says "Connected. Go back to your terminal." and the connection exists
-
-#### Scenario: Don't allow
-- **WHEN** the Claimant presses Don't allow
-- **THEN** the page says "Not connected. Nothing was shared. Nothing for you to do." and no token is issued
-- **AND** the terminal says "Dues wasn't connected. Nothing was read. Say 'read my bills' to try again."
-
-#### Scenario: Sign-in first
-- **WHEN** the Claimant is not signed in when the consent page opens
-- **THEN** they sign in and return to the consent page
-
-#### Scenario: Not asked again
-- **WHEN** an allowed computer runs "read my bills" again before Disconnect
-- **THEN** no consent page opens
-
-### Requirement: A run reports in the terminal only
-The system SHALL show no in-progress or failure state for a run anywhere in Dues; each Reading lands on its Bill, and Settings shows only the last read with date and count. A run SHALL end in the terminal with one plain line and one link, printed and never opened by itself, reporting only what needs care; the link opens review on the first Bill in review in the queue's own order, and sign-in returns to the same Bill. A failed run SHALL say in the terminal what happened, what was kept and the next step. Dues sends no push and adds no attention item for a run, and offers no button to start one; the one mention is a line with the sentence to type on a "Couldn't read" Bill of a connected Claimant.
-
-#### Scenario: Run with values to check
-- **WHEN** a run reads 7 Bills and 2 have differing values
-- **THEN** the terminal says "7 bills read. 2 have values to check. Review: <link>"
-
-#### Scenario: Nothing new, some waiting
-- **WHEN** a run finds nothing unread and 3 Bills wait for review
-- **THEN** the terminal says "No new bills to read. 3 are waiting for your review: <link>"
-
-#### Scenario: Nothing at all
-- **WHEN** a run finds no Bills to read and none waiting
-- **THEN** the terminal says "No bills to read. Nothing for you to do."
-
-#### Scenario: One could not be read
-- **WHEN** a run reads 6 of 7 Bills
-- **THEN** the terminal says "6 of 7 read. 1 couldn't be read; type its values in review: <link>"
-
-#### Scenario: Not connected on this computer
-- **WHEN** a run starts on a computer that is not connected
-- **THEN** the terminal says "Dues isn't connected on this computer. Nothing was read. Connect: <link>"
-
-#### Scenario: Dues unreachable
-- **WHEN** Dues cannot be reached during a run
-- **THEN** the terminal says "Couldn't reach Dues. Nothing was changed. Try again in a while."
-
-#### Scenario: Plugin out of date
-- **WHEN** the plugin is older than Dues accepts
-- **THEN** the terminal says "This Dues plugin is out of date. Nothing was read. Update it: <line>"
-
-#### Scenario: Run cut short by Claude Code
-- **WHEN** Claude Code stops the run itself (usage limit, closed window)
-- **THEN** Claude Code's own message shows, and every Reading made so far is kept
-
-#### Scenario: Nothing in progress in Dues
-- **WHEN** a run is under way
-- **THEN** Dues shows no "in progress" state; each Reading simply appears on its Bill
-
-#### Scenario: No push or button
-- **WHEN** a run finishes
-- **THEN** Dues sends no push and adds no attention item
-
-### Requirement: One line to connect and read
-The system SHALL show in Settings one line to copy that installs the Dues plugin (the remote MCP server and a skill) and starts the first run, so connecting and the first run are one move: copy, paste, Allow. See the design for its shape.
-
-#### Scenario: Copy, paste, Allow
-- **WHEN** the Claimant pastes the line in a terminal and presses Allow on the consent page
-- **THEN** the plugin is installed, the connection exists, and the terminal carries on with the first run

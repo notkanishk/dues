@@ -119,6 +119,7 @@ describe("getDocument", () => {
       status: "ok",
       value: {
         id: 101,
+        owner: 7,
         ownerEmail: "mickey@lab.example.org",
         checksum: "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321",
         mime: "image/png",
@@ -146,14 +147,14 @@ describe("getDocument", () => {
     const { url, seen } = fixtureServer({ "GET /api/documents/101/": { json: bare } });
     expect(await adapter(url).getDocument(101)).toMatchObject({
       status: "ok",
-      value: { ownerEmail: null, type: null, tags: [], fields: {} },
+      value: { owner: null, ownerEmail: null, type: null, tags: [], fields: {} },
     });
     expect(seen.map((s) => s.path)).toEqual(["/api/documents/101/"]);
   });
 
   it("has no owner email when the paperless user has none", async () => {
     const { url } = fixtureServer({ ...library, "GET /api/users/7/": { json: { ...fixture("user-7"), email: "" } } });
-    expect(await adapter(url).getDocument(101)).toMatchObject({ status: "ok", value: { ownerEmail: null } });
+    expect(await adapter(url).getDocument(101)).toMatchObject({ status: "ok", value: { owner: 7, ownerEmail: null } });
   });
 
   it("is refused when the service account may not see the owner", async () => {

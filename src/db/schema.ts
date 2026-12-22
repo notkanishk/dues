@@ -130,7 +130,7 @@ export const documents = pgTable(
 );
 
 // paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
-// its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+// its latest reason, shown to an admin in plain words (books.ts documentNote, never the code) until the document is taken (documents).
 // bill_id: for the same file twice (document-intake), the Claimant's Bill that holds the file; notice: whether its Notice
 // to that Bill's Claimant still stands (acknowledged once, never raised again for the same Bill).
 export const documentProblems = pgTable("document_problems", {
@@ -141,10 +141,17 @@ export const documentProblems = pgTable("document_problems", {
   notice: boolean("notice").notNull().default(false),
 });
 
+// The bill reader's sign-in (owner H3, 14 Dec 2026): a row while it is signed out, set when a read is refused for it and
+// removed when the worker starts (dues-claude-login recreates it) or a read succeeds. An admin sees one item while it stands.
+export const readerSignedOut = pgTable("reader_signed_out", {
+  one: boolean("one").primaryKey().default(true), // one row at most
+  since: timestamp("since", { withTimezone: true }).notNull(),
+}, (t) => [check("reader_signed_out_one_row", sql`${t.one}`)]);
+
 // Readings (design §3 "Readings", task 3.2b): one reader's account of a document, append-only. `extraction` is the
 // RawExtraction (contract 2) as read: values and labels as printed, never page text or the prompt. A repeat by the same
-// reader (name, model, version) is the same Reading. `family`: the model family the fold counts one vote for. `by`:
-// provider (Intake pulled it) or claude_code (a Claimant's own pushed it); `claimant_id`: whose document it is.
+// reader (name, model, version) is the same Reading. `by`: always provider (Intake pulled it); claude_code, a Claimant's
+// own pushed Reading, is no longer accepted (owner Q15, 14 Dec 2026) but the check keeps it; `claimant_id`: whose document it is.
 export const readings = pgTable(
   "readings",
   {
@@ -154,7 +161,7 @@ export const readings = pgTable(
     extractor: text("extractor").notNull(),
     model: text("model").notNull(),
     version: text("version").notNull(),
-    family: text("family").notNull(),
+    family: text("family").notNull(), // ponytail: unused since one reader reads (owner, 14 Dec 2026); written "". Drop it in a migration when one is due.
     by: text("by").notNull(),
     claimantId: uuid("claimant_id").notNull(),
     extraction: jsonb("extraction").notNull(),
@@ -170,7 +177,7 @@ export const billReferenceSeq = pgSequence("bill_reference_seq");
 
 // Status (expected, ready, claimed, reimbursed, cancelled) is derived from these facts (design D3).
 // Claim membership, review and file name arrive with Claims and Bill review.
-/** Postgres's SQLSTATE for an exclusion constraint refusing a row, as bills_on_claim_number does (migration 0044 last defined it). */
+/** Postgres's SQLSTATE for an exclusion constraint refusing a row, as bills_on_claim_number does (migration 0045 last defined it). */
 export const EXCLUSION_VIOLATION = "23P01";
 
 export const bills = pgTable(
@@ -243,7 +250,7 @@ export const bills = pgTable(
     landedByMove: boolean("landed_by_move").notNull().default(false),
     // "I paid only part of this bill" (owner N18): the part its Claimant paid and claims; null: all of it. Every holder's
     // share together is never more than the bill (the duplicate guard), and bills_on_claim_number leaves out a share below
-    // the bill (migration 0044).
+    // the bill (migration 0045).
     sharePaise: bigint("share_paise", { mode: "number" }),
     // An admin picked another holder's copy to claim this bill (owner N19): that copy. Out of every guard, as no longer held,
     // and never claimed while that copy is live (PickEnded clears it; its row gone, the database does). Null: not passed over.
@@ -272,7 +279,7 @@ export const bills = pgTable(
     index("bills_claim_id_idx").on(t.claimId), // a Claim's lines (claim, DiscardClaim)
     index("bills_picked_instead_idx").on(t.pickedInstead).where(sql`${t.pickedInstead} is not null`), // a pick's passed-over copies (PickEnded)
     // Design D5: the duplicate guard's block, backed by the database, so two Claimants putting one Bill on a Claim at once
-    // fail closed, is the exclusion constraint bills_on_claim_number (migration 0044 last defined it), which drizzle cannot express: the
+    // fail closed, is the exclusion constraint bills_on_claim_number (migration 0045 last defined it), which drizzle cannot express: the
     // same number as normaliseBillNo reads it, 4+ characters, the same amount, and sellers (billSeller) that may be one; a
     // looser backstop than the guard (maySameSeller), which also finds one seller by name when a GSTIN is on one side only.
     // A vendor of company-form words only (SUFFIXES) is an unknown seller in both.

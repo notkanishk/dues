@@ -6,7 +6,9 @@ export type DocumentId = number;
 
 export type PaperlessDocument = {
   id: DocumentId;
-  /** The email of the paperless user who owns it (null: no owner, or one with no email): the Claimant it belongs to, if any (document-intake). */
+  /** The paperless user who owns it, by id; null: no owner. */
+  owner: number | null;
+  /** That user's email (null: no owner, or one with no email): the Claimant it belongs to, if any (document-intake). */
   ownerEmail: string | null;
   /** SHA-256 of the stored original, lower-case hex (ADR 0002). */
   checksum: string;

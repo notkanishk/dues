@@ -158,8 +158,8 @@ describe("a differing Reading arriving while the Bill is open", () => {
     bill_date, bill_date_label: "Date", grand_total, grand_total_label: "Grand Total",
   });
   const readings = (): Reading[] => [
-    { id: "claude-cli/opus/1", family: "anthropic", reader: "claude-cli", extraction: { invoices: [printed("₹1,180.00", "18 Nov 2026")] } },
-    { id: "claude-code/opus/1", family: "anthropic", reader: "your Claude Code", extraction: { invoices: [printed("₹1,108.00", "17 Nov 2026")] } },
+    { id: "claude-cli/opus/1", extraction: { invoices: [printed("₹1,180.00", "18 Nov 2026")] } },
+    { id: "claude-cli/opus/2", extraction: { invoices: [printed("₹1,108.00", "17 Nov 2026")] } },
   ];
   const folded = (confirmed?: Confirmed) => fold({ readings: readings(), pages: [], validators: [], today: "2026-11-20", confirmed: confirmed && [confirmed] })[0]!;
   /** What a caller sends Books from the fold: each value the Readings give; a field they differ on gives none. */

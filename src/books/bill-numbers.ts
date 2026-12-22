@@ -9,7 +9,7 @@ export type BillNoMatch = "block" | "warn" | "none";
 /**
  * The characters a Bill number ignores, as the inside of a regex bracket expression that JavaScript and Postgres read
  * alike: every space JavaScript's \s matches (NBSP, U+202F and U+FEFF among them), the separators / . _ # and -, and the
- * dashes U+2010 to U+2015. One list for normaliseBillNo, billSeller and the bills_on_claim_number constraint (as migration 0044 last defined it).
+ * dashes U+2010 to U+2015. One list for normaliseBillNo, billSeller and the bills_on_claim_number constraint (as migration 0045 last defined it).
  */
 export const BILL_NO_IGNORED = String.raw`\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-`;
 const IGNORED = new RegExp(`[${BILL_NO_IGNORED}]`, "g");
@@ -55,7 +55,7 @@ const meet = (na: string, nb: string) => {
 };
 
 // Words a vendor's name may carry or drop without naming another vendor. A name of these words only is no name (owner
-// A2, 14 Dec 2026). Migration 0044, which last defined bills_on_claim_number, holds a copy, which bill-numbers.test.ts checks.
+// A2, 14 Dec 2026). Migration 0045, which last defined bills_on_claim_number, holds a copy, which bill-numbers.test.ts checks.
 export const SUFFIXES = new Set(["pvt", "private", "ltd", "limited", "llp", "inc", "co", "company", "and", "the"]);
 /** A vendor's name as compared: lower case, letters and digits only, the SUFFIXES words dropped, no spaces. */
 export const vendorKey = (vendor: string) =>
@@ -72,7 +72,7 @@ const fact = (seller: Seller | null, f: "gstin" | "vendor") => {
 };
 
 /**
- * Who sold a Bill as the bills_on_claim_number constraint (as migration 0044 last defined it) reads it: its GSTIN, else its vendor, each read
+ * Who sold a Bill as the bills_on_claim_number constraint (as migration 0045 last defined it) reads it: its GSTIN, else its vendor, each read
  * as a Bill number is; null when neither is known (a vendor of SUFFIXES words only is not known). The constraint is a
  * looser backstop than the guard (design D5): a GSTIN on one side and only a name on the other are two sellers to it,
  * though maySameSeller may find them one. Its test checks the guard blocks whatever the constraint refuses.

@@ -3,8 +3,9 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
+import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
@@ -1114,15 +1115,102 @@ function stateOf(slice: Slice, entity: Entity, id: string): ExpenseStatus | Bill
   return null;
 }
 
-/** The admin's note on a document whose Expense ID is not one of its Claimant's. */
+/**
+ * The admin's one item while the bill reader is signed out (owner H3, 14 Dec 2026). dues-claude-login is a root command
+ * on the Dues host (deploy/host/bootstrap.sh), so whoever runs the server signs it in, not any admin.
+ */
+export const READER_SIGNED_OUT = {
+  title: "The bill reader is signed out",
+  text: "No documents are read until it is signed in again: whoever runs the Dues server runs dues-claude-login on it, and the documents that waited are then read.",
+} as const;
+/** Intake's reason for a document that waits on a signed-out reader (read.ts couldnt_read); the sweep marks it QUEUED. */
+const SIGNED_OUT = "signed_out";
+const QUEUED = "queued";
+/** What an admin reads for a document waiting on the reader, signed out or queued by the sweep: never the raw codes. */
+export const WAITING_TO_BE_READ = "Waiting to be read";
+
+/**
+ * The note on a document whose Expense ID is not one of its Claimant's. ponytail: stored as these words, not a code, since
+ * rows already hold them; documentNote reads it as a code all the same.
+ */
 export const NAMED_NOT_MINE = "Expense ID on the bill isn't one of yours";
+
+/** Why Intake parked a document (intake.ts take): nothing was created from it. */
+export type ParkedReason = "no_owner" | "owner_no_email" | "unknown_owner" | "owner_email_shared" | "not_found" | "paperless_unavailable";
+/** A LogDocument refusal as Intake stores it: its reason, with the field or the duplicate guard's blocker when it has one. */
+export type RefusedReason = Rejected["reason"] | `${Rejected["reason"]}: ${string}`;
+/**
+ * Every reason Intake or Books stores in document_problems (reason is text: no migration). same_file: the same file twice,
+ * its holding Bill in bill_id (rows from before 15 Dec 2026 say "same file as <Reference>"; bill_id decides, not the text).
+ */
+export type DocumentReason = typeof SIGNED_OUT | typeof QUEUED | ParkedReason | "failed" | "same_file" | typeof NAMED_NOT_MINE | RefusedReason;
+
+/**
+ * Who acts on a document Dues will not take again by itself: paperless's webhook fires on Document Added only
+ * (FUNCTIONAL §5), so a fix in paperless or Dues re-takes nothing until the document is sent again, by a root command on
+ * the Dues host (scripts/intake-resend.ts, deploy/README.md).
+ */
+export const WHOEVER_RUNS_DUES = "whoever runs the Dues server";
+/** What that person types, as root in /opt/dues on the host, followed by the paperless document's number. */
+export const RESEND_COMMAND = "docker compose --env-file .image.env exec worker bun intake-resend.js";
+const resend = (id: number) => `${WHOEVER_RUNS_DUES} sends it again with: ${RESEND_COMMAND} ${id}`;
+/** How long Intake keeps asking an unavailable paperless before it parks the document (PAPERLESS_RETRY), in whole hours. */
+const PAPERLESS_HOURS = Math.round(((PAPERLESS_RETRY.attempts - 1) * PAPERLESS_RETRY.afterMs) / 3_600_000);
+const BAD_AMOUNT = (id: number) => `The bill reader read an amount Dues can't use, so Dues didn't log it, and Dues can't log a bill by hand yet. To have it read again, ${resend(id)}`;
+const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, ${WHOEVER_RUNS_DUES} looks into it.`;
+/**
+ * The admin's words for each reason with words of its own (owner N1, 15 Dec 2026: "give correct and clear information
+ * always"): what is true now, and what fixes it and who acts, or that nothing is needed. Never the code. Keyed by the
+ * stored codes, so a code renamed in DocumentReason fails the typecheck here.
+ */
+const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number) => string } = {
+  no_owner: (id) => `It has no owner in Paperless. Set its owner to the person who paid, then ${resend(id)}`,
+  owner_no_email: (id) => `Its owner in Paperless has no email, so Dues can't tell who they are. A Paperless admin adds the email they sign in to Dues with to their Paperless user, then ${resend(id)}`,
+  // A Claimant exists only once they sign in with the claimant role (claimants.ts openSession), which sets their email.
+  unknown_owner: (id) => `Its owner's email in Paperless matches no one in Dues. The owner signs in to Dues once with that email (given access to Dues first, if they have none), or set its owner to someone who has; then ${resend(id)}`,
+  // Each sign-in sets the Claimant's email from their sign-in account (openSession).
+  owner_email_shared: (id) =>
+    `Its owner's email in Paperless belongs to more than one person in Dues, so Dues can't tell whose it is. Whoever manages Dues sign-in gives each person their own email, and anyone whose email changed signs in to Dues once; then ${resend(id)}`,
+  // paperless answers not found for a document the service account may not see (tasks 3.13), as for a deleted one.
+  not_found: (id) => `Paperless says there is no such document. If it was deleted, nothing to do. If not, Dues' Paperless account isn't allowed to see it: a Paperless admin gives that account access, then ${resend(id)}`,
+  paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${resend(id)}`,
+  // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
+  failed: (id) =>
+    `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} ${id} why, fixes its cause, then sends it again with: ${RESEND_COMMAND} ${id}`,
+  // isPayment refused what was read. ponytail: Intake passes only a rupee total above zero (valuesOf, parseRupees), so
+  // these come only if that changes; a second read that differs logs the bill with its amount blank, for its owner.
+  "validation: amount": BAD_AMOUNT,
+  "validation: total": BAD_AMOUNT,
+  // LogDocument refuses a duplicate only on the bill an Expense ID puts on an entry on a Claim (core.ts logDocument), and
+  // only the Claimant's own copy: another Claimant's is taken. Blocks are near-certain matches (duplicate-guard).
+  "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill its owner already claimed before, so it would be claimed twice. ${NOT_TWICE}`,
+  "blocked_duplicate: on_claim": () => `Dues didn't add it: its number and amount match another bill of its owner's already on a claim, so it would be claimed twice. ${NOT_TWICE}`,
+  "blocked_duplicate: shared": () => `Dues didn't add it: its number and amount match a bill someone else in Dues already has. ${NOT_TWICE}`,
+  // picked comes only from a bill an admin chose another holder for (owner N19). Intake's new bills carry no pick, so this is a safety net.
+  "blocked_duplicate: picked": () => `Dues didn't add it: an admin chose another person to claim this bill, so it isn't claimed here. Nothing to do.`,
+};
+
+/** A document_problems row as an admin reads it. heldBy: the same file twice, the Bill that holds it (its Reference). */
+export function documentNote({ paperlessId, reason, heldBy }: { paperlessId: number; reason: string; heldBy: { reference: string; released: boolean } | null }) {
+  const doc = `Paperless document #${paperlessId}`;
+  if (reason === SIGNED_OUT || reason === QUEUED) return { title: WAITING_TO_BE_READ, text: `${doc} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` };
+  // DeleteExpense queued its intake job (core.ts "held no longer"): the document is taken on that job. Until then the delete
+  // can be undone (UndoDeleteExpense), and the file is held again.
+  if (heldBy?.released)
+    return { title: "Waiting to be taken in", text: `The expense holding bill ${heldBy.reference}, the same file, was deleted (its owner can still undo that), so Dues is taking ${doc} in now; nothing to do.` };
+  if (heldBy) return { title: `Same file as bill ${heldBy.reference}`, text: `${doc} is the same file as bill ${heldBy.reference}, already in Dues, so it wasn't added twice; nothing to do, its owner was told in Dues.` };
+  if (reason === NAMED_NOT_MINE)
+    return { title: `Check ${doc}`, text: "Dues took it in, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense." };
+  const words = Object.hasOwn(DOCUMENT_WORDS, reason) ? DOCUMENT_WORDS[reason as keyof typeof DOCUMENT_WORDS](paperlessId) : `Dues couldn't take it in: ${WHOEVER_RUNS_DUES} looks into it.`;
+  return { title: `Couldn't take in ${doc}`, text: words };
+}
 
 /**
  * A note on a paperless document for an admin (document_problems: its latest reason). unlessTaken: only while no Bill or
  * Expense has it (a late job's note never lands on a document already logged). heldBy: the same file twice, the Bill that
  * holds the file, whose Claimant gets a Notice: raised once per holding Bill, so a repeat after it was acknowledged stays quiet.
  */
-async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason: string, at: Date, { unlessTaken = false, heldBy = null as string | null } = {}) {
+async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason: DocumentReason, at: Date, { unlessTaken = false, heldBy = null as string | null } = {}) {
   await q.execute(sql`
     insert into ${documentProblems} (paperless_id, reason, updated_at, bill_id, notice)
     select ${paperlessId}, ${reason}, ${at.toISOString()}, ${heldBy}::uuid, ${heldBy !== null}
@@ -1500,7 +1588,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
 
 // The audit insert meets a racing key first (audit_log_idempotency_key); idempotency_keys_pkey is kept as the backstop.
 // bills_on_claim_number: two Claimants put one Bill on a Claim at once (D5); the rerun sees the other's and is refused.
-// It is an exclusion constraint (as migration 0044 last defined it), so it fails with EXCLUSION_VIOLATION, the others with 23505.
+// It is an exclusion constraint (as migration 0045 last defined it), so it fails with EXCLUSION_VIOLATION, the others with 23505.
 // form_templates_sha256_unique: two admins store the same bytes at once; the rerun finds the other's file and stores nothing.
 const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number", "form_templates_sha256_unique"];
 const isKeyRace = (e: unknown) => {
@@ -1927,8 +2015,36 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async documentTaken(paperlessId: number) {
       return (await db.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, paperlessId))).length > 0;
     },
-    async documentNotTaken(paperlessId: number, reason: string) {
+    async documentNotTaken(paperlessId: number, reason: DocumentReason) {
       await noteDocument(db, paperlessId, reason, now(), { unlessTaken: true });
+    },
+    /** The reason Dues noted on a paperless document it could not take, or null when it has none (intake-resend). */
+    async documentProblem(paperlessId: number) {
+      return (await db.select({ reason: documentProblems.reason }).from(documentProblems).where(eq(documentProblems.paperlessId, paperlessId)))[0]?.reason ?? null;
+    },
+    /**
+     * Intake skipped the document (taken already, or Dues' own Claim form): it waits on the reader no longer. Any other
+     * note stays, such as NAMED_NOT_MINE, written once the document was taken.
+     */
+    async documentSkipped(paperlessId: number) {
+      await db.delete(documentProblems).where(and(eq(documentProblems.paperlessId, paperlessId), inArray(documentProblems.reason, [SIGNED_OUT, QUEUED])));
+    },
+    /** The bill reader's sign-in (owner H3): set when a read is refused for it; cleared at worker start and on a read. */
+    async setReaderSignedOut(signedOut: boolean) {
+      if (signedOut) await db.insert(readerSignedOut).values({ since: now() }).onConflictDoNothing();
+      else await db.delete(readerSignedOut);
+    },
+    /**
+     * The sweep at sign-in (jobs.ts sweepSignedOut): takes the documents waiting on the reader, and those a crashed sweep
+     * marked queued but may never have sent, and marks them queued. A second send for one whose job still waits is dropped
+     * by pg-boss (sendIntake's singletonKey, the queue's `short` policy). ponytail: the mark and the sends are not one
+     * transaction, so a job running at the sweep can get one more, which Intake skips once the first has taken the
+     * document; if that ever costs a second read, send the jobs inside the marking transaction (pg-boss's `db` option, as
+     * reactions/paperless.ts enqueueTo does).
+     */
+    async queueAwaitingReader() {
+      const rows = await db.update(documentProblems).set({ reason: QUEUED, updatedAt: now() }).where(inArray(documentProblems.reason, [SIGNED_OUT, QUEUED])).returning({ id: documentProblems.paperlessId });
+      return rows.map((r) => r.id).sort((a, b) => a - b);
     },
     /** The Claimant's Bill that already holds a file with this checksum (the same-file rule, before the reader is asked). */
     async fileHeldBy(claimantId: string, checksum: string) {
@@ -1936,9 +2052,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
     /** The same file twice (document-intake): an admin's note naming the Bill that holds the file, and a Notice to its Claimant. */
     async documentHeldBy(paperlessId: number, billId: string) {
-      const [holder] = await db.select({ reference: bills.reference }).from(bills).where(eq(bills.id, billId));
+      const [holder] = await db.select({ id: bills.id }).from(bills).where(eq(bills.id, billId));
       if (!holder) throw new Error(`books: no Bill ${billId} holds document ${paperlessId}`);
-      await noteDocument(db, paperlessId, `same file as ${holder.reference}`, now(), { unlessTaken: true, heldBy: billId });
+      await noteDocument(db, paperlessId, "same_file", now(), { unlessTaken: true, heldBy: billId });
     },
 
     /**
@@ -1992,17 +2108,32 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ),
       );
       // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
+      const everyone = isAdmin(viewer(actor, view));
       // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
-      const problems = isAdmin(viewer(actor, view))
+      const problems = everyone
         ? await db
-            .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, released: isNotNull(expenses.deletedAt) })
+            .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, reference: bills.reference, released: isNotNull(expenses.deletedAt) })
             .from(documentProblems)
             .leftJoin(bills, eq(bills.id, documentProblems.billId))
             .leftJoin(expenses, eq(expenses.id, bills.expenseId))
             .orderBy(documentProblems.paperlessId)
         : [];
-      const notTaken = problems.map((p) => ({ rule: "document_not_taken" as const, title: "Couldn't take in document" as const, paperlessId: p.paperlessId, reason: p.released ? `${p.reason}, whose Expense was deleted` : p.reason, since: p.since, claimantId: null }));
-      return { ok: true as const, items: [...items, ...notTaken] };
+      // One item while the reader is signed out (owner H3): it stands for every document waiting on it, which stay
+      // recorded for the sweep at sign-in but are not listed one by one. ponytail: Dues learns of a sign-out only when a
+      // read is refused, so with nothing to read, no item; a periodic `dues-claude-status` check would show it sooner.
+      const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
+      // bill_id is set only for the same file twice (documentHeldBy), and follows the holding Bill through a withdraw.
+      const notTaken = problems
+        .filter((p) => !(signedOut && p.reason === SIGNED_OUT))
+        .map((p) => ({
+          rule: "document_not_taken" as const,
+          ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true } }),
+          paperlessId: p.paperlessId,
+          since: p.since,
+          claimantId: null,
+        }));
+      const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];
+      return { ok: true as const, items: [...items, ...reader, ...notTaken] };
     },
 
     /**

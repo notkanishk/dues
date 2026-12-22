@@ -112,7 +112,7 @@ A doubt Dues raises, only as it takes in a Bill, when the Bill fits more than on
 _Avoid_: Flag, ambiguity, review
 
 **Reading**:
-One reader's account of what a document says, as printed: from a provider Dues calls, or from a Claimant's own Claude Code. Readings only propose; the Claimant confirms.
+What the reader says a document holds, as printed. Dues has one reader, the latest Claude Opus on the Dues server, and it reads each bill once. Readings only propose; the Claimant confirms.
 _Avoid_: OCR result, parse, extraction
 
 **Confirmed** (of a Bill):

@@ -20,8 +20,8 @@ describe("normaliseBillNo", () => {
   ])("%s → %s: case, spaces, - / . _ # and the dashes U+2010 to U+2015 are ignored", (raw, normal) => expect(normaliseBillNo(raw)).toBe(normal));
 
   // The bills_on_claim_number constraint must ignore exactly what normaliseBillNo does, in the number and the seller.
-  it("the bills_on_claim_number constraint as migration 0044 last made it ignores the same characters as normaliseBillNo, and every space \\s matches", () => {
-    const sql = readFileSync(new URL("../../drizzle/0044_bill_shares.sql", import.meta.url), "utf8");
+  it("the bills_on_claim_number constraint as migration 0045 last made it ignores the same characters as normaliseBillNo, and every space \\s matches", () => {
+    const sql = readFileSync(new URL("../../drizzle/0045_bill_shares.sql", import.meta.url), "utf8");
     const create = sql.slice(sql.indexOf(`ADD CONSTRAINT "bills_on_claim_number"`));
     const classes = [...create.matchAll(/regexp_replace\("(?:bills"\.")?(\w+)", '\[(.*?)\]'/g)].map((m) => [m[1], m[2]]);
     expect(classes).toEqual(["bill_no", "gstin", "vendor", "gstin", "vendor", "bill_no"].map((column) => [column, BILL_NO_IGNORED]));
