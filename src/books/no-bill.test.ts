@@ -226,3 +226,30 @@ describe("Payment dated in the future, in the Claimant's stored zone", () => {
     expect((await detach("Asia/Kolkata")).ok).toBe(true);
   });
 });
+
+describe("Own lines derived again through the shell (owner P6, PR #83 fix round 4)", () => {
+  const log = async (actor: Actor, paise: number) => {
+    const [logged, bill] = ok(await books.execute(actor, { type: "LogNoBillEntry", kind: "service", amount: rupees(paise), paidOn: "2026-11-27", whatFor: "Auto ride" })).events;
+    if (logged?.type !== "ExpenseLogged" || bill?.type !== "BillAdded") throw new Error("expected ExpenseLogged and BillAdded");
+    return { expenseId: logged.expenseId, billId: bill.billId };
+  };
+  const rows = async (...ids: string[]) =>
+    Promise.all(ids.map(async (id) => (await db.select({ at: bills.expenseId, paise: bills.amountPaise, person: bills.personAmountPaise }).from(bills).where(eq(bills.id, id)))[0]));
+
+  it("A ₹2,500.00's line on B ₹3,000.00, A corrected to ₹1,000.00: the line ₹1,000.00, B's own ₹2,000.00; the ₹1,500.00 Mickey gives B's line holds when A's line goes home", async () => {
+    const mickey = claimant();
+    const [a, b] = [await log(mickey, 250000), await log(mickey, 300000)];
+    ok(await books.execute(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: b.expenseId }));
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, amount: rupees(100000) }));
+    expect(await rows(a.billId, b.billId)).toEqual([
+      { at: b.expenseId, paise: 100000, person: null },
+      { at: b.expenseId, paise: 200000, person: null },
+    ]);
+    ok(await books.execute(mickey, { type: "CorrectBill", billId: b.billId, amount: rupees(150000) }));
+    ok(await books.execute(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: a.expenseId }));
+    expect(await rows(a.billId, b.billId)).toEqual([
+      { at: a.expenseId, paise: 100000, person: null },
+      { at: b.expenseId, paise: 150000, person: 150000 },
+    ]);
+  });
+});
