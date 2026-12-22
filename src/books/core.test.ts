@@ -5759,17 +5759,20 @@ describe("Money answers, 15 Dec 2026", () => {
   describe("shares and pick with lines claimed without a bill (#84 on #83)", () => {
     // Order e-1 of `paise`: invoice b-2 of `billed` and n-1 (the rest) Claimed without a bill, both sent on c-1; then i-1, a
     // ₹6,000.00 bill Dexter holds too (peers), on Mickey's Order after them, at Mickey's `share` (null: none said).
-    const sharedOnOrder = (paise: number, billed: number, share: number | null, status: ClaimStatus | null = null) => {
-      const sent = onClaim(leftoverOrder(paise, billed), ["b-2", "n-1"], "c-1", "submitted");
+    // linesSent false: b-2 and n-1 on no Claim, so n-1 is still lowerable.
+    const peers = { "i-1": [{ claimantId: "dexter", payback: false, share: rupees(300000) }] };
+    const i1 = (share: number | null) => bill({ id: "i-1", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 60, share: share === null ? null : rupees(share) });
+    const sharedOnOrder = ({ paise, billed, share, status = null, linesSent = true }: { paise: number; billed: number; share: number | null; status?: ClaimStatus | null; linesSent?: boolean }) => {
+      const base = leftoverOrder(paise, billed);
+      const sent = linesSent ? onClaim(base, ["b-2", "n-1"], "c-1", "submitted") : base;
       const e = sent.expenses["e-1"]!;
-      const i1 = bill({ id: "i-1", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 60, share: share === null ? null : rupees(share) });
-      const slice: Slice = { ...sent, expenses: { "e-1": { ...e, bills: [...e.bills, i1] } }, peers: { "i-1": [{ claimantId: "dexter", payback: false, share: rupees(300000) }] } };
+      const slice: Slice = { ...sent, expenses: { "e-1": { ...e, bills: [...e.bills, i1(share)] } }, peers };
       return status ? onClaim(slice, ["i-1"], "c-2", status) : slice;
     };
     const line = (slice: Slice, id: string) => claimable(slice.expenses["e-1"]!, id);
 
     it("(a) ₹4,000.00 sent without a bill, then Mickey's ₹3,000.00 share of the ₹6,000.00 bill: it adds nothing, never a line below ₹0.00; the ₹5,000.00 Payment is claimed once", () => {
-      const slice = sharedOnOrder(500000, 100000, 300000);
+      const slice = sharedOnOrder({ paise: 500000, billed: 100000, share: 300000 });
       expect(line(slice, "i-1")).toEqual({ amount: rupees(0), remark: "Part of bill ₹6,000.00; ₹3,000.00 already claimed without a bill" });
       expect(claimed(slice, "e-1")).toBe(500000);
       expect(openOf(slice, "e-1")).toEqual(rupees(0));
@@ -5778,7 +5781,7 @@ describe("Money answers, 15 Dec 2026", () => {
     });
 
     it("(a) ₹2,000.00 sent without a bill on a ₹3,000.00 Order, then a ₹3,000.00 share: the bill claims ₹1,000.00, never more than the share; the higher of Payment and own bills (₹4,000.00) is claimed once", () => {
-      const slice = sharedOnOrder(300000, 100000, 300000);
+      const slice = sharedOnOrder({ paise: 300000, billed: 100000, share: 300000 });
       expect(line(slice, "i-1")).toEqual({ amount: rupees(100000), remark: "Part of bill ₹6,000.00; ₹2,000.00 already claimed without a bill" });
       expect(claimed(slice, "e-1")).toBe(400000);
     });
@@ -5792,7 +5795,7 @@ describe("Money answers, 15 Dec 2026", () => {
     });
 
     it("(a, d) the share said while the bill is on a Draft Claim beside a sent line: its line moves ₹2,000.00 to ₹0.00, listed", () => {
-      const slice = sharedOnOrder(500000, 100000, null, "draft");
+      const slice = sharedOnOrder({ paise: 500000, billed: 100000, share: null, status: "draft" });
       expect(line(slice, "i-1").amount).toEqual(rupees(200000));
       const { decision } = run(slice, { type: "SetBillShare", billId: "i-1", share: rupees(300000) });
       expect(decision.ok && decision.events).toEqual([
@@ -5802,7 +5805,7 @@ describe("Money answers, 15 Dec 2026", () => {
     });
 
     it("(a) sent at a share with ₹2,000.00 covered: SubmitClaim keeps the cover read at the share, and the sent line stays ₹1,000.00 whatever the Payment does after", () => {
-      const drafted = sharedOnOrder(300000, 100000, 300000, "draft");
+      const drafted = sharedOnOrder({ paise: 300000, billed: 100000, share: 300000, status: "draft" });
       const slice: Slice = { ...drafted, claims: { ...drafted.claims, "c-2": { ...drafted.claims!["c-2"]!, name: "2026/December2" } } };
       const sent = run(slice, { type: "SubmitClaim", claimId: "c-2", submittedOn: "2026-11-22" });
       expect(sent.decision.ok && sent.decision.events).toContainEqual({ type: "CoverSent", billId: "i-1", expenseId: "e-1", amount: rupees(200000) });
@@ -5820,7 +5823,7 @@ describe("Money answers, 15 Dec 2026", () => {
     });
 
     it("(b, d) an admin picks Mickey's copy on a Draft Claim, his ₹3,000.00 share cleared: he claims the whole bill once, ₹6,000.00 less the ₹4,000.00 sent without a bill; the move ₹0.00 to ₹2,000.00 is listed", () => {
-      const slice = { ...withDexter(sharedOnOrder(500000, 100000, 300000, "draft")), holders: [{ billId: "x-9", claimantId: "dexter" }] };
+      const slice = { ...withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" })), holders: [{ billId: "x-9", claimantId: "dexter" }] };
       const { decision, slice: after } = run(slice, { type: "PickWhoClaims", billId: "i-1" }, [], minnie);
       expect(decision.ok && decision.events).toEqual([
         { type: "BillShareSet", billId: "i-1", expenseId: "e-1", share: null, was: rupees(300000) },
@@ -5833,13 +5836,14 @@ describe("Money answers, 15 Dec 2026", () => {
       expect(claimed(after, "e-1")).toBe(700000);
     });
 
-    it("(b) Dexter picked instead: Mickey's covered copy comes off his Draft Claim, listed; his sent lines Claimed without a bill stay as sent, nothing claimed twice", () => {
-      const slice = { ...withDexter(sharedOnOrder(500000, 100000, 300000, "draft")), holders: [{ billId: "i-1", claimantId: mickey.claimantId }] };
+    it("(b) Dexter picked instead: Mickey's covered copy comes off his Draft Claim, listed; his sent lines Claimed without a bill stay as sent, and the ₹3,000.00 of the bill they already claim is listed, as Don't claim it lists it", () => {
+      const slice = { ...withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" })), holders: [{ billId: "i-1", claimantId: mickey.claimantId }] };
       const { decision, slice: after } = run(slice, { type: "PickWhoClaims", billId: "x-9" }, [], minnie);
       expect(decision.ok && decision.events).toEqual([
         { type: "PickedToClaim", billId: "x-9", expenseId: "e-d" },
         { type: "BillRemovedFromClaim", billId: "i-1", expenseId: "e-1" },
         { type: "BillPassedOver", billId: "i-1", expenseId: "e-1", pickedBillId: "x-9", offDraft: true },
+        { type: "ClaimedOnSentLine", billId: "i-1", expenseId: "e-1", amount: rupees(300000), sentLine: rupees(400000) },
         expect.objectContaining({ type: "DraftClaimRemoved", claimId: "c-2" }),
       ]);
       expect([line(after, "b-2").amount, line(after, "n-1").amount, line(after, "i-1").amount]).toEqual([rupees(100000), rupees(400000), rupees(0)]);
@@ -5847,7 +5851,7 @@ describe("Money answers, 15 Dec 2026", () => {
     });
 
     it("(c, d) the Payment corrected under a sent line and a shared bill on a Draft Claim: the sent lines never change; the draft line follows what is left, never past the share, each move listed", () => {
-      let slice = sharedOnOrder(500000, 100000, 300000, "draft");
+      let slice = sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" });
       const steps: [number, number, number][] = [
         [700000, 0, 200000], // ₹7,000.00 paid: ₹1,000.00 of the share covered, ₹2,000.00 claimed
         [900000, 200000, 300000], // ₹9,000.00: nothing covered, the whole share and never more; ₹1,000.00 open
@@ -5877,6 +5881,103 @@ describe("Money answers, 15 Dec 2026", () => {
       const shop = expense({ id: "e-1", amount: rupees(300000), bills: [bill({ id: "i-1", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 60, share: rupees(300000) })] });
       const { decision } = run({ newIds: [], expenses: { "e-1": shop } }, { type: "ReturnBill", billId: "i-1" }, ["r-1"]);
       expect(decision.ok && decision.events).toContainEqual({ type: "RefundExpected", refundId: "r-1", expenseId: "e-1", billId: "i-1", amount: rupees(300000), reason: "returned" });
+    });
+
+    it("a shared bill returned on Mickey's copy: Dexter's copy never changes, and the result lists that Dexter holds the bill too, so nobody is left unaware", () => {
+      const slice: Slice = { newIds: [], expenses: { "e-2": shop() }, peers: { "i-1": [...peers["i-1"], { claimantId: "pluto", payback: false, merged: true }] } };
+      const { decision, slice: after } = run(slice, { type: "ReturnBill", billId: "i-1" }, ["r-1"]);
+      expect(decision.ok && decision.events).toContainEqual({ type: "SharedBillReturned", billId: "i-1", expenseId: "e-2", claimantIds: ["dexter"] });
+      // The whole share back by a partial refund is the same return, listed the same.
+      const rest = run(slice, { type: "ExpectRefund", reason: "partial", billId: "i-1", amount: rupees(300000) }, ["r-1"]).decision;
+      expect(rest.ok && rest.events).toContainEqual({ type: "SharedBillReturned", billId: "i-1", expenseId: "e-2", claimantIds: ["dexter"] });
+      expect(Object.keys(after.expenses)).toEqual(["e-2"]);
+    });
+
+    // Round 2 (22 Dec 2026): the share is the bill's own part wherever its total moves money.
+    // Mickey's shop Payment e-2 of `paise` holding his ₹3,000.00 share of the ₹6,000.00 bill.
+    const shop = (paise = 300000) => expense({ id: "e-2", amount: rupees(paise), bills: [i1(300000)] });
+    const withShop = (slice: Slice): Slice => ({ ...slice, expenses: { ...slice.expenses, "e-2": shop() }, peers });
+
+    it("Mickey moves his ₹3,000.00 share of the ₹6,000.00 bill into his ₹5,000.00 Order still expecting ₹5,000.00: the expected bill waits for ₹2,000.00, never used up", () => {
+      const { decision, slice } = run(withShop(order(500000)), { type: "MoveBill", billId: "i-1", toExpenseId: "e-1" });
+      expect(decision.ok && decision.events).toContainEqual({ type: "ExpectedBillReduced", billId: "b-1", expenseId: "e-1", amount: rupees(200000) });
+      expect(openOf(slice, "e-1")).toEqual(rupees(0));
+    });
+
+    it("moved back out again: the Order expects its ₹5,000.00 again, never ₹6,000.00", () => {
+      const into = run(withShop(order(500000)), { type: "MoveBill", billId: "i-1", toExpenseId: "e-1" }).slice;
+      const back = run(into, { type: "MoveBill", billId: "i-1", toExpenseId: "e-2" }).slice;
+      expect(back.expenses["e-1"]!.bills.find((b) => b.id === "b-1")!.amount).toEqual(rupees(500000));
+    });
+
+    it("moved into the Order whose ₹4,000.00 line Claimed without a bill is on no sent Claim: the line is lowered by the share to ₹1,000.00, never used up", () => {
+      const { decision, slice } = run(withShop(leftoverOrder(500000, 100000)), { type: "MoveBill", billId: "i-1", toExpenseId: "e-1" });
+      expect(decision.ok && decision.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(100000) });
+      expect(openOf(slice, "e-1")).toEqual(rupees(0));
+    });
+
+    it("the shared bill's total corrected ₹6,000.00 to ₹7,000.00, the share still ₹3,000.00: no line Claimed without a bill is cut", () => {
+      const s0 = sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, linesSent: false });
+      const slice: Slice = { ...s0, expenses: { "e-1": { ...s0.expenses["e-1"]!, amount: rupees(800000) } } };
+      expect(openOf(slice, "e-1")).toEqual(rupees(0));
+      const after = run(slice, { type: "CorrectBill", billId: "i-1", amount: rupees(700000) }).slice;
+      expect(line(after, "n-1").amount).toEqual(rupees(400000));
+      expect(openOf(after, "e-1")).toEqual(rupees(0));
+    });
+
+    it("an Order expecting ₹2,000.00 beside a ₹3,000.00 share; the bill's total corrected ₹6,000.00 to ₹2,500.00 (the share no longer counts): the expected bill grows by ₹500.00 only", () => {
+      const o = order(500000);
+      const e = o.expenses["e-1"]!;
+      const slice: Slice = { ...o, expenses: { "e-1": { ...e, bills: [...e.bills.map((b) => ({ ...b, amount: rupees(200000) })), i1(300000)] } }, peers };
+      expect(openOf(slice, "e-1")).toEqual(rupees(0));
+      const after = run(slice, { type: "CorrectBill", billId: "i-1", amount: rupees(250000) }).slice;
+      expect(openOf(after, "e-1")).toEqual(rupees(0));
+    });
+
+    it("a ₹3,000.00 bill beside the ₹4,000.00 line Claimed without a bill sent on the ₹5,000.00 Payment, the Claim recalled: the line is lowered to ₹1,000.00 as on a draft, listed, never a draft asking more than the Payment", () => {
+      const s0 = sharedOnOrder({ paise: 500000, billed: 100000, share: null });
+      const slice: Slice = { ...s0, expenses: { "e-1": { ...s0.expenses["e-1"]!, bills: s0.expenses["e-1"]!.bills.map((b) => (b.id === "i-1" ? { ...b, amount: rupees(300000) } : b)) } }, peers: {} };
+      expect(line(slice, "i-1").amount).toEqual(rupees(0));
+      const { decision, slice: after } = run(slice, { type: "RecallClaim", claimId: "c-1" });
+      expect(decision.ok && decision.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(100000) });
+      expect([line(after, "b-2").amount, line(after, "n-1").amount, line(after, "i-1").amount]).toEqual([rupees(100000), rupees(100000), rupees(300000)]);
+      expect(claimed(after, "e-1")).toBe(500000);
+      expect(openOf(after, "e-1")).toEqual(rupees(0));
+    });
+
+    it("the whole ₹6,000.00 bill moved in used up the ₹4,000.00 line Claimed without a bill on a Draft Claim; Mickey then says his ₹3,000.00 share: the ₹1,000.00 now free comes back on the line, listed", () => {
+      const base = onClaim(leftoverOrder(500000, 100000), ["b-2", "n-1"], "c-1", "draft");
+      const whole: Slice = { ...base, expenses: { ...base.expenses, "e-2": expense({ id: "e-2", amount: rupees(300000), bills: [i1(null)] }) }, peers };
+      const moved = run(whole, { type: "MoveBill", billId: "i-1", toExpenseId: "e-1" }).slice;
+      expect(moved.expenses["e-1"]!.bills.find((b) => b.id === "n-1")!.cancelled).toBe(true);
+      const { decision, slice } = run(moved, { type: "SetBillShare", billId: "i-1", share: rupees(300000) });
+      expect(decision.ok && decision.events).toEqual(
+        expect.arrayContaining([
+          { type: "ExpectedBillReopened", billId: "n-1", expenseId: "e-1" },
+          { type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(100000) },
+        ]),
+      );
+      expect(openOf(slice, "e-1")).toEqual(rupees(0));
+      expect(claimed(slice, "e-1")).toBe(500000);
+    });
+
+    it("Mickey's ₹3,000.00 share of the ₹6,000.00 bill moved onto his ₹3,000.00 cash entry: the share goes with the document onto the entry's No bill, listed; it claims ₹3,000.00, never the whole bill", () => {
+      const slice: Slice = { newIds: [], expenses: { "e-2": cashEntry(300000), "e-3": { ...shop(), id: "e-3" } }, peers };
+      const { decision, slice: after } = run(slice, { type: "MoveBill", billId: "i-1", toExpenseId: "e-2" });
+      expect(decision.ok && decision.events).toContainEqual({ type: "BillShareSet", billId: "x-1", expenseId: "e-2", share: rupees(300000), was: null });
+      expect(decision.ok && decision.events).toContainEqual(expect.objectContaining({ type: "DocumentUnlinked", over: null }));
+      expect(claimable(after.expenses["e-2"]!, "x-1").amount).toEqual(rupees(300000));
+      expect(openOf(after, "e-2")).toEqual(rupees(0));
+    });
+
+    it("₹4,000.00 expected back on Mickey's ₹3,000.00 share: refused past the share; the whole share back is a return of the rest, never a line below ₹0.00", () => {
+      const slice: Slice = { newIds: [], expenses: { "e-2": shop() }, peers };
+      expect(run(slice, { type: "ExpectRefund", reason: "partial", billId: "i-1", amount: rupees(400000) }, ["r-1"]).decision.ok).toBe(false);
+      const { slice: after } = run(slice, { type: "ExpectRefund", reason: "partial", billId: "i-1", amount: rupees(100000) }, ["r-1"]);
+      expect(claimable(after.expenses["e-2"]!, "i-1").amount).toEqual(rupees(200000));
+      expect(run(after, { type: "ExpectRefund", reason: "partial", billId: "i-1", amount: rupees(250000) }, ["r-2"]).decision.ok).toBe(false);
+      const rest = run(after, { type: "ExpectRefund", reason: "partial", billId: "i-1", amount: rupees(200000) }, ["r-2"]).decision;
+      expect(rest.ok && rest.events).toContainEqual({ type: "RefundExpected", refundId: "r-2", expenseId: "e-2", billId: "i-1", amount: rupees(200000), reason: "returned" });
     });
   });
 });

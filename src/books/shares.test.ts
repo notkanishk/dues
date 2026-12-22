@@ -144,6 +144,17 @@ describe("Shares, round 2 (owner decisions on PR #84, 15 Dec 2026)", () => {
     ok(await books.execute(mickey, share(mine, 250000))); // lowering is always within the bill
   });
 
+  it("Mickey returns his copy of the bill Dexter holds too: his ₹3,000 share is expected back, and the result names Dexter, whose copy never changes", async () => {
+    const { mickey, dexter, mine, theirs } = await twoPaidHalf();
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    const { events } = ok(await books.execute(mickey, { type: "ReturnBill", billId: mine }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "RefundExpected", billId: mine, amount: rupees(300000), reason: "returned" }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "SharedBillReturned", billId: mine, claimantIds: [dexter.claimantId] }));
+    const [copy] = await db.select({ cancelledAt: bills.cancelledAt, share: bills.sharePaise }).from(bills).where(eq(bills.id, theirs));
+    expect(copy).toEqual({ cancelledAt: null, share: 300000 });
+  });
+
   it("a share needs another holder of the bill: alone it is refused", async () => {
     const mickey = await named("Mickey");
     const mine = await paidTowards(mickey, 300000, aFile());

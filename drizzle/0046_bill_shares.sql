@@ -1,3 +1,4 @@
+-- Numbered 0045_bill_shares before #83 took 0045 (0045_money_lines); renumbered, unchanged.
 -- Additive (owner N18/N19, 15 Dec 2026): bills gains share_paise ("I paid only part of this bill"), picked_instead (an
 -- admin picked another holder's copy to claim it; set null when that copy's row goes) with its index, and pick_notice (a
 -- pick's Notice until acknowledged). The claim-number rule bills_on_claim_number is redefined (dropped and added again):
