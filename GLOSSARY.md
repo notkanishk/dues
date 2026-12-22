@@ -47,7 +47,7 @@ The part of one Bill a Claimant paid, when several people paid it together and e
 _Avoid_: Split, portion, contribution
 
 **Picked to claim**:
-An admin's choice of which Claimant claims a Bill that three or more Claimants hold. The other Claimants are passed over: they can no longer claim it, and each is told by a Notice who claims it. The pick lasts only while the picked Claimant's Bill does; when it goes, the others hold the Bill again.
+An admin's choice of which Claimant claims a Bill that two or more Claimants hold, when they do not settle it themselves. The other Claimants are passed over: they can no longer claim it, and each is told by a Notice who claims it. The pick lasts only while the picked Claimant's Bill does; when it goes, the others hold the Bill again.
 _Avoid_: Assigned, winner, owner of the bill
 
 **Refund**:

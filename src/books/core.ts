@@ -413,7 +413,7 @@ export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly b
  */
 export type SetBillShare = { readonly type: "SetBillShare"; readonly billId: string; readonly share: Money | null };
 /**
- * An admin picks who claims a bill three or more people hold (owner N19, 15 Dec 2026; paybacks "An admin picks who
+ * An admin picks who claims a bill two or more people hold (owner N19, 15 Dec 2026; two too, P9, 22 Dec; paybacks "An admin picks who
  * claims"): billId, the copy picked. Every other holder's copy (Slice.holders) is passed over: off its Draft Claim, never
  * claimed, its Claimant told by a Notice. Picking again moves the pick. Refused while another copy is on a sent Claim.
  */
@@ -2774,9 +2774,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const picked = holderOf(slice, command.billId);
       const bill = picked?.bills.find((b) => b.id === command.billId);
       if (!picked || !bill) return reject("not_found");
-      // Three or more people: two have the Payback link and their shares (owner N19).
+      // Two or more people (owner N19; two too, P9, 22 Dec 2026): a pair a Payback link settled has no other live holder.
       const holders = slice.holders ?? [];
-      if (picked.draft || picked.closedReason || bill.cancelled || new Set([picked.claimantId, ...holders.map((h) => h.claimantId)]).size < 3) return reject("invalid_transition");
+      if (picked.draft || picked.closedReason || bill.cancelled || new Set([picked.claimantId, ...holders.map((h) => h.claimantId)]).size < 2) return reject("invalid_transition");
       if (!isAdmin(actor)) return reject("forbidden"); // an admin decides, never a holder
       const others = holders.flatMap(({ billId }) => {
         const expense = holderOf(slice, billId);
