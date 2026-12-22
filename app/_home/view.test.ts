@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bounds, segments } from "./tube";
-import { type ExpenseRead, homeView, type Item, type NoticeRead, type Raw, UNDO_COMMANDS } from "./view";
+import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, UNDO_COMMANDS } from "./view";
 import * as W from "./words";
 
 // Home spec tests 1, 2, 6, 7 (at three and four), 8, 9 and 15, on Home as data. Fictional people, shops and money.
@@ -32,9 +32,30 @@ const waitingOn = it_({ rule: "link_as_payback", title: "Link as payback?", bill
 
 describe("Needs you", () => {
   it("1: the status line reads Nothing needs you, 1 thing, 3 things", () => {
-    expect(W.status(homeView(raw()).needs.length)).toBe("Nothing needs you");
-    expect(W.status(homeView(raw([payback])).needs.length)).toBe("1 thing needs you");
-    expect(W.status(homeView(raw([payback, mismatch, late("e-2", 16)])).needs.length)).toBe("3 things need you");
+    expect(W.status(needsCount(homeView(raw()).needs))).toBe("Nothing needs you");
+    expect(W.status(needsCount(homeView(raw([payback])).needs))).toBe("1 thing needs you");
+    expect(W.status(needsCount(homeView(raw([payback, mismatch, late("e-2", 16)])).needs))).toBe("3 things need you");
+  });
+
+  it("5: rows waiting on someone else stay listed, last, but never count", () => {
+    const some = homeView(raw([waitingOn, payback])).needs;
+    expect(some.map((r) => r.key)).toEqual(["paid_you_back:b-1", "link_as_payback:b-9"]);
+    expect(W.status(needsCount(some))).toBe("1 thing needs you");
+    const only = homeView(raw([waitingOn])).needs;
+    expect(only).toHaveLength(1);
+    expect(W.status(needsCount(only))).toBe("Nothing needs you");
+  });
+
+  it("6: rows Home can't answer yet are things to fix: no question glyph, no buttons, a sentence that says what is wrong", () => {
+    const dup = it_({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-3", otherId: "b-4", reference: "B-12", otherReference: "B-9" });
+    const mark = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-5", heldBy: "Dexter", next: "mark_payback" });
+    const pick = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-6", heldBy: "Dexter", next: "share_or_pick" });
+    const rows = homeView(raw([late("e-2", 16), dup, mark, pick, payback])).needs;
+    expect(rows.map((r) => r.key)).toEqual(["paid_you_back:b-1", "possible_duplicate:b-3:b-4", "link_as_payback:b-5", "link_as_payback:b-6", "invoice_waiting:e-2"]);
+    for (const r of rows.slice(1, 4)) {
+      expect([r.glyph, r.group, r.answers]).toEqual(["low", "fix", []]);
+      expect(W.plain(r.text)).not.toMatch(/\?/);
+    }
   });
 
   it("2: two-way questions, then fixes, then late with the longest wait first, then waiting on someone", () => {
@@ -67,6 +88,15 @@ describe("Needs you", () => {
 
   it("8: never a Check N bills row while bill review reads sample bills", () => {
     expect(JSON.stringify(homeView(raw([payback, mismatch])))).not.toMatch(/Check \d+ bills?/);
+  });
+});
+
+describe("words", () => {
+  it("7: with no name, never 'they has' or 'they both'; never 'screenshot'", () => {
+    expect(W.plain(W.RESULT.paidBackNo(null))).not.toMatch(/they has/);
+    expect(W.plain(W.NEED.payback.both(null))).not.toMatch(/\bthey\b/);
+    const refs = { bill: () => null, expense: () => "E-2", purpose: () => null };
+    expect(W.plain(W.changeLine({ type: "ProofMovedFromDuplicate", paperlessId: 1, fromExpenseId: "e-1", toExpenseId: "e-2" } as never, refs, "now")!)).toBe("Its proof of payment moves to E-2.");
   });
 });
 

@@ -2,7 +2,7 @@
 // draws it from the tube's measured width and recomputes on resize.
 
 export type Parts = { readonly left: number; readonly waiting: number; readonly ready: number; readonly sent: number };
-export type Seg = { readonly cls: "lit" | "em" | "w" | "r" | "f" | "o"; readonly x0: number; readonly x1: number };
+export type TubeSegment = { readonly cls: "lit" | "em" | "w" | "r" | "f" | "o"; readonly x0: number; readonly x1: number };
 
 /** Segment boundaries [0, left, +waiting, +ready, W] in whole pixels. With nothing in the tube at all, it is all left. */
 export function bounds(W: number, p: Parts): [number, number, number, number, number] {
@@ -14,9 +14,9 @@ export function bounds(W: number, p: Parts): [number, number, number, number, nu
 }
 
 /** The segments to draw: the lit left with its ember (none when red), then waiting, ready, sent; any under 2px is not drawn. */
-export function segments(b: readonly number[], ember: number, red: boolean): Seg[] {
+export function segments(b: readonly number[], ember: number, red: boolean): TubeSegment[] {
   const W = b[4];
-  const out: Seg[] = [];
+  const out: TubeSegment[] = [];
   if (red) out.push({ cls: "o", x0: 0, x1: Math.min(8, W) });
   else if (b[1] > ember + 6) {
     const end = b[1] - 1;

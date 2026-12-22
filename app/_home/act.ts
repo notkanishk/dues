@@ -1,15 +1,15 @@
-// Home's one way to change anything (spec: "One server action for Home, as bill review has one act"). An answer is
-// previewed first: if it would change anything beyond itself, nothing runs until "Go ahead" (Q2, Q9). The result is
-// worded here, in the past tense, from what Books says it did.
+// Home's one way to change anything (spec: "One server action for Home, as bill review has one act"). Every command is
+// previewed first, on the server: the result carries the preview's change lines and their fingerprint, and only a call
+// that brings that fingerprint back, while the books still preview the same, executes (Q2, Q9). The result is worded
+// here, in the past tense, from what Books says it did.
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { createBooks, Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
-import type { ExpenseRead, HomeCommand } from "./view";
+import type { Books, ExpenseRead, HomeCommand } from "./view";
 import * as W from "./words";
 
-type Books = ReturnType<typeof createBooks>;
 export type ActResult =
-  | { readonly ok: true; readonly state: "confirm"; readonly lines: readonly W.Line[] }
+  | { readonly ok: true; readonly state: "preview"; readonly lines: readonly W.Line[]; readonly fingerprint: string }
   | { readonly ok: true; readonly state: "done"; readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null }
   | { readonly ok: false };
 
@@ -18,6 +18,7 @@ const rupees = z.object({ paise: z.number().int(), currency: z.literal("INR") })
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const text = z.string().max(500).optional();
 const kind = z.enum(["online", "shop", "service"]);
+const logged = { kind, amount: rupees, paidOn: date, payee: text, whatFor: text, fundId: id.optional(), purposeId: id.nullable().optional(), paymentMethodId: id.nullable().optional() };
 /** The client's commands are a hope, not a check: only these shapes reach Books, which checks ownership and the rest. */
 const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("AnswerPaybackLink"), billId: id, answer: z.enum(["yes", "no"]) }),
@@ -30,8 +31,8 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("UndoAttach"), billId: id }),
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
   z.object({ type: z.literal("UndoKeepWhich"), expenseId: id }),
-  z.object({ type: z.literal("LogExpense"), kind, amount: rupees, paidOn: date, payee: text, whatFor: text, fundId: id.optional() }),
-  z.object({ type: z.literal("LogNoBillEntry"), kind, amount: rupees, paidOn: date, payee: text, whatFor: text, fundId: id.optional() }),
+  z.object({ type: z.literal("LogExpense"), ...logged }),
+  z.object({ type: z.literal("LogNoBillEntry"), ...logged }),
 ]);
 export const parseCommand = (c: unknown): HomeCommand | null => {
   const r = COMMAND.safeParse(c);
@@ -39,24 +40,45 @@ export const parseCommand = (c: unknown): HomeCommand | null => {
 };
 
 /** Each Expense Home words, read once; a missing one (deleted since) is left out. */
-export async function readExpenses(books: ReturnType<typeof createBooks>, actor: Actor, ids: readonly string[]) {
+export async function readExpenses(books: Books, actor: Actor, ids: readonly string[]) {
   const read = await Promise.all([...new Set(ids)].map((id) => books.expense(actor, id)));
   return new Map(read.flatMap((r): [string, ExpenseRead][] => (r.ok ? [[r.expense.id, r.expense]] : [])));
 }
 
-/** Answers that wait for "Go ahead" when their preview lists any other change. */
-const ASKS = new Set(["AnswerPaybackLink", "AnswerSamePayment", "ConfirmMatch", "MoveBill", "OfferPaybackLink"]);
-type Events = Extract<Result, { ok: true }>["events"];
+type Events = readonly W.ChangeEvent[];
+type EventType = W.ChangeEvent["type"];
+/**
+ * The events that are the command itself, so they are never "This also happens": the bill leaving and its own new
+ * payment (UndoAttach, whose cuts come from its notice), the link or the "same payment" taken back, a sheet's new payment.
+ * An answer's own events are changeLine's to drop.
+ */
+const ITSELF: Partial<Record<HomeCommand["type"], readonly EventType[]>> = {
+  UndoAttach: ["DocumentUnlinked", "BillDocumentDetached", "BillWithdrawn", "ExpectedBillReopened", "ExpectedBillReduced", "ExpectedBillIncreased", "BillCancelled", "OrderRefCleared", "ExpenseLogged", "BillAdded"],
+  UndoPaybackLink: ["DocumentReturned", "BillMergeUndone", "PaybackLinkUndone"],
+  UndoKeepWhich: ["BillMoveFromDuplicateUndone", "BillMergeAsDuplicateUndone", "ProofMoveFromDuplicateUndone", "DuplicateReopened"],
+  LogExpense: ["BillAdded"],
+  LogNoBillEntry: ["BillAdded"],
+};
 
-/** References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed). */
+/** What a command changes beyond itself, one line per event, in the tense asked. */
+export function changesBeyond(command: HomeCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null): W.Line[] {
+  const itself = ITSELF[command.type] ?? [];
+  return events.flatMap((e) => {
+    if (itself.includes(e.type)) return [];
+    const l = W.changeLine(e, refs, tense, { name, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
+    return l ? [l] : [];
+  });
+}
+
+/** References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed), and Purposes. */
 async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Refs> {
   const ids = events.flatMap((e) => ["expenseId", "toExpenseId", "keptExpenseId", "fromExpenseId", "otherId"].flatMap((k) => (typeof (e as Record<string, unknown>)[k] === "string" ? [(e as Record<string, string>)[k]] : [])));
   const read = await readExpenses(books, actor, ids);
   const bills = new Map([...read.values()].flatMap((e) => e.bills.map((b) => [b.id, b.reference] as const)));
-  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null };
+  const prompt = events.some((e) => e.type === "ExpenseLogged" && e.purposeId) ? await books.prompt(actor) : null;
+  const purposes = new Map(prompt?.ok ? prompt.purposes.map((p) => [p.id, p.name] as const) : []);
+  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null };
 }
-const linesOf = (events: Events, refs: W.Refs, tense: W.Tense, name?: string | null) =>
-  events.map((e) => W.changeLine(e as { type: string } & Record<string, unknown>, refs, tense, { name })).filter((l): l is W.Line => l !== null);
 
 /** Who the answer is about, by name (paid_you_back, link_as_payback), from the Actor's own items. */
 async function nameFor(books: Books, actor: Actor, billId: string) {
@@ -65,35 +87,41 @@ async function nameFor(books: Books, actor: Actor, billId: string) {
   return (item && "paidBackBy" in item ? item.paidBackBy : item && "heldBy" in item ? item.heldBy : null) ?? null;
 }
 
-export async function act(books: Books, actor: Actor, raw: unknown, confirm: boolean, key?: string): Promise<ActResult> {
+const fingerprintOf = (lines: readonly W.Line[]) => createHash("sha256").update(JSON.stringify(lines)).digest("base64url");
+
+/**
+ * Preview, then (only with the fingerprint of the preview the books give now) execute. No fingerprint, or one that no
+ * longer matches because the books moved, returns the preview instead. key makes a repeated execute harmless.
+ * ponytail: preview and execute are two transactions; a change landing between them with the same lines executes.
+ * One transaction for both if that window ever matters.
+ */
+export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?: string, key?: string): Promise<ActResult> {
   const command = parseCommand(raw);
   if (!command) return { ok: false };
-  const name = "billId" in command && (command.type === "AnswerPaybackLink" || command.type === "OfferPaybackLink") ? await nameFor(books, actor, command.billId) : null;
+  const name = command.type === "AnswerPaybackLink" || command.type === "OfferPaybackLink" ? await nameFor(books, actor, command.billId) : null;
 
-  // The notice's Undo: what it would also take off a claim (#59) is said first.
+  // The notice's Undo: what it would also cut off what is claimed with no bill (#59), as the engine works it out.
   let notice: Extract<Awaited<ReturnType<Books["notices"]>>, { ok: true }>["notices"][number] | undefined;
   if (command.type === "UndoAttach") {
     const n = await books.notices(actor);
     notice = n.ok ? n.notices.find((x) => x.notice === "invoice_added" && x.billId === command.billId) : undefined;
     if (!notice || notice.notice !== "invoice_added") return { ok: false };
-    const { onUndo, expenseId } = notice;
-    if (!confirm && onUndo.length) {
-      const refs = await readExpenses(books, actor, [expenseId]);
-      return { ok: true, state: "confirm", lines: onUndo.map((c) => W.DONE.cut(c.amount, refs.get(expenseId)?.reference ?? null)) };
-    }
   }
 
-  if (!confirm && ASKS.has(command.type)) {
-    const p = await books.preview(actor, command);
-    if (!p.ok) return { ok: false };
-    const also = linesOf(p.events, await refsFor(books, actor, p.events), "now", name);
-    if (also.length) return { ok: true, state: "confirm", lines: also };
+  const p = await books.preview(actor, command);
+  if (!p.ok) return { ok: false };
+  const also = changesBeyond(command, p.events, await refsFor(books, actor, p.events), "now", name);
+  if (notice?.notice === "invoice_added" && notice.onUndo.length) {
+    const refs = await readExpenses(books, actor, [notice.expenseId]);
+    also.push(...notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null)));
   }
+  const now = fingerprintOf(also);
+  if (fingerprint !== now) return { ok: true, state: "preview", lines: also, fingerprint: now };
 
   const r = await books.execute(actor, command, key ? { idempotencyKey: key } : {});
   if (!r.ok) return { ok: false };
   const refs = await refsFor(books, actor, r.events);
-  const past = linesOf(r.events, refs, "past", name);
+  const past = changesBeyond(command, r.events, refs, "past", name);
   const end: W.Line = [W.NOTHING];
   switch (command.type) {
     case "AnswerPaybackLink":
@@ -102,26 +130,28 @@ export async function act(books: Books, actor: Actor, raw: unknown, confirm: boo
         : { ok: true, state: "done", lines: [...past, end], undo: { type: "UndoPaybackLink", billId: command.billId } };
     case "AnswerSamePayment": {
       if (command.answer === "different") {
-        const e = r.events.find((x) => x.type === "SamePaymentDeclined") as { expenseId: string; otherId: string } | undefined;
-        return { ok: true, state: "done", lines: [W.RESULT.different(refs.expense(e?.expenseId ?? "") ?? "", refs.expense(e?.otherId ?? "") ?? "")], undo: null };
+        const e = r.events.find((x) => x.type === "SamePaymentDeclined");
+        return { ok: true, state: "done", lines: [W.RESULT.different(refs.expense(e?.expenseId ?? "") ?? "", refs.expense(e && "otherId" in e ? e.otherId : "") ?? "")], undo: null };
       }
-      const closed = r.events.find((x) => x.type === "ExpenseClosedAsDuplicate") as { expenseId: string } | undefined;
+      const closed = r.events.find((x) => x.type === "ExpenseClosedAsDuplicate");
       return { ok: true, state: "done", lines: [...past, end], undo: closed ? { type: "UndoKeepWhich", expenseId: closed.expenseId } : null };
     }
     case "ConfirmMatch": {
-      const e = r.events.find((x) => x.type === "CheckCleared") as { billId: string; expenseId: string } | undefined;
-      return { ok: true, state: "done", lines: [W.RESULT.confirmed(refs.bill(e?.billId ?? "") ?? "", refs.expense(e?.expenseId ?? "") ?? "")], undo: null };
+      const e = r.events.find((x) => x.type === "CheckCleared");
+      return { ok: true, state: "done", lines: [W.RESULT.confirmed(refs.bill(e && "billId" in e ? e.billId : "") ?? "", refs.expense(e?.expenseId ?? "") ?? "")], undo: null };
     }
     case "OfferPaybackLink":
       return { ok: true, state: "done", lines: [W.RESULT.offered(name), ...past], undo: null };
     case "UndoAttach": {
       const n = notice as Extract<typeof notice, { notice: "invoice_added" }>;
-      return { ok: true, state: "done", lines: [W.RESULT.billOff(n.amount, n.vendor), ...past, end], undo: null };
+      return { ok: true, state: "done", lines: [W.RESULT.billOff(n.amount, n.vendor), ...r.events.map((e) => W.changeLine(e, refs, "past")).filter((l): l is W.Line => l !== null), end], undo: null };
     }
     case "UndoPaybackLink":
     case "UndoKeepWhich":
       return { ok: true, state: "done", lines: [W.UNDONE], undo: null };
-    default: // MoveBill, and the commands whose words the screen already holds (the sheets, OK)
-      return { ok: true, state: "done", lines: command.type === "MoveBill" ? [...past, end] : [], undo: null };
+    case "MoveBill":
+      return { ok: true, state: "done", lines: [...past, end], undo: null };
+    default: // the sheets (the screen adds "Payment added." and the next step), What for, OK
+      return { ok: true, state: "done", lines: past, undo: null };
   }
 }

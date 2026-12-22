@@ -2,11 +2,11 @@
 // database). Only "own" reads come in (Q12: Home never widens, an admin's included).
 import type { createBooks } from "@/src/books/books";
 import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
-import { type Money, sum } from "@/src/money/money";
+import { minus, type Money, sum } from "@/src/money/money";
 import type { Parts } from "./tube";
 import * as W from "./words";
 
-type Books = ReturnType<typeof createBooks>;
+export type Books = ReturnType<typeof createBooks>;
 type Ok<T> = Extract<Awaited<T>, { ok: true }>;
 export type Item = Ok<ReturnType<Books["items"]>>["items"][number];
 export type NoticeRead = Ok<ReturnType<Books["notices"]>>["notices"][number];
@@ -23,15 +23,18 @@ export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "Und
 
 export type Answer = { readonly label: string; readonly command: HomeCommand };
 export type Glyph = "check" | "low" | "age";
+/** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
+export type Group = "question" | "fix" | "late" | "waiting";
+const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
 /** A Needs-you row. No row opens a page yet (owner question 4: those pages do not exist), so none carries a link. */
-export type NeedRow = { readonly key: string; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
+export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money } };
 export type WaitRow = { readonly key: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly whatFor: string | null; readonly fund: string };
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
 export type SentRow = { readonly key: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
-export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string; readonly advanceLeft: Money | null };
+export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
 export type HomeView = {
   readonly name: string;
   readonly needs: readonly NeedRow[];
@@ -40,7 +43,9 @@ export type HomeView = {
   readonly waiting: readonly WaitRow[];
   readonly ready: readonly ReadyRow[];
   readonly sent: readonly SentRow[];
-  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: string | null; readonly today: string };
+  /** purpose: the preselected Purpose and its Fund (sent only while that Fund is chosen); paymentMethodId: the person's
+   * default method (their own "Cash"), or none. */
+  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: { readonly id: string; readonly fundId: string } | null; readonly paymentMethodId: string | null; readonly today: string };
 };
 
 export type Raw = {
@@ -58,10 +63,11 @@ export type Raw = {
 const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 const dayMonth = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 export const shortDate = (d: string) => dayMonth.format(new Date(`${d}T00:00:00Z`));
-const money = (m: readonly (Money | null | undefined)[]) => sum(m.filter((x): x is Money => !!x));
+const totalOf = (m: readonly (Money | null | undefined)[]) => sum(m.filter((x): x is Money => !!x));
 
-/** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
-const GROUP: Record<string, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
+/** What the status line counts: rows the person can act on. Rows waiting on someone else stay listed but never count. */
+export const needsCount = (rows: readonly Pick<NeedRow, "group">[]) => rows.filter((r) => r.group !== "waiting").length;
+
 
 /** The expense ids Home needs read to word its rows (the server reads each with books.expense). */
 export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRead[], home: HomeRead): string[] {
@@ -76,6 +82,24 @@ export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRe
   return [...ids];
 }
 
+type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
+const P = W.NEED.payback;
+/** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and
+ * share_or_pick wait for their buttons (owner and designer), so they sit with the things to fix and say what is wrong. */
+const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.Line; group: Group }> = {
+  offer: (n) => ({ text: P.offer(n), group: "question" }),
+  waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
+  share_waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
+  mark_payback: () => ({ text: P.mark(), group: "fix" }),
+  share_or_pick: () => ({ text: P.shareOrPick(), group: "fix" }),
+  both_paybacks: (n) => ({ text: P.both(n), group: "fix" }),
+  fix_expense: (n) => ({ text: P.fix(n), group: "fix" }),
+  payback_not_open: (n) => ({ text: P.notOpen(n), group: "fix" }),
+  picked: () => ({ text: P.picked(), group: "fix" }),
+  say_share: (_n, left) => ({ text: P.sayShare(left), group: "fix" }),
+  shares_too_much: () => ({ text: P.tooMuch(), group: "fix" }),
+};
+
 export function homeView(raw: Raw): HomeView {
   const ex = (id: string) => raw.expenses.get(id) ?? null;
   const ref = (id: string) => ex(id)?.reference ?? null;
@@ -86,8 +110,8 @@ export function homeView(raw: Raw): HomeView {
   const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
 
   const needs = raw.items
-    .flatMap((i): (NeedRow & { group: string; days: number })[] => {
-      const row = (key: string, group: string, glyph: Glyph, w: { title: string; text: W.Line }, more: Partial<NeedRow> = {}, d = 0) => [{ key: `${i.rule}:${key}`, group, days: d, glyph, title: w.title, text: w.text, answers: [], ...more }];
+    .flatMap((i): (NeedRow & { days: number })[] => {
+      const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: W.Line }, more: Partial<NeedRow> = {}, d = 0) => [{ key: `${i.rule}:${key}`, group, days: d, glyph, title: w.title, text: w.text, answers: [], ...more }];
       switch (i.rule) {
         case "paid_you_back": {
           const w = W.NEED.paidYouBack(i.paidBackBy, i.amount, i.vendor);
@@ -117,27 +141,14 @@ export function homeView(raw: Raw): HomeView {
           });
         }
         case "possible_duplicate": {
-          // Words only: "Same" asks which payment stays (KeepWhich), a step not settled for Home yet.
+          // Not answered on Home yet ("Same" asks which payment stays, KeepWhich): a thing to fix, words only.
           const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
-          return row(`${i.billId}:${i.otherId}`, "question", "check", W.NEED.duplicate(i.reference, "otherReference" in i ? (i.otherReference ?? null) : null, by));
+          return row(`${i.billId}:${i.otherId}`, "fix", "low", W.NEED.duplicate(i.reference, "otherReference" in i ? (i.otherReference ?? null) : null, by));
         }
         case "link_as_payback": {
-          const P = W.NEED.payback;
           const off = i.takenOffDraft ? [P.offDraft] : [];
-          const title = P.title(i.heldBy);
-          const text: W.Line =
-            i.next === "offer" ? P.offer(i.heldBy)
-            : i.next === "waiting" || i.next === "share_waiting" ? P.waiting(i.heldBy)
-            : i.next === "mark_payback" ? P.mark()
-            : i.next === "share_or_pick" ? P.shareOrPick()
-            : i.next === "both_paybacks" ? P.both(i.heldBy)
-            : i.next === "fix_expense" ? P.fix(i.heldBy)
-            : i.next === "payback_not_open" ? P.notOpen(i.heldBy)
-            : i.next === "picked" ? P.picked()
-            : i.next === "say_share" ? P.sayShare(i.left ?? null)
-            : P.tooMuch();
-          const group = i.next === "waiting" || i.next === "share_waiting" ? "waiting" : i.next === "offer" || i.next === "mark_payback" ? "question" : "fix";
-          return row(i.billId, group, group === "question" ? "check" : "low", { title, text: [...text, ...off] }, {
+          const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null);
+          return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
             name: i.heldBy,
             answers: i.next === "offer" ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }] : [],
           });
@@ -174,8 +185,8 @@ export function homeView(raw: Raw): HomeView {
       }
     })
     .map((r, n) => ({ r, n }))
-    .sort((a, b) => GROUP[a.r.group] - GROUP[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
-    .map(({ r: { group: _g, days: _d, ...r } }) => r);
+    .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
+    .map(({ r: { days: _d, ...r } }) => r);
 
   const done = raw.notices.map((n): DoneRow => {
     const ok: AcknowledgeNotice = n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : { type: "AcknowledgeNotice", billId: n.billId };
@@ -226,9 +237,9 @@ export function homeView(raw: Raw): HomeView {
 
   const advances = raw.advances.flatMap((a): AdvanceView[] => {
     if (a.state === "hidden" || !a.total || !a.left) return []; // no advance on this Fund: no block
-    const w = money(waiting.filter((r) => r.fundId === a.fundId).map((r) => r.amount));
-    const r = money(ready.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
-    const s = money(sent.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
+    const w = totalOf(waiting.filter((r) => r.fundId === a.fundId).map((r) => r.amount));
+    const r = totalOf(ready.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
+    const s = totalOf(sent.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
     // ponytail: the tube splits left + the three lists; "Out" is the advance's own (total less left), so a payment on no list
     // (closed, written off) is in Out but not drawn. A segment per such reason if the owner wants Out drawn whole.
     return [
@@ -240,13 +251,12 @@ export function homeView(raw: Raw): HomeView {
         total: a.total,
         line: W.advanceLine(a.left, a.total),
         parts: { left: a.left.paise, waiting: w.paise, ready: r.paise, sent: s.paise },
-        amounts: { waiting: w, ready: r, sent: s, out: { ...a.total, paise: a.total.paise - a.left.paise } },
+        amounts: { waiting: w, ready: r, sent: s, out: minus(a.total, a.left) },
       },
     ];
   });
 
-  const left = new Map(raw.advances.map((a) => [a.fundId, a.state === "hidden" ? null : a.left]));
-  const purpose = raw.prompt.preselectedPurposeId ? (raw.prompt.purposes.find((p) => p.id === raw.prompt.preselectedPurposeId)?.name ?? null) : null;
+  const preselected = raw.prompt.purposes.find((p) => p.id === raw.prompt.preselectedPurposeId);
   return {
     name: raw.name,
     needs,
@@ -256,9 +266,10 @@ export function homeView(raw: Raw): HomeView {
     ready: ready.map(({ fundId: _f, ...r }) => r),
     sent: sent.map(({ fundId: _f, ...s }) => s),
     sheet: {
-      funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name, advanceLeft: left.get(f.id) ?? null })),
+      funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name })),
       fundId: raw.prompt.preselectedFundId,
-      purpose,
+      purpose: preselected ? { id: preselected.id, fundId: preselected.fundId } : null,
+      paymentMethodId: raw.prompt.preselectedPaymentMethodId,
       today: raw.today,
     },
   };

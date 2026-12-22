@@ -9,21 +9,33 @@ import { homeView, type Item, type NoticeRead, type Raw } from "./view";
 import * as W from "./words";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const calls: unknown[] = [];
+type Call = { command: Record<string, unknown>; fingerprint?: string; key?: string };
+const calls: Call[] = [];
 let answer: ActResult = { ok: false };
+/** Answers given in turn before `answer`; an Error is a failed network call. */
+const queue: (ActResult | Error)[] = [];
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
-vi.mock("./actions", () => ({ act: async (command: unknown) => (calls.push(command), answer) }));
+vi.mock("./actions", () => ({
+  act: async (command: Record<string, unknown>, fingerprint?: string, key?: string) => {
+    calls.push({ command, fingerprint, key });
+    const a = queue.shift() ?? answer;
+    if (a instanceof Error) throw a;
+    return a;
+  },
+}));
+const preview = (lines: W.Line[] = [], fingerprint = "fp-1") => ({ ok: true, state: "preview", lines, fingerprint }) as const;
+const done = (lines: W.Line[] = []) => ({ ok: true, state: "done", lines, undo: null }) as const;
 
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
 const fund = { id: "f-1", name: "Makerspace", chip: "Makerspace · Advance", whatForHint: "" };
-const raw = (items: Item[] = [], notices: NoticeRead[] = []): Raw => ({
+const raw = (items: Item[] = [], notices: NoticeRead[] = [], prompt: Partial<Raw["prompt"]> = {}): Raw => ({
   name: "Kim Possible",
   today: "2026-12-22",
   items,
   notices,
   home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [] },
   advances: [],
-  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null } as unknown as Raw["prompt"],
+  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, ...prompt } as unknown as Raw["prompt"],
   expenses: new Map(),
   claims: new Map(),
 });
@@ -41,7 +53,19 @@ const click = (el: HTMLElement) => run(async () => void el.click());
 
 beforeEach(() => {
   calls.length = 0;
+  queue.length = 0;
   answer = { ok: false };
+});
+const waitingOn = { claimantId: "c-1", reference: "B-9", rule: "link_as_payback", title: "Link as payback?", billId: "b-9", heldBy: "Dexter", next: "waiting" } as unknown as Item;
+
+describe("the status line", () => {
+  it("5: counts only rows the person can act on; with only waiting rows it reads Nothing needs you, the rows below it", async () => {
+    const some = await mount(<Home view={homeView(raw([payback, waitingOn]))} />);
+    expect(some.querySelector("h1")!.textContent).toBe("1 thing needs you");
+    const only = await mount(<Home view={homeView(raw([waitingOn]))} />);
+    expect(only.querySelector("h1")!.textContent).toBe("Nothing needs you");
+    expect(only.querySelector("#needs")!.textContent).toContain("Waiting for Dexter's answer.");
+  });
 });
 
 describe("Done for you", () => {
@@ -53,7 +77,7 @@ describe("Done for you", () => {
 
 describe("a two-way answer", () => {
   it("4: the pressed answer keeps its place and stays pressed while This also happens shows", async () => {
-    answer = { ok: true, state: "confirm", lines: [["E-49 is closed: Mickey paid you back."]] } as unknown as ActResult;
+    answer = preview([["E-49 is closed: Mickey paid you back."]]);
     const host = await mount(<Home view={homeView(raw([payback]))} />);
     const yes = button(host, "Yes")!;
     await click(yes);
@@ -65,7 +89,7 @@ describe("a two-way answer", () => {
 });
 
 describe("the + Payment sheet", () => {
-  const sheet = () => mount(<PaymentSheet mode="pay" s={homeView(raw()).sheet} opener={null} onClose={() => {}} />);
+  const sheet = (onClose: (l?: readonly W.Line[]) => void = () => {}, view = homeView(raw())) => mount(<PaymentSheet mode="pay" s={view.sheet} opener={null} onClose={onClose} />);
   const type = (input: HTMLInputElement, value: string) =>
     run(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -89,5 +113,110 @@ describe("the + Payment sheet", () => {
     expect(host.querySelector("#amt-m")!.textContent).not.toContain(W.AMOUNT_ERROR);
     expect(host.querySelector("#amt-m")!.textContent).toContain(W.LIMIT.tag);
     expect(amt.getAttribute("aria-invalid")).toBeNull();
+  });
+});
+
+describe("saving a sheet", () => {
+  const type = (input: HTMLInputElement, value: string) =>
+    run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const flush = () => run(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const open = async (mode: "pay" | "nobill", view = homeView(raw()), onClose: (l?: readonly W.Line[]) => void = () => {}) => {
+    const host = await mount(<PaymentSheet mode={mode} s={view.sheet} opener={null} onClose={onClose} />);
+    await type(host.querySelector<HTMLInputElement>("#amt")!, "260");
+    return host;
+  };
+  const press = async (host: HTMLElement) => {
+    await click(button(host, W.ADD_PAYMENT)!);
+    await flush();
+  };
+
+  it("1: a retry after a failed save sends the same key; after a save succeeds, the next draft gets a new one", async () => {
+    queue.push(new Error("offline"));
+    const host = await open("nobill");
+    await press(host);
+    expect(host.textContent).toMatch(/Nothing changed/);
+    queue.push(preview(), done());
+    await press(host);
+    expect(calls).toHaveLength(3);
+    expect(new Set(calls.map((c) => c.key)).size).toBe(1);
+    calls.length = 0;
+    queue.push(preview(), done());
+    await press(await open("nobill"));
+    expect(calls[1].key).toBeTruthy();
+    const first = calls[1].key;
+    calls.length = 0;
+    queue.push(preview(), done());
+    await press(await open("nobill"));
+    expect(calls[1].key).not.toBe(first);
+  });
+
+  it("2: the preview's lines show before anything is saved; Add payment again saves with its fingerprint; the toast lists what was done", async () => {
+    let closed: readonly W.Line[] | undefined;
+    queue.push(preview([["It goes under O-week."]], "fp-trip"));
+    const host = await open("nobill", homeView(raw()), (l) => (closed = l));
+    await press(host);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].fingerprint).toBeUndefined();
+    expect(host.querySelector(".sh-also")!.textContent).toContain("It goes under O-week.");
+    queue.push(done([["It went under O-week."]]));
+    await press(host);
+    expect(calls[1].fingerprint).toBe("fp-trip");
+    expect(closed!.map(W.plain)).toEqual(["Payment added.", "It went under O-week.", "Nothing for you to do."]);
+  });
+
+  it("2: with nothing beyond the payment, one press saves; no line the engine did not give", async () => {
+    let closed: readonly W.Line[] | undefined;
+    queue.push(preview([], "fp-0"), done());
+    const host = await open("pay", homeView(raw()), (l) => (closed = l));
+    expect(host.querySelector(".sh-also")!.textContent).toBe("");
+    await press(host);
+    expect(calls.map((c) => c.fingerprint)).toEqual([undefined, "fp-0"]);
+    expect(closed!.map(W.plain)).toEqual(["Payment added.", "Add its bill when you have it."]);
+  });
+
+  it("8: sends the person's payment method, and the preselected purpose only when it belongs to the chosen fund", async () => {
+    const trip = { purposes: [{ id: "p-1", name: "O-week", fundId: "f-1" }], preselectedPurposeId: "p-1", preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    queue.push(preview([], "fp-0"), done());
+    await press(await open("nobill", homeView(raw([], [], trip))));
+    expect(calls[0].command).toMatchObject({ fundId: "f-1", purposeId: "p-1", paymentMethodId: "m-1" });
+    calls.length = 0;
+    const elsewhere = { ...trip, purposes: [{ id: "p-1", name: "O-week", fundId: "f-2" }] } as Partial<Raw["prompt"]>;
+    queue.push(preview([], "fp-0"), done());
+    await press(await open("nobill", homeView(raw([], [], elsewhere))));
+    expect(calls[0].command).toMatchObject({ purposeId: null, paymentMethodId: "m-1" });
+  });
+});
+
+describe("the What for? sheet", () => {
+  it("1: a retry sends the same key for the same payment; the next payment gets its own", async () => {
+    const e = (id: string, ref: string) => [id, { id, reference: ref, amount: rs(260), payee: "Auto", vendor: null, whatFor: null, fundId: "f-1", paidOn: "2026-12-20", bills: [] }] as const;
+    const view = homeView({ ...raw([{ claimantId: "c-1", reference: "E-1", rule: "needs_description", title: "Needs description", expenseIds: ["e-1", "e-2"] } as unknown as Item]), expenses: new Map([e("e-1", "E-1"), e("e-2", "E-2")]) as unknown as Raw["expenses"] });
+    const host = await mount(<Home view={view} />);
+    await click(button(host, "What for?")!);
+    const input = document.querySelector<HTMLInputElement>("#wf-in")!;
+    await run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Auto to Sample Tools");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const save = () => run(async () => void (button(document.body, W.WHAT_FOR.save)!.click(), await new Promise((r) => setTimeout(r, 0))));
+    queue.push(new Error("offline"));
+    await save();
+    queue.push(preview(), done());
+    await save();
+    expect(calls.map((c) => c.command.expenseId)).toEqual(["e-1", "e-1", "e-1"]);
+    expect(new Set(calls.map((c) => c.key)).size).toBe(1);
+    const first = calls[0].key;
+    const input2 = document.querySelector<HTMLInputElement>("#wf-in")!;
+    await run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input2, "Solder");
+      input2.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    queue.push(preview(), done());
+    await save();
+    expect(calls.slice(3).map((c) => c.command.expenseId)).toEqual(["e-2", "e-2"]);
+    expect(calls[3].key).not.toBe(first);
   });
 });

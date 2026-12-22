@@ -4,13 +4,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants } from "@/src/db/schema";
-import { act } from "./act";
+import { bills, claimants, expenses, paymentMethods } from "@/src/db/schema";
+import { act, changesBeyond } from "./act";
 import { UNDO_COMMANDS } from "./view";
 import * as W from "./words";
 
 // Home spec tests 3, 6, 7, 10 and 11 through Home's one action, against a real Postgres. Mickey paid Dexter back for a
 // Sample Tools order; both hold its bill. Fresh people and amounts in every test; invented shops.
+const MAKERSPACE = "00000000-0000-7000-8000-000000000001";
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const named = async (name: string): Promise<Actor> => {
@@ -50,47 +51,96 @@ beforeAll(() => {
 afterAll(() => pool.end());
 
 describe("an answer on Home", () => {
-  it("3: Yes, which also closes a payment, lists This also happens and changes nothing until Go ahead", async () => {
+  it("3: Yes, which also closes a payment, is previewed first: This also happens, and nothing changes until its fingerprint comes back", async () => {
     const { dexter, theirs } = await offered();
     const yes = { type: "AnswerPaybackLink", billId: theirs.billId, answer: "yes" };
-    const first = await act(books, dexter, yes, false);
-    expect(first.ok && first.state).toBe("confirm");
-    expect(first.ok && first.lines.map(W.plain)).toEqual(expect.arrayContaining([expect.stringMatching(/ is closed: Mickey paid you back\.$/)]));
+    const first = await act(books, dexter, yes);
+    if (!first.ok || first.state !== "preview") throw new Error("expected a preview");
+    expect(first.lines.map(W.plain)).toEqual(expect.arrayContaining([expect.stringMatching(/ is closed: Mickey paid you back\.$/)]));
     expect(await asked(dexter)).toHaveLength(1); // nothing executed
-    const done = await act(books, dexter, yes, true);
+    const done = await act(books, dexter, yes, first.fingerprint);
     expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoPaybackLink", billId: theirs.billId } });
     expect(done.ok && done.lines.map(W.plain).join(" ")).toMatch(/ was closed: Mickey paid you back\..* Nothing for you to do\.$/);
     expect(await asked(dexter)).toHaveLength(0);
   });
 
-  it("No changes nothing else, so it counts at once, with no Undo", async () => {
+  it("3: a fingerprint that is not the books' preview now (they moved, or it was made up) gets the new preview, not the change", async () => {
     const { dexter, theirs } = await offered();
-    const r = await act(books, dexter, { type: "AnswerPaybackLink", billId: theirs.billId, answer: "no" }, false);
-    expect(r).toEqual({ ok: true, state: "done", lines: [["You said Mickey has not paid you back. Nothing changed. Nothing for you to do."]], undo: null });
+    const yes = { type: "AnswerPaybackLink", billId: theirs.billId, answer: "yes" };
+    const first = await act(books, dexter, yes);
+    const stale = await act(books, dexter, yes, "made-up");
+    expect(stale).toEqual(first); // the same preview, again
+    expect(await asked(dexter)).toHaveLength(1);
   });
 
-  it("6: the Undo it offers is one of the six, and undoes it", async () => {
+  it("No changes nothing else: its preview lists nothing, and it counts with that preview's fingerprint, with no Undo", async () => {
     const { dexter, theirs } = await offered();
-    const r = await act(books, dexter, { type: "AnswerPaybackLink", billId: theirs.billId, answer: "yes" }, true);
+    const no = { type: "AnswerPaybackLink", billId: theirs.billId, answer: "no" };
+    const p = await act(books, dexter, no);
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines).toEqual([]);
+    expect(await act(books, dexter, no, p.fingerprint)).toEqual({ ok: true, state: "done", lines: [["You said Mickey has not paid you back. Nothing changed. Nothing for you to do."]], undo: null });
+  });
+
+  it("6: the Undo it offers is one of the six, goes through the same preview, and undoes it", async () => {
+    const { dexter, theirs } = await offered();
+    const yes = { type: "AnswerPaybackLink", billId: theirs.billId, answer: "yes" };
+    const p = await act(books, dexter, yes);
+    const r = await act(books, dexter, yes, p.ok && p.state === "preview" ? p.fingerprint : "");
     if (!r.ok || r.state !== "done" || !r.undo) throw new Error("expected an Undo");
     expect(UNDO_COMMANDS).toContain(r.undo.type);
-    expect(await act(books, dexter, r.undo, true)).toEqual({ ok: true, state: "done", lines: [W.UNDONE], undo: null });
+    const u = await act(books, dexter, r.undo);
+    if (!u.ok || u.state !== "preview") throw new Error("expected the Undo's preview");
+    expect(u.lines).toEqual([]);
+    expect(await asked(dexter)).toHaveLength(0); // previewing the Undo changed nothing
+    expect(await act(books, dexter, r.undo, u.fingerprint)).toEqual({ ok: true, state: "done", lines: [W.UNDONE], undo: null });
   });
 
   it("refuses a command Home does not send, and a malformed one, before Books sees it", async () => {
     const dexter = await named("Dexter");
-    expect(await act(books, dexter, { type: "DeleteExpense", expenseId: randomUUID() }, true)).toEqual({ ok: false });
-    expect(await act(books, dexter, { type: "AnswerPaybackLink", billId: 7, answer: "maybe" }, true)).toEqual({ ok: false });
+    expect(await act(books, dexter, { type: "DeleteExpense", expenseId: randomUUID() })).toEqual({ ok: false });
+    expect(await act(books, dexter, { type: "AnswerPaybackLink", billId: 7, answer: "maybe" })).toEqual({ ok: false });
+  });
+});
+
+describe("4: an Undo says what it changes beyond itself", () => {
+  const refs = { bill: (id: string) => (id === "b-1" ? "B-1" : null), expense: (id: string) => (id === "e-1" ? "E-1" : null), purpose: () => null };
+  const at = { billId: "b-1", expenseId: "e-1" };
+  it("taking a payback back: only the bill coming off the next claim", () => {
+    const events = [
+      { type: "BillRemovedFromClaim", ...at, claimId: "c-1" },
+      { type: "DocumentReturned", ...at, fromBillId: "b-2", paperlessId: 1 },
+      { type: "BillMergeUndone", billId: "b-2", expenseId: "e-2", intoBillId: "b-1" },
+      { type: "PaybackLinkUndone", expenseId: "e-2", paybackExpenseId: "e-1", claimantId: "c-2" },
+    ] as never;
+    expect(changesBeyond({ type: "UndoPaybackLink", billId: "b-2" }, events, refs, "now").map(W.plain)).toEqual(["B-1 comes off your next claim."]);
+  });
+  it("taking a bill Dues added back off: the bill leaving and its own new payment are the Undo itself", () => {
+    const events = [
+      { type: "BillRemovedFromClaim", ...at, claimId: "c-1" },
+      { type: "DocumentUnlinked", ...at, paperlessId: 1, toExpenseId: "e-9", over: null },
+      { type: "BillWithdrawn", ...at, amount: { paise: 100, currency: "INR" } },
+      { type: "ExpenseLogged", expenseId: "e-9", purposeId: null },
+      { type: "BillAdded", billId: "b-9", expenseId: "e-9" },
+    ] as never;
+    expect(changesBeyond({ type: "UndoAttach", billId: "b-1" }, events, refs, "now").map(W.plain)).toEqual(["B-1 comes off your next claim."]);
   });
 });
 
 describe("the two sheets", () => {
+  /** Previewed, then executed with the preview's fingerprint, as the sheet does. */
+  const save = async (actor: Actor, command: Record<string, unknown>, key?: string) => {
+    const p = await act(books, actor, command);
+    if (!p.ok || p.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(p)}`);
+    return { preview: p.lines.map(W.plain), done: await act(books, actor, command, p.fingerprint, key) };
+  };
+
   it("10: + Payment and + Payment with no bill log what was typed; over ₹10,000.00 still saves", async () => {
     const courage = await named("Courage");
     const pay = { type: "LogExpense", kind: "shop", amount: { paise: 1_250_000, currency: "INR" }, paidOn: "2026-11-20", payee: "Sample Tools", whatFor: "Solder wire, 2 rolls" };
-    expect(await act(books, courage, pay, true)).toEqual({ ok: true, state: "done", lines: [], undo: null });
+    expect(await save(courage, pay)).toEqual({ preview: [], done: { ok: true, state: "done", lines: [], undo: null } });
     const nb = { type: "LogNoBillEntry", kind: "shop", amount: { paise: 26_000, currency: "INR" }, paidOn: "2026-11-20", payee: "Auto", whatFor: "Auto to Sample Tools" };
-    expect(await act(books, courage, nb, true)).toMatchObject({ ok: true, state: "done" });
+    expect((await save(courage, nb)).done).toMatchObject({ ok: true, state: "done" });
     const home = await books.home(courage);
     if (!home.ok) throw new Error("expected Home");
     const [waiting] = home.waitingForInvoice;
@@ -99,9 +149,34 @@ describe("the two sheets", () => {
     expect(home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1); // the no-bill payment is ready to claim
   });
 
-  it("11: the sheet's lines, present before and past after", () => {
-    const p = { noBill: true, amount: { paise: 26_000, currency: "INR" as const }, fund: "Makerspace", advanceLeft: { paise: 680_000, currency: "INR" as const }, purpose: null };
-    expect(W.sheetLines(p, false).map(W.plain)).toEqual(["₹260.00 goes on your next claim from Makerspace, with no bill.", "₹6,540.00 left of your advance."]);
-    expect(W.sheetLines(p, true).map(W.plain)).toEqual(["₹260.00 went on your next claim from Makerspace, with no bill.", "₹6,540.00 left of your advance."]);
+  it("2: the sheet's lines are the engine's: no claim line the engine does not make, and the purpose only when one is sent", async () => {
+    const courage = await named("Courage");
+    const blank = { type: "LogNoBillEntry", kind: "shop", amount: { paise: 26_000, currency: "INR" }, paidOn: "2026-11-20", payee: "Auto" };
+    expect(await save(courage, blank)).toEqual({ preview: [], done: { ok: true, state: "done", lines: [], undo: null } });
+    const made = ok(await books.execute(courage, { type: "CreatePurpose", name: "O-week", fundId: MAKERSPACE })).events[0];
+    if (made?.type !== "PurposeCreated") throw new Error("expected a Purpose");
+    const trip = { ...blank, whatFor: "Auto to Sample Tools", fundId: MAKERSPACE, purposeId: made.purposeId };
+    const r = await save(courage, trip);
+    expect(r.preview).toEqual(["It goes under O-week."]);
+    expect(r.done.ok && r.done.state === "done" && r.done.lines.map(W.plain)).toEqual(["It went under O-week."]);
+  });
+
+  it("1: the same key on a retry saves one payment, not two", async () => {
+    const courage = await named("Courage");
+    const nb = { type: "LogNoBillEntry", kind: "shop", amount: { paise: 31_000, currency: "INR" }, paidOn: "2026-11-20", payee: "Auto", whatFor: "Auto to Sample Tools" };
+    const key = randomUUID();
+    await save(courage, nb, key);
+    await save(courage, nb, key);
+    const home = await books.home(courage);
+    expect(home.ok && home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1);
+  });
+
+  it("8: a payment method sent is the one saved", async () => {
+    const courage = await named("Courage");
+    const [method] = await db.insert(paymentMethods).values({ claimantId: courage.claimantId, label: "Cash" }).returning();
+    const nb = { type: "LogNoBillEntry", kind: "shop", amount: { paise: 12_000, currency: "INR" }, paidOn: "2026-11-20", payee: "Auto", whatFor: "Auto", paymentMethodId: method.id };
+    await save(courage, nb);
+    const saved = await db.select({ method: expenses.paymentMethodId }).from(expenses).where(eq(expenses.claimantId, courage.claimantId));
+    expect(saved).toEqual([{ method: method.id }]);
   });
 });

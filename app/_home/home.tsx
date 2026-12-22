@@ -12,7 +12,7 @@ import { act } from "./actions";
 import type { ActResult } from "./act";
 import { bounds, segments, ticks } from "./tube";
 import type { AdvanceView, DoneRow, HomeCommand, HomeView, NeedRow, SheetFund, WhatForPay } from "./view";
-import { shortDate } from "./view";
+import { needsCount, shortDate } from "./view";
 import * as W from "./words";
 
 // ---------- small parts ----------
@@ -72,11 +72,19 @@ const reduced = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-
 const hoverable = () => typeof matchMedia !== "undefined" && matchMedia("(hover: hover)").matches;
 const key = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 const failWords = () => (typeof navigator !== "undefined" && navigator.onLine === false ? W.OFFLINE : W.FAILED);
+/**
+ * Every command is previewed on the server first. A preview that changes nothing beyond the command is followed at once
+ * with its fingerprint; one that does comes back for "This also happens".
+ */
+const send = async (command: HomeCommand, fingerprint?: string, k?: string): Promise<ActResult> => {
+  const r = await act(command, fingerprint, k);
+  return r.ok && r.state === "preview" && !r.lines.length ? act(command, r.fingerprint, k) : r;
+};
 
 // ---------- the page ----------
 
 type Held = { readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly height: number; readonly gone?: boolean };
-type Asking = { readonly row: string; readonly answer: number; readonly command: HomeCommand; readonly lines: readonly W.Line[] };
+type Asking = { readonly row: string; readonly answer: number; readonly command: HomeCommand; readonly lines: readonly W.Line[]; readonly fingerprint: string; readonly key: string };
 type SheetState = { readonly mode: "pay" | "nobill"; readonly opener: HTMLElement | null } | { readonly mode: "whatfor"; readonly list: readonly WhatForPay[]; readonly opener: HTMLElement | null };
 type ToastState = { readonly t: number; readonly lines: readonly W.Line[] };
 
@@ -155,26 +163,31 @@ export function Home({ view }: { view: HomeView }) {
     setHeld((h) => ({ ...h, [row]: { lines, undo, height: el?.getBoundingClientRect().height ?? 0, gone } }));
   };
 
-  /** Run a command for a row: an answer is previewed first and waits for Go ahead if it changes anything else. */
-  const run = async (row: string, command: HomeCommand, confirm: boolean, answer = 0) => {
+  /**
+   * Run a command for a row: previewed first, it waits for Go ahead if it changes anything else (Go ahead sends the
+   * preview's fingerprint and key back). onDone: an Undo's own landing; by default the row holds its result.
+   */
+  const run = async (row: string, command: HomeCommand, answer = 0, go?: Asking, onDone?: (r: Extract<ActResult, { state: "done" }>) => void) => {
     if (busy) return;
     setBusy(row);
     setErrors(({ [row]: _, ...rest }) => rest);
+    const k = go?.key ?? key();
     let r: ActResult;
     try {
-      r = await act(command, confirm, key());
+      r = await send(command, go?.fingerprint, k);
     } catch {
       setBusy(null);
       return fail(row);
     }
     setBusy(null);
     if (!r.ok) return fail(row);
-    if (r.state === "confirm") {
-      setAsking({ row, answer, command, lines: r.lines });
+    if (r.state === "preview") {
+      setAsking({ row, answer, command, lines: r.lines, fingerprint: r.fingerprint, key: k });
       say(`${W.ALSO}: ${W.plainAll(r.lines)}`);
       return;
     }
     setAsking(null);
+    if (onDone) return onDone(r);
     holdRow(row, r.lines, r.undo);
     say(W.plainAll(r.lines));
     touchClose(row, 1600);
@@ -191,22 +204,14 @@ export function Home({ view }: { view: HomeView }) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"] [data-answer="${answer}"]`)?.focus({ preventScroll: true }));
   };
 
-  const undoHeld = async (row: string, undo: HomeCommand) => {
-    if (busy) return;
-    setBusy(row);
-    try {
-      const r = await act(undo, true, key());
-      setBusy(null);
-      if (!r.ok) return fail(row);
-      setHeld(({ [row]: _, ...rest }) => rest);
-      setDismissed((d) => new Set([...d].filter((k) => k !== row)));
-      showToast(r.state === "done" ? r.lines : [W.UNDONE]);
-      router.refresh();
-    } catch {
-      setBusy(null);
-      fail(row);
-    }
+  /** Undo on a held result: the same preview path; it lands as a toast, and the row comes back. */
+  const undoDone = (row: string) => (r: Extract<ActResult, { state: "done" }>) => {
+    setHeld(({ [row]: _, ...rest }) => rest);
+    setDismissed((d) => new Set([...d].filter((k) => k !== row)));
+    showToast(r.lines);
+    router.refresh();
   };
+  const undoHeld = (row: string, undo: HomeCommand) => run(row, undo, 0, undefined, undoDone(row));
 
   const showToast = (lines: readonly W.Line[]) => {
     setToast({ t: Date.now(), lines });
@@ -218,9 +223,9 @@ export function Home({ view }: { view: HomeView }) {
     if (busy) return;
     setBusy(k);
     try {
-      const r = await act(row.ok, true, key());
+      const r = await send(row.ok, undefined, key());
       setBusy(null);
-      if (!r.ok) return fail(k);
+      if (!r.ok || r.state !== "done") return fail(k);
       const next = document.querySelector(`[data-row="${CSS.escape(k)}"]`)?.nextElementSibling?.querySelector<HTMLElement>("[data-ok]");
       holdRow(k, [], null, true);
       say(W.MESSAGE_CLEARED);
@@ -235,7 +240,10 @@ export function Home({ view }: { view: HomeView }) {
     if (busy) return;
     setBusy("okall");
     try {
-      for (const r of rows) if (!(await act(r.ok, true, key())).ok) throw new Error("refused");
+      for (const r of rows) {
+        const x = await send(r.ok, undefined, key());
+        if (!x.ok || x.state !== "done") throw new Error("refused");
+      }
       setBusy(null);
       setDismissed((d) => new Set([...d, ...rows.map((r) => `done|${r.key}`)]));
       showToast([W.cleared(rows.length)]);
@@ -261,7 +269,7 @@ export function Home({ view }: { view: HomeView }) {
   });
 
   const needs = view.needs.map((r) => ({ r, k: `need|${r.key}` })).filter(({ k }) => held[k] || !dismissed.has(k));
-  const counted = needs.filter(({ k }) => !held[k]).length;
+  const counted = needsCount(needs.filter(({ k }) => !held[k]).map(({ r }) => r));
   const done = view.done.map((r) => ({ r, k: `done|${r.key}` })).filter(({ k }) => held[k] || !dismissed.has(k));
   const doneLeft = done.filter(({ k }) => !held[k]);
 
@@ -319,8 +327,8 @@ export function Home({ view }: { view: HomeView }) {
                     asking={asking?.row === k ? asking : null}
                     busy={busy === k}
                     error={errors[k]}
-                    onAnswer={(cmd, i) => run(k, cmd, false, i)}
-                    onGo={() => asking && run(k, asking.command, true, asking.answer)}
+                    onAnswer={(cmd, i) => run(k, cmd, i)}
+                    onGo={() => asking && run(k, asking.command, asking.answer, asking, held[k] ? undoDone(k) : undefined)}
                     onCancel={cancelAsk}
                     onUndo={(u) => undoHeld(k, u)}
                     onWhatFor={(e) => r.whatFor && setSheet({ mode: "whatfor", list: r.whatFor, opener: e })}
@@ -349,8 +357,8 @@ export function Home({ view }: { view: HomeView }) {
                     busy={busy === k}
                     error={errors[k]}
                     onOk={() => okOne(r, k)}
-                    onUndo={() => r.undo && run(k, r.undo, false)}
-                    onGo={() => asking && run(k, asking.command, true)}
+                    onUndo={() => r.undo && run(k, r.undo)}
+                    onGo={() => asking && run(k, asking.command, 0, asking)}
                     onCancel={cancelAsk}
                   />
                 ))}
@@ -519,7 +527,7 @@ function Also({ lines, busy, onGo, onCancel }: { lines: readonly W.Line[]; busy:
 }
 
 /** A held result: ok glyph, the past-tense lines, Undo only where one of the six exists. */
-function Result({ k, held, busy, onUndo }: { k: string; held: Held; busy: boolean; onUndo(u: HomeCommand): void }) {
+function Result({ k, held, busy, onUndo, asking, onGo, onCancel, error }: { k: string; held: Held; busy: boolean; onUndo(u: HomeCommand): void; asking?: Asking | null; onGo?(): void; onCancel?(): void; error?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => ref.current?.focus({ preventScroll: true }), []); // once, as it lands
   return (
@@ -533,11 +541,13 @@ function Result({ k, held, busy, onUndo }: { k: string; held: Held; busy: boolea
         ))}
         {held.undo && (
           <div className="acts">
-            <button type="button" className="tbtn" aria-disabled={busy || undefined} onClick={() => !busy && onUndo(held.undo!)}>
+            <button type="button" className="tbtn" data-answer={0} aria-pressed={asking ? true : undefined} aria-disabled={busy || undefined} onClick={() => !busy && !asking && onUndo(held.undo!)}>
               {W.UNDO}
             </button>
           </div>
         )}
+        {asking && onGo && onCancel && <Also lines={asking.lines} busy={busy} onGo={onGo} onCancel={onCancel} />}
+        {error && <Err text={error} />}
       </div>
     </div>
   );
@@ -557,7 +567,7 @@ function NeedItem(p: {
   onWhatFor(opener: HTMLElement): void;
 }) {
   const { row } = p;
-  if (p.held) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={p.onUndo} />;
+  if (p.held) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={p.onUndo} asking={p.asking} onGo={p.onGo} onCancel={p.onCancel} error={p.error} />;
   const glyph = row.glyph === "check" ? "check" : row.glyph === "age" ? "age" : "low";
   return (
     <div className="nr" data-row={p.k}>
@@ -814,13 +824,20 @@ function useSheet(opener: HTMLElement | null, onCancel: () => void) {
   };
 }
 
-/** What was typed, kept for this page visit so reopening restores it (spec). */
-const drafts: Record<string, { amount: string; to: string; on: string; whatFor: string; fundId: string }> = {};
+/**
+ * What was typed, kept for this page visit so reopening restores it (spec), with the draft's one idempotency key: every
+ * retry of this draft sends it, so a save that went through but whose answer was lost is never saved twice. A new key
+ * comes only with a new draft, after a save succeeds.
+ */
+type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; key: string };
+const drafts: Record<string, Draft> = {};
 
 export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobill"; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(lines?: readonly W.Line[]): void }) {
   const words = W.SHEET[mode];
-  const [f, setF] = useState(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId });
+  const [f, setF] = useState<Draft>(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, key: key() });
   const [err, setErr] = useState<{ amount?: boolean; on?: boolean; failed?: string }>({});
+  /** The engine's preview of this exact command, shown under This also happens until anything is changed. */
+  const [pending, setPending] = useState<{ lines: readonly W.Line[]; fingerprint: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const amountRef = useRef<HTMLInputElement>(null);
   const onRef = useRef<HTMLInputElement>(null);
@@ -832,9 +849,9 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
   const amount = parseAmount(f.amount);
   const valid = amount && amount.paise > 0 ? amount : null;
   const fund: SheetFund | undefined = s.funds.find((x) => x.id === f.fundId) ?? s.funds[0];
-  const lines = (past: boolean) => (valid && fund ? W.sheetLines({ noBill: mode === "nobill", amount: valid, fund: fund.name, advanceLeft: fund.advanceLeft, purpose: s.purpose }, past) : []);
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => {
+  const set = (k: Exclude<keyof Draft, "key">) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setF({ ...f, [k]: e.target.value });
+    setPending(null); // a changed command is previewed again
     if (k === "amount" || k === "on") setErr((x) => ({ ...x, [k]: false })); // a changed field is judged again on save
   };
 
@@ -854,19 +871,21 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
     setBusy(true);
     const command: HomeCommand = {
       type: mode === "nobill" ? "LogNoBillEntry" : "LogExpense",
-      kind: "shop", // ponytail: no kind on the sheet; "shop" (Fulfilled when paid), to be confirmed by the owner
+      kind: "shop", // ponytail: no kind on the sheet; "shop" (Fulfilled when paid). Owner question: which kind the sheets log.
       amount: valid,
       paidOn: f.on,
       ...(f.to.trim() && { payee: f.to.trim() }),
       ...(f.whatFor.trim() && { whatFor: f.whatFor.trim() }),
-      ...(fund && { fundId: fund.id }),
+      ...(fund && { fundId: fund.id, purposeId: s.purpose?.fundId === fund.id ? s.purpose.id : null }),
+      ...(s.paymentMethodId && { paymentMethodId: s.paymentMethodId }),
     };
     try {
-      const r = await act(command, true, key());
+      const r = await send(command, pending?.fingerprint, f.key);
       setBusy(false);
       if (!r.ok) return setErr({ failed: W.FAILED });
+      if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
       delete drafts[mode];
-      onClose([[W.PAYMENT_ADDED], ...lines(true), [mode === "nobill" ? W.NOTHING : W.ADD_ITS_BILL]]);
+      onClose([[W.PAYMENT_ADDED], ...r.lines, [mode === "nobill" ? W.NOTHING : W.ADD_ITS_BILL]]);
     } catch {
       setBusy(false);
       setErr({ failed: failWords() });
@@ -945,7 +964,16 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
             <div className="chips" role="radiogroup" aria-labelledby="cf">
               {s.funds.map((x) => (
                 <label className="chip" key={x.id}>
-                  <input type="radio" name="fund" value={x.id} checked={fund?.id === x.id} onChange={() => setF({ ...f, fundId: x.id })} />
+                  <input
+                    type="radio"
+                    name="fund"
+                    value={x.id}
+                    checked={fund?.id === x.id}
+                    onChange={() => {
+                      setF({ ...f, fundId: x.id });
+                      setPending(null);
+                    }}
+                  />
                   <span className="seat">
                     <G n="tick" c="g10" />
                   </span>
@@ -958,14 +986,18 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
       </form>
       <div className="sh-foot">
         <div className="sh-also" aria-live="polite">
-          <div className="lbl">{W.ALSO}</div>
-          <ul>
-            {(valid ? lines(false) : [[W.TYPE_FIRST] as W.Line]).map((l, i) => (
-              <li key={i}>
-                <Say l={l} />
-              </li>
-            ))}
-          </ul>
+          {pending && pending.lines.length > 0 && (
+            <>
+              <div className="lbl">{W.ALSO}</div>
+              <ul>
+                {pending.lines.map((l, i) => (
+                  <li key={i}>
+                    <Say l={l} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
         {err.failed && <Err text={err.failed} />}
         <div className="pin">
@@ -988,6 +1020,9 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
   const [saved, setSaved] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** One idempotency key per payment, kept across retries until its save succeeds. */
+  const keys = useRef<Record<string, string>>({});
+  const [pending, setPending] = useState<{ lines: readonly W.Line[]; fingerprint: string } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const sheet = useSheet(opener, () => onClose(saved));
   const p = list[i];
@@ -995,6 +1030,7 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
   const next = (n: number) => {
     setText("");
     setErr(null);
+    setPending(null);
     if (i + 1 >= list.length) onClose(n);
     else setI(i + 1);
   };
@@ -1007,9 +1043,11 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
     }
     setBusy(true);
     try {
-      const r = await act({ type: "CorrectExpense", expenseId: p.expenseId, whatFor: text.trim() }, true, key());
+      keys.current[p.expenseId] ??= key();
+      const r = await send({ type: "CorrectExpense", expenseId: p.expenseId, whatFor: text.trim() }, pending?.fingerprint, keys.current[p.expenseId]);
       setBusy(false);
       if (!r.ok) return setErr(W.FAILED);
+      if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
       setSaved(saved + 1);
       next(saved + 1);
     } catch {
@@ -1050,11 +1088,28 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
           {W.WHAT_FOR.title}
         </label>
         <div className={`fld${err ? " bad" : ""}`}>
-          <input ref={input} id="wf-in" autoComplete="off" placeholder={W.WHAT_FOR.placeholder} value={text} aria-invalid={!!err || undefined} aria-describedby="wf-m" onChange={(e) => setText(e.target.value)} />
+          <input ref={input} id="wf-in" autoComplete="off" placeholder={W.WHAT_FOR.placeholder} value={text} aria-invalid={!!err || undefined} aria-describedby="wf-m" onChange={(e) => {
+            setText(e.target.value);
+            setPending(null);
+          }} />
         </div>
         <div id="wf-m">{err && <Err text={err} />}</div>
       </form>
       <div className="sh-foot">
+        <div className="sh-also" aria-live="polite">
+          {pending && pending.lines.length > 0 && (
+            <>
+              <div className="lbl">{W.ALSO}</div>
+              <ul>
+                {pending.lines.map((l, i) => (
+                  <li key={i}>
+                    <Say l={l} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
         <div className="pin">
           <button type="button" className="btn gh" style={{ flex: 1 }} onClick={() => next(saved)}>
             {W.WHAT_FOR.later}
