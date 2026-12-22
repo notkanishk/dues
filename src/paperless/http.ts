@@ -46,7 +46,7 @@ const Doc = z.object({
   mime_type: z.string(),
   created: z.string(), // a date since API version 9
   // Newest first, root included (serialisers.py get_versions); the newest is the file download and content serve.
-  versions: z.array(z.object({ checksum: z.string(), is_root: z.boolean() })),
+  versions: z.array(z.object({ id: z.number(), checksum: z.string(), is_root: z.boolean() })),
 });
 const Named = z.object({ id: z.number(), name: z.string() });
 // No `all` key: StandardPagination adds it only below API version 10.
@@ -162,6 +162,7 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       // The root's checksum, as findByChecksum searches root documents only (views.py DocumentViewSet.get_queryset).
       const root = d.versions.find((v) => v.is_root);
       if (!root) return mismatch(`document ${id} has no root version`);
+      const newest = d.versions[0]!; // newest first, root included: never empty once a root is found
       const document: PaperlessDocument = {
         id: d.id,
         owner: d.owner,
@@ -173,13 +174,15 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
         tags: d.tags.flatMap((t) => tags.value.get(t) ?? []),
         fields: Object.fromEntries(d.custom_fields.flatMap((f) => (fields.value.has(f.field) ? [[fields.value.get(f.field)!, f.value]] : []))),
         created: d.created,
+        newest: { checksum: newest.checksum, version: newest.id },
       };
       return ok(document);
     },
 
-    async download(id, kind) {
-      // views.py original_requested: `original=true`; otherwise the archive version when there is one.
-      const sent = await send("GET", `api/documents/${id}/download/`, { query: kind === "original" ? { original: "true" } : {} });
+    async download(id, kind, version) {
+      // views.py original_requested: `original=true`; otherwise the archive version when there is one. version: that
+      // version's file (versioning.py resolve_requested_version_for_root: the root's own id or one of its versions'), else the newest.
+      const sent = await send("GET", `api/documents/${id}/download/`, { query: { ...(kind === "original" && { original: "true" }), ...(version !== undefined && { version }) } });
       if (sent.status !== "ok") return sent;
       const { res, signal } = sent.value;
       const tooBig: Failure = { status: "too_big" };

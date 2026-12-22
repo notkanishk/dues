@@ -1,5 +1,5 @@
 import { isNull, sql } from "drizzle-orm";
-import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX, PICK_NOTICES } from "../books/core";
+import { type AutoAttach, type DifferentFor, type NewerFile, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX, PICK_NOTICES } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -121,6 +121,15 @@ export const documents = pgTable(
     // paperless's SHA-256 of the original file (ADR 0002), lower case, as Intake read it; null for documents taken before
     // 0036. The duplicate guard's "same file" rule reads it.
     checksum: text("checksum"),
+    // A newer file for a Bill's document (owner P13, N11; 22 Dec 2026). version: paperless's version id of the file Dues
+    // holds (null, and only null: the document's first file, its root, as for every document taken before 0047). newer: the
+    // newest file in paperless when it is not that one (NewerFile), until the Claimant chooses; setAside: a newer file
+    // not used (kept first, or refused when read), so it is never raised again; reread: the newer file was chosen and
+    // Intake reads it next, the Bill holding the first file until that read is taken.
+    version: integer("version"),
+    newer: jsonb("newer").$type<NewerFile>(),
+    setAside: text("set_aside"),
+    reread: boolean("reread").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -142,6 +151,14 @@ export const documentProblems = pgTable("document_problems", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
   notice: boolean("notice").notNull().default(false),
+  // "It's a different bill: add it" (owner P5a, 22 Dec 2026): the admin who said a document refused as already claimed is
+  // a different bill; its next intake takes it despite that match (never the same file). Null: no one has.
+  differentBy: uuid("different_by"),
+  // The match a refusal as already claimed was noted for (its number and amount, and its owner's own Ledger lines): the
+  // say-so lifts those lines only, and only while the document read again still matches exactly that. Null: none noted.
+  differentFor: jsonb("different_for").$type<DifferentFor>(),
+  // The Claimant Intake took it to be, once known (owner P5a: an admin never says so of their own document). Null: unknown.
+  claimantId: uuid("claimant_id"),
 });
 
 // The bill reader's sign-in (owner H3, 14 Dec 2026): a row while it is signed out, set when a read is refused for it and
@@ -172,7 +189,8 @@ export const readings = pgTable(
   },
   (t) => [
     check("readings_by", sql`${t.by} in ('provider', 'claude_code')`),
-    unique("readings_one_per_reader").on(t.paperlessId, t.extractor, t.model, t.version),
+    // Per file too: a newer file of the same document is read again by the same reader (owner P13).
+    unique("readings_one_per_reader").on(t.paperlessId, t.checksum, t.extractor, t.model, t.version),
   ],
 );
 
@@ -235,6 +253,13 @@ export const bills = pgTable(
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
     // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
     claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
+    // The admin who said its document is a different bill from the one already claimed that it matches (owner P5a): the
+    // duplicate guard no longer stops it on that claimed bill. differentNotice: its Claimant's Notice of it still stands.
+    // differentFor: the number and amount it was said for; a Bill whose number or amount differs from them is checked
+    // against the Ledger again (a correction never carries the say-so to another match).
+    differentBy: uuid("different_by"),
+    differentFor: jsonb("different_for").$type<DifferentFor>(),
+    differentNotice: boolean("different_notice").notNull().default(false),
     // Don't claim it, left on its submitted or reimbursed Claim by a close: that close's reason, so no later close asks again
     // (a recall that cancels it writes off what it covered with it). Null: not left.
     leftOnClaim: text("left_on_claim"),

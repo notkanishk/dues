@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
+import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -67,6 +67,23 @@ export type AttentionItem =
       readonly left?: Money;
       /** share_or_pick, share_waiting and say_share: every other holder who has not said their share, by id; absent: none. */
       readonly yetToSay?: readonly string[];
+    }
+  /**
+   * A newer file for a Bill's document waits for its Claimant's choice: Use the newer file / Keep the first file (owner P13).
+   * claim: where the Bill is: on none (offDraft: Dues took it off the Draft Claim), or on a sent ("submitted") or paid
+   * ("reimbursed") Claim, where the first file stays and is not swapped. Books words it (NEWER_FILE_WORDS).
+   */
+  | {
+      readonly rule: "newer_file";
+      readonly title: "Newer file";
+      readonly expenseId: string;
+      readonly billId: string;
+      readonly paperlessId: number;
+      readonly amount: Money | null;
+      readonly claim: "none" | "submitted" | "reimbursed";
+      readonly offDraft: boolean;
+      /** Dues did not use the newer file its Claimant chose, and why: the item stays until they say OK (Keep the first file). */
+      readonly refused?: NewerFileRefusal;
     }
   /**
    * Another holder of this shared Bill recorded their copy as returned (returnedBy, by id) while this copy is still claimed
@@ -167,6 +184,21 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
         const days = daysFrom(todayIn(zone, r.expectedSince), today);
         return awaited(r) && days > 10 ? [{ rule: "refund_owed" as const, title: "Refund owed" as const, expenseId: e.id, refundId: r.id, days }] : [];
       });
+    // On any Expense, a draft's and a sent or paid one's included: the choice is the Claimant's however the Expense stands.
+    // Not while the chosen newer file is being read (reread): Intake ends that by itself.
+    for (const b of e.bills)
+      if (b.newer && !b.reread && !b.cancelled && b.paperlessId !== null)
+        items.push({
+          rule: "newer_file",
+          title: "Newer file",
+          expenseId: e.id,
+          billId: b.id,
+          paperlessId: b.paperlessId,
+          amount: b.amount,
+          claim: b.claim === "submitted" || b.claim === "reimbursed" ? b.claim : "none",
+          offDraft: !!b.newer.offDraft,
+          ...(b.newer.refused && { refused: b.newer.refused }),
+        });
     const { status, reason } = deriveExpense(e);
     if (status !== "open") {
       // On a closed Expense only a partial Refund a Recall turned net raises it: its Bill, left on its Claim at the close,

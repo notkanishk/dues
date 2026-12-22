@@ -142,24 +142,32 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   };
 }
 
-type TakenDocument = { readonly paperlessId: number; readonly claimantId: string; readonly checksum: string | null };
+/** version: paperless's version id of the file Dues holds (null: the root); setAside: a newer file the Claimant chose not to use. */
+type TakenDocument = { readonly paperlessId: number; readonly claimantId: string; readonly checksum: string | null; readonly version: number | null; readonly setAside: string | null };
 
 /**
  * One Bill's original from Paperless and its type; or why not. Only a document Dues took for the
- * Claim's Claimant, and only the bytes Dues took: Paperless's original download is its newest version, while the checksum
- * Dues keeps (Intake's, from `getDocument`) is the root version's, so a document given a new version since is `file_changed`.
+ * Claim's Claimant, and only the bytes Dues took. Paperless's original download is its newest version: when that is not
+ * the file Dues holds (a new version added since), the Bill is `file_changed` unless its Claimant chose "Keep the first
+ * file" for exactly that newer file (owner P13), and then the file Dues holds is downloaded by its version.
  */
 async function billFile(deps: PackageDeps, billId: string, claimantId: string, document: TakenDocument | null): Promise<BillFile | "file_missing" | "file_not_claimants" | "file_changed" | "file_too_big" | "unavailable"> {
   if (document === null) return "file_missing";
   if (document.claimantId !== claimantId) return "file_not_claimants";
-  const [doc, bytes] = await Promise.all([deps.paperless.getDocument(document.paperlessId), deps.paperless.download(document.paperlessId, "original")]);
-  if (doc.status === "not_found" || bytes.status === "not_found") return "file_missing";
-  if (bytes.status === "too_big") return "file_too_big";
-  if (doc.status !== "ok" || bytes.status !== "ok") return "unavailable";
+  const doc = await deps.paperless.getDocument(document.paperlessId);
+  if (doc.status === "not_found") return "file_missing";
+  if (doc.status !== "ok") return "unavailable";
   // ponytail: a document with no checksum of its own (only LogDocument stores one: anything taken before 0036 or by another
   // path has none) is checked against Paperless's root checksum instead.
+  const held = (document.checksum ?? doc.value.checksum).toLowerCase();
+  const newest = doc.value.newest.checksum.toLowerCase();
+  if (newest !== held && newest !== document.setAside) return "file_changed"; // never a file its Claimant hasn't chosen
+  const bytes = await deps.paperless.download(document.paperlessId, "original", newest === held ? undefined : (document.version ?? document.paperlessId));
+  if (bytes.status === "not_found") return "file_missing";
+  if (bytes.status === "too_big") return "file_too_big";
+  if (bytes.status !== "ok") return "unavailable";
   const checksum = sha256Of(bytes.value);
-  if (checksum !== (document.checksum ?? doc.value.checksum).toLowerCase()) return "file_changed";
+  if (checksum !== held) return "file_changed";
   return { billId, bytes: bytes.value, contentType: doc.value.mime };
 }
 

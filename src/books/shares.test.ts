@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
+import { auditLog, bills, claimants, claims as claimsTable, documentProblems, documents, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
 
@@ -525,5 +525,90 @@ describe("Shares and picks, round 4 (owner decisions on PR #84, 15 Dec 2026)", (
     ok(await books.execute(dexter, { type: "UndoDeleteExpense", expenseId: expense!.id }));
     const said = await books.notices(dexter);
     expect(said.ok && said.notices).toEqual([expect.objectContaining({ notice: "pick_ended", title: "The pick for this bill ended", billId: dexters })]);
+  });
+});
+
+describe("Shares and picks meet a newer file and an admin's say-so (#85 on #84, 22 Dec 2026)", () => {
+  const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
+  const pick = (billId: string) => ({ type: "PickWhoClaims" as const, billId });
+  const paperlessOf = async (billId: string) => (await db.select({ id: bills.paperlessId }).from(bills).where(eq(bills.id, billId)))[0]!.id!;
+  /** Intake finds a newer file of the bill's document (owner P13); its checksum. */
+  const newer = async (actor: Actor, billId: string) => {
+    const checksum = aFile();
+    ok(await books.execute(intake(actor), { type: "FindNewerFile", paperlessId: await paperlessOf(billId), checksum, version: 2 }));
+    return checksum;
+  };
+  const readAs = (billId: string, billNo: string) => ({ type: "ReadNewerFile" as const, billId, total: rupees(600000), billNo, vendor: "Sample Tools", date: "2026-11-19" });
+  const newerItems = (actor: Actor) => itemsOf(actor, "newer_file");
+
+  it("a newer file for a bill whose share is said: listed to its owner only, and the swap keeps the share", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const checksum = aFile();
+    const billNo = `SI-${randomUUID().slice(0, 6)}`;
+    const [mine, theirs] = [await paidTowards(mickey, 300000, checksum, billNo), await paidTowards(dexter, 300000, checksum, billNo)];
+    ok(await books.execute(mickey, share(mine, 300000)));
+    ok(await books.execute(dexter, share(theirs, 300000)));
+    const swapped = await newer(mickey, mine);
+    expect(await newerItems(mickey)).toEqual([expect.objectContaining({ billId: mine })]);
+    expect(await newerItems(dexter)).toEqual([]);
+    ok(await books.execute(mickey, { type: "UseNewerFile", billId: mine }));
+    ok(await books.execute(intake(mickey), readAs(mine, billNo)));
+    expect((await db.select({ share: bills.sharePaise }).from(bills).where(eq(bills.id, mine)))[0]).toEqual({ share: 300000 });
+    expect((await db.select({ checksum: documents.checksum }).from(documents).where(eq(documents.billId, mine)))[0]).toEqual({ checksum: swapped });
+    ok(await books.execute(mickey, { type: "ConfirmFields", billId: mine, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    const created = ok(await claimIt(mickey, mine)).events[0] as { claimId: string };
+    const read = await books.claim(mickey, created.claimId);
+    expect(read.ok && read.claim.lines).toEqual([expect.objectContaining({ billId: mine, amount: rupees(300000) })]);
+  });
+
+  it("a newer file for the copy an admin picked: on a sent Claim the first file stays, as for any claimed bill; the pick holds", async () => {
+    const [mickey, dexter, admin] = [await named("Mickey"), await named("Dexter"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const [mine, theirs] = [await paidTowards(mickey, 600000, checksum), await paidTowards(dexter, 600000, checksum)];
+    ok(await books.execute(admin, pick(theirs)));
+    const created = ok(await claimIt(dexter, theirs)).events[0] as { claimId: string };
+    await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
+    ok(await books.execute(dexter, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    await newer(dexter, theirs);
+    expect(await newerItems(dexter)).toEqual([expect.objectContaining({ billId: theirs, claim: "submitted" })]);
+    expect(await books.execute(dexter, { type: "UseNewerFile", billId: theirs })).toEqual({ ok: false, reason: "locked" });
+    ok(await books.execute(dexter, { type: "KeepFirstFile", billId: theirs }));
+    expect(await claimIt(mickey, mine)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "picked", claimedBy: "Dexter" });
+  });
+
+  it("a newer file for the copy an admin picked, off a draft: the swap is held for its choice, and once taken the pick ends (the admin chose on the first file)", async () => {
+    const [mickey, dexter, admin] = [await named("Mickey"), await named("Dexter"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const billNo = `SI-${randomUUID().slice(0, 6)}`;
+    const [mine, theirs] = [await paidTowards(mickey, 600000, checksum, billNo), await paidTowards(dexter, 600000, checksum, billNo)];
+    ok(await books.execute(admin, pick(theirs)));
+    ok(await claimIt(dexter, theirs));
+    await newer(dexter, theirs);
+    expect((await db.select({ claimId: bills.claimId }).from(bills).where(eq(bills.id, theirs)))[0]).toEqual({ claimId: null });
+    expect(await claimIt(dexter, theirs)).toMatchObject({ ok: false, detail: "newer_file" });
+    ok(await books.execute(dexter, { type: "UseNewerFile", billId: theirs }));
+    ok(await books.execute(intake(dexter), readAs(theirs, billNo)));
+    // paybacks spec: a pick ends when the picked copy's total, number or file changes. Both are back to an unsaid share.
+    expect((await db.select({ pickedInstead: bills.pickedInstead }).from(bills).where(eq(bills.id, mine)))[0]).toEqual({ pickedInstead: null });
+    expect(await claimIt(mickey, mine)).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await newerItems(mickey)).toEqual([]);
+  });
+
+  it("an admin's say-so lifts only its owner's claimed line: a shared or picked block stands, and a say-so on one is refused", async () => {
+    const [mickey, dexter, admin] = [await named("Mickey"), await named("Dexter"), await named("Bubbles", ["claimant", "admin"])];
+    const checksum = aFile();
+    const billNo = `SI-${randomUUID().slice(0, 6)}`;
+    const [mine, theirs] = [await paidTowards(mickey, 600000, checksum, billNo), await paidTowards(dexter, 600000, checksum, billNo)];
+    const [line] = await db.insert(ledgerLines).values({ claimantId: mickey.claimantId, claimName: "2026/October", billNo, amountPaise: 600000, source: "import", importKey: randomUUID() }).returning({ id: ledgerLines.id });
+    await db.update(bills).set({ differentBy: admin.claimantId, differentFor: { billNo, paise: 600000, lines: [line!.id] } }).where(eq(bills.id, mine));
+    // The claimed line is lifted; Dexter's copy, with no shares said, still blocks.
+    expect(await claimIt(mickey, mine)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
+    ok(await books.execute(admin, pick(theirs)));
+    expect(await claimIt(mickey, mine)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "picked", claimedBy: "Dexter" });
+    for (const reason of ["blocked_duplicate: picked", "blocked_duplicate: shared"]) {
+      const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+      await db.insert(documentProblems).values({ paperlessId, reason, updatedAt: NOW, claimantId: mickey.claimantId, differentFor: { billNo, paise: 600000, lines: [line!.id] } });
+      expect(await books.differentBill(admin, paperlessId, { confirm: false })).toEqual({ ok: false, reason: "invalid_transition" });
+    }
   });
 });

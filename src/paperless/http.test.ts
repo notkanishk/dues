@@ -128,6 +128,7 @@ describe("getDocument", () => {
         tags: ["inbox", "phone"],
         fields: { "Expense ID": "E-213" },
         created: "2026-03-03",
+        newest: { checksum: "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321", version: 101 },
       },
     });
     expect(seen.every((s) => s.method === "GET")).toBe(true);
@@ -139,6 +140,14 @@ describe("getDocument", () => {
     expect(await adapter(url).getDocument(101)).toMatchObject({
       status: "ok",
       value: { checksum: "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321" },
+    });
+  });
+
+  it("names the newest version's file, the one a download serves, beside the root's (owner P13: a newer file)", async () => {
+    const { url } = fixtureServer({ ...library, "GET /api/documents/101/": { fixture: "document-101-versioned" } });
+    expect(await adapter(url).getDocument(101)).toMatchObject({
+      status: "ok",
+      value: { newest: { checksum: "9b74c9897bac770ffc029102a200c5de4c0bdc477ea804b0cdb4ff5f60aa77e1", version: 131 } },
     });
   });
 
@@ -173,6 +182,16 @@ describe("download", () => {
     expect(await adapter(url).download(101, "original")).toEqual({ status: "ok", value: pdf });
     expect(seen[0].query.has("original")).toBe(false);
     expect(seen[1].query.get("original")).toBe("true");
+  });
+
+  it("asks for one version's file when told (views.py _resolve_file_doc: ?version=<id>), and the newest otherwise", async () => {
+    const route = { body: pdf, headers: { "content-type": "application/pdf" } };
+    const { url, seen } = fixtureServer({ "GET /api/documents/101/download/": route });
+    expect(await adapter(url).download(101, "original", 101)).toEqual({ status: "ok", value: pdf });
+    expect(seen[0].query.get("version")).toBe("101");
+    expect(seen[0].query.get("original")).toBe("true");
+    await adapter(url).download(101, "original");
+    expect(seen[1].query.has("version")).toBe(false);
   });
 
   it("is not_found for a missing document", async () => {

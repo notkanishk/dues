@@ -111,6 +111,32 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 - **WHEN** a file whose checksum is already linked to another Claimant's Bill is attached
 - **THEN** it is attached, and both Bills are held by two Claimants: neither can be claimed and both are asked "Link as payback?" (owner Q10, 13 Dec 2026)
 
+### Requirement: An admin's "It's a different bill"
+The system SHALL let an admin, and only an admin, take in a document Intake refused because its number and amount match a bill its owner already claimed (a Ledger line), when it is really a different bill: the action "It's a different bill: add it" (owner P5a, 22 Dec 2026). It SHALL list what it does before it is confirmed, SHALL record the admin's say-so under their name, and SHALL tell the owner. Never for the same file, which stays absolute, never for any other refusal, and never by an admin on their own document. The say-so is a Books command and event (SayDifferentBill, DifferentBillSaid), audited in the owner's books under the admin's name.
+
+#### Scenario: Different bill added
+- **WHEN** an admin chooses "It's a different bill: add it" for a document refused as already claimed, and confirms
+- **THEN** the document is sent to Intake again and taken despite that match, the Bill names that admin, and that Ledger match no longer blocks it from a Claim
+- **AND** the admin reads what was done, in the past tense: "Dues took Paperless document #N back in to add to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed." and "Your name was kept with it, and Dee Dee is told once it is added."
+- **AND** its owner reads a Notice: "Bill B-12 (₹770.00) was added. Its number and amount match a bill you already claimed, but Mandark said it's a different bill, so Dues added it. Nothing for you to do."
+
+#### Scenario: Only for the match it was said for
+- **WHEN** the Bill's number or amount later changes, so it matches another bill already claimed
+- **THEN** the duplicate guard blocks it again: the say-so holds only for the number and amount it was given for
+- **AND** it lifts only its owner's own Ledger lines the refusal matched, never another person's with the same number and amount, which still block; a match with no line of the owner's own is never said for
+- **AND** it is for the document as refused: Intake notes the number, amount and lines it refused for, and a document read again that no longer matches exactly that (a newer version, say) is refused again, and the say-so goes
+- **AND** the lines noted are every one of the owner's own lines the match meets, those already said for too, so a line of theirs added before the re-take is refused once and then said for with the first
+- **AND** a wait before the re-take (the reader signed out or queued, Paperless unreachable, an error) never ends the say-so: only a refusal does
+- **AND** it lifts that match only: any other block (another bill of theirs on a claim) still refuses the document
+
+#### Scenario: Before confirm
+- **WHEN** an admin chooses the action without confirming
+- **THEN** Dues lists what it will do and changes nothing: "Dues adds Paperless document #N to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed." and "Dee Dee is told you said it's a different bill, and your name is kept with it."
+
+#### Scenario: Never the same file
+- **WHEN** the refusal was the same file twice, or anything but a match with a bill already claimed
+- **THEN** the action is refused
+
 ### Requirement: Warn rules
 The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2), or after both in either order (O is read as 0 only where it touches a digit and no letter, so a real O beside a letter, as in PO-1, SO42 or INVO5, stays a letter); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two Bills or Ledger lines have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered. The system SHALL also warn, whatever the amounts, when a Bill an auto-attach's Move took off an Expense, landing over its new Expense's Payment or as an extra Bill there, meets a leftover No bill later claimed on that Expense ("Claim without a bill"), the moved Bill's Ledger line included once it is reimbursed: the Move gave that Expense its expected amount back, so if the invoice was its purchase after all, one purchase would be claimed twice. A Move that fits its new Expense is not such a Bill. "Same thing" on that pair MUST be refused with a reason that names the way out: undo the Order's close-out. An empty Bill number, or one of separators only, counts as no number: the number rules do not apply to it, and this ±7-day rule does.
 

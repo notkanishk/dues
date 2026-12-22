@@ -314,7 +314,7 @@ Rule: a dashboard list is one that should be empty, and filters read link fields
 **Storage path:** `{{ owner_username }}/{{ created_year }}/{{ document_type }}/{{ title }}` — paperless media lives on TrueNAS (§6).
 
 **Workflow:**
-*Notify tracker* — Document Added → Webhook `POST <tracker>/hooks/paperless` with document ID.
+*Notify tracker* — Document Added and Document Updated (owner P4, 22 Dec 2026; one workflow, the same body) → Webhook `POST <tracker>/hooks/paperless` with document ID.
 
 **Intake channels:** Android uploader app (share menu) for payment screenshots and photos; web upload; optional mail rule per Claimant for forwarded invoices.
 

@@ -72,7 +72,7 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
   it("blocked_duplicate: ledger: already claimed before", () => {
     expect(note("blocked_duplicate: ledger")).toEqual({
       title: COULDNT,
-      text: `Dues didn't add it: its number and amount match a bill its owner already claimed before, so it would be claimed twice. Nothing to do if it is that bill; if it is a different one, ${WHOEVER_RUNS_DUES} looks into it.`,
+      text: `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose "It's a different bill: add it".`,
     });
   });
 

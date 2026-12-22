@@ -44,7 +44,7 @@ export function createReadings(db: NodePgDatabase) {
         .insert(readings)
         // ponytail: `family` is unused since one reader reads (owner, 14 Dec 2026); NOT NULL, so "". Dropping it is a migration.
         .values({ paperlessId: r.paperlessId, checksum: r.checksum, extractor, model, version, family: "", by: "provider", claimantId: r.claimantId, extraction: clipped(RawExtraction.parse(r.extraction)) })
-        .onConflictDoNothing({ target: [readings.paperlessId, readings.extractor, readings.model, readings.version] });
+        .onConflictDoNothing({ target: [readings.paperlessId, readings.checksum, readings.extractor, readings.model, readings.version] });
       return true;
     },
     /**
@@ -62,8 +62,13 @@ export function createReadings(db: NodePgDatabase) {
       return row ? RawExtraction.parse(row.extraction) : null;
     },
     /** A document's Readings for its Claimant, as the fold takes them. With one reader, none names who read it (owner Q16). */
-    async of(paperlessId: number, claimantId: string): Promise<Reading[]> {
-      const rows = await db.select().from(readings).where(and(eq(readings.paperlessId, paperlessId), eq(readings.claimantId, claimantId))).orderBy(readings.id);
+    /** checksum: only those of this file (a newer file of the document is read on its own, owner P13); absent: all. */
+    async of(paperlessId: number, claimantId: string, checksum?: string): Promise<Reading[]> {
+      const rows = await db
+        .select()
+        .from(readings)
+        .where(and(eq(readings.paperlessId, paperlessId), eq(readings.claimantId, claimantId), checksum === undefined ? undefined : eq(readings.checksum, checksum)))
+        .orderBy(readings.id);
       return rows.map((r) => ({ id: `${r.extractor}/${r.model}/${r.version}`, extraction: RawExtraction.parse(r.extraction) }));
     },
   };

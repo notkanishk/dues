@@ -123,6 +123,10 @@ _Avoid_: Verified, approved, reviewed
 A Bill's amount as read from its document whose total the Claimant has not yet confirmed (unverified); its other values don't matter. Ready to file shows how much of a File is estimated and how much is not. Not estimated covers a confirmed total and a Bill with no document, which carries the Claimant's own amount and is neither estimated nor confirmed.
 _Avoid_: Unverified total, guess, provisional
 
+**Newer file**:
+A later file of a Bill's document, added in Paperless after Dues took the first. The Bill keeps the first file's values and cannot go on a Claim until the Claimant chooses "Use the newer file", which reads it again for review as a new Bill, or "Keep the first file". The Bill holds its first file until the newer one is read and accepted; one refused then (the same file as another Bill, or a bill already claimed) is set aside and the Claimant told. A Bill on a submitted Claim always keeps its first file.
+_Avoid_: Version, replacement, re-upload
+
 **Invoice**:
 A Bill issued by the vendor with a bill number, typically a GST tax invoice.
 _Avoid_: Tax receipt
@@ -192,6 +196,10 @@ _Avoid_: Clawback, negative claim
 **Ledger**:
 The record of every Claim line ever submitted by any Claimant, used to stop a Bill being claimed twice, including by two different people.
 _Avoid_: History, filed list
+
+**Different bill** (said by an admin):
+An admin's word that a document refused because its number and amount match a bill already claimed is in fact another bill, so Dues takes it in and that Ledger match no longer stops it, for as long as the Bill keeps that number and amount. Never said of the same file, nor by an admin of their own document.
+_Avoid_: Override, force add, not a duplicate
 
 ## Statements
 

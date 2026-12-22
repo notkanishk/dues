@@ -75,7 +75,8 @@ const labelOf = async (actor: Actor, claimId: string) => {
 /** Paperless holding every document as a 400-byte PDF; none at all when `gone`. */
 const paperlessWith = (gone = false): PackageDeps["paperless"] => ({
   async getDocument(id) {
-    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12" } };
+    const newest = { checksum: sha256Of(fileOf(id)), version: id }; // no newer version
+    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12", newest } };
   },
   async download(id, kind) {
     if (kind !== "original") throw new Error("the mail carries originals");
@@ -357,6 +358,27 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     must(await buildClaimPackage(deps({ paperless: rootIs((id) => sha256Of(fileOf(id)).toUpperCase()) }), mickey, claimId));
   });
 
+  it("\"Keep the first file\": the first file is mailed, by its version, though Paperless's newest is the newer one (owner P13)", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
+    const [{ paperlessId }] = (await db.select({ paperlessId: documents.paperlessId }).from(documents).where(eq(documents.billId, solder))) as [{ paperlessId: number }];
+    const newer = "9".repeat(64);
+    await db.update(documents).set({ setAside: newer }).where(eq(documents.billId, solder));
+    const asked: (number | undefined)[] = [];
+    const paperless: PackageDeps["paperless"] = {
+      getDocument: async (id) => {
+        const doc = await paperlessWith().getDocument(id);
+        return doc.status === "ok" ? { status: "ok", value: { ...doc.value, newest: { checksum: newer, version: id + 7 } } } : doc;
+      },
+      // The newest serves the newer file; the root's own version, the first.
+      download: async (id, _kind, version) => (asked.push(version), { status: "ok", value: version === id ? fileOf(id) : fileOf(id + 1) }),
+    };
+    const built = must(await buildClaimPackage(deps({ paperless }), mickey, await draft(mickey, solder)));
+    expect(asked).toEqual([paperlessId]);
+    expect(built.files.map((f) => sha256Of(f.bytes))).toEqual([sha256Of(fileOf(paperlessId))]);
+  });
+
   describe("another build of the Claimant's takes the name in between", () => {
     /** Books where, before each NameClaim is stored, another of the Claimant's drafts (one per Fund) is named first. */
     const racing = async (actor: Actor, rivals: number) => {
@@ -418,6 +440,18 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     it("Paperless serves other bytes than the file Dues took (a new version, or changed)", async () => {
       const changed: PackageDeps["paperless"] = { ...paperlessWith(), download: async (id) => ({ status: "ok", value: fileOf(id + 1) }) };
       expect(await refused({ paperless: changed })).toEqual({ ok: false, code: "file_changed", lines: [expect.any(String)] });
+    });
+    it("Paperless has a newer file the Claimant has not chosen on: refused before any download (owner P13)", async () => {
+      const downloads: (number | undefined)[] = [];
+      const newer: PackageDeps["paperless"] = {
+        getDocument: async (id) => {
+          const doc = await paperlessWith().getDocument(id);
+          return doc.status === "ok" ? { status: "ok", value: { ...doc.value, newest: { checksum: "9".repeat(64), version: id + 1 } } } : doc;
+        },
+        download: async (id, _kind, version) => (downloads.push(version), { status: "ok", value: fileOf(id) }),
+      };
+      expect(await refused({ paperless: newer })).toEqual({ ok: false, code: "file_changed", lines: [expect.any(String)] });
+      expect(downloads).toEqual([]);
     });
     it("a Bill's file is over the size Dues downloads", async () => {
       const huge: PackageDeps["paperless"] = { ...paperlessWith(), download: async () => ({ status: "too_big" }) };
