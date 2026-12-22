@@ -370,10 +370,10 @@ When Paperless calls again for a document Dues took as a Bill and the document's
 - **AND** the Bill holds its first file until that read is taken; only then does it hold the newer file
 - **AND** the same-file rule applies when they choose and again when it is read: a newer file another live Bill of theirs holds is refused, naming that Bill
 - **AND** the Bill stays off Claims until the newer file is read
-- **AND** a newer file whose number and amount match a bill already claimed is read onto the Bill, so the duplicate guard refuses its Claim (never claimed twice)
+- **AND** a newer file whose number and amount match a bill already claimed (a Ledger line) is refused when it is read (Newer file not used), so it is never claimed twice
 
 #### Scenario: Newer file not used
-- **WHEN** the newer file is refused when it is read (the same file as another of their bills, or a bill already claimed)
+- **WHEN** the newer file is refused when it is read (the same file as another of their bills, a bill already claimed, or over 50 MB, the most Dues reads)
 - **THEN** the first file stays in force with its values, the newer file is never raised again, and the Claimant reads "Bill B-12 (₹640.00) keeps its first file" with why and "Choose "Keep the first file" to clear this."
 - **AND** an admin reads "Newer file not used for Dexter's bill B-12 (₹640.00)", ending "Nothing for you to do", until Dexter clears it
 

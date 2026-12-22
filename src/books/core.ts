@@ -431,7 +431,7 @@ export type KeepFirstFile = { readonly type: "KeepFirstFile"; readonly billId: s
  * one is the same file as another Bill's, or a bill already claimed (refused, and its Claimant and the admins told), or
  * its Expense was closed or deleted meanwhile (kept first).
  */
-export type ReadNewerFile = { readonly type: "ReadNewerFile"; readonly billId: string } & Pick<ReviseExtraction, "total" | "date" | "billNo" | "vendor" | "gstin">;
+export type ReadNewerFile = { readonly type: "ReadNewerFile"; readonly billId: string; /** the newer file is over the most Dues reads */ readonly tooBig?: true } & Pick<ReviseExtraction, "total" | "date" | "billNo" | "vendor" | "gstin">;
 /**
  * What an automatic attach did, kept with its document (documents.auto_attach) so UndoAttach restores it exactly. onto: the
  * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's waiting
@@ -456,10 +456,16 @@ export type AutoAttach = {
  * Dues holds, by its checksum and paperless version id. offDraft: Dues took the Bill off its Draft Claim when it found it.
  */
 export type NewerFile = { readonly checksum: string; readonly version: number; readonly offDraft?: true; readonly refused?: NewerFileRefusal };
-/** Why Dues did not use a newer file its Claimant chose: another live Bill of theirs holds it, or it is a bill already claimed. */
-export type NewerFileRefusal = { readonly why: "same_file" | "claimed"; readonly billId?: string };
-/** The bill number and amount an admin's "It's a different bill" was said for (owner P5a): the Ledger match it answers. */
-export type DifferentFor = { readonly billNo: string; readonly paise: number };
+/**
+ * Why Dues did not use a newer file its Claimant chose: another live Bill of theirs holds it, it is a bill already claimed
+ * (a Ledger line), or it is over the most Dues reads (too_big).
+ */
+export type NewerFileRefusal = { readonly why: "same_file" | "claimed" | "too_big"; readonly billId?: string };
+/**
+ * The Ledger match an admin's "It's a different bill" (owner P5a) answers: the bill number and amount it was said for, and
+ * the Ledger lines (ids) it lifts, its owner's own only, never another person's.
+ */
+export type DifferentFor = { readonly billNo: string; readonly paise: number; readonly lines: readonly string[] };
 /** The Bill fields an attach onto a waiting Bill writes over. */
 export type AttachedFields = {
   readonly kind: BillKind | null;
@@ -881,6 +887,8 @@ export type Rejected = {
   readonly expenseId?: string;
   /** KeepWhich only: keeping the other Expense instead would be taken. */
   readonly keepOther?: true;
+  /** LogDocument's refusal on its owner's own Ledger line: the match an admin's "It's a different bill" would answer (P5a). */
+  readonly differentFor?: DifferentFor;
 };
 export type Decision = { readonly ok: true; readonly events: readonly Event[]; readonly jobs: readonly Job[] } | Rejected;
 
@@ -1065,8 +1073,14 @@ export type Slice = {
   readonly namedExpense?: string | null;
   /** For LogDocument: the document names an Expense ID that is none of the Actor's (another Claimant's, or none at all). */
   readonly namedNotMine?: boolean;
-  /** For LogDocument: the admin who said this document is a different bill from the one already claimed it matches (P5a). */
+  /**
+   * For LogDocument: the admin whose "It's a different bill" (P5a) lifted these Ledger lines (differentFor.lines) from the
+   * bill as read (lifted: the duplicate guard's read, so duplicates holds only what still blocks), and the match a Ledger
+   * refusal would note for an admin to answer (refusedFor: its owner's own lines only).
+   */
   readonly differentBy?: string;
+  readonly lifted?: DifferentFor;
+  readonly refusedFor?: DifferentFor;
   /**
    * For LogDocument of a bill: the Actor's live Bill already holding a file with its checksum, if any. For
    * UndoDeleteExpense: a live Bill of its Claimant now holding the file one of its Bills holds.
@@ -1269,17 +1283,14 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     // A number or seller given to a Bill on a Claim passes the guard, as a Reading's does (entryAttached). Another
     // Claimant's copy, held or claimed, never refuses the upload (owner Q10, 13 Dec 2026): the document is taken and the
     // line comes off its draft, held by two (sameFile), the Payback prompt's to settle. The Claimant's own copy still refuses.
+    // "It's a different bill: add it" (owner P5a): an admin's say-so lifted the Claimant's own Ledger lines it was said for
+    // (slice.lifted, the shell's guard read); every other block stands. Never the same file (refused above).
     const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
     const another = duplicate && ("heldBy" in duplicate || "claimedBy" in duplicate);
-    // "It's a different bill: add it" (owner P5a): an admin's say-so takes the Claimant's own copy of a bill already
-    // claimed (the Ledger) despite the match. Never another block, never the same file (refused above), and never the
-    // admin's own document.
-    const saidBy = duplicate?.blocker === "ledger" && !another && slice.differentBy && slice.differentBy !== actor.claimantId ? slice.differentBy : undefined;
-    if (duplicate && !another && !saidBy) return duplicate;
+    if (duplicate && !another) return duplicate.blocker === "ledger" && slice.refusedFor ? { ...duplicate, differentFor: slice.refusedFor } : duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
     const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
-    // A Ledger match needs a number and an amount, so a say-so that lifted one has both.
-    const addedAsDifferent: Event[] = saidBy && attached.billNo && attached.amount ? [{ type: "DifferentBillAdded", billId: entry.id, expenseId: namedOpen.id, paperlessId, by: saidBy, for: { billNo: attached.billNo, paise: attached.amount.paise } }] : [];
+    const addedAsDifferent: Event[] = entry.claim && slice.lifted && slice.differentBy ? [{ type: "DifferentBillAdded", billId: entry.id, expenseId: namedOpen.id, paperlessId, by: slice.differentBy, for: slice.lifted }] : [];
     // Off its draft before it takes the number, so no two lines on Claims ever hold one number (bills_on_claim_number).
     return ok([...off, attached, ...addedAsDifferent], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
   }
@@ -2755,11 +2766,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Its Expense closed or deleted since it was chosen: the read ends and the first file stays, so nothing waits on it.
       if (expense.deleted || expense.closedReason || bill.cancelled) return ok([{ type: "NewerFileKept", ...base }]);
       const refused = (r: NewerFileRefusal): Decision => ok([{ type: "NewerFileRefused", ...base, refused: r }]);
+      if (command.tooBig) return refused({ why: "too_big" }); // no smaller copy comes from reading it again
       // The same-file rule again: another Bill of theirs may have taken that file since it was chosen.
       if (slice.sameFile) return refused({ why: "same_file", billId: slice.sameFile });
-      const { type: _, billId: _b, ...values } = command;
+      const { type: _, billId: _b, tooBig: _t, ...values } = command;
       const read: Event = { type: "NewerFileRead", ...base, version: newer.version };
       if (!BILL_FIELDS.some((f) => values[f] !== undefined)) return ok([read]); // nothing read: the first file's values stay, unconfirmed, for review
+      // A bill already claimed (a Ledger line the guard blocks on, the shell's read of the values as read): never taken,
+      // so it is never claimed twice. An admin's say-so lifts only the lines it was said for (DifferentFor).
+      if (own(slice.duplicates ?? {}, bill.id)?.includes("ledger")) return refused({ why: "claimed" });
       // Read as a new bill's: on the newer file, nothing confirmed, so every value read goes on the Bill.
       const revised = decideOne(apply(slice, read), { type: "ReviseExtraction", billId: bill.id, ...values }, actor, now);
       if (revised.ok) return ok([read, ...revised.events], [...revised.jobs]);

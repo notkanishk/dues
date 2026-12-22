@@ -123,6 +123,9 @@ The system SHALL let an admin, and only an admin, take in a document Intake refu
 #### Scenario: Only for the match it was said for
 - **WHEN** the Bill's number or amount later changes, so it matches another bill already claimed
 - **THEN** the duplicate guard blocks it again: the say-so holds only for the number and amount it was given for
+- **AND** it lifts only its owner's own Ledger lines the refusal matched, never another person's with the same number and amount, which still block; a match with no line of the owner's own is never said for
+- **AND** it is for the document as refused: Intake notes the number, amount and lines it refused for, and a document read again that no longer matches exactly that (a newer version, say) is refused again, and the say-so goes
+- **AND** it lifts that match only: any other block (another bill of theirs on a claim) still refuses the document
 
 #### Scenario: Before confirm
 - **WHEN** an admin chooses the action without confirming

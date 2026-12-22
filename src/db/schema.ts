@@ -151,6 +151,9 @@ export const documentProblems = pgTable("document_problems", {
   // "It's a different bill: add it" (owner P5a, 22 Dec 2026): the admin who said a document refused as already claimed is
   // a different bill; its next intake takes it despite that match (never the same file). Null: no one has.
   differentBy: uuid("different_by"),
+  // The match a refusal as already claimed was noted for (its number and amount, and its owner's own Ledger lines): the
+  // say-so lifts those lines only, and only while the document read again still matches exactly that. Null: none noted.
+  differentFor: jsonb("different_for").$type<DifferentFor>(),
   // The Claimant Intake took it to be, once known (owner P5a: an admin never says so of their own document). Null: unknown.
   claimantId: uuid("claimant_id"),
 });

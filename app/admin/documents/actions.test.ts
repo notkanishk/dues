@@ -29,7 +29,7 @@ beforeAll(async () => {
     { id: admin.claimantId, sub: `test:${randomUUID()}`, name: "Mandark", email: `mandark-${randomUUID().slice(0, 8)}@lab.example.org` },
     { id: owner, sub: `test:${randomUUID()}`, name: "Dee Dee", email: `deedee-${randomUUID().slice(0, 8)}@lab.example.org` },
   ]);
-  await db.insert(documentProblems).values({ paperlessId, reason: "blocked_duplicate: ledger", updatedAt: new Date(), claimantId: owner });
+  await db.insert(documentProblems).values({ paperlessId, reason: "blocked_duplicate: ledger", updatedAt: new Date(), claimantId: owner, differentFor: { billNo: "LG-1", paise: 77000, lines: [randomUUID()] } });
 });
 afterAll(() => pool.end());
 

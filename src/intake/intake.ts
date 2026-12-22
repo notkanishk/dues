@@ -31,7 +31,7 @@ export type IntakeOutcome =
    * Books refused the command: a bug, or a document Books cannot take; left for an admin (it keeps `inbox`). blocker and
    * billIds: what the duplicate guard matched (blocked_duplicate); for the same file, the Claimant's Bill that holds it.
    */
-  | { kind: "rejected"; reason: Rejected["reason"]; field?: string; blocker?: Rejected["blocker"]; billIds?: readonly string[] };
+  | { kind: "rejected"; reason: Rejected["reason"]; field?: string; blocker?: Rejected["blocker"]; billIds?: readonly string[]; differentFor?: Rejected["differentFor"] };
 
 export type IntakeDeps = {
   books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "heldFile" | "documentNotTaken" | "documentSkipped" | "fileHeldBy" | "documentHeldBy" | "setReaderSignedOut">;
@@ -77,7 +77,7 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
       if (outcome.kind === "deferred") await books.setReaderSignedOut(true);
       // The same file twice: the admin's note names the Bill that holds it, and its Claimant is told (a Notice).
       if (outcome.kind === "rejected" && outcome.blocker === "file" && outcome.billIds?.[0]) await books.documentHeldBy(paperlessId, outcome.billIds[0]);
-      else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred") await books.documentNotTaken(paperlessId, outcome.kind === "rejected" ? refused(outcome) : outcome.reason, seen.claimantId ?? null);
+      else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred") await books.documentNotTaken(paperlessId, outcome.kind === "rejected" ? refused(outcome) : outcome.reason, seen.claimantId ?? null, (outcome.kind === "rejected" && outcome.differentFor) || null);
       return outcome;
     },
   };
@@ -173,8 +173,8 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
   /**
    * The newer file its Claimant chose (UseNewerFile), read as a new bill's (readFile, by the version found), and the read
    * ended (ReadNewerFile): Books takes the newer file with what was read, every field unconfirmed (a field the reader
-   * leaves blank keeps the first file's value, for review), or keeps the first file and says why. A file that can't be
-   * downloaded or read is taken with the first file's values, for review.
+   * leaves blank keeps the first file's value, for review), or keeps the first file and says why. A file over the most
+   * Dues reads (too_big) is not used, and said so; one that can't be read is taken with the first file's values, for review.
    */
   async function readNewer(paperlessId: DocumentId, billId: string, newer: NewerFile, actor: Actor, attempt: number, outages: number, down: () => IntakeOutcome): Promise<IntakeOutcome> {
     if (billReader.signedOut) return SIGNED_OUT;
@@ -183,6 +183,7 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
     const mime = got.status === "ok" ? got.value.mime : "application/pdf";
     const read = await readFile(paperlessId, newer, mime, actor.claimantId, attempt, outages, down);
     if (typeof read !== "string" && read.kind !== "read") return read;
+    if (read === "too_big") return outcomeOf(await books.execute(actor, { type: "ReadNewerFile", billId, tooBig: true }));
     const v = typeof read === "string" ? undefined : read.values;
     const today = todayIn(DEFAULT_TIME_ZONE, now());
     return outcomeOf(
@@ -200,7 +201,7 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
 
   function outcomeOf(result: Result): IntakeOutcome {
     if (result.ok) return { kind: "logged", events: result.events };
-    return { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }), ...(result.blocker && { blocker: result.blocker }), ...(result.billIds && { billIds: result.billIds }) };
+    return { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }), ...(result.blocker && { blocker: result.blocker }), ...(result.billIds && { billIds: result.billIds }), ...(result.differentFor && { differentFor: result.differentFor }) };
   }
 
   /**

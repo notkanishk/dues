@@ -7,6 +7,7 @@ ALTER TABLE "bills" ADD COLUMN "different_for" jsonb;--> statement-breakpoint
 ALTER TABLE "bills" ADD COLUMN "different_notice" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "document_problems" ADD COLUMN "different_by" uuid;--> statement-breakpoint
 ALTER TABLE "document_problems" ADD COLUMN "claimant_id" uuid;--> statement-breakpoint
+ALTER TABLE "document_problems" ADD COLUMN "different_for" jsonb;--> statement-breakpoint
 ALTER TABLE "documents" ADD COLUMN "version" integer;--> statement-breakpoint
 ALTER TABLE "documents" ADD COLUMN "newer" jsonb;--> statement-breakpoint
 ALTER TABLE "documents" ADD COLUMN "set_aside" text;--> statement-breakpoint

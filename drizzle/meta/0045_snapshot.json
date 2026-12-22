@@ -874,6 +874,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "different_for": {
+          "name": "different_for",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "claimant_id": {
           "name": "claimant_id",
           "type": "uuid",
