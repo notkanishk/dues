@@ -1,0 +1,1069 @@
+"use client";
+
+// Home (build spec 22 Dec 2026): Needs you, Done for you, the advance, the three lists and the two add sheets. Rows hold
+// their place: an answered row keeps its height until the pointer leaves its plate (1.6 s for touch and keys), and only
+// then is Home read again, so nothing moves under the hand.
+import { useRouter } from "next/navigation";
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { formatRupees, type Money, parseAmount } from "@/src/money/money";
+import { BILL_LIMIT } from "@/src/review/state";
+import { Toast } from "../_shared/toast";
+import { act } from "./actions";
+import type { ActResult } from "./act";
+import { bounds, segments, ticks } from "./tube";
+import type { AdvanceView, DoneRow, HomeCommand, HomeView, NeedRow, SheetFund, WhatForPay } from "./view";
+import { shortDate } from "./view";
+import * as W from "./words";
+
+// ---------- small parts ----------
+
+type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus";
+const Defs = () => (
+  <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
+    <defs>
+      <symbol id="g-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M5.3 8.3l1.9 1.9 3.6-4.1" /></symbol>
+      <symbol id="g-low" viewBox="0 0 16 16"><path d="M8 2.3l6.1 10.9H1.9z" /><path d="M8 6.7v3.4" /></symbol>
+      <symbol id="g-over" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M5.2 8h5.6" /></symbol>
+      <symbol id="g-check" viewBox="0 0 16 16"><path d="M8 1.6l6.4 6.4L8 14.4 1.6 8z" /><path d="M6.7 6.6a1.4 1.4 0 1 1 2.1 1.2c-.5.3-.8.6-.8 1.1" /><path d="M8 11v.1" /></symbol>
+      <symbol id="g-age" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M8 4.6V8l2.2 1.5" /></symbol>
+      <symbol id="g-tick" viewBox="0 0 16 16"><path d="M3.4 8.5l3 3 6.2-6.8" strokeWidth="2.2" /></symbol>
+      <symbol id="g-chev" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5" /></symbol>
+      <symbol id="g-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" strokeWidth="1.8" /></symbol>
+    </defs>
+  </svg>
+);
+const G = ({ n, c = "" }: { n: GlyphName; c?: string }) => (
+  <svg className={`g ${c}`} aria-hidden="true">
+    <use href={`#g-${n}`} />
+  </svg>
+);
+const Mark = () => (
+  <svg className="mark-l" viewBox="0 0 22 22" aria-hidden="true">
+    <path className="s" d="M6.6 16.4v-5a4.4 4.4 0 0 1 8.8 0v5" />
+    <path className="l" d="M6.6 16.4v-5a4.4 4.4 0 0 1 8.8 0v5" />
+  </svg>
+);
+/** A sentence: amounts in the Amount style, Dues numbers in Mono. */
+const Say = ({ l }: { l: W.Line }) => (
+  <>
+    {l.map((s, i) => (typeof s === "string" ? <Fragment key={i}>{s}</Fragment> : "a" in s ? <span key={i} className="a">{s.a}</span> : <span key={i} className="m">{s.m}</span>))}
+  </>
+);
+const Fig = ({ m }: { m: Money }) => {
+  const [r, p] = formatRupees(m).split(".");
+  const neg = r.startsWith("-");
+  return (
+    <span className="fig">
+      {neg ? "−" : ""}
+      <span className="r">₹</span>
+      {r.replace(/^-?₹/, "")}
+      <span className="p">.{p}</span>
+    </span>
+  );
+};
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("");
+const reduced = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const hoverable = () => typeof matchMedia !== "undefined" && matchMedia("(hover: hover)").matches;
+const key = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+const failWords = () => (typeof navigator !== "undefined" && navigator.onLine === false ? W.OFFLINE : W.FAILED);
+
+// ---------- the page ----------
+
+type Held = { readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly height: number; readonly gone?: boolean };
+type Asking = { readonly row: string; readonly answer: number; readonly command: HomeCommand; readonly lines: readonly W.Line[] };
+type SheetState = { readonly mode: "pay" | "nobill"; readonly opener: HTMLElement | null } | { readonly mode: "whatfor"; readonly list: readonly WhatForPay[]; readonly opener: HTMLElement | null };
+type ToastState = { readonly t: number; readonly lines: readonly W.Line[] };
+
+export function Home({ view }: { view: HomeView }) {
+  const router = useRouter();
+  const [held, setHeld] = useState<Record<string, Held>>({});
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [sheet, setSheet] = useState<SheetState | null>(null);
+  const live = useRef<HTMLDivElement>(null);
+  const status = useRef<HTMLHeadingElement>(null);
+
+  /** The one live region: each change a sighted person sees; the same words twice are said twice. */
+  const say = useCallback((text: string) => {
+    const el = live.current;
+    if (!el) return;
+    el.textContent = el.textContent === text ? `${text}\u00a0` : text;
+  }, []);
+
+  // Rows the server no longer lists stop being dismissed; a held row stays until its plate closes it.
+  useEffect(() => {
+    const keys = new Set([...view.needs.map((r) => r.key), ...view.done.map((r) => r.key)]);
+    setDismissed((d) => new Set([...d].filter((k) => keys.has(k))));
+  }, [view]);
+
+  // Read Home again when the window regains focus, unless something is held or a sheet is open.
+  useEffect(() => {
+    const f = () => {
+      if (!Object.keys(held).length && !sheet && !asking) router.refresh();
+    };
+    window.addEventListener("focus", f);
+    return () => window.removeEventListener("focus", f);
+  }, [held, sheet, asking, router]);
+
+  /** A plate's held rows close (pointer left it, or 1.6 s after a touch or key answer); then Home is read again. */
+  const closeHeld = useCallback(
+    (keys: readonly string[]) => {
+      if (!keys.length) return;
+      const ae = document.activeElement;
+      const inHeld = !ae || ae === document.body || keys.some((k) => document.querySelector(`[data-row="${CSS.escape(k)}"]`)?.contains(ae));
+      const nextFocus = () => {
+        if (!inHeld) return;
+        const last = document.querySelector(`[data-row="${CSS.escape(keys[keys.length - 1])}"]`);
+        let n = last?.nextElementSibling;
+        while (n && keys.includes((n as HTMLElement).dataset.row ?? "")) n = n.nextElementSibling;
+        const target = n?.querySelector<HTMLElement>("button, a[href]") ?? status.current;
+        target?.focus({ preventScroll: true });
+      };
+      const finish = () => {
+        setHeld((h) => Object.fromEntries(Object.entries(h).filter(([k]) => !keys.includes(k))));
+        setDismissed((d) => new Set([...d, ...keys]));
+        nextFocus();
+        router.refresh();
+      };
+      if (reduced()) return finish();
+      for (const k of keys) document.querySelector(`[data-row="${CSS.escape(k)}"]`)?.classList.add("closing");
+      window.setTimeout(finish, 200);
+    },
+    [router],
+  );
+  const heldIn = (prefix: "need" | "done") => Object.keys(held).filter((k) => k.startsWith(`${prefix}|`));
+  const leavePlate = (prefix: "need" | "done") => closeHeld(heldIn(prefix));
+  const touchClose = (k: string, ms: number) => {
+    if (!hoverable()) window.setTimeout(() => closeHeld([k]), ms);
+  };
+
+  const fail = (row: string) => {
+    setErrors((e) => ({ ...e, [row]: failWords() }));
+    say(failWords());
+  };
+  const holdRow = (row: string, lines: readonly W.Line[], undo: HomeCommand | null, gone = false) => {
+    const el = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
+    setHeld((h) => ({ ...h, [row]: { lines, undo, height: el?.getBoundingClientRect().height ?? 0, gone } }));
+  };
+
+  /** Run a command for a row: an answer is previewed first and waits for Go ahead if it changes anything else. */
+  const run = async (row: string, command: HomeCommand, confirm: boolean, answer = 0) => {
+    if (busy) return;
+    setBusy(row);
+    setErrors(({ [row]: _, ...rest }) => rest);
+    let r: ActResult;
+    try {
+      r = await act(command, confirm, key());
+    } catch {
+      setBusy(null);
+      return fail(row);
+    }
+    setBusy(null);
+    if (!r.ok) return fail(row);
+    if (r.state === "confirm") {
+      setAsking({ row, answer, command, lines: r.lines });
+      say(`${W.ALSO}: ${W.plainAll(r.lines)}`);
+      return;
+    }
+    setAsking(null);
+    holdRow(row, r.lines, r.undo);
+    say(W.plainAll(r.lines));
+    touchClose(row, 1600);
+  };
+
+  // focus follows: Go ahead when the block opens; the result row when it lands
+  useLayoutEffect(() => {
+    if (asking) document.querySelector<HTMLElement>(`[data-row="${CSS.escape(asking.row)}"] [data-go]`)?.focus({ preventScroll: true });
+  }, [asking]);
+  const cancelAsk = () => {
+    if (!asking) return;
+    const { row, answer } = asking;
+    setAsking(null);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"] [data-answer="${answer}"]`)?.focus({ preventScroll: true }));
+  };
+
+  const undoHeld = async (row: string, undo: HomeCommand) => {
+    if (busy) return;
+    setBusy(row);
+    try {
+      const r = await act(undo, true, key());
+      setBusy(null);
+      if (!r.ok) return fail(row);
+      setHeld(({ [row]: _, ...rest }) => rest);
+      setDismissed((d) => new Set([...d].filter((k) => k !== row)));
+      showToast(r.state === "done" ? r.lines : [W.UNDONE]);
+      router.refresh();
+    } catch {
+      setBusy(null);
+      fail(row);
+    }
+  };
+
+  const showToast = (lines: readonly W.Line[]) => {
+    setToast({ t: Date.now(), lines });
+    say(W.plainAll(lines));
+  };
+
+  // Done for you: OK holds the message's space until the pointer leaves the plate
+  const okOne = async (row: DoneRow, k: string) => {
+    if (busy) return;
+    setBusy(k);
+    try {
+      const r = await act(row.ok, true, key());
+      setBusy(null);
+      if (!r.ok) return fail(k);
+      const next = document.querySelector(`[data-row="${CSS.escape(k)}"]`)?.nextElementSibling?.querySelector<HTMLElement>("[data-ok]");
+      holdRow(k, [], null, true);
+      say(W.MESSAGE_CLEARED);
+      (next ?? status.current)?.focus({ preventScroll: true });
+      touchClose(k, 900);
+    } catch {
+      setBusy(null);
+      fail(k);
+    }
+  };
+  const okAll = async (rows: readonly DoneRow[]) => {
+    if (busy) return;
+    setBusy("okall");
+    try {
+      for (const r of rows) if (!(await act(r.ok, true, key())).ok) throw new Error("refused");
+      setBusy(null);
+      setDismissed((d) => new Set([...d, ...rows.map((r) => `done|${r.key}`)]));
+      showToast([W.cleared(rows.length)]);
+      status.current?.focus({ preventScroll: true });
+      router.refresh();
+    } catch {
+      setBusy(null);
+      fail("okall");
+      router.refresh();
+    }
+  };
+
+  // Esc closes "This also happens" (the sheets close themselves)
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && asking && !sheet) {
+        e.preventDefault();
+        cancelAsk();
+      }
+    };
+    document.addEventListener("keydown", k);
+    return () => document.removeEventListener("keydown", k);
+  });
+
+  const needs = view.needs.map((r) => ({ r, k: `need|${r.key}` })).filter(({ k }) => held[k] || !dismissed.has(k));
+  const counted = needs.filter(({ k }) => !held[k]).length;
+  const done = view.done.map((r) => ({ r, k: `done|${r.key}` })).filter(({ k }) => held[k] || !dismissed.has(k));
+  const doneLeft = done.filter(({ k }) => !held[k]);
+
+  const addButtons = (grow: boolean) => (
+    <>
+      <button type="button" className="btn out" onClick={(e) => setSheet({ mode: "pay", opener: e.currentTarget })}>
+        <G n="plus" c="g14" />
+        {W.PAYMENT}
+      </button>
+      <button type="button" className={`btn out${grow ? " grow" : ""}`} onClick={(e) => setSheet({ mode: "nobill", opener: e.currentTarget })}>
+        <G n="plus" c="g14" />
+        {W.PAYMENT_NO_BILL}
+      </button>
+    </>
+  );
+
+  return (
+    <div className="home">
+      <Defs />
+      <div className="page">
+        <header className="bar">
+          <Mark />
+          <span className="ttl18">{W.DUES}</span>
+          <span className="sp" />
+          <div className="adds">{addButtons(false)}</div>
+          <button type="button" className="av" aria-label={W.ACCOUNT(view.name)} popoverTarget="acct">
+            {initials(view.name)}
+          </button>
+          <div className="acct" id="acct" popover="auto">
+            <p>{view.name}</p>
+            <form action="/auth/sign-out" method="post">
+              <button type="submit" className="btn out sm">
+                {W.SIGN_OUT}
+              </button>
+            </form>
+          </div>
+        </header>
+
+        <div className="railw">
+          <section className="region" id="needs" aria-label={W.NEEDS_YOU}>
+            <div className="hdr s1">
+              {counted ? <G n="low" c="c-low" /> : <G n="ok" c="c-ok" />}
+              <h1 className="hd" ref={status} tabIndex={-1}>
+                {W.status(counted)}
+              </h1>
+            </div>
+            {needs.length > 0 && (
+              <div className="plate" onPointerLeave={(e) => e.pointerType === "mouse" && leavePlate("need")}>
+                {needs.map(({ r, k }) => (
+                  <NeedItem
+                    key={k}
+                    k={k}
+                    row={r}
+                    held={held[k]}
+                    asking={asking?.row === k ? asking : null}
+                    busy={busy === k}
+                    error={errors[k]}
+                    onAnswer={(cmd, i) => run(k, cmd, false, i)}
+                    onGo={() => asking && run(k, asking.command, true, asking.answer)}
+                    onCancel={cancelAsk}
+                    onUndo={(u) => undoHeld(k, u)}
+                    onWhatFor={(e) => r.whatFor && setSheet({ mode: "whatfor", list: r.whatFor, opener: e })}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {done.length > 0 && (
+            <section className="region" id="done" aria-labelledby="done-h">
+              <div className="hdr">
+                <h2 className="hd" id="done-h">
+                  {W.DONE_FOR_YOU}
+                </h2>
+                <span className="cnt">{doneLeft.length}</span>
+              </div>
+              <div className="plate" onPointerLeave={(e) => e.pointerType === "mouse" && leavePlate("done")}>
+                {done.map(({ r, k }) => (
+                  <DoneItem
+                    key={k}
+                    k={k}
+                    row={r}
+                    held={held[k]}
+                    asking={asking?.row === k ? asking : null}
+                    busy={busy === k}
+                    error={errors[k]}
+                    onOk={() => okOne(r, k)}
+                    onUndo={() => r.undo && run(k, r.undo, false)}
+                    onGo={() => asking && run(k, asking.command, true)}
+                    onCancel={cancelAsk}
+                  />
+                ))}
+                {doneLeft.length > 3 && (
+                  <div className="nr all" data-row="okall">
+                    <span className="fine">{W.messages(doneLeft.length)}</span>
+                    <div className="acts" style={{ margin: 0 }}>
+                      <button type="button" className="btn out sm" aria-disabled={busy === "okall" || undefined} onClick={() => okAll(doneLeft.map(({ r }) => r))}>
+                        {W.OK_ALL}
+                      </button>
+                    </div>
+                    {errors.okall && <Err text={errors.okall} />}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+        </div>
+
+        {view.advances.length > 0 && (
+          <div className="advs">
+            {view.advances.map((a) => (
+              <Advance key={a.fundId} a={a} />
+            ))}
+          </div>
+        )}
+
+        <div className="lists">
+          <List id="l-w" title={W.WAITING} n={view.waiting.length} empty={W.EMPTY.waiting}>
+            {view.waiting.map((r) => (
+              <div className="wr" key={r.key}>
+                <div className="seatd">
+                  <span className={`num${r.days > 14 ? " o" : ""}`}>{r.days}</span>
+                  <span className="dy">{r.days === 1 ? W.DAY : W.DAYS}</span>
+                </div>
+                <h3 className="l1">{r.payee}</h3>
+                <div className="am">{r.amount && <span className="a">{formatRupees(r.amount)}</span>}</div>
+                <div className="w2">
+                  <span>{r.whatFor}</span>
+                </div>
+                <div className="w3">
+                  <span>{r.fund}</span>
+                </div>
+                {r.days > 14 && (
+                  <div className="mline">
+                    <G n="age" />
+                    <span>{W.BILL_MISSING}</span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </List>
+          <List id="l-r" title={W.READY} n={view.ready.length} empty={W.EMPTY.ready}>
+            {view.ready.map((r) => (
+              <div className="rr" key={r.key}>
+                <div>
+                  <h3 className="l1">{r.fund}</h3>
+                  <p className="l2">{r.line}</p>
+                </div>
+                <div className="rt-r">{r.amount && <span className="a">{formatRupees(r.amount)}</span>}</div>
+              </div>
+            ))}
+          </List>
+          <List id="l-s" title={W.SENT} n={view.sent.length} empty={W.EMPTY.sent}>
+            {view.sent.map((r) => (
+              <div className="fr2" key={r.key}>
+                <div className="seatd">
+                  <span className="num">{r.days}</span>
+                  <span className="dy">{r.days === 1 ? W.DAY : W.DAYS}</span>
+                </div>
+                <div>
+                  <h3 className="l1">{r.label}</h3>
+                  <p className="l2">{r.line}</p>
+                </div>
+                <div className="rt-r">
+                  {r.amount && <span className="a">{formatRupees(r.amount)}</span>}
+                  <span className="fine">{W.sentOn(r.on)}</span>
+                </div>
+              </div>
+            ))}
+          </List>
+        </div>
+
+        <div className="padds">{addButtons(true)}</div>
+      </div>
+
+      {sheet && (sheet.mode === "whatfor" ? (
+        <WhatForSheet list={sheet.list} opener={sheet.opener} onClose={(saved) => { setSheet(null); if (saved) { showToast([[W.whatForSaved(saved)]]); router.refresh(); } }} />
+      ) : (
+        <PaymentSheet
+          mode={sheet.mode}
+          s={view.sheet}
+          opener={sheet.opener}
+          onClose={(lines) => {
+            setSheet(null);
+            if (lines) {
+              showToast(lines);
+              router.refresh();
+            }
+          }}
+        />
+      ))}
+
+      {toast && (
+        <Toast t={toast.t} onExpire={() => setToast((t) => (t?.t === toast.t ? null : t))}>
+          {toast.lines.map((l, i) => (
+            <p key={i}>
+              {i === 0 && toast.lines.length > 1 ? (
+                <b>
+                  <Say l={l} />
+                </b>
+              ) : (
+                <Say l={l} />
+              )}
+            </p>
+          ))}
+        </Toast>
+      )}
+      <div ref={live} className="sr" role="status" aria-live="polite" />
+    </div>
+  );
+}
+
+const Err = ({ text }: { text: string }) => (
+  <div className="mk over err">
+    <G n="over" />
+    <span>{text}</span>
+  </div>
+);
+
+function List({ id, title, n, empty, children }: { id: string; title: string; n: number; empty: string; children: ReactNode }) {
+  return (
+    <section className="region" id={id} aria-labelledby={`${id}-h`}>
+      <div className="hdr">
+        <h2 className="hd" id={`${id}-h`}>
+          {title}
+        </h2>
+        {n > 0 && <span className="cnt">{n}</span>}
+      </div>
+      {n > 0 ? <div className="plate">{children}</div> : <p className="empty">{empty}</p>}
+    </section>
+  );
+}
+
+function Also({ lines, busy, onGo, onCancel }: { lines: readonly W.Line[]; busy: boolean; onGo(): void; onCancel(): void }) {
+  return (
+    <div className="also">
+      <div className="lbl">{W.ALSO}</div>
+      <ul>
+        {lines.map((l, i) => (
+          <li key={i}>
+            <Say l={l} />
+          </li>
+        ))}
+      </ul>
+      <div className="acts">
+        <button type="button" className="btn acc sm" data-go aria-disabled={busy || undefined} onClick={() => !busy && onGo()}>
+          {W.GO_AHEAD}
+        </button>
+        <button type="button" className="btn gh sm" onClick={onCancel}>
+          {W.CANCEL}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A held result: ok glyph, the past-tense lines, Undo only where one of the six exists. */
+function Result({ k, held, busy, onUndo }: { k: string; held: Held; busy: boolean; onUndo(u: HomeCommand): void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => ref.current?.focus({ preventScroll: true }), []); // once, as it lands
+  return (
+    <div className="nr res" data-row={k} tabIndex={-1} style={{ minHeight: held.height }} ref={ref}>
+      <G n="ok" c="c-ok" />
+      <div className="nb">
+        {held.lines.map((l, i) => (
+          <p className="l2" key={i}>
+            <Say l={l} />
+          </p>
+        ))}
+        {held.undo && (
+          <div className="acts">
+            <button type="button" className="tbtn" aria-disabled={busy || undefined} onClick={() => !busy && onUndo(held.undo!)}>
+              {W.UNDO}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NeedItem(p: {
+  k: string;
+  row: NeedRow;
+  held: Held | undefined;
+  asking: Asking | null;
+  busy: boolean;
+  error: string | undefined;
+  onAnswer(c: HomeCommand, i: number): void;
+  onGo(): void;
+  onCancel(): void;
+  onUndo(u: HomeCommand): void;
+  onWhatFor(opener: HTMLElement): void;
+}) {
+  const { row } = p;
+  if (p.held) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={p.onUndo} />;
+  const glyph = row.glyph === "check" ? "check" : row.glyph === "age" ? "age" : "low";
+  return (
+    <div className="nr" data-row={p.k}>
+      <G n={glyph} c="c-low" />
+      <div className="nb">
+        <h3 className="l1">{row.title}</h3>
+        <p className="l2">
+          <Say l={row.text} />
+        </p>
+        {(row.answers.length > 0 || row.whatFor) && (
+          <div className="acts">
+            {row.answers.map((a, i) => (
+              <button
+                key={i}
+                type="button"
+                className={`btn out sm${row.answers.length > 1 ? " two" : ""}`}
+                data-answer={i}
+                aria-pressed={row.answers.length > 1 ? p.asking?.answer === i : undefined}
+                aria-disabled={p.busy || undefined}
+                onClick={() => !p.busy && !p.asking && p.onAnswer(a.command, i)}
+              >
+                {a.label}
+              </button>
+            ))}
+            {row.whatFor && (
+              <button type="button" className="btn out sm" onClick={(e) => p.onWhatFor(e.currentTarget)}>
+                {row.whatForLabel}
+              </button>
+            )}
+          </div>
+        )}
+        {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} />}
+        {p.error && <Err text={p.error} />}
+      </div>
+    </div>
+  );
+}
+
+function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: Asking | null; busy: boolean; error: string | undefined; onOk(): void; onUndo(): void; onGo(): void; onCancel(): void }) {
+  const { row } = p;
+  if (p.held && !p.held.gone) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={() => {}} />;
+  return (
+    <div className={`nr dn${p.held?.gone ? " gone" : ""}`} data-row={p.k} style={p.held?.gone ? { height: p.held.height } : undefined}>
+      <G n="ok" c="c-ok" />
+      <div className="nb">
+        {row.title && <h3 className="l1">{row.title}</h3>}
+        {row.text.map((l, i) => (
+          <p key={i} className={`l2${!row.title && i === 0 ? " lead" : ""}`}>
+            <Say l={l} />
+          </p>
+        ))}
+        <div className="acts">
+          <button type="button" className="btn out sm" data-ok aria-disabled={p.busy || undefined} onClick={() => !p.busy && p.onOk()}>
+            {W.OK}
+          </button>
+          {row.undo && (
+            <button type="button" className="tbtn" data-answer={0} aria-pressed={p.asking ? true : undefined} aria-disabled={p.busy || undefined} onClick={() => !p.busy && !p.asking && p.onUndo()}>
+              {W.UNDO}
+            </button>
+          )}
+        </div>
+        {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} />}
+        {p.error && <Err text={p.error} />}
+      </div>
+    </div>
+  );
+}
+
+// ---------- the advance ----------
+
+function Advance({ a }: { a: AdvanceView }) {
+  const tz = useRef<HTMLDivElement>(null);
+  const cos = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(0);
+  const [lap, setLap] = useState(false);
+  const [crowded, setCrowded] = useState(false);
+  useLayoutEffect(() => {
+    const el = tz.current!;
+    const mq = matchMedia("(min-width: 1180px)");
+    const read = () => {
+      setW(Math.round(el.clientWidth));
+      setLap(mq.matches);
+    };
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    mq.addEventListener("change", read);
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener("change", read);
+    };
+  }, []);
+  // two callouts that would touch: the phone's part rows instead (spec)
+  useLayoutEffect(() => {
+    setCrowded(false);
+  }, [w, lap]);
+  useLayoutEffect(() => {
+    if (!lap || crowded || !cos.current) return;
+    const r = [...cos.current.querySelectorAll(".co")].map((e) => e.getBoundingClientRect()).sort((x, y) => x.left - y.left);
+    if (r.some((x, i) => i > 0 && x.left < r[i - 1].right + 8)) setCrowded(true);
+  });
+  const red = a.state === "red";
+  const b = w ? bounds(w, a.parts) : null;
+  const th = lap ? 10 : 8;
+  const segs = b ? segments(b, lap ? 12 : 8, red) : [];
+  const rule = b ? ticks(w, red ? 0 : b[1], lap) : null;
+  const full = b ? b[1] >= w - 1 : false;
+  const parts = [
+    { cls: "w", name: W.WAITING, href: "#l-w", m: a.amounts.waiting },
+    { cls: "r", name: W.READY, href: "#l-r", m: a.amounts.ready },
+    { cls: "f", name: W.SENT_SHORT, href: "#l-s", m: a.amounts.sent },
+  ];
+  // a long figure (lakhs) steps down so it never leaves the left column
+  const digits = formatRupees(a.left).length;
+  const figs = digits > 13 ? "72px" : digits > 11 ? "96px" : undefined;
+  const cls = red ? "s-over" : a.state === "amber" ? "s-low" : "s-ok";
+  return (
+    <section className={`adv ${cls}${w ? " struck" : ""}`} aria-label={W.advanceName(a.fund)}>
+      <div className="hero" style={figs ? ({ "--figs": figs } as React.CSSProperties) : undefined}>
+        <div className="advl">
+          <b>{a.fund}</b> · {W.ADVANCE}
+        </div>
+        <Fig m={a.left} />
+        <div className="st">
+          <G n={red ? "over" : a.state === "amber" ? "low" : "ok"} c="g18" />
+          <span>
+            <Say l={a.line} />
+          </span>
+        </div>
+      </div>
+      <div className={`tzw${crowded ? " crowded" : ""}`}>
+        <div className="tz" ref={tz}>
+          {b && rule && (
+            <>
+              <div className="chain" style={{ width: w }} aria-hidden="true">
+                <svg width={w} height="22">
+                  <path d={`M0 19.5H${w}`} />
+                  {(full || red ? [0, w] : [0, b[1], w]).map((x) => {
+                    const xx = x === 0 ? 0.5 : x >= w ? w - 0.5 : x + 0.5;
+                    return (
+                      <Fragment key={x}>
+                        <path d={`M${xx} 13V${lap ? 26 : 27}`} />
+                        <path className="ob" d={`M${xx - 4} 23.5L${xx + 4} 15.5`} />
+                      </Fragment>
+                    );
+                  })}
+                </svg>
+                {!red && (
+                  <span className="ct" style={{ left: 0, width: full ? w : b[1] }}>
+                    {W.LEFT}
+                  </span>
+                )}
+                {!full && (
+                  <span className="ct" style={{ left: red ? 0 : b[1], width: red ? w : w - b[1] }}>
+                    {W.OUT}
+                    {lap && <span className="a">{formatRupees(a.amounts.out)}</span>}
+                  </span>
+                )}
+              </div>
+              <div className="tube" style={{ "--th": `${th}px`, "--lw": `${b[1]}px` } as React.CSSProperties}>
+                {segs.map((s) => (
+                  <b key={s.cls} className={`tseg ${s.cls}`} style={{ left: s.x0, width: s.x1 - s.x0 }}>
+                    {s.cls === "lit" && (
+                      <>
+                        <i className="wash" />
+                        <i className="mat" />
+                        <i className="wash gr" />
+                      </>
+                    )}
+                  </b>
+                ))}
+              </div>
+              <svg className="rule" width={w} height={rule.H} viewBox={`0 0 ${w} ${rule.H}`} aria-hidden="true">
+                {rule.ticks.map((t, i) => (
+                  <rect key={i} className={t.cls} x={t.x} y="0" width="1" height={t.h} />
+                ))}
+                <rect className="rl" x="0" y={rule.H - 1} width={rule.reserveX + 1} height="1" />
+              </svg>
+            </>
+          )}
+        </div>
+        <div className="cos" ref={cos}>
+          {b &&
+            lap &&
+            parts.map((p, i) => {
+              const [x0, x1] = [b[i + 1], b[i + 2]];
+              return x1 - x0 < 8 ? null : (
+                <a key={p.cls} className="co" href={p.href} style={{ left: Math.round((x0 + x1) / 2) }}>
+                  <i className="ld" />
+                  <span className="cn">{p.name}</span>
+                  <span className="a">{formatRupees(p.m)}</span>
+                </a>
+              );
+            })}
+          {b && lap && (
+            <>
+              <span className="rs" style={{ left: rule!.reserveX }}>
+                {W.RESERVE}
+              </span>
+              <span className="co r">
+                <i className="ld" />
+                <span className="cn">{W.ADVANCE}</span>
+                <span className="a">{formatRupees(a.total)}</span>
+              </span>
+            </>
+          )}
+        </div>
+        <div className="pts">
+          {parts.map((p) => (
+            <a key={p.cls} className="pt" href={p.href}>
+              <i className={`tseg ${p.cls} sw`} />
+              <span>{p.name}</span>
+              <span className="a">{formatRupees(p.m)}</span>
+              <G n="chev" />
+            </a>
+          ))}
+          <div className="pt tot">
+            <i />
+            <span>{W.OUT}</span>
+            <span className="a">{formatRupees(a.amounts.out)}</span>
+            <i />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ---------- sheets ----------
+
+/** A modal sheet: the system's dialog (focus kept inside, Esc closes), focus back to what opened it. */
+function useSheet(opener: HTMLElement | null, onCancel: () => void) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const d = ref.current!;
+    if (!d.open) d.showModal();
+    return () => {
+      if (d.open) d.close();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [opener]);
+  return {
+    ref,
+    onCancel: (e: React.SyntheticEvent) => {
+      e.preventDefault();
+      onCancel();
+    },
+    // a tap on the scrim closes it, and never reaches what lies beneath
+    onClick: (e: React.MouseEvent<HTMLDialogElement>) => {
+      if (e.target !== e.currentTarget) return;
+      const r = e.currentTarget.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) onCancel();
+    },
+  };
+}
+
+/** What was typed, kept for this page visit so reopening restores it (spec). */
+const drafts: Record<string, { amount: string; to: string; on: string; whatFor: string; fundId: string }> = {};
+
+export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobill"; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(lines?: readonly W.Line[]): void }) {
+  const words = W.SHEET[mode];
+  const [f, setF] = useState(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId });
+  const [err, setErr] = useState<{ amount?: boolean; on?: boolean; failed?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const onRef = useRef<HTMLInputElement>(null);
+  const sheet = useSheet(opener, () => onClose());
+  useEffect(() => {
+    drafts[mode] = f;
+  }, [f, mode]);
+  useLayoutEffect(() => amountRef.current?.focus({ preventScroll: true }), []);
+  const amount = parseAmount(f.amount);
+  const valid = amount && amount.paise > 0 ? amount : null;
+  const fund: SheetFund | undefined = s.funds.find((x) => x.id === f.fundId) ?? s.funds[0];
+  const lines = (past: boolean) => (valid && fund ? W.sheetLines({ noBill: mode === "nobill", amount: valid, fund: fund.name, advanceLeft: fund.advanceLeft, purpose: s.purpose }, past) : []);
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    setF({ ...f, [k]: e.target.value });
+    if (k === "amount" || k === "on") setErr((x) => ({ ...x, [k]: false })); // a changed field is judged again on save
+  };
+
+  const save = async () => {
+    if (busy) return;
+    if (!valid) {
+      setErr({ amount: true });
+      amountRef.current?.focus();
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.on) || f.on > s.today) {
+      setErr({ on: true });
+      onRef.current?.focus();
+      return;
+    }
+    setErr({});
+    setBusy(true);
+    const command: HomeCommand = {
+      type: mode === "nobill" ? "LogNoBillEntry" : "LogExpense",
+      kind: "shop", // ponytail: no kind on the sheet; "shop" (Fulfilled when paid), to be confirmed by the owner
+      amount: valid,
+      paidOn: f.on,
+      ...(f.to.trim() && { payee: f.to.trim() }),
+      ...(f.whatFor.trim() && { whatFor: f.whatFor.trim() }),
+      ...(fund && { fundId: fund.id }),
+    };
+    try {
+      const r = await act(command, true, key());
+      setBusy(false);
+      if (!r.ok) return setErr({ failed: W.FAILED });
+      delete drafts[mode];
+      onClose([[W.PAYMENT_ADDED], ...lines(true), [mode === "nobill" ? W.NOTHING : W.ADD_ITS_BILL]]);
+    } catch {
+      setBusy(false);
+      setErr({ failed: failWords() });
+    }
+  };
+
+  return (
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="sh-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+      <i className="pool" />
+      <div className="grab" aria-hidden="true" />
+      <form
+        className="sh-body"
+        id="sh-form"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <h2 className="ttl18" id="sh-t">
+          {words.title}
+        </h2>
+        <p className="sub">{words.sub}</p>
+        <label className="lbl" htmlFor="amt">
+          {W.FIELD.amount}
+        </label>
+        <div className={`fld amt${err.amount ? " bad" : ""}`}>
+          <span className="r" aria-hidden="true">
+            ₹
+          </span>
+          <input ref={amountRef} id="amt" name="amount" inputMode="decimal" autoComplete="off" spellCheck={false} placeholder={W.AMOUNT_PLACEHOLDER} aria-describedby="amt-m" aria-invalid={err.amount || undefined} value={f.amount} onChange={set("amount")} />
+        </div>
+        <div id="amt-m">
+          {err.amount ? (
+            <Err text={W.AMOUNT_ERROR} />
+          ) : valid && valid.paise > BILL_LIMIT.paise ? (
+            <>
+              <div className="mk low">
+                <G n="low" />
+                <span>{W.LIMIT.tag}</span>
+              </div>
+              <p className="mkw">{W.LIMIT.why}</p>
+            </>
+          ) : null}
+        </div>
+        <div className="duo">
+          <div>
+            <label className="lbl" htmlFor="to">
+              {W.FIELD.to}
+            </label>
+            <div className="fld">
+              <input id="to" name="paid-to" autoComplete="off" placeholder={words.to} value={f.to} onChange={set("to")} />
+            </div>
+          </div>
+          <div>
+            <label className="lbl" htmlFor="on">
+              {W.FIELD.on}
+            </label>
+            <div className={`fld${err.on ? " bad" : ""}`}>
+              <input ref={onRef} id="on" name="paid-on" type="date" max={s.today} value={f.on} aria-invalid={err.on || undefined} aria-describedby="on-m" onChange={set("on")} />
+            </div>
+            <div id="on-m">{err.on && <Err text={W.DATE_ERROR} />}</div>
+          </div>
+        </div>
+        <label className="lbl" htmlFor="wf">
+          {W.FIELD.whatFor}
+        </label>
+        <div className="fld">
+          <input id="wf" name="what-for" autoComplete="off" placeholder={words.whatFor} value={f.whatFor} onChange={set("whatFor")} />
+        </div>
+        {s.funds.length > 0 && (
+          <>
+            <div className="lbl" id="cf">
+              {W.FIELD.fund}
+            </div>
+            <div className="chips" role="radiogroup" aria-labelledby="cf">
+              {s.funds.map((x) => (
+                <label className="chip" key={x.id}>
+                  <input type="radio" name="fund" value={x.id} checked={fund?.id === x.id} onChange={() => setF({ ...f, fundId: x.id })} />
+                  <span className="seat">
+                    <G n="tick" c="g10" />
+                  </span>
+                  {x.chip}
+                </label>
+              ))}
+            </div>
+          </>
+        )}
+      </form>
+      <div className="sh-foot">
+        <div className="sh-also" aria-live="polite">
+          <div className="lbl">{W.ALSO}</div>
+          <ul>
+            {(valid ? lines(false) : [[W.TYPE_FIRST] as W.Line]).map((l, i) => (
+              <li key={i}>
+                <Say l={l} />
+              </li>
+            ))}
+          </ul>
+        </div>
+        {err.failed && <Err text={err.failed} />}
+        <div className="pin">
+          <button type="button" className="btn gh" style={{ flex: 1 }} onClick={() => onClose()}>
+            {W.CANCEL}
+          </button>
+          <button type="submit" form="sh-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
+            {W.ADD_PAYMENT}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+/** "Say what 3 payments were for": the board's What for? sheet, one payment after another (owner question 3). */
+function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; opener: HTMLElement | null; onClose(saved: number): void }) {
+  const [i, setI] = useState(0);
+  const [text, setText] = useState("");
+  const [saved, setSaved] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const sheet = useSheet(opener, () => onClose(saved));
+  const p = list[i];
+  useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [i]);
+  const next = (n: number) => {
+    setText("");
+    setErr(null);
+    if (i + 1 >= list.length) onClose(n);
+    else setI(i + 1);
+  };
+  const save = async () => {
+    if (busy) return;
+    if (!text.trim()) {
+      setErr(W.WHAT_FOR_EMPTY);
+      input.current?.focus();
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await act({ type: "CorrectExpense", expenseId: p.expenseId, whatFor: text.trim() }, true, key());
+      setBusy(false);
+      if (!r.ok) return setErr(W.FAILED);
+      setSaved(saved + 1);
+      next(saved + 1);
+    } catch {
+      setBusy(false);
+      setErr(failWords());
+    }
+  };
+  return (
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="wf-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+      <i className="pool" />
+      <div className="grab" aria-hidden="true" />
+      <form
+        className="sh-body"
+        id="wf-form"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <p className="fine">{W.WHAT_FOR.of(i + 1, list.length)}</p>
+        <div className="wf-fig">{p.amount && <Fig m={p.amount} />}</div>
+        {p.payee && <h2 className="ttl18" id="wf-t">{W.WHAT_FOR.to(p.payee)}</h2>}
+        {!p.payee && (
+          <h2 className="ttl18" id="wf-t">
+            <span className="m">{p.reference}</span>
+          </h2>
+        )}
+        {p.payee ? (
+          <p className="fine">
+            <span className="m">{p.reference}</span>
+            {p.paidOn ? `, ${shortDate(p.paidOn)}` : ""}
+          </p>
+        ) : (
+          p.paidOn && <p className="fine">{shortDate(p.paidOn)}</p>
+        )}
+        <label className="lbl" htmlFor="wf-in">
+          {W.WHAT_FOR.title}
+        </label>
+        <div className={`fld${err ? " bad" : ""}`}>
+          <input ref={input} id="wf-in" autoComplete="off" placeholder={W.WHAT_FOR.placeholder} value={text} aria-invalid={!!err || undefined} aria-describedby="wf-m" onChange={(e) => setText(e.target.value)} />
+        </div>
+        <div id="wf-m">{err && <Err text={err} />}</div>
+      </form>
+      <div className="sh-foot">
+        <div className="pin">
+          <button type="button" className="btn gh" style={{ flex: 1 }} onClick={() => next(saved)}>
+            {W.WHAT_FOR.later}
+          </button>
+          <button type="submit" form="wf-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
+            {W.WHAT_FOR.save}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}

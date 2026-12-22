@@ -32,7 +32,8 @@ export type AttentionItem =
   | { readonly rule: "refund_owed"; readonly title: "Refund owed"; readonly expenseId: string; readonly refundId: string; readonly days: number }
   | { readonly rule: "invoice_waiting"; readonly title: "Invoice waiting"; readonly expenseId: string; readonly days: number }
   | { readonly rule: "mismatch"; readonly title: "Mismatch"; readonly expenseId: string; readonly amount: Money }
-  | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string }
+  /** couldAlsoBe: the Claimant's other Expenses the Bill could be, as the Check names them (Home's "It could be E-7"). */
+  | { readonly rule: "check_match"; readonly title: "Check match"; readonly expenseId: string; readonly billId: string; readonly couldAlsoBe: readonly string[] }
   /** A Payment proof whose amount, or a document's Bill whose total or date, could not be read (document-intake "Couldn't read this payment"): until entered. */
   | { readonly rule: "couldnt_read"; readonly title: "Couldn't read"; readonly expenseId: string }
   /** "Same payment as E-x?" (document-intake): offered, never merged. */
@@ -217,7 +218,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     // Absent: the other one was deleted, so there is nothing to ask.
     if (other && !other.closedReason && !other.draft) items.push({ rule: "same_payment", title: "Same payment?", expenseId: e.id, otherId: other.id });
     for (const b of e.bills) {
-      if (openCheck(b) && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id });
+      if (openCheck(b) && !b.cancelled) items.push({ rule: "check_match", title: "Check match", expenseId: e.id, billId: b.id, couldAlsoBe: b.couldAlsoBe! });
       // Expected: goods not yet arrived. A Fulfilled Bill with no document is Invoice waiting's, never its own item.
       if (!b.cancelled && !b.fulfilledOn && paidDays !== null && paidDays > 7) items.push({ rule: "goods_late", title: "Goods late", expenseId: e.id, billId: b.id, days: paidDays });
     }

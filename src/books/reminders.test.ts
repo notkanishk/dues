@@ -205,7 +205,7 @@ describe("Check match and Claim unpaid", () => {
 
   it("Check match: a Bill with an unconfirmed Check raises Check match", () => {
     const checked = expense({ kind: "shop", bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, couldAlsoBe: ["e-2"] })] });
-    expect(itemsFor({ expenses: [checked] })).toEqual([{ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1" }]);
+    expect(itemsFor({ expenses: [checked] })).toEqual([{ rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1", couldAlsoBe: ["e-2"] }]);
   });
 
   const submitted = (submittedOn: string) => ({ id: "c-1", claimantId: owner.claimantId, fundId: MAKERSPACE, status: "submitted" as const, name: "Claim Oct 2026", submittedOn });

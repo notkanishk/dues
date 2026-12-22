@@ -1212,8 +1212,10 @@ describe("Checks (tasks 3.9, 3.10)", () => {
 
   it("Check match: raised from the stored Check, naming the Bill, and gone once the Check is confirmed", async () => {
     const mickey = claimant();
-    const { billId, expenseId } = await checked(mickey);
-    expect(await checkItems(mickey)).toEqual([{ rule: "check_match", title: "Check match", expenseId, billId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/) }]);
+    const { billId, expenseId, other } = await checked(mickey);
+    expect(await checkItems(mickey)).toEqual([
+      { rule: "check_match", title: "Check match", expenseId, billId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), couldAlsoBe: [other.expenseId] },
+    ]);
     ok(await books.execute(mickey, { type: "ConfirmMatch", billId }));
     expect(await checkItems(mickey)).toEqual([]);
   });

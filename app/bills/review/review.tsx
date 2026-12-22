@@ -15,6 +15,7 @@ import { drawLeader, useLeader, useViewer } from "./page-view";
 import { type ViewHooks, type Viewer, type ViewState } from "./viewer";
 import { Column, type Ed, Foot, Rail, type UI } from "./rail";
 import { UndoHistory } from "./undo-history";
+import { Toast } from "../../_shared/toast";
 import { BILL_LIMIT_TEXT, markName } from "./text";
 import * as W from "./words";
 
@@ -592,40 +593,28 @@ export function End({ s, say }: { s: Store; say(t: string): void }) {
 
 /** `hidden` while the undo history is open: the toast keeps its life, unseen under the dialog. */
 function ToastView({ s, c, phone, hidden }: { s: Store; c: Controller; phone: boolean; hidden: boolean }) {
-  const el = useRef<HTMLDivElement>(null);
   const t = s.toast!;
-  useEffect(() => {
-    let tm = 0;
-    // R3-5: waits while hovered or focused
-    const hide = () => {
-      const e = el.current;
-      if (e && (e.matches(":hover") || e.contains(document.activeElement))) {
-        tm = window.setTimeout(hide, 2000);
-        return;
-      }
-      if (c.emit && (s.toast?.t ?? 0) === t.t) c.emit({ toast: null }, "none");
-    };
-    tm = window.setTimeout(hide, 6000);
-    return () => clearTimeout(tm);
-    // the toast's own life
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t.t]);
-  // phone: the toast sits in the room the pinned footer makes for it
-  useLayoutEffect(() => {
-    const e = el.current!;
-    const r = e.closest(".review")!;
-    r.classList.add("toast-on");
-    const pin = phone && r.querySelector<HTMLElement>(".B-pin");
-    e.style.bottom = pin ? `${innerHeight - pin.getBoundingClientRect().top - e.offsetHeight - 5}px` : "";
-    return () => r.classList.remove("toast-on");
-  });
   return (
-    <div id="toast" ref={el} hidden={hidden}>
+    <Toast
+      t={t.t}
+      hidden={hidden}
+      onExpire={() => {
+        if (c.emit && (s.toast?.t ?? 0) === t.t) c.emit({ toast: null }, "none");
+      }}
+      place={(e) => {
+        // phone: the toast sits in the room the pinned footer makes for it
+        const r = e.closest(".review")!;
+        r.classList.add("toast-on");
+        const pin = phone && r.querySelector<HTMLElement>(".B-pin");
+        e.style.bottom = pin ? `${innerHeight - pin.getBoundingClientRect().top - e.offsetHeight - 5}px` : "";
+        return () => r.classList.remove("toast-on");
+      }}
+    >
       <span>{t.text}</span>
       <button type="button" data-act="toastundo" aria-disabled={s.busy || undefined}>
         {W.UNDO}
       </button>
-    </div>
+    </Toast>
   );
 }
 
