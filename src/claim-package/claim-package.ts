@@ -142,8 +142,8 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   };
 }
 
-/** version: paperless's version id of the file Dues holds (null: the root); keptFirst: a newer file the Claimant chose not to use. */
-type TakenDocument = { readonly paperlessId: number; readonly claimantId: string; readonly checksum: string | null; readonly version: number | null; readonly keptFirst: string | null };
+/** version: paperless's version id of the file Dues holds (null: the root); setAside: a newer file the Claimant chose not to use. */
+type TakenDocument = { readonly paperlessId: number; readonly claimantId: string; readonly checksum: string | null; readonly version: number | null; readonly setAside: string | null };
 
 /**
  * One Bill's original from Paperless and its type; or why not. Only a document Dues took for the
@@ -161,7 +161,7 @@ async function billFile(deps: PackageDeps, billId: string, claimantId: string, d
   // path has none) is checked against Paperless's root checksum instead.
   const held = (document.checksum ?? doc.value.checksum).toLowerCase();
   const newest = doc.value.newest.checksum.toLowerCase();
-  if (newest !== held && newest !== document.keptFirst) return "file_changed"; // never a file its Claimant hasn't chosen
+  if (newest !== held && newest !== document.setAside) return "file_changed"; // never a file its Claimant hasn't chosen
   const bytes = await deps.paperless.download(document.paperlessId, "original", newest === held ? undefined : (document.version ?? document.paperlessId));
   if (bytes.status === "not_found") return "file_missing";
   if (bytes.status === "too_big") return "file_too_big";

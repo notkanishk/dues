@@ -162,8 +162,6 @@ export type ConfirmFields = { readonly type: "ConfirmFields"; readonly billId: s
 export type ReviseExtraction = {
   readonly type: "ReviseExtraction";
   readonly billId: string;
-  /** The Reading is of the newer file its Claimant chose (UseNewerFile): it ends that read (NewerFileRead), values or none. */
-  readonly reread?: true;
   readonly total?: Money;
   readonly date?: string;
   readonly billNo?: string;
@@ -278,6 +276,8 @@ export type LogDocument = {
   readonly couldntRead?: string;
   /** paperless's SHA-256 of the file (ADR 0002), kept on the document's record for the duplicate guard's same-file rule. */
   readonly checksum?: string;
+  /** paperless's version id of that file when it is not the document's first (its root); absent: the root. */
+  readonly version?: number;
 };
 /** A leftover under this is offered "₹1 left. Close the order?"; from it up, the three-way question (decision 55). */
 export const LEFTOVER_QUESTION_FROM: Money = { paise: 1000, currency: "INR" };
@@ -416,12 +416,22 @@ export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly b
 export type FindNewerFile = { readonly type: "FindNewerFile"; readonly paperlessId: number; readonly checksum: string; readonly version: number };
 /**
  * "Use the newer file": the Bill holds the newer file from now on, every review field unconfirmed, and Intake reads it
- * (an intake job): its values are reviewed as a new bill's. Refused on a sent Claim (take it back first), and when another
+ * (an intake job): its values are reviewed as a new bill's. Refused on a sent Claim (Recall it first), and when another
  * live Bill of the Claimant's already holds that file (the same-file rule).
  */
 export type UseNewerFile = { readonly type: "UseNewerFile"; readonly billId: string };
-/** "Keep the first file": the newer file is set aside for good; the first file is the one mailed. Also on a sent Claim. */
+/**
+ * "Keep the first file": the newer file is set aside for good; the first file is the one mailed. Also on a sent Claim,
+ * and it clears the item of a newer file Dues would not use (NewerFile.refused).
+ */
 export type KeepFirstFile = { readonly type: "KeepFirstFile"; readonly billId: string };
+/**
+ * Intake's read of the newer file its Claimant chose (UseNewerFile), with what it read; none: nothing could be read. It
+ * ends the read: the Bill takes the newer file and these values, all unconfirmed, or keeps its first file when the newer
+ * one is the same file as another Bill's, or a bill already claimed (refused, and its Claimant and the admins told), or
+ * its Expense was closed or deleted meanwhile (kept first).
+ */
+export type ReadNewerFile = { readonly type: "ReadNewerFile"; readonly billId: string } & Pick<ReviseExtraction, "total" | "date" | "billNo" | "vendor" | "gstin">;
 /**
  * What an automatic attach did, kept with its document (documents.auto_attach) so UndoAttach restores it exactly. onto: the
  * document went onto the Bill waiting for it, whose values were before; split: a new Bill split off an Order's waiting
@@ -445,7 +455,11 @@ export type AutoAttach = {
  * A newer file for a Bill's document (owner P13, N11; 22 Dec 2026): the newest file in paperless, when it is not the one
  * Dues holds, by its checksum and paperless version id. offDraft: Dues took the Bill off its Draft Claim when it found it.
  */
-export type NewerFile = { readonly checksum: string; readonly version: number; readonly offDraft?: true };
+export type NewerFile = { readonly checksum: string; readonly version: number; readonly offDraft?: true; readonly refused?: NewerFileRefusal };
+/** Why Dues did not use a newer file its Claimant chose: another live Bill of theirs holds it, or it is a bill already claimed. */
+export type NewerFileRefusal = { readonly why: "same_file" | "claimed"; readonly billId?: string };
+/** The bill number and amount an admin's "It's a different bill" was said for (owner P5a): the Ledger match it answers. */
+export type DifferentFor = { readonly billNo: string; readonly paise: number };
 /** The Bill fields an attach onto a waiting Bill writes over. */
 export type AttachedFields = {
   readonly kind: BillKind | null;
@@ -502,6 +516,7 @@ export type Command =
   | FindNewerFile
   | UseNewerFile
   | KeepFirstFile
+  | ReadNewerFile
   | LogDocument;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
@@ -777,11 +792,17 @@ export type Event =
   | { readonly type: "OrderRefCleared"; readonly expenseId: string; readonly orderRef: string }
   // A newer file for a Bill's document (owner P13): found, used, kept first, and the newer file read.
   | { readonly type: "NewerFileFound"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly newer: NewerFile }
-  | { readonly type: "NewerFileUsed"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly checksum: string; readonly version: number }
+  // Used: chosen, and Intake reads it (the Bill holds its first file meanwhile). Read: the Bill holds the newer file from now
+  // on. Kept: set aside for good. Refused: not used (refused, why) and set aside, its Claimant told until they say OK (Kept).
+  | { readonly type: "NewerFileUsed"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number }
   | { readonly type: "NewerFileKept"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly checksum: string }
-  | { readonly type: "NewerFileRead"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number }
-  /** An admin said the document is a different bill from the one already claimed that it matches (owner P5a): by, that admin. */
-  | { readonly type: "DifferentBillAdded"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly by: string };
+  | { readonly type: "NewerFileRead"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly checksum: string; readonly version: number }
+  | { readonly type: "NewerFileRefused"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly checksum: string; readonly refused: NewerFileRefusal }
+  /**
+   * An admin said the document is a different bill from the one already claimed that it matches (owner P5a): by, that
+   * admin; for, the number and amount it was said for (the say-so holds only while the Bill has them).
+   */
+  | { readonly type: "DifferentBillAdded"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly by: string; readonly for: DifferentFor };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
 export type Job =
@@ -931,11 +952,13 @@ export type BillState = {
   /** A newer file of its document waiting for its Claimant's choice (owner P13); absent or null: none. */
   newer?: NewerFile | null;
   /** The newer file its Claimant chose not to use; absent or null: none. */
-  keptFirst?: string | null;
+  setAside?: string | null;
   /** The newer file was chosen and is being read; absent or false: not. */
   reread?: boolean;
   /** The admin who said its document is a different bill from one already claimed (owner P5a); absent or null: none. */
   differentBy?: string | null;
+  /** The number and amount that say-so was given for: it lifts the Ledger block only while the Bill has both. */
+  differentFor?: DifferentFor | null;
   /** Its Claimant's Notice that an admin added it as a different bill still stands. */
   differentNotice?: boolean;
 };
@@ -1249,14 +1272,16 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
     const another = duplicate && ("heldBy" in duplicate || "claimedBy" in duplicate);
     // "It's a different bill: add it" (owner P5a): an admin's say-so takes the Claimant's own copy of a bill already
-    // claimed (the Ledger) despite the match. Never another block, and never the same file (refused above).
-    const different = duplicate?.blocker === "ledger" && !another && slice.differentBy ? slice.differentBy : undefined;
-    if (duplicate && !another && !different) return duplicate;
+    // claimed (the Ledger) despite the match. Never another block, never the same file (refused above), and never the
+    // admin's own document.
+    const saidBy = duplicate?.blocker === "ledger" && !another && slice.differentBy && slice.differentBy !== actor.claimantId ? slice.differentBy : undefined;
+    if (duplicate && !another && !saidBy) return duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
     const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
-    const said: Event[] = different ? [{ type: "DifferentBillAdded", billId: entry.id, expenseId: namedOpen.id, paperlessId, by: different }] : [];
+    // A Ledger match needs a number and an amount, so a say-so that lifted one has both.
+    const addedAsDifferent: Event[] = saidBy && attached.billNo && attached.amount ? [{ type: "DifferentBillAdded", billId: entry.id, expenseId: namedOpen.id, paperlessId, by: saidBy, for: { billNo: attached.billNo, paise: attached.amount.paise } }] : [];
     // Off its draft before it takes the number, so no two lines on Claims ever hold one number (bills_on_claim_number).
-    return ok([...off, attached, ...said], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
+    return ok([...off, attached, ...addedAsDifferent], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
   }
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review
@@ -1932,14 +1957,6 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       const { expense, bill } = found;
-      if (command.reread) {
-        if (!bill.reread || bill.paperlessId === null) return reject("invalid_transition");
-        const read: Event = { type: "NewerFileRead", billId: bill.id, expenseId: expense.id, paperlessId: bill.paperlessId };
-        const { reread: _, ...values } = command;
-        if (!BILL_FIELDS.some((f) => values[f] !== undefined)) return ok([read]); // nothing read: the first file's values stay, for review
-        const revised = decideOne(slice, values, actor, now);
-        return revised.ok ? ok([...revised.events, read], [...revised.jobs]) : revised;
-      }
       if (bill.cancelled || bill.paperlessId === null) return reject("invalid_transition");
       if (locked(bill)) return reject("locked");
       const open = (f: BillField) => readsOpen(bill, command, f);
@@ -2701,35 +2718,58 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!found) return reject("not_found"); // not a Bill's document, or not this Claimant's
       const { e, b } = found;
       // Nothing to choose: the file it holds, the newer file already raised or set aside, or a Bill no Claim will ever take.
-      if ([b.checksum, b.newer?.checksum, b.keptFirst].includes(checksum) || b.cancelled || ((e.draft || e.closedReason) && !locked(b))) return ok([]);
+      // A draft Expense's Bill is raised like any other: it may go on a Claim once the Expense is finished.
+      // ponytail: a third file added while a chosen one is being read is not raised; the package refuses it (file_changed).
+      if ([b.checksum, b.newer?.checksum, b.setAside].includes(checksum) || b.reread || b.cancelled || e.deleted || (e.closedReason && !locked(b))) return ok([]);
       const off: Event[] = b.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: b.id, expenseId: e.id }] : [];
       return ok([...off, { type: "NewerFileFound", billId: b.id, expenseId: e.id, paperlessId: command.paperlessId, newer: { checksum, version: command.version, ...(off.length && { offDraft: true as const }) } }]);
     }
     case "UseNewerFile": {
-      const found = findBill(slice, command.billId); // a sent Claim's Bill is refused as locked: take that Claim back first
-      if (!found.ok) return found;
-      const { expense, bill } = found;
-      if (!bill.newer || bill.paperlessId === null) return reject("invalid_transition");
+      const found = billById(slice, command.billId);
+      if (!found) return reject("not_found");
+      const { e: expense, b: bill } = found;
+      if (expense.closedReason || !bill.newer || bill.newer.refused || bill.reread || bill.paperlessId === null) return reject("invalid_transition");
+      if (locked(bill)) return reject("locked"); // on a sent Claim: Recall that Claim first
       // The same-file rule (document-intake "Same file twice"): another live Bill of the Claimant's holds that file already.
       if (slice.sameFile) return { ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [slice.sameFile] };
       // Back on a draft by a recall since it was found: off it again while the newer file is read.
       const off: Event[] = bill.claim === "draft" ? [{ type: "BillRemovedFromClaim", billId: bill.id, expenseId: expense.id }] : [];
-      return ok(
-        [...off, { type: "NewerFileUsed", billId: bill.id, expenseId: expense.id, paperlessId: bill.paperlessId, checksum: bill.newer.checksum, version: bill.newer.version }],
-        [{ name: "intake", data: { paperlessId: bill.paperlessId, attempt: 1 } }],
-      );
+      return ok([...off, { type: "NewerFileUsed", billId: bill.id, expenseId: expense.id, paperlessId: bill.paperlessId }], [{ name: "intake", data: { paperlessId: bill.paperlessId, attempt: 1 } }]);
     }
     case "KeepFirstFile": {
-      // Also on a sent Claim, where the first file stays whatever is chosen: it ends the item.
-      const found = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.id === command.billId).map((b) => ({ e, b })))[0];
+      // Also on a sent Claim, where the first file stays whatever is chosen, and for a newer file Dues did not use: it ends the item.
+      const found = billById(slice, command.billId);
       if (!found) return reject("not_found");
       const { e, b } = found;
-      if (!b.newer || b.paperlessId === null) return reject("invalid_transition");
+      if (!b.newer || b.reread || b.paperlessId === null) return reject("invalid_transition");
       return ok([{ type: "NewerFileKept", billId: b.id, expenseId: e.id, paperlessId: b.paperlessId, checksum: b.newer.checksum }]);
+    }
+    case "ReadNewerFile": {
+      if (actor.via !== "intake") return reject("forbidden");
+      const found = billById(slice, command.billId);
+      if (!found) return reject("not_found");
+      const { e: expense, b: bill } = found;
+      const { newer, paperlessId } = bill;
+      if (!bill.reread || !newer || paperlessId === null) return reject("invalid_transition");
+      const base = { billId: bill.id, expenseId: expense.id, paperlessId, checksum: newer.checksum };
+      // Its Expense closed or deleted since it was chosen: the read ends and the first file stays, so nothing waits on it.
+      if (expense.deleted || expense.closedReason || bill.cancelled) return ok([{ type: "NewerFileKept", ...base }]);
+      const refused = (r: NewerFileRefusal): Decision => ok([{ type: "NewerFileRefused", ...base, refused: r }]);
+      // The same-file rule again: another Bill of theirs may have taken that file since it was chosen.
+      if (slice.sameFile) return refused({ why: "same_file", billId: slice.sameFile });
+      const { type: _, billId: _b, ...values } = command;
+      const read: Event = { type: "NewerFileRead", ...base, version: newer.version };
+      if (!BILL_FIELDS.some((f) => values[f] !== undefined)) return ok([read]); // nothing read: the first file's values stay, unconfirmed, for review
+      // Read as a new bill's: on the newer file, nothing confirmed, so every value read goes on the Bill.
+      const revised = decideOne(apply(slice, read), { type: "ReviseExtraction", billId: bill.id, ...values }, actor, now);
+      if (revised.ok) return ok([read, ...revised.events], [...revised.jobs]);
+      if (revised.reason === "blocked_duplicate") return refused({ why: revised.blocker === "file" ? "same_file" : "claimed", ...(revised.billIds?.[0] && { billId: revised.billIds[0] }) });
+      // Values Books will not take otherwise (a check): the newer file with the first file's values, unconfirmed, for review.
+      return ok([read]);
     }
     case "AcknowledgeNotice": {
       // An admin's "different bill" Notice (owner P5a) is said also once its Bill is on a sent Claim: it changes nothing there.
-      const held = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.id === command.billId).map((b) => ({ e, b })))[0];
+      const held = billById(slice, command.billId);
       if (held?.b.differentNotice && command.paperlessId === undefined && !held.b.autoAttach?.notice)
         return ok([{ type: "NoticeAcknowledged", billId: held.b.id, expenseId: held.e.id, different: true }]);
       const found = findBill(slice, command.billId);
@@ -2824,8 +2864,11 @@ function readyBill(slice: Slice, billId: string) {
   return found;
 }
 
-/** A newer file waits for its Claimant's choice, or is being read (owner P13): the Bill goes on no Claim meanwhile. */
-export const newerWaiting = (bill: BillState) => !!bill.newer || !!bill.reread;
+/** A newer file waits for its Claimant's choice, or is being read (owner P13): the Bill goes on no Claim meanwhile. One Dues refused does not wait. */
+export const newerWaiting = (bill: BillState) => (!!bill.newer && !bill.newer.refused) || !!bill.reread;
+
+/** A Bill by its id, on any Expense of the slice (closed, draft or deleted alike), with that Expense; findBill refuses those. */
+const billById = (slice: Slice, billId: string) => Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.id === billId).map((b) => ({ e, b })))[0];
 
 /**
  * In the spec's order after an open Check: the duplicate guard's first match (its rule only), a missing "what for" (the
@@ -3442,13 +3485,17 @@ export function apply(slice: Slice, event: Event): Slice {
     case "NewerFileFound":
       return updateBill(slice, event.expenseId, event.billId, { newer: event.newer });
     case "NewerFileUsed":
-      return updateBill(slice, event.expenseId, event.billId, { newer: null, reread: true, checksum: event.checksum, confirmed: [], differs: false });
+      return updateBill(slice, event.expenseId, event.billId, { reread: true });
     case "NewerFileKept":
-      return updateBill(slice, event.expenseId, event.billId, { newer: null, keptFirst: event.checksum });
+      return updateBill(slice, event.expenseId, event.billId, { newer: null, reread: false, setAside: event.checksum });
     case "NewerFileRead":
-      return updateBill(slice, event.expenseId, event.billId, { reread: false });
+      return updateBill(slice, event.expenseId, event.billId, { newer: null, reread: false, checksum: event.checksum, confirmed: [], differs: false });
+    case "NewerFileRefused": {
+      const newer = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!.newer!;
+      return updateBill(slice, event.expenseId, event.billId, { newer: { ...newer, refused: event.refused }, reread: false, setAside: event.checksum });
+    }
     case "DifferentBillAdded":
-      return updateBill(slice, event.expenseId, event.billId, { differentBy: event.by, differentNotice: true });
+      return updateBill(slice, event.expenseId, event.billId, { differentBy: event.by, differentFor: event.for, differentNotice: true });
     case "CheckRaised":
       return updateBill(slice, event.expenseId, event.billId, { couldAlsoBe: event.couldAlsoBe });
     case "CheckCleared":

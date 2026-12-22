@@ -112,16 +112,21 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 - **THEN** it is attached, and both Bills are held by two Claimants: neither can be claimed and both are asked "Link as payback?" (owner Q10, 13 Dec 2026)
 
 ### Requirement: An admin's "It's a different bill"
-The system SHALL let an admin, and only an admin, take in a document Intake refused because its number and amount match a bill its owner already claimed (a Ledger line), when it is really a different bill: the action "It's a different bill: add it" (owner P5a, 22 Dec 2026). It SHALL list what it does before it is confirmed, SHALL record the admin's say-so under their name, and SHALL tell the owner. Never for the same file, which stays absolute, and never for any other refusal.
+The system SHALL let an admin, and only an admin, take in a document Intake refused because its number and amount match a bill its owner already claimed (a Ledger line), when it is really a different bill: the action "It's a different bill: add it" (owner P5a, 22 Dec 2026). It SHALL list what it does before it is confirmed, SHALL record the admin's say-so under their name, and SHALL tell the owner. Never for the same file, which stays absolute, never for any other refusal, and never by an admin on their own document. The say-so is a Books command and event (SayDifferentBill, DifferentBillSaid), audited in the owner's books under the admin's name.
 
 #### Scenario: Different bill added
 - **WHEN** an admin chooses "It's a different bill: add it" for a document refused as already claimed, and confirms
-- **THEN** the document is sent to Intake again and taken despite that match, the Bill names that admin, and the Ledger match no longer blocks it from a Claim
-- **AND** its owner reads a Notice: "Bill B-12 was added. Its number and amount match a bill you already claimed, but an admin said it's a different bill, so Dues added it. Nothing for you to do."
+- **THEN** the document is sent to Intake again and taken despite that match, the Bill names that admin, and that Ledger match no longer blocks it from a Claim
+- **AND** the admin reads what was done, in the past tense: "Dues took Paperless document #N back in to add to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed." and "Your name was kept with it, and Dee Dee is told once it is added."
+- **AND** its owner reads a Notice: "Bill B-12 (₹770.00) was added. Its number and amount match a bill you already claimed, but Mandark said it's a different bill, so Dues added it. Nothing for you to do."
+
+#### Scenario: Only for the match it was said for
+- **WHEN** the Bill's number or amount later changes, so it matches another bill already claimed
+- **THEN** the duplicate guard blocks it again: the say-so holds only for the number and amount it was given for
 
 #### Scenario: Before confirm
 - **WHEN** an admin chooses the action without confirming
-- **THEN** Dues lists what it will do and changes nothing
+- **THEN** Dues lists what it will do and changes nothing: "Dues adds Paperless document #N to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed." and "Dee Dee is told you said it's a different bill, and your name is kept with it."
 
 #### Scenario: Never the same file
 - **WHEN** the refusal was the same file twice, or anything but a match with a bill already claimed

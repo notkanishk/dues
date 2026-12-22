@@ -364,7 +364,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
     const [{ paperlessId }] = (await db.select({ paperlessId: documents.paperlessId }).from(documents).where(eq(documents.billId, solder))) as [{ paperlessId: number }];
     const newer = "9".repeat(64);
-    await db.update(documents).set({ keptFirst: newer }).where(eq(documents.billId, solder));
+    await db.update(documents).set({ setAside: newer }).where(eq(documents.billId, solder));
     const asked: (number | undefined)[] = [];
     const paperless: PackageDeps["paperless"] = {
       getDocument: async (id) => {

@@ -30,6 +30,7 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 #### Scenario: Fixed in Paperless
 - **WHEN** a document Dues could not take is changed in Paperless (its owner set, say), and Paperless calls again
 - **THEN** Intake tries to take it again exactly as `intake-resend` would: never taken twice, the same-file rule holding
+- **AND** the file it checks, reads and keeps is the document's newest (the one a download serves), by its Paperless version, so Dues' own write-back that follows raises no newer file
 
 #### Scenario: Dues' own write-back
 - **WHEN** Paperless calls again for a document Dues has taken and whose file is unchanged (Dues' own write-back of tags and fields is an update too)
@@ -37,7 +38,8 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 
 #### Scenario: File too big
 - **WHEN** a document's file is over 50 MB, the most Dues reads
-- **THEN** nothing is read or created, it is not retried, and an admin reads why and that its owner adds a smaller copy as a new document, which Dues takes in by itself
+- **THEN** nothing is read or created, it is not retried, and an admin reads why, naming the person: "Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't taken it in within a few minutes, whoever runs the Dues server sends it again with: … This note goes once Dues takes it in."
+- **AND** once a smaller version is added, the next call takes the document in and the note goes
 
 #### Scenario: Repeated webhook
 - **WHEN** the same document ID is announced twice
@@ -357,15 +359,27 @@ When Paperless calls again for a document Dues took as a Bill and the document's
 
 #### Scenario: Found
 - **WHEN** Paperless calls again and the newest file of a Bill's document differs from the file Dues holds, from a newer file already waiting, and from one the Claimant chose not to use
-- **THEN** nothing is read, the Bill keeps its values, and the Claimant's item reads "Bill B-12 has a newer file in Paperless" with "Use the newer file" and "Keep the first file"
+- **THEN** nothing is read, the Bill keeps its values, and the Claimant's item reads "Bill B-12 (₹640.00) has a newer file in Paperless" with "Use the newer file" and "Keep the first file"
 - **AND** the Bill cannot go on a Claim, and a Claim holding it cannot be submitted, until they choose
 - **AND** a Bill on a Draft Claim comes off it, and the item says "It came off your next claim."
+- **AND** a Bill of an Expense not finished yet (a draft) is raised and chosen on like any other
 
 #### Scenario: Use the newer file
 - **WHEN** the Claimant chooses "Use the newer file"
 - **THEN** Intake reads the newer file and its values are proposed for review as for a new Bill (nothing confirmed), and the item ends
-- **AND** the same-file rule applies: a newer file another live Bill of theirs holds is refused, naming that Bill
+- **AND** the Bill holds its first file until that read is taken; only then does it hold the newer file
+- **AND** the same-file rule applies when they choose and again when it is read: a newer file another live Bill of theirs holds is refused, naming that Bill
 - **AND** the Bill stays off Claims until the newer file is read
+- **AND** a newer file whose number and amount match a bill already claimed is read onto the Bill, so the duplicate guard refuses its Claim (never claimed twice)
+
+#### Scenario: Newer file not used
+- **WHEN** the newer file is refused when it is read (the same file as another of their bills, or a bill already claimed)
+- **THEN** the first file stays in force with its values, the newer file is never raised again, and the Claimant reads "Bill B-12 (₹640.00) keeps its first file" with why and "Choose "Keep the first file" to clear this."
+- **AND** an admin reads "Newer file not used for Dexter's bill B-12 (₹640.00)", ending "Nothing for you to do", until Dexter clears it
+
+#### Scenario: Closed or deleted while it is read
+- **WHEN** the Expense is closed or deleted after "Use the newer file" and before the read
+- **THEN** the read ends with the first file kept, and nothing is queued for it again
 
 #### Scenario: Keep the first file
 - **WHEN** the Claimant chooses "Keep the first file"
@@ -374,4 +388,5 @@ When Paperless calls again for a document Dues took as a Bill and the document's
 #### Scenario: On a sent Claim
 - **WHEN** a newer file is found for a Bill on a submitted or reimbursed Claim
 - **THEN** the first file stays on it and is never swapped; the Claimant is told so in plain words, and an admin is told by name, ending "Nothing for you to do"
-- **AND** "Use the newer file" is refused until the Claim is taken back; "Keep the first file" clears both items
+- **AND** "Use the newer file" is refused until the Claim is recalled; "Keep the first file" clears both items
+- **AND** the admin's line names the person and the bill with its amount: "Newer file for Courage's bill B-12 (₹640.00)"

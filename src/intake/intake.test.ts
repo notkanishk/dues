@@ -24,9 +24,11 @@ const books = createBooks({ db, now: () => clock, enqueue: async (_tx, job) => v
 
 // The in-memory Paperless fake (design §4 Seam): documents by id; nothing written back here.
 const docs = new Map<DocumentId, PaperlessDocument>();
+const downloads: { id: DocumentId; version: number | undefined }[] = [];
 const paperless: Paperless = {
   getDocument: async (id) => (docs.has(id) ? { status: "ok", value: docs.get(id)! } : { status: "not_found" }),
-  download: async (id) => (docs.has(id) ? { status: "ok", value: new TextEncoder().encode(`file ${id}`) } : { status: "not_found" }),
+  // Each version's file is its own; every download is recorded, with the version it asked for.
+  download: async (id, _kind, version) => (downloads.push({ id, version }), docs.has(id) ? { status: "ok", value: new TextEncoder().encode(`file ${id}@${version ?? "newest"}`) } : { status: "not_found" }),
   annotate: async (_id: DocumentId, _a: Annotation) => ({ status: "ok", value: undefined }),
   upload: async () => ({ status: "rejected", detail: "not in this fake" }),
   findByChecksum: async () => ({ status: "ok", value: null }),
@@ -75,7 +77,7 @@ async function claimant(email = `dexter-${randomUUID().slice(0, 8)}@lab.example.
   const [row] = await db.insert(claimants).values({ sub: `test:${randomUUID()}`, name, email }).returning({ id: claimants.id });
   return { actor: { claimantId: row!.id, roles: ["claimant"], via: "session" }, username: email };
 }
-const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
+const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" }; // Mandark: a row in beforeAll
 /** The admin's items for this document Dues could not take (document_not_taken). */
 const notTaken = async (id: DocumentId) => {
   const r = await books.items(admin, clock, "everyone");
@@ -97,8 +99,9 @@ const ok = <R extends { ok: boolean }>(result: R) => {
   return result;
 };
 
-beforeAll(() => {
+beforeAll(async () => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+  await db.insert(claimants).values({ id: admin.claimantId, sub: `test:${randomUUID()}`, name: "Mandark", email: `mandark-${randomUUID().slice(0, 8)}@lab.example.org` });
 });
 afterAll(() => pool.end());
 
@@ -491,7 +494,7 @@ describe("Intake: Readings (3.2b)", () => {
     const id = arrives(username, read({ ...printed, grand_total: "1,180.00" }), { type: "Invoice" });
     const other = read({ ...printed, grand_total: "1,108.00" });
     if (other.status !== "read") throw new Error("setup");
-    await createReadings(db).add({ paperlessId: id, checksum: "c", source: { name: "other", model: "m", version: "1" }, claimantId: (await claimantFor(username))!, extraction: other.extraction });
+    await createReadings(db).add({ paperlessId: id, checksum: docs.get(id)!.checksum, source: { name: "other", model: "m", version: "1" }, claimantId: (await claimantFor(username))!, extraction: other.extraction });
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const [bill] = await db.select().from(bills).where(eq(bills.paperlessId, id));
     expect(bill).toMatchObject({ amountPaise: null, billNo: "SI-0045", billDate: "2026-12-03", vendor: "Sample Tools" });
@@ -854,6 +857,21 @@ describe("Intake: Paperless calls again when a document changes (owner P4, 22 De
     expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" }); // never taken twice
   });
 
+  it("a document given a newer file before Dues took it: the newest is the one checked, read and kept, so Dues' own write-back raises nothing", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(null, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "651" }), { type: "Invoice" });
+    expect(await handle(id)).toEqual({ kind: "parked", reason: "no_owner" });
+    const newest = { checksum: `${id}`.padStart(64, "e"), version: id + 500_000 };
+    docs.set(id, { ...docs.get(id)!, owner: 3, ownerEmail: username, newest }); // a smaller copy added as a version, and its owner set
+    downloads.length = 0;
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect(downloads).toEqual([{ id, version: newest.version }]);
+    expect(await db.select({ checksum: documents.checksum, version: documents.version }).from(documents).where(eq(documents.paperlessId, id))).toEqual([newest]);
+    expect(await db.select({ checksum: readings.checksum }).from(readings).where(eq(readings.paperlessId, id))).toEqual([{ checksum: newest.checksum }]);
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" }); // never a false "newer file"
+    expect(await expensesOf(actor)).toHaveLength(1);
+  });
+
   it("the same-file rule still holds on a call again: a refused copy stays refused, and is not read", async () => {
     const { username } = await claimant();
     const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "660" });
@@ -919,8 +937,8 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     expect(more).toEqual([]);
     expect(item).toMatchObject({
       billId: before.id,
-      title: `Bill ${before.reference} has a newer file in Paperless`,
-      text: `Use the newer file, or keep the first file. Until you choose, ${before.reference} can't go on a claim.`,
+      title: `Bill ${before.reference} (₹640.00) has a newer file in Paperless`,
+      text: `Use the newer file, or keep the first file. Until you choose, bill ${before.reference} (₹640.00) can't go on a claim.`,
       choices: ["Use the newer file", "Keep the first file"],
     });
     expect(await books.execute(actor, { type: "CreateClaim", billIds: [before.id] })).toMatchObject({ ok: false, detail: "newer_file" });
@@ -935,7 +953,7 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     newerFile(id, shop("701"));
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     const [item] = await itemsOf(actor);
-    expect(item).toMatchObject({ text: `It came off your next claim. Use the newer file, or keep the first file. Until you choose, ${bill.reference} can't go on a claim.` });
+    expect(item).toMatchObject({ text: `It came off your next claim. Use the newer file, or keep the first file. Until you choose, bill ${bill.reference} (₹641.00) can't go on a claim.` });
     expect((await billOf(id)).claimId).toBeNull();
   });
 
@@ -968,7 +986,7 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     await handle(id);
     ok(await books.execute(actor, { type: "KeepFirstFile", billId: bill.id }));
     expect(await itemsOf(actor)).toEqual([]);
-    expect(await docOf(id)).toMatchObject({ newer: null, keptFirst: checksum });
+    expect(await docOf(id)).toMatchObject({ newer: null, setAside: checksum });
     expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" });
     expect(await itemsOf(actor)).toEqual([]);
     expect(await books.execute(actor, { type: "UseNewerFile", billId: bill.id })).toMatchObject({ ok: false, reason: "invalid_transition" });
@@ -986,6 +1004,87 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     expect(await books.execute(actor, { type: "UseNewerFile", billId: bill.id })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [(await billOf(other)).id] });
   });
 
+  it("a newer file another bill takes before it is read is refused: the first file stays, the person and the admins are told", async () => {
+    const { actor, username } = await claimant(undefined, "Dexter");
+    const id = arrives(username, shop("647"), { type: "Invoice" });
+    await handle(id);
+    const bill = await billOf(id);
+    const first = (await docOf(id)).checksum;
+    const { checksum } = newerFile(id, shop("707"));
+    await handle(id);
+    ok(await books.execute(actor, { type: "UseNewerFile", billId: bill.id }));
+    // Before it is read, the same file arrives as a document of its own and is taken onto another bill.
+    const copy = arrives(username, shop("707"), { type: "Invoice", checksum });
+    expect(await handle(copy)).toMatchObject({ kind: "logged" });
+    const other = await billOf(copy);
+    expect(await handle(id)).toMatchObject({ kind: "logged", events: [{ type: "NewerFileRefused", refused: { why: "same_file", billId: other.id } }] });
+    expect(await docOf(id)).toMatchObject({ checksum: first, version: null, reread: false, setAside: checksum }); // the first file stays in force
+    expect((await billOf(id)).amountPaise).toBe(64700);
+    const [item, ...more] = await itemsOf(actor);
+    expect(more).toEqual([]);
+    expect(item).toMatchObject({
+      title: `Bill ${bill.reference} (₹647.00) keeps its first file`,
+      text: `Dues didn't use the newer file: it is the same file as bill ${other.reference}, already in Dues. The first file stays. Choose "Keep the first file" to clear this.`,
+      choices: ["Keep the first file"],
+    });
+    expect(await adminKept(bill.id)).toEqual([
+      expect.objectContaining({
+        title: `Newer file not used for Dexter's bill ${bill.reference} (₹647.00)`,
+        text: `Dues didn't use the newer file of Paperless document #${id} for Dexter's bill ${bill.reference} (₹647.00): it is the same file as another of Dexter's bills. The first file stays, and Dexter is told. Nothing for you to do.`,
+      }),
+    ]);
+    expect(await handle(id)).toEqual({ kind: "skipped", reason: "linked" }); // never raised again
+    ok(await books.execute(actor, { type: "KeepFirstFile", billId: bill.id }));
+    expect(await itemsOf(actor)).toEqual([]);
+    expect(await adminKept(bill.id)).toEqual([]);
+  });
+
+  it("a newer file that is a bill already claimed: its values go on the bill, so the claim is refused, never claimed twice", async () => {
+    const { actor, username } = await claimant();
+    const no = `LG-${randomUUID().slice(0, 6)}`;
+    const id = arrives(username, shop("648"), { type: "Invoice" });
+    await handle(id);
+    const bill = await billOf(id);
+    await db.insert(ledgerLines).values({ claimantId: actor.claimantId, claimName: "2026/November1", billNo: no, amountPaise: 64800, source: "import" });
+    newerFile(id, shop("648", no));
+    await handle(id);
+    ok(await books.execute(actor, { type: "UseNewerFile", billId: bill.id }));
+    await handle(id);
+    expect(await billOf(id)).toMatchObject({ billNo: no, amountPaise: 64800 });
+    ok(await books.execute(actor, { type: "CorrectExpense", expenseId: bill.expenseId, whatFor: "Soldering kit" }));
+    ok(await books.execute(actor, { type: "ConfirmFields", billId: bill.id, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    expect(await books.execute(actor, { type: "CreateClaim", billIds: [bill.id] })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+  });
+
+  it("its payment deleted while the chosen newer file waits to be read: the read ends, and nothing is queued again", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, shop("649"), { type: "Invoice" });
+    await handle(id);
+    const bill = await billOf(id);
+    newerFile(id, shop("709"));
+    await handle(id);
+    ok(await books.execute(actor, { type: "UseNewerFile", billId: bill.id }));
+    expect(await books.queueAwaitingReader()).toContain(id);
+    ok(await books.execute(actor, { type: "DeleteExpense", expenseId: bill.expenseId }));
+    expect(await handle(id)).toMatchObject({ kind: "logged", events: [{ type: "NewerFileKept" }] });
+    expect(await docOf(id)).toMatchObject({ reread: false, newer: null });
+    expect(await books.queueAwaitingReader()).not.toContain(id);
+  });
+
+  it("on a payment not finished yet (a draft): stored and told like any other, and chosen on", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, shop("650"), { type: "Invoice" });
+    await handle(id);
+    const bill = await billOf(id);
+    await db.update(expenses).set({ draft: true }).where(eq(expenses.id, bill.expenseId));
+    const { checksum } = newerFile(id, shop("710"));
+    expect(await handle(id)).toMatchObject({ kind: "logged", events: [{ type: "NewerFileFound" }] });
+    expect((await docOf(id)).newer).toMatchObject({ checksum });
+    expect(await itemsOf(actor)).toEqual([expect.objectContaining({ billId: bill.id, choices: ["Use the newer file", "Keep the first file"] })]);
+    ok(await books.execute(actor, { type: "KeepFirstFile", billId: bill.id }));
+    expect(await docOf(id)).toMatchObject({ newer: null, setAside: checksum });
+  });
+
   it("on a sent claim: never swapped; the person and the admins are told, and \"Keep the first file\" clears it", async () => {
     const { actor, username } = await claimant(undefined, "Courage");
     const { id, bill, claimId } = await onDraft(actor, username, "646");
@@ -996,8 +1095,8 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     expect(item).toMatchObject({ text: "It's on a claim you've sent, so the first file stays on it. To use the newer file, take that claim back first; or keep the first file." });
     expect(await adminKept(bill.id)).toEqual([
       expect.objectContaining({
-        title: `Newer file for bill ${bill.reference}`,
-        text: `Courage's bill ${bill.reference} is on a claim already sent, so Dues keeps the first file on it and didn't swap in the newer file of Paperless document #${id}. Courage is told. Nothing for you to do.`,
+        title: `Newer file for Courage's bill ${bill.reference} (₹646.00)`,
+        text: `Courage's bill ${bill.reference} (₹646.00) is on a claim already sent, so Dues keeps the first file on it and didn't swap in the newer file of Paperless document #${id}. Courage is told. Nothing for you to do.`,
       }),
     ]);
     expect(await books.execute(actor, { type: "UseNewerFile", billId: bill.id })).toMatchObject({ ok: false });
@@ -1040,15 +1139,24 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
       ok: true,
       action: "It's a different bill: add it",
       changes: [
-        `Dues adds Paperless document #${id} to its owner's bill, though its number and amount match a bill already claimed.`,
-        "Its owner is told you said it's a different bill, and your name is kept with it.",
+        `Dues adds Paperless document #${id} to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed.`,
+        "Dee Dee is told you said it's a different bill, and your name is kept with it.",
       ],
     });
     expect(jobs.length).toBe(queued); // nothing done before confirm
-    expect(await books.differentBill(admin, id, { confirm: true })).toMatchObject({ ok: true });
+    // After confirm, what it did, in the past tense (WORDS rule 7).
+    expect(await books.differentBill(admin, id, { confirm: true })).toEqual({
+      ok: true,
+      action: "It's a different bill: add it",
+      changes: [
+        `Dues took Paperless document #${id} back in to add to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed.`,
+        "Your name was kept with it, and Dee Dee is told once it is added.",
+      ],
+    });
     expect(jobs.at(-1)).toEqual({ name: "intake", data: { paperlessId: id, attempt: 1 } });
+    // A command and its event through Books (design D2): in Dee Dee's books, under the admin's name.
     const said = await db.select().from(auditLog).where(and(eq(auditLog.actorId, admin.claimantId), eq(auditLog.event, "DifferentBillSaid")));
-    expect(said.map((a) => a.payload)).toContainEqual({ paperlessId: id });
+    expect(said).toEqual([expect.objectContaining({ command: "SayDifferentBill", ownerId: actor.claimantId, payload: { type: "DifferentBillSaid", paperlessId: id, claimantId: actor.claimantId, dryRun: false } })]);
     expect(await handle(id)).toMatchObject({ kind: "logged" });
     expect(await problemOf(id)).toBeUndefined();
     const [bill] = await db.select().from(bills).where(eq(bills.id, billId));
@@ -1061,8 +1169,8 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
       expect.objectContaining({
         notice: "different_bill",
         billId,
-        title: `Bill ${bill!.reference} was added`,
-        text: `Its number and amount match a bill you already claimed, but an admin said it's a different bill, so Dues added it. Nothing for you to do.`,
+        title: `Bill ${bill!.reference} (₹770.00) was added`,
+        text: `Its number and amount match a bill you already claimed, but Mandark said it's a different bill, so Dues added it. Nothing for you to do.`,
       }),
     );
     // Its claim goes: the match with the bill already claimed no longer stops it.
@@ -1071,6 +1179,25 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
     expect(await books.execute(actor, { type: "AcknowledgeNotice", billId })).toMatchObject({ ok: true });
     const after = await books.notices(actor);
     expect(after.ok && after.notices.filter((n) => n.notice === "different_bill")).toEqual([]);
+  });
+
+  it("the say-so is for that number and amount only: a bill changed to match another bill already claimed is blocked again", async () => {
+    const { actor, id, billId, claimId } = await refused();
+    ok(await books.differentBill(admin, id, { confirm: true }));
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect((await db.select().from(bills).where(eq(bills.id, billId)))[0]).toMatchObject({ differentFor: { paise: 77000 } });
+    const other = `LG-${randomUUID().slice(0, 6)}`;
+    await db.insert(ledgerLines).values({ claimantId: actor.claimantId, claimName: "2026/November2", billNo: other, amountPaise: 77000, source: "import" });
+    // On its draft claim the corrected number meets the guard at once: the say-so was not for that match.
+    expect(await books.execute(actor, { type: "CorrectBill", billId, billNo: other })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
+    expect((await db.select().from(bills).where(eq(bills.id, billId)))[0]!.claimId).toBe(claimId); // as it was: still the bill said for
+  });
+
+  it("an admin never says it of their own document", async () => {
+    const { actor, id } = await refused();
+    const own: Actor = { ...actor, roles: ["claimant", "admin"] };
+    expect(await books.differentBill(own, id, { confirm: false })).toEqual({ ok: false, reason: "forbidden" });
+    expect(await books.differentBill(own, id, { confirm: true })).toEqual({ ok: false, reason: "forbidden" });
   });
 
   it("only an admin, only for a bill refused as already claimed: never for the same file", async () => {
@@ -1104,9 +1231,26 @@ describe("Intake: a file too big to read (22 Dec 2026)", () => {
     expect(await notTaken(id)).toEqual([
       expect.objectContaining({
         title: `Couldn't take in Paperless document #${id}`,
-        text: "Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Its owner adds a smaller copy (a lighter scan or photo) to Paperless as a new document, and Dues takes that in by itself.",
+        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't taken it in within a few minutes, whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js ${id}. This note goes once Dues takes it in.`,
       }),
     ]);
+  });
+});
+
+describe("Intake: a file too big to read, replaced (22 Dec 2026)", () => {
+  it("a smaller copy added as a new version is taken in, and the note goes", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: "BIG-2", bill_date: "3 Dec 2026", grand_total: "641" }), { type: "Invoice" });
+    const small = id + 700_000;
+    const sized = { ...paperless, download: async (doc: DocumentId, kind: "archive" | "original", version?: number) => (version === small ? paperless.download(doc, kind, version) : { status: "too_big" as const }) };
+    const sizedIntake = createIntake({ books, readings: createReadings(db), claimantsFor, paperless: sized, reader: reader(extractor), pageText: cannedPageText({ name: "canned", model: "none", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    reading = id;
+    expect(await sizedIntake.handleDocument(id)).toEqual({ kind: "parked", reason: "too_big" });
+    docs.set(id, { ...docs.get(id)!, newest: { checksum: `${id}`.padStart(64, "d"), version: small } }); // "Document Updated"
+    expect(await sizedIntake.handleDocument(id)).toMatchObject({ kind: "logged" });
+    expect(await problemOf(id)).toBeUndefined();
+    expect(await notTaken(id)).toEqual([]);
+    expect(await expensesOf(actor)).toHaveLength(1);
   });
 });
 

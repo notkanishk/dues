@@ -1,5 +1,5 @@
 {
-  "id": "8484b289-7ae9-4332-a1f0-d6f17c9636c3",
+  "id": "e0a30d87-6740-440f-a014-4b7ecfc13918",
   "prevId": "2621460c-eb82-4ee8-b5e4-3240f3928cba",
   "version": "7",
   "dialect": "postgresql",
@@ -280,6 +280,25 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "different_by": {
+          "name": "different_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "different_for": {
+          "name": "different_for",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "different_notice": {
+          "name": "different_notice",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "left_on_claim": {
           "name": "left_on_claim",
@@ -848,6 +867,18 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "different_by": {
+          "name": "different_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claimant_id": {
+          "name": "claimant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -942,8 +973,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "kept_first": {
-          "name": "kept_first",
+        "set_aside": {
+          "name": "set_aside",
           "type": "text",
           "primaryKey": false,
           "notNull": false
