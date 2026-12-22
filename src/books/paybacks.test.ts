@@ -356,7 +356,7 @@ describe("Same file from two Claimants (owner Q10, 13 Dec 2026)", () => {
     await db.insert(documents).values({ paperlessId, claimantId: courage.claimantId, billId: third.billId, checksum: world.checksum });
     for (const [actor, billId] of [[world.mickey, world.payback.billId], [world.dexter, world.theirs.billId], [courage, third.billId]] as const) {
       expect(await books.execute(actor, { type: "CreateClaim", billIds: [billId] })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
-      expect(await itemsOf(actor, "link_as_payback")).toEqual(expect.arrayContaining([expect.objectContaining({ billId, next: "three_holders" })]));
+      expect(await itemsOf(actor, "link_as_payback")).toEqual(expect.arrayContaining([expect.objectContaining({ billId, next: "share_or_pick" })]));
     }
     expect(await books.execute(world.mickey, offer(world.payback.billId))).toEqual({ ok: false, reason: "invalid_transition" });
   });
@@ -646,7 +646,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       const third = await holding(courage, paise, billNo, false);
       expect(await itemsOf(courage, "paid_you_back")).toEqual([]);
       // "Can't link: held by 3", for every holder, the payer's offer standing or not.
-      for (const holder of [mickey, dexter, courage]) for (const item of await itemsOf(holder, "link_as_payback")) expect(item).toMatchObject({ next: "three_holders" });
+      for (const holder of [mickey, dexter, courage]) for (const item of await itemsOf(holder, "link_as_payback")) expect(item).toMatchObject({ next: "share_or_pick" });
       expect(await itemsOf(dexter, "paid_you_back")).toEqual([]);
       expect(await books.execute(courage, answer(third.billId, true))).toEqual({ ok: false, reason: "invalid_transition" });
     });

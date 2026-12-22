@@ -90,6 +90,13 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
     });
   });
 
+  it("blocked_duplicate: picked: an admin chose another person to claim it", () => {
+    expect(note("blocked_duplicate: picked")).toEqual({
+      title: COULDNT,
+      text: "Dues didn't add it: an admin chose another person to claim this bill, so it isn't claimed here. Nothing to do.",
+    });
+  });
+
   it("the same file twice: names the bill that holds it, nothing to do", () => {
     expect(note("same_file", { reference: "B-431", released: false })).toEqual({
       title: "Same file as bill B-431",
