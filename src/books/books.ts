@@ -727,11 +727,14 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
       const matched = billNo === null || paise === null ? [] : (linesOf.get(paise) ?? []).filter((l) => compareBills({ billNo, paise, seller: held.seller }, { billNo: l.billNo, paise: l.paise, seller: null }) === "block");
       // An admin said it is a different bill from the one already claimed that it matches (owner P5a): the lines it was
       // said for block no more while it has the number and amount said for (saidDifferent); every other line still does.
-      const ledger = matched.filter((l) => !lift.includes(l.id));
-      if (matched.length > ledger.length) lifted[held.id] = matched.filter((l) => lift.includes(l.id)).map((l) => l.id).sort();
+      // Only the bill's own Claimant's lines are ever lifted: a say-so that outlived a wait (its document's owner since
+      // changed in paperless) never lifts another person's claimed bill (final verify of round 4).
+      const isOwn = (l: { claimantId: string }) => l.claimantId === expense.claimantId;
+      const liftable = (l: { id: string; claimantId: string }) => lift.includes(l.id) && isOwn(l);
+      const ledger = matched.filter((l) => !liftable(l));
+      if (matched.length > ledger.length) lifted[held.id] = matched.filter(liftable).map((l) => l.id).sort();
       // Every own line it matches, the lifted ones too: a say-so then covers them all, so a line added between a refusal
       // and its re-take never makes the say-so and the refusal take turns. Sorted: one match, one record (noteDocument).
-      const isOwn = (l: { claimantId: string }) => l.claimantId === expense.claimantId;
       if (ledger.some(isOwn)) ownLines[held.id] = matched.filter(isOwn).map((l) => l.id).sort();
       const others = heldTwiceWith(held);
       const found: Duplicate[] = [

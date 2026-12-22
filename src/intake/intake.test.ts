@@ -1226,6 +1226,26 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
     expect((await db.select().from(bills).where(eq(bills.id, billId)))[0]).toMatchObject({ paperlessId: id, differentBy: admin.claimantId });
   });
 
+  // Final verify of round 4: a say-so kept through a wait must never lift another person's claimed bill (owner moved in Paperless).
+  it("a say-so never lifts another person's claimed bill: Courage's document carrying the say-so given for Dee Dee's line never goes on a claim with it", async () => {
+    const { id, no } = await refused();
+    ok(await books.differentBill(admin, id, { confirm: true }));
+    const [given] = await db.select({ by: documentProblems.differentBy, for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, id));
+    const { actor: courage, username } = await claimant(undefined, "Courage");
+    const logged = await books.execute(courage, { type: "LogNoBillEntry", kind: "service", amount: rupees(77000), paidOn: "2026-12-03", whatFor: "Soldering kit" });
+    const entry = logged.ok ? logged.events[1] : undefined;
+    if (entry?.type !== "BillAdded") throw new Error("expected BillAdded");
+    ok(await books.execute(courage, { type: "CreateClaim", billIds: [entry.billId] })); // her entry on her draft, as Dee Dee's was
+    const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, entry.expenseId));
+    // Her document, its note still carrying the say-so given for Dee Dee's line (as after a wait, the owner changed).
+    const theirs = arrives(username, service("770", no), { type: "Invoice", fields: { "Expense ID": reference } });
+    await db.insert(documentProblems).values({ paperlessId: theirs, reason: "signed_out", updatedAt: new Date(), differentBy: given!.by, differentFor: given!.for });
+    await handle(theirs);
+    // Dee Dee's claimed line is never lifted for her: no bill with that file sits on a claim, nor carries the say-so.
+    const held = await db.select({ claimId: bills.claimId, by: bills.differentBy }).from(bills).where(eq(bills.paperlessId, theirs));
+    expect(held.filter((b) => b.claimId !== null || b.by !== null)).toEqual([]);
+  });
+
   it("a claimed bill of hers imported between refusal and re-take is noted with the first: one more say-so takes it in", async () => {
     const { actor, id, no, line } = await refused();
     ok(await books.differentBill(admin, id, { confirm: true }));
