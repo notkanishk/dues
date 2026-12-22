@@ -111,6 +111,22 @@ The system SHALL block, not merely warn, only when a match is near certain, beca
 - **WHEN** a file whose checksum is already linked to another Claimant's Bill is attached
 - **THEN** it is attached, and both Bills are held by two Claimants: neither can be claimed and both are asked "Link as payback?" (owner Q10, 13 Dec 2026)
 
+### Requirement: An admin's "It's a different bill"
+The system SHALL let an admin, and only an admin, take in a document Intake refused because its number and amount match a bill its owner already claimed (a Ledger line), when it is really a different bill: the action "It's a different bill: add it" (owner P5a, 22 Dec 2026). It SHALL list what it does before it is confirmed, SHALL record the admin's say-so under their name, and SHALL tell the owner. Never for the same file, which stays absolute, and never for any other refusal.
+
+#### Scenario: Different bill added
+- **WHEN** an admin chooses "It's a different bill: add it" for a document refused as already claimed, and confirms
+- **THEN** the document is sent to Intake again and taken despite that match, the Bill names that admin, and the Ledger match no longer blocks it from a Claim
+- **AND** its owner reads a Notice: "Bill B-12 was added. Its number and amount match a bill you already claimed, but an admin said it's a different bill, so Dues added it. Nothing for you to do."
+
+#### Scenario: Before confirm
+- **WHEN** an admin chooses the action without confirming
+- **THEN** Dues lists what it will do and changes nothing
+
+#### Scenario: Never the same file
+- **WHEN** the refusal was the same file twice, or anything but a match with a bill already claimed
+- **THEN** the action is refused
+
 ### Requirement: Warn rules
 The system SHALL warn, asking "same thing or different?" once, when two Bill numbers match only after dropping leading zeros or after reading OCR look-alikes as one (O and 0; I, l and 1; S and 5; B and 8; Z and 2), or after both in either order (O is read as 0 only where it touches a digit and no letter, so a real O beside a letter, as in PO-1, SO42 or INVO5, stays a letter); when the numbers and amounts are the same but the number has 3 characters or fewer; when the numbers and the seller are the same but the amounts differ (a revised invoice or credit note); or when the numbers and amounts are the same, the number has 4 or more characters, and the two sellers are both known and different. The system SHALL also warn when two Bills or Ledger lines have the same amount within ±7 days and a similar vendor and no Bill number to compare, checking open Bills and the Ledger so that Informal bills and Payment proofs are covered. The system SHALL also warn, whatever the amounts, when a Bill an auto-attach's Move took off an Expense, landing over its new Expense's Payment or as an extra Bill there, meets a leftover No bill later claimed on that Expense ("Claim without a bill"), the moved Bill's Ledger line included once it is reimbursed: the Move gave that Expense its expected amount back, so if the invoice was its purchase after all, one purchase would be claimed twice. A Move that fits its new Expense is not such a Bill. "Same thing" on that pair MUST be refused with a reason that names the way out: undo the Order's close-out. An empty Bill number, or one of separators only, counts as no number: the number rules do not apply to it, and this ±7-day rule does.
 

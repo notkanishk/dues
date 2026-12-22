@@ -189,6 +189,10 @@ _Avoid_: Clawback, negative claim
 The record of every Claim line ever submitted by any Claimant, used to stop a Bill being claimed twice, including by two different people.
 _Avoid_: History, filed list
 
+**Different bill** (said by an admin):
+An admin's word that a document refused because its number and amount match a bill already claimed is in fact another bill, so Dues takes it in and the Ledger match no longer stops it. Never said of the same file.
+_Avoid_: Override, force add, not a duplicate
+
 ## Statements
 
 **Statement line**:

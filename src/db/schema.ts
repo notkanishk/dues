@@ -147,6 +147,9 @@ export const documentProblems = pgTable("document_problems", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   billId: uuid("bill_id").references((): AnyPgColumn => bills.id),
   notice: boolean("notice").notNull().default(false),
+  // "It's a different bill: add it" (owner P5a, 22 Dec 2026): the admin who said a document refused as already claimed is
+  // a different bill; its next intake takes it despite that match (never the same file). Null: no one has.
+  differentBy: uuid("different_by"),
 });
 
 // The bill reader's sign-in (owner H3, 14 Dec 2026): a row while it is signed out, set when a read is refused for it and
@@ -233,6 +236,10 @@ export const bills = pgTable(
     fromRefundId: uuid("from_refund_id").references((): AnyPgColumn => refunds.id),
     // The Claim it is on (claims "Bill lifecycle": added, it records that Claim). One column, so one Claim at a time.
     claimId: uuid("claim_id").references((): AnyPgColumn => claims.id),
+    // The admin who said its document is a different bill from the one already claimed that it matches (owner P5a): the
+    // duplicate guard no longer stops it on that claimed bill. differentNotice: its Claimant's Notice of it still stands.
+    differentBy: uuid("different_by"),
+    differentNotice: boolean("different_notice").notNull().default(false),
     // Don't claim it, left on its submitted or reimbursed Claim by a close: that close's reason, so no later close asks again
     // (a recall that cancels it writes off what it covered with it). Null: not left.
     leftOnClaim: text("left_on_claim"),

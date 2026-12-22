@@ -763,7 +763,7 @@ export type Event =
   | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
   // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
-  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number }
+  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number; readonly different?: true }
   /**
    * The document leaves the Bill for toExpenseId: a new invoice-only Expense (Undo) or the one picked (Move). over: how much
    * more than its Payment that Expense's Bills show then, as KeepWhich reports it; null when they do not.
@@ -779,7 +779,9 @@ export type Event =
   | { readonly type: "NewerFileFound"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly newer: NewerFile }
   | { readonly type: "NewerFileUsed"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly checksum: string; readonly version: number }
   | { readonly type: "NewerFileKept"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly checksum: string }
-  | { readonly type: "NewerFileRead"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number };
+  | { readonly type: "NewerFileRead"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number }
+  /** An admin said the document is a different bill from the one already claimed that it matches (owner P5a): by, that admin. */
+  | { readonly type: "DifferentBillAdded"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly by: string };
 
 // Follow-ups the shell enqueues in the command's transaction (design D8); a Reaction carries them out.
 export type Job =
@@ -932,6 +934,10 @@ export type BillState = {
   keptFirst?: string | null;
   /** The newer file was chosen and is being read; absent or false: not. */
   reread?: boolean;
+  /** The admin who said its document is a different bill from one already claimed (owner P5a); absent or null: none. */
+  differentBy?: string | null;
+  /** Its Claimant's Notice that an admin added it as a different bill still stands. */
+  differentNotice?: boolean;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type ClaimState = {
@@ -1036,6 +1042,8 @@ export type Slice = {
   readonly namedExpense?: string | null;
   /** For LogDocument: the document names an Expense ID that is none of the Actor's (another Claimant's, or none at all). */
   readonly namedNotMine?: boolean;
+  /** For LogDocument: the admin who said this document is a different bill from the one already claimed it matches (P5a). */
+  readonly differentBy?: string;
   /**
    * For LogDocument of a bill: the Actor's live Bill already holding a file with its checksum, if any. For
    * UndoDeleteExpense: a live Bill of its Claimant now holding the file one of its Bills holds.
@@ -1240,11 +1248,15 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     // line comes off its draft, held by two (sameFile), the Payback prompt's to settle. The Claimant's own copy still refuses.
     const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
     const another = duplicate && ("heldBy" in duplicate || "claimedBy" in duplicate);
-    if (duplicate && !another) return duplicate;
+    // "It's a different bill: add it" (owner P5a): an admin's say-so takes the Claimant's own copy of a bill already
+    // claimed (the Ledger) despite the match. Never another block, and never the same file (refused above).
+    const different = duplicate?.blocker === "ledger" && !another && slice.differentBy ? slice.differentBy : undefined;
+    if (duplicate && !another && !different) return duplicate;
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
     const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
+    const said: Event[] = different ? [{ type: "DifferentBillAdded", billId: entry.id, expenseId: namedOpen.id, paperlessId, by: different }] : [];
     // Off its draft before it takes the number, so no two lines on Claims ever hold one number (bills_on_claim_number).
-    return ok([...off, attached], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
+    return ok([...off, attached, ...said], attached.amount && !attached.differs && billDate ? [readyJob(entry.id, paperlessId)] : []);
   }
   if (!read.total || !billDate) {
     // A total or date the reader could not give (W4: any document is logged): a Bill of this document, stopped for review
@@ -2716,6 +2728,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok([{ type: "NewerFileKept", billId: b.id, expenseId: e.id, paperlessId: b.paperlessId, checksum: b.newer.checksum }]);
     }
     case "AcknowledgeNotice": {
+      // An admin's "different bill" Notice (owner P5a) is said also once its Bill is on a sent Claim: it changes nothing there.
+      const held = Object.values(slice.expenses).flatMap((e) => e.bills.filter((b) => b.id === command.billId).map((b) => ({ e, b })))[0];
+      if (held?.b.differentNotice && command.paperlessId === undefined && !held.b.autoAttach?.notice)
+        return ok([{ type: "NoticeAcknowledged", billId: held.b.id, expenseId: held.e.id, different: true }]);
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       if (command.paperlessId !== undefined) {
@@ -3356,6 +3372,7 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
     case "NoticeAcknowledged": {
       if (event.paperlessId !== undefined) return { ...slice, sameFileNotices: slice.sameFileNotices?.filter((p) => p !== event.paperlessId) };
+      if (event.different) return updateBill(slice, event.expenseId, event.billId, { differentNotice: false });
       const bill = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!;
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: { ...bill.autoAttach!, notice: false } });
     }
@@ -3430,6 +3447,8 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { newer: null, keptFirst: event.checksum });
     case "NewerFileRead":
       return updateBill(slice, event.expenseId, event.billId, { reread: false });
+    case "DifferentBillAdded":
+      return updateBill(slice, event.expenseId, event.billId, { differentBy: event.by, differentNotice: true });
     case "CheckRaised":
       return updateBill(slice, event.expenseId, event.billId, { couldAlsoBe: event.couldAlsoBe });
     case "CheckCleared":
