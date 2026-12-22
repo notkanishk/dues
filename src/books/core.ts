@@ -1476,7 +1476,8 @@ function ownLineAway(expense: ExpenseState, bill: BillState) {
  * again without a bill; a Payment the person recorded stays, listed with no bill left on it. Nothing is refused.
  */
 function leftBehind(expense: ExpenseState, bill: BillState, out: readonly Event[], toExpenseId: string): Event[] {
-  const rest = expense.bills.some((b) => !b.cancelled && b.id !== bill.id);
+  // An own line the moved lines used up comes back once they go (ownLinesDerived), so the Payment still has its line.
+  const rest = expense.bills.some((b) => b.id !== bill.id && (!b.cancelled || (b.usedUp && ownNoBill(b) && !b.home)));
   if (rest || out.length || !expense.amount || expense.refunds.length || expense.writtenOff.paise || expense.payback || expense.paidBackBy) return [];
   const madeFromBill = expense.source === "document" && !expense.proofs?.length && expense.amount.paise === bill.amount!.paise;
   return madeFromBill
@@ -1940,7 +1941,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         ? Object.keys(carried).length
           ? [{ type: "BillCorrected", billId: entry.id, expenseId: expense.id, changes: carried, differs: entry.differs }]
           : []
-        : from && to
+        : ownLineOf(expense)
+          ? [] // lines moved onto a cash entry keep their money; its own line is derived afresh (ownLinesDerived, P6)
+          : from && to
           ? moveExpected(expense, to.paise - from.paise)
           : to
             ? // "Couldn't read this payment", amount entered (document-intake): its Bill still waiting with no amount takes it.

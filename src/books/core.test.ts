@@ -5402,7 +5402,7 @@ describe("Money answers, 15 Dec 2026", () => {
           expect(decision.ok && decision.events).toContainEqual({ type: "SentLineDiffers", expenseId: "e-1", amount: rupees(5000), way: "claimed_twice" });
         });
 
-        it("N13: ₹2,000.00 moved onto the ₹2,500.00 cash entry, its Payment corrected to ₹1,000.00, moved back: its own line ₹1,000.00, never ₹2,500.00, listed; the ₹1,500.00 the entry has no room for stays the Order's open amount", () => {
+        it("N13: ₹2,000.00 moved onto the ₹2,500.00 cash entry, its Payment corrected to ₹1,000.00, moved back: its own line ₹1,000.00, never ₹2,500.00, listed; the leftover keeps its ₹2,000.00 throughout, so its Order is settled (final verify of round 4: a Payment correction is the own line's, never the leftover's)", () => {
           const base = leftoverOrder(500000, 300000);
           const into = run({ ...base, expenses: { ...base.expenses, "e-2": cashEntry(250000) } }, { type: "MoveBill", billId: "n-1", toExpenseId: "e-2" }).slice;
           const paid = run(into, { type: "CorrectExpense", expenseId: "e-2", amount: rupees(100000) }).slice;
@@ -5410,7 +5410,7 @@ describe("Money answers, 15 Dec 2026", () => {
           expect(decision.ok && decision.events).toContainEqual({ type: "ExpectedBillIncreased", billId: "x-1", expenseId: "e-2", amount: rupees(100000) });
           expect(claimed(slice, "e-2")).toBe(100000);
           expect(openOf(slice, "e-2")).toEqual(rupees(0));
-          expect(openOf(slice, "e-1")).toEqual(rupees(150000));
+          expect(openOf(slice, "e-1")).toEqual(rupees(0));
         });
       });
 
@@ -5727,6 +5727,26 @@ describe("Money answers, 15 Dec 2026", () => {
               expect(lineOf(slice, "x-1").amount).toEqual(rupees(200000));
             }
             expect(lineOf(moves(typed, ["x-1", "e-7"]), "z-1").amount).toEqual(rupees(100000));
+          });
+
+          // Final verify of round 4 (22 Dec 2026): a Payment correction went to an Order's leftover on the entry, not its own line.
+          it("P6: an Order's ₹2,000.00 leftover on A ₹2,500.00, A corrected to ₹1,000.00 and back: the leftover stays ₹2,000.00, A's own line used up then ₹500.00; home, its Order is settled", () => {
+            const base = leftoverOrder(500000, 300000);
+            const on = moves({ ...base, expenses: { ...base.expenses, "e-2": cashEntry(250000) } }, ["n-1", "e-2"]); // x-1 ₹500.00
+            const down = pay(on, "e-2", 100000);
+            expect(lineOf(down.slice, "n-1").amount).toEqual(rupees(200000));
+            expect(down.decision.ok && down.decision.events).toContainEqual({ type: "BillCancelled", billId: "x-1", expenseId: "e-2", reason: "used_up" });
+            const back = pay(down.slice, "e-2", 250000);
+            expect([lineOf(back.slice, "n-1").amount, lineOf(back.slice, "x-1").amount]).toEqual([rupees(200000), rupees(50000)]);
+            expect(openOf(moves(back.slice, ["n-1", "e-1"]), "e-1")).toEqual(rupees(0));
+          });
+
+          it("P6: an Order's ₹3,000.00 leftover uses up the ₹2,000.00 a person gave A's own line (₹2,500.00 paid); moved off, A's line is back at ₹2,000.00 and A is never said to be left without a bill", () => {
+            const base = leftoverOrder(500000, 200000);
+            const typed = run({ ...base, expenses: { ...base.expenses, "e-2": cashEntry(250000) } }, { type: "CorrectBill", billId: "x-1", amount: rupees(200000) }).slice;
+            const { decision, slice } = run(moves(typed, ["n-1", "e-2"]), { type: "MoveBill", billId: "n-1", toExpenseId: "e-1" });
+            expect(decision.ok && decision.events.filter((e) => e.type === "PaymentLeftWithoutBill")).toEqual([]);
+            expect(lineOf(slice, "x-1")).toMatchObject({ amount: rupees(200000), cancelled: false });
           });
         });
       });
