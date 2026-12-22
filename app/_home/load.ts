@@ -7,7 +7,7 @@ import { claimants } from "@/src/claimants";
 import { db } from "@/src/db";
 import { enqueueTo } from "@/src/reactions/paperless";
 import { readExpenses } from "./act";
-import { type ClaimRead, expenseIdsFor, type HomeView, homeView } from "./view";
+import { type Books, type ClaimRead, expenseIdsFor, type HomeView, homeView } from "./view";
 
 /** Home's Books: commands write their follow-up jobs to the real queue, as an admin's action does. */
 export const homeBooks = () => createBooks({ db, now: () => new Date(), enqueue: async (tx, job) => enqueueTo(await webBoss())(tx, job) });
@@ -26,8 +26,11 @@ const must = <T extends { ok: boolean }>(r: T) => {
 
 /** Home's data: always the "own" view, an admin's too (Q12). */
 export async function loadHome(actor: Actor, now = new Date()): Promise<HomeView> {
-  const books = homeBooks();
-  const profile = await claimants().profile(actor);
+  return readHome(homeBooks(), actor, await claimants().profile(actor), now);
+}
+
+/** Home's reads through any Books (the tests' own, with no sign-in), for a person's name and zone. */
+export async function readHome(books: Books, actor: Actor, profile: { readonly name: string; readonly timeZone: string }, now: Date): Promise<HomeView> {
   const [items, notices, home, advances, prompt] = await Promise.all([books.items(actor, now, "own"), books.notices(actor), books.home(actor, "own"), books.advances(actor), books.prompt(actor)]).then(
     ([i, n, h, a, p]) => [must(i).items, must(n).notices, must(h), must(a).advances, must(p)] as const,
   );

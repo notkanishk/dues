@@ -5,12 +5,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Actor } from "@/src/books/core";
+import type { Money } from "@/src/money/money";
 import type { Books, ExpenseRead, HomeCommand } from "./view";
 import * as W from "./words";
 
 export type ActResult =
   | { readonly ok: true; readonly state: "preview"; readonly lines: readonly W.Line[]; readonly fingerprint: string }
-  | { readonly ok: true; readonly state: "done"; readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null }
+  | { readonly ok: true; readonly state: "done"; readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly replay?: { readonly saved: W.Line; readonly notSaved: W.Line | null } }
   | { readonly ok: false };
 
 const id = z.string().min(1).max(64);
@@ -61,11 +62,17 @@ const ITSELF: Partial<Record<HomeCommand["type"], readonly EventType[]>> = {
 };
 
 /** What a command changes beyond itself, one line per event, in the tense asked. */
-export function changesBeyond(command: HomeCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null): W.Line[] {
-  const itself = ITSELF[command.type] ?? [];
+export function changesBeyond(command: HomeCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null, every = false): W.Line[] {
+  const itself = every ? [] : (ITSELF[command.type] ?? []);
+  const amounts = new Map<string, Money | null>(); // each Bill's amount as the events move it, from what it was before
   return events.flatMap((e) => {
+    let was: Money | null = null;
+    if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
+      was = amounts.has(e.billId) ? amounts.get(e.billId)! : (refs.billAmount?.(e.billId) ?? null);
+      amounts.set(e.billId, e.amount);
+    }
     if (itself.includes(e.type)) return [];
-    const l = W.changeLine(e, refs, tense, { name, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
+    const l = W.changeLine(e, refs, tense, { name, was, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
     return l ? [l] : [];
   });
 }
@@ -77,7 +84,8 @@ async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Re
   const bills = new Map([...read.values()].flatMap((e) => e.bills.map((b) => [b.id, b.reference] as const)));
   const prompt = events.some((e) => e.type === "ExpenseLogged" && e.purposeId) ? await books.prompt(actor) : null;
   const purposes = new Map(prompt?.ok ? prompt.purposes.map((p) => [p.id, p.name] as const) : []);
-  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null };
+  const amounts = new Map([...read.values()].flatMap((e) => e.bills.map((b) => [b.id, b.amount] as const)));
+  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null };
 }
 
 /** Who the answer is about, by name (paid_you_back, link_as_payback), from the Actor's own items. */
@@ -108,9 +116,28 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     if (!notice || notice.notice !== "invoice_added") return { ok: false };
   }
 
+  // A sheet's key that already saved (the answer was lost): say what was saved, and which fields typed since were not.
+  if (key && (command.type === "LogExpense" || command.type === "LogNoBillEntry")) {
+    const seen = await books.keyed(actor, key);
+    if (seen && seen.command.type === command.type) {
+      const was = seen.command;
+      const differs = (
+        [
+          ["amount", was.amount.paise !== command.amount.paise],
+          ["on", was.paidOn !== command.paidOn],
+          ["to", (was.payee ?? "") !== (command.payee ?? "")],
+          ["whatFor", (was.whatFor ?? "") !== (command.whatFor ?? "")],
+          ["fund", (was.fundId ?? null) !== (command.fundId ?? null)],
+        ] as const
+      ).flatMap(([k, d]) => (d ? [W.FIELD[k].replace(/\?$/, "").toLowerCase()] : []));
+      return { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replaySaved(was.amount, was.payee ?? null), notSaved: differs.length ? W.notSaved(differs) : null } };
+    }
+  }
+
   const p = await books.preview(actor, command);
   if (!p.ok) return { ok: false };
-  const also = changesBeyond(command, p.events, await refsFor(books, actor, p.events), "now", name);
+  const before = await refsFor(books, actor, p.events);
+  const also = changesBeyond(command, p.events, before, "now", name);
   if (notice?.notice === "invoice_added" && notice.onUndo.length) {
     const refs = await readExpenses(books, actor, [notice.expenseId]);
     also.push(...notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null)));
@@ -120,7 +147,8 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
 
   const r = await books.execute(actor, command, key ? { idempotencyKey: key } : {});
   if (!r.ok) return { ok: false };
-  const refs = await refsFor(books, actor, r.events);
+  // What each Bill waited for is read before the change, so the past lines say by how much it moved.
+  const refs = { ...(await refsFor(books, actor, r.events)), billAmount: before.billAmount };
   const past = changesBeyond(command, r.events, refs, "past", name);
   const end: W.Line = [W.NOTHING];
   switch (command.type) {
@@ -144,7 +172,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       return { ok: true, state: "done", lines: [W.RESULT.offered(name), ...past], undo: null };
     case "UndoAttach": {
       const n = notice as Extract<typeof notice, { notice: "invoice_added" }>;
-      return { ok: true, state: "done", lines: [W.RESULT.billOff(n.amount, n.vendor), ...r.events.map((e) => W.changeLine(e, refs, "past")).filter((l): l is W.Line => l !== null), end], undo: null };
+      return { ok: true, state: "done", lines: [W.RESULT.billOff(n.amount, n.vendor), ...changesBeyond(command, r.events, refs, "past", null, true), end], undo: null };
     }
     case "UndoPaybackLink":
     case "UndoKeepWhich":

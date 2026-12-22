@@ -752,10 +752,11 @@ function Advance({ a }: { a: AdvanceView }) {
         <div className="cos" ref={cos}>
           {b &&
             lap &&
-            parts.map((p, i) => {
-              const [x0, x1] = [b[i + 1], b[i + 2]];
-              return x1 - x0 < 8 ? null : (
-                <a key={p.cls} className="co" href={p.href} style={{ left: Math.round((x0 + x1) / 2) }}>
+            parts.map((p) => {
+              // one callout for each drawn segment, at its centre (polish 11); two that touch fall back to the part rows
+              const seg = segs.find((s) => s.cls === p.cls);
+              return !seg ? null : (
+                <a key={p.cls} className="co" href={p.href} style={{ left: Math.round((seg.x0 + seg.x1) / 2) }}>
                   <i className="ld" />
                   <span className="cn">{p.name}</span>
                   <span className="a">{formatRupees(p.m)}</span>
@@ -885,7 +886,9 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
       if (!r.ok) return setErr({ failed: W.FAILED });
       if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
       delete drafts[mode];
-      onClose([[W.PAYMENT_ADDED], ...r.lines, [mode === "nobill" ? W.NOTHING : W.ADD_ITS_BILL]]);
+      const next: W.Line = [mode === "nobill" ? W.NOTHING : W.ADD_ITS_BILL];
+      // A replay: the first save went through, so say what it saved, and a change typed since that was not (A4).
+      onClose(r.replay ? [r.replay.saved, r.replay.notSaved ?? next] : [[W.PAYMENT_ADDED], ...r.lines, next]);
     } catch {
       setBusy(false);
       setErr({ failed: failWords() });

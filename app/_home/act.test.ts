@@ -6,6 +6,7 @@ import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, expenses, paymentMethods } from "@/src/db/schema";
 import { act, changesBeyond } from "./act";
+import { readHome } from "./load";
 import { UNDO_COMMANDS } from "./view";
 import * as W from "./words";
 
@@ -127,6 +128,25 @@ describe("4: an Undo says what it changes beyond itself", () => {
   });
 });
 
+describe("round 3, A3: a bill that waits for less or more says by how much", () => {
+  const rs = (paise: number) => ({ paise, currency: "INR" as const });
+  // B-1 on E-1 waited for ₹500.00 before the change.
+  const refs = { bill: (id: string) => (id === "b-1" ? "B-1" : null), expense: (id: string) => (id === "e-1" ? "E-1" : null), purpose: () => null, billAmount: (id: string) => (id === "b-1" ? rs(50_000) : null) };
+  const at = { billId: "b-1", expenseId: "e-1" };
+  it("the difference, exact to the paisa, not the new total; two moves on one bill each say their own step", () => {
+    const events = [
+      { type: "ExpectedBillReduced", ...at, amount: rs(29_975) },
+      { type: "ExpectedBillIncreased", ...at, amount: rs(31_000) },
+    ] as never;
+    expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, refs, "now").map(W.plain)).toEqual(["E-1 waits for ₹200.25 less.", "E-1 waits for ₹10.25 more."]);
+    expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, refs, "past").map(W.plain)).toEqual(["E-1 now waits for ₹200.25 less.", "E-1 now waits for ₹10.25 more."]);
+  });
+  it("with no amount from before, it says the new amount as the amount, never as a difference", () => {
+    const events = [{ type: "ExpectedBillReduced", ...at, amount: rs(29_975) }] as never;
+    expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, { ...refs, billAmount: () => null }, "now").map(W.plain)).toEqual(["E-1 waits for ₹299.75 for its bill."]);
+  });
+});
+
 describe("the two sheets", () => {
   /** Previewed, then executed with the preview's fingerprint, as the sheet does. */
   const save = async (actor: Actor, command: Record<string, unknown>, key?: string) => {
@@ -171,6 +191,22 @@ describe("the two sheets", () => {
     expect(home.ok && home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1);
   });
 
+  it("A4: a retry after a lost answer, with a field changed, says what was saved and that the change was not", async () => {
+    const courage = await named("Courage");
+    const nb = { type: "LogNoBillEntry", kind: "shop", amount: { paise: 26_050, currency: "INR" }, paidOn: "2026-11-20", payee: "Auto", whatFor: "Auto to Sample Tools" };
+    const key = randomUUID();
+    await save(courage, nb, key); // went through; the answer was lost
+    const same = (await save(courage, nb, key)).done;
+    expect(same.ok && same.state === "done" && same.replay && [W.plain(same.replay.saved), same.replay.notSaved]).toEqual(["Payment added: ₹260.50 to Auto.", null]);
+    const edited = (await save(courage, { ...nb, amount: { paise: 30_000, currency: "INR" }, paidOn: "2026-11-21" }, key)).done;
+    expect(edited.ok && edited.state === "done" && edited.replay && [W.plain(edited.replay.saved), W.plain(edited.replay.notSaved!)]).toEqual([
+      "Payment added: ₹260.50 to Auto.",
+      "Your later change to what you paid and paid on was not saved.",
+    ]);
+    const home = await books.home(courage);
+    expect(home.ok && home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1);
+  });
+
   it("8: a payment method sent is the one saved", async () => {
     const courage = await named("Courage");
     const [method] = await db.insert(paymentMethods).values({ claimantId: courage.claimantId, label: "Cash" }).returning();
@@ -178,5 +214,23 @@ describe("the two sheets", () => {
     await save(courage, nb);
     const saved = await db.select({ method: expenses.paymentMethodId }).from(expenses).where(eq(expenses.claimantId, courage.claimantId));
     expect(saved).toEqual([{ method: method.id }]);
+  });
+});
+
+describe("The advance foots (round 3, A1)", () => {
+  // ponytail: it.fails pins the gap. A no-bill payment with no What for is in Out and in none of the three parts; where it
+  // belongs is the owner's choice (round 3 report). When it gets a home, this goes red: make it a plain it.
+  it.fails("every rupee of Out sits in exactly one part: Waiting + Ready + Sent = Out", async () => {
+    const daisy = await named("Daisy");
+    ok(await books.execute(daisy, { type: "SetAdvance", fundId: MAKERSPACE, total: { paise: 5_000_000, currency: "INR" } }));
+    const rs = (paise: number) => ({ paise, currency: "INR" as const });
+    ok(await books.execute(daisy, { type: "LogExpense", kind: "shop", amount: rs(640_000), paidOn: "2026-11-20", payee: "Sample Electronics", whatFor: "Soldering stations" }));
+    ok(await books.execute(daisy, { type: "LogNoBillEntry", kind: "service", amount: rs(44_000), paidOn: "2026-11-21", payee: "Auto", whatFor: "Auto to Sample Tools" }));
+    // A no-bill payment with no What for: in Out, and (the bug) in no part.
+    ok(await books.execute(daisy, { type: "LogNoBillEntry", kind: "service", amount: rs(90_000), paidOn: "2026-11-22", payee: "Auto" }));
+    const view = await readHome(books, daisy, { name: "Daisy", timeZone: "Asia/Kolkata" }, NOW);
+    const a = view.advances.find((x) => x.fundId === MAKERSPACE)!;
+    expect(a.amounts.out.paise).toBe(774_000);
+    expect(a.amounts.waiting.paise + a.amounts.ready.paise + a.amounts.sent.paise).toBe(a.amounts.out.paise);
   });
 });

@@ -69,6 +69,9 @@ export const DATE_ERROR = "Choose the day you paid, today or before.";
 export const CANCEL = "Cancel";
 export const ADD_PAYMENT = "Add payment";
 export const PAYMENT_ADDED = "Payment added.";
+/** A retry whose first save went through (A4): what was saved, and which later changes were not. */
+export const replaySaved = (amount: Money, payee: string | null): Line => ["Payment added: ", amountPart(amount), payee ? ` to ${payee}.` : "."];
+export const notSaved = (fields: readonly string[]): Line => [`Your later change to ${fields.join(" and ")} was not saved.`];
 export const ADD_ITS_BILL = "Add its bill when you have it.";
 /** The Bill limit, bill review's own words (warn, never block). */
 export const LIMIT = { tag: LIMIT_WORDS.tag(formatRupees(BILL_LIMIT)), why: LIMIT_WORDS.why };
@@ -87,7 +90,8 @@ export const LOAD_FAILED = "Dues couldn't load your payments. Try again.";
 export const TRY_AGAIN = "Try again";
 
 // ---- Needs you (B3) ----
-export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null };
+/** billAmount: what a Bill waited for before the change, so "waits for ₹X less" says the difference (unknown: null). */
+export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null };
 const someone = (name: string | null) => name ?? "Someone";
 /** Lead-in (owner question 5): the payment named first, "₹6,400.00 for Soldering stations" or "₹2,500.00 to Sample Tools". */
 export const lead = (p: { amount: Money | null; whatFor: string | null; payee: string | null } | null): Part[] =>
@@ -193,7 +197,7 @@ export type ChangeEvent = Extract<Result, { ok: true }>["events"][number];
  * One event as a line, or null for the answer's own event. Ids are named by their Dues number where it is known.
  * logged: the event is a sheet's own new payment, so its only line is the Purpose it goes under, if any.
  */
-export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name?: string | null; logged?: boolean } = {}): Line | null {
+export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name?: string | null; logged?: boolean; was?: Money | null } = {}): Line | null {
   const B = (id: string): Part => (refs.bill(id) ? refPart(refs.bill(id)!) : "a bill");
   const E = (id: string | null | undefined): Part => (id && refs.expense(id) ? refPart(refs.expense(id)!) : "a payment");
   const line = (l: Part[]): Line => cap(l);
@@ -201,8 +205,12 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "BillAddedToClaim": return line([B(e.billId), t(tense, " goes on your next claim.", " went on your next claim.")]); // #108
     case "BillRemovedFromClaim": return line([B(e.billId), t(tense, " comes off your next claim.", " came off your next claim.")]); // #109
     case "DraftLineChanged": return line([B(e.billId), t(tense, " on your next claim changes from ", " on your next claim changed from "), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110
-    case "ExpectedBillReduced": return line([E(e.expenseId), t(tense, " waits for ", " now waits for "), amountPart(e.amount), " less."]); // #111
-    case "ExpectedBillIncreased": return line([E(e.expenseId), t(tense, " waits for ", " now waits for "), amountPart(e.amount), " more."]); // #112
+    case "ExpectedBillReduced": case "ExpectedBillIncreased": {
+      // e.amount is the bill's new amount; the line says by how much it moved, and with no amount from before only the new one.
+      const by = ctx.was ? Math.abs(e.amount.paise - ctx.was.paise) : null;
+      const tail: Part[] = by === null ? [amountPart(e.amount), " for its bill."] : [amountPart({ ...e.amount, paise: by }), e.type === "ExpectedBillReduced" ? " less." : " more."];
+      return line([E(e.expenseId), t(tense, " waits for ", " now waits for "), ...tail]); // #111, #112
+    }
     case "ExpectedBillReopened": return line([E(e.expenseId), t(tense, " waits for its bill again.", " now waits for its bill again.")]); // #112
     case "BillCancelled": return line([B(e.billId), t(tense, " is cancelled.", " was cancelled.")]); // #114
     case "BillMoved": case "BillMovedFromDuplicate": return line([B(e.billId), t(tense, " moves to ", " moved to "), E(e.toExpenseId), "."]); // #117

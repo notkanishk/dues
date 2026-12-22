@@ -167,6 +167,17 @@ describe("saving a sheet", () => {
     expect(closed!.map(W.plain)).toEqual(["Payment added.", "It went under O-week.", "Nothing for you to do."]);
   });
 
+  it("A4: a replayed save closes with what was saved, and the change that was not instead of Nothing for you to do", async () => {
+    let closed: readonly W.Line[] | undefined;
+    const saved = { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replaySaved(rs(260), "Auto"), notSaved: W.notSaved(["what you paid"]) } } as const;
+    queue.push(saved);
+    await press(await open("nobill", homeView(raw()), (l) => (closed = l)));
+    expect(closed!.map(W.plain)).toEqual(["Payment added: ₹260.00 to Auto.", "Your later change to what you paid was not saved."]);
+    queue.push({ ...saved, replay: { ...saved.replay, notSaved: null } });
+    await press(await open("nobill", homeView(raw()), (l) => (closed = l)));
+    expect(closed!.map(W.plain)).toEqual(["Payment added: ₹260.00 to Auto.", "Nothing for you to do."]);
+  });
+
   it("2: with nothing beyond the payment, one press saves; no line the engine did not give", async () => {
     let closed: readonly W.Line[] | undefined;
     queue.push(preview([], "fp-0"), done());

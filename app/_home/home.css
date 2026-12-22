@@ -69,8 +69,9 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .a { font: 600 1em var(--f-t); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; color: var(--ink); }
 .home .hd { font: 500 20px/1.2 var(--f-n); letter-spacing: -.01em; color: var(--ink); }
 .home .cnt { font: 500 14px/1 var(--f-t); color: var(--ink-3); margin-left: 8px; font-variant-numeric: lining-nums tabular-nums; }
-.home .hdr { display: flex; align-items: baseline; padding: 0 4px; margin-bottom: 12px; }
+.home .hdr { display: flex; align-items: baseline; padding: 0; margin-bottom: 12px; }
 .home .hdr.s1 { align-items: center; gap: 8px; }
+.home .hdr.s1 > .g { margin: 0 3px; } /* polish 3: the 16px glyph centred in a 22px lead, words at outer + 30 (under "Dues") */
 .home .ttl18 { font: 600 18px/1.3 var(--f-n); }
 .home .fine { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; }
 .home .lbl { font: 600 12.5px/1.4 var(--f-t); color: var(--ink-2); }
@@ -165,9 +166,9 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .co .cn { display: block; font: 500 12.5px/16px var(--f-t); color: var(--ink-2); }
 .home .co .a { display: block; font: 600 15px/22px var(--f-t); }
 .home .pts { margin-top: 12px; }
-.home .pt { display: grid; grid-template-columns: 10px 1fr auto 16px; gap: 12px; align-items: center; height: 44px; border-top: 1px solid var(--divider); font: 400 14px/1.2 var(--f-t); }
+.home .pt { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 10px; column-gap: 7px; align-items: center; height: 44px; border-top: 1px solid var(--divider); font: 400 14px/1.2 var(--f-t); }
 .home .pt .a { font-size: 15px; }
-.home .pt .g { color: var(--ink-3); }
+.home .pt .g { justify-self: end; margin-right: -5px; color: var(--ink-3); } /* polish 4, 5: the stroke, not the box, ends on the edge (5px right bearing) */
 .home .pt.tot { border-top: 1px solid var(--line-strong); color: var(--ink-2); }
 
 /* the strike (board 6.8): once the figures are known; never the tube's own opacity or transform (it would trap the wash) */
@@ -194,16 +195,17 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .l1 { font: 600 15px/1.35 var(--f-t); color: var(--ink); }
 .home .l2 { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
 .home .l2 + .l2 { margin-top: 2px; }
-.home .empty { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); padding: 0 4px; }
+.home .empty { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); }
 
 /* Needs you and Done for you rows */
 .home .nr { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 12px; padding: 14px 16px; align-items: start; }
 .home :is(.nr + .nr, .wr + .wr, .rr + .rr, .fr2 + .fr2) { border-top: 1px solid var(--divider); }
-.home .nr > .g { margin-top: 3px; }
+.home .nr > .g { margin-top: 2px; } /* polish 9: centred on the first line box, 15/1.35 */
 .home .nb { min-width: 0; }
+.home .nb :is(.l1, .l2) { text-wrap: balance; } /* polish 10 */
 .home .nr .l2.lead { color: var(--ink); font-size: 14px; margin-top: 0; }
 .home .acts { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-.home .acts .btn { height: 36px; }
+.home .acts .btn { height: 36px; padding: 0 16px; }
 .home .acts .tbtn { height: 36px; padding: 0 6px; }
 .home .also { position: relative; z-index: 1; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .home .also li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
@@ -218,6 +220,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .wr { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 14px; padding: 14px 16px; align-items: baseline; }
 .home .wr .seatd { grid-row: 1 / span 3; align-self: start; }
 .home .wr .am { text-align: right; }
+.home :is(.wr .am, .rt-r > .a) { line-height: 1.35; } /* polish 7, 8: the amount takes .l1's line box, so first lines level */
 .home .wr .am .a { font-size: 15px; }
 .home .wr :is(.w2, .w3) { grid-column: 2 / -1; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; min-width: 0; }
 .home .wr :is(.w2, .w3) > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -231,11 +234,11 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .wr .mline .g { color: var(--low); justify-self: center; }
 .home .rt-r { text-align: right; }
 .home .rt-r > .a { display: block; font-size: 15px; }
-.home .rr { position: relative; display: grid; grid-template-columns: 1fr auto; gap: 14px; padding: 14px 16px; align-items: center; }
+.home .rr { position: relative; display: grid; grid-template-columns: 1fr auto; gap: 14px; padding: 14px 16px; align-items: start; }
 .home .rr .l2 { text-wrap: balance; }
 .home .fr2 { position: relative; display: grid; grid-template-columns: 44px 1fr auto; gap: 14px; padding: 14px 16px; align-items: start; }
 .home .fr2 .l1 { font-family: var(--f-m); font-stretch: 87.5%; font-size: 14px; font-weight: 500; }
-.home .padds { display: flex; gap: 10px; padding: 28px 20px 0; }
+.home .padds { display: flex; gap: 10px; padding: 32px 20px 0; }
 .home .padds .btn { height: 44px; }
 .home .padds .grow { flex: 1; }
 
@@ -263,11 +266,13 @@ body:has(> .home) { margin: 0; background: #111312; }
   .home .cos { display: block; position: relative; height: 58px; margin-top: 4px; }
   .home .tzw:not(.crowded) .pts { display: none; }
   .home .tzw.crowded .cos { display: none; }
-  .home .lists { grid-column: 1; grid-row: 3; margin-top: 36px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 16px; align-items: start; }
+  .home .lists { grid-column: 1; grid-row: 3; margin-top: 36px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 16px; align-items: start; grid-template-rows: auto 1fr; } /* polish 1: Waiting's extra height goes to the last row, so Sent sits 32 under Ready */
   .home .lists > .region:first-child { grid-row: 1 / span 2; }
   .home :is(.nr, .wr, .rr, .fr2) { padding: 14px 20px; }
   .home :is(.nr .l1, .lists .l1, .wr .am .a, .rt-r > .a) { font-size: 14px; }
   .home .acts :is(.btn, .tbtn) { height: 30px; }
+  .home .acts .btn { padding: 0 14px; }
+  .home .nr > .g { margin-top: 1.5px; } /* 14/1.35 */
   .home .acct { top: 60px; right: max(32px, (100% - 1280px) / 2); }
 }
 @media (prefers-color-scheme: light) { .home .tube::before { box-shadow: inset 0 0 0 1px var(--line); } }
@@ -318,7 +323,9 @@ body:has(> .home) { margin: 0; background: #111312; }
 
 /* ---------- touch: 44px targets ---------- */
 @media (pointer: coarse) {
-  .home :is(.acts .btn, .acts .tbtn, .btn.sm) { min-height: 44px; }
+  /* polish 6: the drawn height stays (36 phone, 30 laptop); the hit area reaches 44 above and below */
+  .home :is(.acts .btn, .acts .tbtn, .btn.sm) { position: relative; }
+  .home :is(.acts .btn, .acts .tbtn, .btn.sm)::after { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)) 0; }
   .home .chip { min-height: 44px; }
 }
 

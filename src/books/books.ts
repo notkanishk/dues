@@ -2185,6 +2185,16 @@ export function createBooks({ db, now, enqueue }: Deps) {
     execute,
 
     /**
+     * What the Actor's own idempotency key already saved: the command and its result, or null (unknown, or another's key).
+     * So a retry after a lost answer can say what went through (Home round 3, A4). Writes nothing.
+     */
+    async keyed(actor: Actor, key: string): Promise<{ readonly command: AnyCommand; readonly result: Extract<Result, { ok: true }> } | null> {
+      if (!mayEnter(actor)) return null;
+      const [seen] = await db.select().from(idempotencyKeys).where(and(eq(idempotencyKeys.key, key), eq(idempotencyKeys.claimantId, actor.claimantId)));
+      return seen ? { command: seen.command as AnyCommand, result: seen.result as Extract<Result, { ok: true }> } : null;
+    },
+
+    /**
      * What a command would do, before the Claimant confirms (platform-foundations "Automatic changes are shown", D1): the
      * same decide over the same slice as execute, returning its events and jobs or its refusal. Writes nothing and audits nothing;
      * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.

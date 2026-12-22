@@ -37,10 +37,27 @@ describe("home.css", () => {
     expect(shared).toBeGreaterThan(10);
   });
 
-  it("14: on touch, the answer buttons, the bar's buttons and the fund chips are 44px high", () => {
+  it("14: on touch, every in-row and small button keeps its drawn height and gets a 44px hit area; fund chips are 44px high", () => {
     const coarse = block(css, css.indexOf("@media (pointer: coarse)"));
-    expect(coarse).toMatch(/\.btn\.sm[^{]*\{\s*min-height: 44px/);
+    expect(coarse).not.toMatch(/\.btn[^{]*\{\s*min-height/); // round 3, item 6: drawn 36 (30 laptop), never 44
+    expect(coarse).toMatch(/\.btn\.sm[^{]*::after\s*\{[^}]*inset: min\(0px, calc\(\(100% - 44px\) \/ 2\)\) 0/);
     expect(coarse).toMatch(/\.chip\s*\{\s*min-height: 44px/);
+  });
+
+  // Round 3 polish (POLISH-home-23dec.md): the rules each numbered fix rests on; positions are measured in the browser.
+  const rule = (sel: string) => block(css, css.indexOf(`${sel} {`));
+  it("polish 1: on a laptop, Ready and Sent stack 32 apart however tall Waiting is", () => {
+    const lap = block(css, css.indexOf("@media (min-width: 1180px)"));
+    expect(block(lap, lap.indexOf(".home .lists {"))).toMatch(/grid-template-rows: auto 1fr/);
+  });
+  it("polish 2: headings sit on the outer edge", () => expect(rule(".home .hdr")).toMatch(/padding: 0;/));
+  it("polish 4, 5: the phone parts share the plates' edges; the chevron's stroke ends on the edge", () => {
+    expect(rule(".home .pt")).toMatch(/grid-template-columns: 10px minmax\(0, 1fr\) auto 10px; column-gap: 7px/);
+    expect(rule(".home .pt .g")).toMatch(/justify-self: end; margin-right: -5px/);
+  });
+  it("polish 7, 8: amounts take the first line's box", () => {
+    expect(rule(".home .rr")).toMatch(/align-items: start/);
+    expect(rule(".home :is(.wr .am, .rt-r > .a)")).toMatch(/line-height: 1\.35/);
   });
 
   it("16: reduced motion stops every animation, and each one only animates from its resting style", () => {

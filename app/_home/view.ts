@@ -221,12 +221,16 @@ export function homeView(raw: Raw): HomeView {
     if (!e) return [];
     return [{ key: w.expenseId, fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount: e.amount, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
   });
-  const ready = raw.home.readyToFile.map((f) => {
+  // A fund with nothing to claim (every Bill blocked, no draft) has no row: what blocks it is a Needs-you row (A2).
+  const ready = raw.home.readyToFile.flatMap((f) => {
     const n = f.billIds.length + (f.draft?.billIds.length ?? 0);
+    if (!n) return [];
     const toCheck = f.bills.filter((b) => b.estimated && f.billIds.includes(b.billId)).length;
     // the ready Bills' total, else (only a draft claim) the draft's; never the two summed (owner FL3)
     const amount = f.canFile ? f.total : (f.draft?.total ?? null);
-    return { key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck), amount };
+    // The tube's part is exact paise, ready Bills and draft together: the row's total is rounded up, the advance is not.
+    const exact = sum([f.notEstimated, f.estimated, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
+    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck), amount, exact }];
   });
   const sent = raw.home.filedAwaitingMoney.flatMap((c) => {
     const claim = raw.claims.get(c.claimId);
@@ -238,7 +242,7 @@ export function homeView(raw: Raw): HomeView {
   const advances = raw.advances.flatMap((a): AdvanceView[] => {
     if (a.state === "hidden" || !a.total || !a.left) return []; // no advance on this Fund: no block
     const w = totalOf(waiting.filter((r) => r.fundId === a.fundId).map((r) => r.amount));
-    const r = totalOf(ready.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
+    const r = totalOf(ready.filter((x) => x.fundId === a.fundId).map((x) => x.exact));
     const s = totalOf(sent.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
     // ponytail: the tube splits left + the three lists; "Out" is the advance's own (total less left), so a payment on no list
     // (closed, written off) is in Out but not drawn. A segment per such reason if the owner wants Out drawn whole.
@@ -263,7 +267,7 @@ export function homeView(raw: Raw): HomeView {
     done,
     advances,
     waiting: waiting.map(({ fundId: _f, ...w }) => w),
-    ready: ready.map(({ fundId: _f, ...r }) => r),
+    ready: ready.map(({ fundId: _f, exact: _x, ...r }) => r),
     sent: sent.map(({ fundId: _f, ...s }) => s),
     sheet: {
       funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name })),
