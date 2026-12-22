@@ -2,8 +2,8 @@ import type { PgBoss } from "pg-boss";
 import { createBooks, type Deps } from "@/src/books/books";
 import { db } from "@/src/db";
 import { createIntake } from "@/src/intake/intake";
-import { claimantForPaperlessUser } from "@/src/claimants/claimants";
-import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob } from "@/src/intake/jobs";
+import { claimantsForPaperlessUser } from "@/src/claimants/claimants";
+import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob, sweepSignedOut } from "@/src/intake/jobs";
 import { paperlessHttp } from "@/src/paperless/http";
 import { claudeCli } from "@/src/reading/claude-cli";
 import { defaultPageTextConfig, pageText, type PageText } from "@/src/reading/page-text";
@@ -29,7 +29,7 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
   const billReader = reader(claudeCli()); // signed out stays signed out in this process until dues-claude-login recreates it
   const intake = createIntake({
     books,
-    claimantFor: (email) => claimantForPaperlessUser(db, email),
+    claimantsFor: (email) => claimantsForPaperlessUser(db, email),
     paperless: paperlessHttp({ baseUrl: env.PAPERLESS_URL, token: env.PAPERLESS_TOKEN }),
     reader: billReader,
     readings: createReadings(db),
@@ -37,9 +37,10 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
     now,
   });
   await createIntakeQueues(boss);
+  await sweepSignedOut(books, boss); // a sign-in recreates this worker: read once what waited on the signed-out reader
   // One job at a time: reads take a lock on the run base, and a job queued behind it must not expire waiting (PR #56).
   await boss.work<IntakeJob>(INTAKE_QUEUE, { localConcurrency: 1, batchSize: 1 }, async ([job]) => runIntakeJob(intake, boss, job!.data));
-  await boss.work<IntakeJob>(INTAKE_DEAD, { batchSize: 1 }, async ([job]) => runDeadIntakeJob(books, job!.data));
+  await boss.work<IntakeJob, unknown, { batchSize: 1; includeMetadata: true }>(INTAKE_DEAD, { batchSize: 1, includeMetadata: true }, async ([job]) => runDeadIntakeJob(books, job!));
   console.log("worker: intake started");
   return () => ({ reader: billReader.signedOut ? "signed_out" : "ok" });
 }

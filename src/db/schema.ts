@@ -130,7 +130,7 @@ export const documents = pgTable(
 );
 
 // paperless documents Intake could not take (document-intake "Unknown owner"; design §5 Parked): one row per document,
-// its latest reason, shown to an admin as "Couldn't take in document #N" until the document is taken (documents).
+// its latest reason, shown to an admin in plain words (books.ts documentNote, never the code) until the document is taken (documents).
 // bill_id: for the same file twice (document-intake), the Claimant's Bill that holds the file; notice: whether its Notice
 // to that Bill's Claimant still stands (acknowledged once, never raised again for the same Bill).
 export const documentProblems = pgTable("document_problems", {
@@ -141,10 +141,17 @@ export const documentProblems = pgTable("document_problems", {
   notice: boolean("notice").notNull().default(false),
 });
 
+// The bill reader's sign-in (owner H3, 14 Dec 2026): a row while it is signed out, set when a read is refused for it and
+// removed when the worker starts (dues-claude-login recreates it) or a read succeeds. An admin sees one item while it stands.
+export const readerSignedOut = pgTable("reader_signed_out", {
+  one: boolean("one").primaryKey().default(true), // one row at most
+  since: timestamp("since", { withTimezone: true }).notNull(),
+}, (t) => [check("reader_signed_out_one_row", sql`${t.one}`)]);
+
 // Readings (design §3 "Readings", task 3.2b): one reader's account of a document, append-only. `extraction` is the
 // RawExtraction (contract 2) as read: values and labels as printed, never page text or the prompt. A repeat by the same
-// reader (name, model, version) is the same Reading. `family`: the model family the fold counts one vote for. `by`:
-// provider (Intake pulled it) or claude_code (a Claimant's own pushed it); `claimant_id`: whose document it is.
+// reader (name, model, version) is the same Reading. `by`: always provider (Intake pulled it); claude_code, a Claimant's
+// own pushed Reading, is no longer accepted (owner Q15, 14 Dec 2026) but the check keeps it; `claimant_id`: whose document it is.
 export const readings = pgTable(
   "readings",
   {
@@ -154,7 +161,7 @@ export const readings = pgTable(
     extractor: text("extractor").notNull(),
     model: text("model").notNull(),
     version: text("version").notNull(),
-    family: text("family").notNull(),
+    family: text("family").notNull(), // ponytail: unused since one reader reads (owner, 14 Dec 2026); written "". Drop it in a migration when one is due.
     by: text("by").notNull(),
     claimantId: uuid("claimant_id").notNull(),
     extraction: jsonb("extraction").notNull(),

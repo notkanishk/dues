@@ -9,4 +9,4 @@ Because any Claimant can use the tracker, filling the Contingency Reimbursement 
 - The "hand-off to Claude" buttons in `mockup/DESIGN.md` become app actions; only browser-scraping jobs stay as optional hand-offs.
 
 
-*22 Nov 2026:* Reading by a Claimant's own Claude Code over MCP, reading only, stays optional: nothing in the core path depends on it. The token-based Assistant API is withdrawn, maintainer included; MCP is the only door. The maintainer's helpers (Back-fill, folder sync) return later as their own decision.
+*22 Nov 2026:* ~~Reading by a Claimant's own Claude Code over MCP, reading only, stays optional: nothing in the core path depends on it.~~ *Amended 14 Dec 2026 (owner Q15):* reading by a Claimant's own Claude Code over MCP is dropped; one reader, the server's Claude Code CLI, reads each bill (ADR 0006, [amendment of 14 Dec 2026](0006-pluggable-extraction-readings.md#amendment-14-dec-2026-one-reader)). The token-based Assistant API is withdrawn, maintainer included; ~~MCP is the only door~~ (14 Dec 2026: no MCP server either, ADR 0006). The maintainer's helpers (Back-fill, folder sync) return later as their own decision.

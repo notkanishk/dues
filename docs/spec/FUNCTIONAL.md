@@ -9,7 +9,7 @@ Function only; UI is designed separately. Terms are defined in [GLOSSARY.md](GLO
 2. **One invariant drives everything:** `Open amount = Payment − Σ Bills (at their claimable amount) − Σ Refunds − Σ written off`. Every reminder is some form of "this Expense still has an Open amount, and here is why".
 3. **Bills are claimed, not Expenses.** A Bill goes on a Claim when it is Fulfilled and has its document (a Bill of kind `no_bill` has none until "Add a bill", §2 Bill). One Expense can feed several Claims (Amazon splits invoices per delivery).
 4. **The tracker owns status; paperless owns documents** (ADR 0001). Files are mirrored between paperless and the Mac folder additively (ADR 0002).
-5. **The app builds Claims; Claude is optional** (ADR 0003). Form, PDF and submission package are app features for every Claimant. A Claimant's own Claude Code may read their unconfirmed Bills over MCP (read only, §9); nothing depends on it. Nothing is sent or submitted without the Claimant.
+5. **The app builds Claims; Claude is optional** (ADR 0003). Form, PDF and submission package are app features for every Claimant. The bill reader is the Claude Code CLI on the server (ADR 0006); a Claimant's own Claude Code reading over MCP was dropped (owner Q15, 14 Dec 2026). Nothing is sent or submitted without the Claimant.
 7. **Statements never enter the app.** Day to day, Refunds and Reimbursements are marked received by hand. Back-fill by Claude outside the app (W6) is not part of the current change; it returns later as its own decision.
 6. **Suggest, then confirm.** Matching (document ↔ Expense, Amazon order ↔ Expense) is proposed automatically and confirmed with one action. Never silent.
 8. **Dues never sends mail.** Not by itself, in any scenario, by any path. It prepares a Gmail draft or files; the Claimant sends. The Claim is marked submitted only after the Claimant says they sent it (W7).
@@ -166,7 +166,7 @@ draft ──app builds form + package, Claimant sends──▶ submitted ──m
 
 ## 4. Workflows
 
-Each step marks who acts: **K** (the Claimant), **T** (tracker app), **P** (paperless), **C** (Claude, optional; only the Claimant's own Claude Code reading over MCP, §9; the other C steps are withdrawn for now).
+Each step marks who acts: **K** (the Claimant), **T** (tracker app), **P** (paperless), **C** (Claude, optional; withdrawn for now: the Claimant's own Claude Code reading over MCP was dropped (owner Q15, 14 Dec 2026), §9).
 
 ### W1. Log a payment right after paying (phone) — the zero-friction path
 
@@ -174,7 +174,7 @@ Each step marks who acts: **K** (the Claimant), **T** (tracker app), **P** (pape
 
 1. **K (the only required step):** share the payment confirmation to the paperless uploader, pinned as a Direct Share target so it is one tap: the payment app's success screen (its share button if it gives an image, otherwise screenshot → share), a card/bank receipt, or an order confirmation for card checkouts.
 2. **P:** stores it under K's paperless user (owner = Claimant), type `Payment proof`, tag `inbox`; webhook to T.
-3. **T: extracts** the fields by sending the page images to the bill readers (ADR 0006): the Claude Code CLI on the server, which Dues pulls for every Claimant's bills with no opt-in, and, when the Claimant says "read my bills" in Claude Code, their own Claude Code (unconfirmed Bills only). Values come back as printed; Dues converts and checks them.
+3. **T: extracts** the fields by sending the page images to the bill reader (ADR 0006): the Claude Code CLI on the server, on the latest Opus, which reads each of every Claimant's bills once, with no opt-in (owner Q15, 14 Dec 2026). Values come back as printed; Dues converts and checks them.
 4. **T: logs the Expense immediately** — not a draft, with whatever Dues can read. Kind guessed from the payee (remembered type, known vendor history; Amazon/Robu/Blinkit → `online`, else `shop`), Payment method matched via the Claimant's method hints (bank name, card last 4, UPI handle), "what for" left empty. An order-confirmation screenshot, if shared, fills `order_ref`. Dedupe: a second screenshot with the same UPI ref attaches to the existing Expense instead of creating one. When neither can be read (no ref), two confirmations from the same Claimant within 10 minutes get "Same payment as E-x?" (one tap merges; never automatic).
 5. **T: the one question** — Dues asks only "What for?" (a Web Push to K's phone: "₹2,500 to Robu.in logged. What was it for?", actions *Add details* and *Later*; ignoring it is fine). The same step carries:
    - **Ordered by:** Me (default) or a recent Person; stored in `orderer`.
@@ -365,9 +365,11 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 
 Items, the daily nudge and Home show the viewer's own; an admin sees other Claimants' only on an "Everyone" view.
 
-## 9. Claude Code reading (every Claimant; the app works without it)
+## 9. Claude Code reading: dropped (owner Q15, 14 Dec 2026)
 
-A Claimant's own Claude Code can read their unconfirmed Bills and propose values. MCP is the only door, and it only reads: no token API, for the maintainer either. Behaviour is decided in `docs/research/notes/Claude Code checks UX/decisions.md`; capability spec `document-intake`.
+One reader, the server's Claude Code CLI, reads each bill once; a Claimant's own Claude Code does not read over MCP. The plan below is kept as history only.
+
+A Claimant's own Claude Code could read their unconfirmed Bills and propose values. MCP is the only door, and it only reads: no token API, for the maintainer either. Behaviour is decided in `docs/research/notes/Claude Code checks UX/decisions.md`; capability spec `document-intake`.
 
 | Job | How |
 |---|---|
