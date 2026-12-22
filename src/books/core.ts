@@ -636,6 +636,8 @@ export type Event =
       readonly type: "BillCorrected";
       readonly billId: string;
       readonly expenseId: string;
+      /** The person's own amount on an entry's own line (CorrectBill): kept as its ceiling (BillState.personAmount). */
+      readonly personAmount?: Money;
       readonly changes: {
         readonly amount?: Change<Money | null>;
         readonly billNo?: Change<string | null>;
@@ -890,6 +892,8 @@ export type BillState = {
   sentCover?: Money | null;
   /** An Expense's own line Claimed without a bill moved off it: that Expense, whose Payment it is (BillMoved.home, P6). Absent or null: at home, or no such line. */
   home?: string | null;
+  /** The amount the person gave an entry's own line Claimed without a bill (CorrectBill): a ceiling its derivation never exceeds (ownLinePaise). Absent or null: none. */
+  personAmount?: Money | null;
   cancelled: boolean;
   /** Cancelled as used up (GLOSSARY): an invoice or a moved Bill covered it; absent or false otherwise. */
   usedUp?: boolean;
@@ -1397,18 +1401,56 @@ function ownLineOf(expense: ExpenseState): BillState | undefined {
   return own.length === 1 && own[0]!.amount && others.every(movedLine) ? own[0] : undefined;
 }
 /**
- * A cash entry's own No bill as a Move leaves the entry (`now`; `was` before it), derived afresh from it, never from what
- * earlier Moves took (owner N13 (b), P6; fix round 3): its Payment less the moved lines on it, used up at ₹0.00, so it never
- * claims past its Payment and never drifts across move chains. Listed as its change. Nothing on a sent Claim (it stays as
- * sent, the rest a Mismatch), on one the person cancelled, or on an entry with no moved line before or after the Move.
+ * The one rule for an entry's own No bill (owner N13 (b), P6; fix rounds 3 and 4): its home's Payment, less the lines moved
+ * onto it while it is at home (`movedIn`), never below ₹0.00, and never above the amount the person gave it. So it never
+ * claims past its Payment, never the same money twice, and never drifts across Moves and corrections.
  */
-function ownLineDue(was: ExpenseState, now: ExpenseState): Event[] {
-  const own = ownLineOf(now);
-  if (!own || !now.amount || locked(own) || (own.cancelled && !own.usedUp)) return [];
-  const moved = now.bills.filter((b) => !b.cancelled && b.id !== own.id);
-  if (!moved.length && !was.bills.some((b) => !b.cancelled && movedLine(b))) return [];
-  return ownLineTo(now, own, Math.max(0, now.amount.paise - moved.reduce((t, b) => t + b.amount!.paise, 0)));
+const ownLinePaise = (line: BillState, payment: number, movedIn: number) => Math.min(line.personAmount?.paise ?? Infinity, Math.max(0, payment - movedIn));
+/**
+ * What `line`, an own No bill on `host` in `slice`, is due by ownLinePaise; undefined where the rule does not reach it: a line
+ * on a sent Claim (it stays as sent, the rest a Mismatch), one the person cancelled, one on or from a closed or deleted
+ * Expense, or one beside other money than lines moved in (ownLineOf; away, its home holds nothing else either).
+ */
+function ownLineDue(slice: Slice, host: ExpenseState, line: BillState): number | undefined {
+  const home = line.home ? slice.expenses[line.home] : host;
+  if (!home?.amount || locked(line) || (line.cancelled && !line.usedUp)) return undefined;
+  if ([home, host].some((e) => e.closedReason || e.deleted)) return undefined;
+  if (line.home ? !home.bills.every((b) => b.cancelled || movedLine(b)) : ownLineOf(host)?.id !== line.id) return undefined;
+  const movedIn = line.home ? 0 : host.bills.reduce((t, b) => t + (b.id !== line.id && !b.cancelled ? (b.amount?.paise ?? 0) : 0), 0);
+  return ownLinePaise(line, home.amount.paise, movedIn);
 }
+/**
+ * Every own No bill on or from an Expense the command changed (`prior` before it, `after` once its events apply), derived
+ * afresh by ownLineDue and listed: after any command that changes a Payment, a line's amount or where a line sits, in one
+ * place (fix round 4). Lines away first, as the own line beside them at their host reads their amounts. At home, only one
+ * the rule reaches: lines moved onto it now or before, back from away, or a Payment corrected under an amount the person
+ * gave it; any other entry's No bill keeps its amount, or follows its Payment, as it always has (CorrectBill, CorrectExpense).
+ */
+function ownLinesDerived(prior: Slice, after: Slice): Event[] {
+  const events: Event[] = [];
+  let now = after;
+  const changed = (id: string) => prior.expenses[id] !== now.expenses[id];
+  const priorLines = new Map(Object.values(prior.expenses).flatMap((e) => e.bills.map((b) => [b.id, b] as const)));
+  const movedOnto = (e: ExpenseState | undefined, line: BillState) => !!e?.bills.some((b) => b.id !== line.id && !b.cancelled && movedLine(b));
+  const repaid = (id: string) => prior.expenses[id]?.amount?.paise !== now.expenses[id]?.amount?.paise;
+  const reached = (host: ExpenseState, line: BillState) =>
+    !!line.home || movedOnto(host, line) || movedOnto(prior.expenses[host.id], line) || !!priorLines.get(line.id)?.home || (!!line.personAmount && repaid(host.id));
+  for (const away of [true, false]) {
+    const more = Object.values(now.expenses).flatMap((host) =>
+      host.bills.flatMap((line) => {
+        if (!ownNoBill(line) || !!line.home !== away || !(changed(host.id) || changed(line.home ?? host.id)) || !reached(host, line)) return [];
+        const due = ownLineDue(now, host, line);
+        return due === undefined ? [] : ownLineTo(host, line, due);
+      }),
+    );
+    events.push(...more);
+    now = more.reduce(apply, now);
+  }
+  return events;
+}
+/** A decision with every own No bill it touches derived again (ownLinesDerived). */
+const settled = (slice: Slice, decision: Decision): Decision =>
+  decision.ok ? ok([...decision.events, ...ownLinesDerived(slice, decision.events.reduce(apply, slice))], [...decision.jobs]) : decision;
 /** An own No bill at `paise`, listed: used up at ₹0.00, else reopened if it was used up, then raised or lowered to it. */
 function ownLineTo(expense: ExpenseState, own: BillState, paise: number): Event[] {
   if (paise === 0) return own.cancelled ? [] : cancelBill(expense.id, own, "used_up");
@@ -1420,12 +1462,13 @@ function ownLineTo(expense: ExpenseState, own: BillState, paise: number): Event[
   ];
 }
 /**
- * A cash entry's own No bill moved off it, with lines moved onto it that lowered it (owner P6): it takes its whole Payment
- * along, listed, as those lines stay, each claiming its own money, so a line never claims more or less than its own Payment.
+ * A cash entry's own No bill moved off it (owner P6) is first what it is due away (ownLinePaise): its whole Payment, as lines
+ * moved onto it stay, each claiming its own money, so a line never claims more or less than its own Payment. Its amount is
+ * read before it lands (an Order it lands on is covered by as much).
  */
 function ownLineAway(expense: ExpenseState, bill: BillState) {
-  if (ownLineOf(expense)?.id !== bill.id || !bill.amount || !expense.amount || bill.amount.paise === expense.amount.paise) return [];
-  return expense.bills.some((b) => !b.cancelled && movedLine(b)) ? ownLineTo(expense, bill, expense.amount.paise) : [];
+  if (ownLineOf(expense)?.id !== bill.id || !expense.amount || locked(bill) || expense.closedReason || expense.deleted) return [];
+  return ownLineTo(expense, bill, ownLinePaise(bill, expense.amount.paise, 0));
 }
 /**
  * What a Move leaves behind when it takes an Expense's last Bill (owner N8): an Expense Intake made from that very bill (its
@@ -1700,7 +1743,7 @@ const takesExcess = (b: BillState) => awaitsDocument(b) || (isLeftover(b) && !b.
  * (D3), so the result lists it (D1). The shell loads every Bill on each draft it loads, so "no Bill left" is the whole Claim.
  */
 export function decide(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
-  const decision = decideOne(slice, command, actor, now);
+  const decision = settled(slice, decideOne(slice, command, actor, now));
   if (!decision.ok) return decision;
   const after = decision.events.reduce(apply, slice);
   // A Notice is said once: whatever leaves its Undo refused spends it, so it never comes back when the refusal ends.
@@ -1960,7 +2003,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
       const typed = bill.paperlessId === null ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
       const confirms: Event[] = typed.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }] : [];
-      const events: Event[] = [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs }, ...moved, ...confirms];
+      // The amount a person gives an entry's own line is theirs: whatever moves later, it is never raised past it (fix round 4).
+      const theirs = ownNoBill(bill) && to ? { personAmount: to } : {};
+      const events: Event[] = [{ type: "BillCorrected", billId: bill.id, expenseId: expense.id, changes, differs, ...theirs }, ...moved, ...confirms];
       // The Claimant typing the last open field is Confirm bill: refused as ConfirmFields refuses it while a reason is needed
       // (S4), judged on the Expense as the correction leaves it (a reopened expected Bill means none is). A correction that
       // leaves a field open is never held, nor a Reading (ReviseExtraction), which confirms nothing.
@@ -2067,9 +2112,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       };
       let used = 0; // new ids the moves took for the Fund drafts they made
       const moveJobs: Job[] = []; // a Move into an entry's write-back (MoveBill), kept with the close's
-      // What the sent lines already claim of each bill dropped is read off the Expense as the moves leave it, before any drop,
-      // once for all of them, so the parts listed never add up past the sent lines (P15, fix rounds 2 and 3).
-      const covers = { ...expense, bills: expense.bills.filter((b) => own(choices, b.id)?.choice !== "move") };
+      // A Move it, by MoveBill's own rules and events (the duplicate guard first, a draft follows its Fund, an open Check
+      // joins none), with every own No bill it touches derived again (settled).
+      const moveOne = (from: Slice, billId: string, toExpenseId: string) => settled(from, decideOne(from, { type: "MoveBill", billId, toExpenseId }, actor, now));
+      // What the sent lines already claim of each bill dropped is read off the Expense as all the moves leave it, before any
+      // drop, once for all of them, so the parts listed never add up past the sent lines (P15, fix rounds 2 to 4).
+      const covers = closeBillChoices(command).reduce((s, [billId, c]) => {
+        const moved = c.choice === "move" ? moveOne(s, billId, c.toExpenseId) : null;
+        return moved?.ok ? moved.events.reduce(apply, s) : s;
+      }, slice).expenses[expense.id]!;
       // One an earlier close left on its Claim stays as left: undoing that is a recall, so it is not touched here.
       for (const { id } of expense.bills.filter((b) => !b.cancelled && !stillLeftOnClaim(b))) {
         const choice = own(choices, id);
@@ -2079,8 +2130,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           continue;
         }
         if (choice?.choice === "move") {
-          // MoveBill's own rules and events: the duplicate guard first, a draft follows its Fund, an open Check joins none.
-          const moved = decideOne({ ...after, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: id, toExpenseId: choice.toExpenseId }, actor, now);
+          const moved = moveOne({ ...after, newIds: slice.newIds.slice(used) }, id, choice.toExpenseId);
           if (!moved.ok) return moved;
           used += moved.events.filter((e) => e.type === "ClaimCreated").length;
           // The close settles the Payment its last Bill leaves (leftBehind is MoveBill's own).
@@ -2218,9 +2268,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const back = restored.find((e) => e.type === "ExpectedBillIncreased" || e.type === "ExpectedBillReduced");
       const bill = back ? { ...found.bill, amount: back.amount } : found.bill;
       if (!bill.amount) return reject("invalid_transition");
-      // A line Claimed without a bill moved off a cash entry leaves its own No bill derived afresh (owner N13 (b), P6).
+      // A line Claimed without a bill moved off a cash entry leaves its own No bill to be derived afresh (ownLinesDerived, N13 (b), P6).
       const own = ownLineOf(expense);
-      const out = own && own.id !== bill.id ? ownLineDue(expense, { ...expense, bills: expense.bills.filter((b) => b.id !== bill.id) }) : moveExpected(expense, bill.amount.paise);
+      const out = own && own.id !== bill.id ? [] : moveExpected(expense, bill.amount.paise);
       if (command.type === "DetachBill") {
         // Detach is on the Order page only (W2.9); a shop or service Bill moves instead (W4.3).
         if (expense.kind !== "online") return reject("invalid_transition");
@@ -2301,13 +2351,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // An Order's line claimed without a bill moved beside an entry's own No bill lowers it by as much, used up when that is
       // all of it, so the entry never claims the same money twice; on a sent Claim it stays as sent, the rest a Mismatch
       // (owner N13 (b), 15 Dec 2026).
-      // The entry's own No bill is derived afresh from the lines on it (ownLineDue), never from what each line took, so
-      // nothing drifts across move chains (fix round 3).
+      // The entry's own No bill is derived afresh from the lines on it once the Move is made (ownLinesDerived), never from
+      // what each line took, so nothing drifts across move chains (fix rounds 3 and 4).
       // A cash entry's own line moved onto another Expense does the same (owner P6, 22 Dec 2026): it remembers its home,
       // so it is told from the entry's own No bill, never raised past its own Payment, and is that one again back home.
       const home = ownNoBill(bill) && (bill.home ?? expense.id) !== target.id ? (bill.home ?? expense.id) : undefined;
       const landed = { ...target, bills: [...target.bills, { ...bill, home: home ?? null }] };
-      const into = ownLineOf(landed) ? ownLineDue(target, landed) : coveredMore(target, bill.amount.paise);
+      const into = ownLineOf(landed) ? [] : coveredMore(target, bill.amount.paise);
       const moved: Event = { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: target.id, ...(home && { home }) };
       // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off;
       // into another Fund, it then goes on that Fund's draft, made if none (C3).
@@ -3618,7 +3668,7 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, refunds } } };
     }
     case "BillCorrected":
-      return updateBill(slice, event.expenseId, event.billId, { ...after(event.changes), differs: event.differs });
+      return updateBill(slice, event.expenseId, event.billId, { ...after(event.changes), differs: event.differs, ...(event.personAmount && { personAmount: event.personAmount }) });
     case "DiffersConfirmed":
       return updateBill(slice, event.expenseId, event.billId, { differs: false });
     case "FieldsConfirmed": {

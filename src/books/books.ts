@@ -182,6 +182,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         sentPaidMore: money(b.sentPaidMorePaise, b.currency),
         sentCover: money(b.sentCoverPaise, b.currency),
         home: b.homeExpenseId,
+        personAmount: money(b.personAmountPaise, b.currency),
         paidMoreFor: money(b.paidMoreForPaise, b.currency),
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
@@ -252,8 +253,23 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   });
 }
 
-// How many new rows each command may create, which Expenses it touches, and which Claims it names.
+/**
+ * What a command touches (namedBy), with the Expenses an own line Claimed without a bill ties to those (owner P6, fix round
+ * 4): where such a line of theirs sits away, and the homes of such lines on them, so the core derives every line the command
+ * changes again (ownLinesDerived), under the same locks.
+ */
 async function touches(tx: Tx, command: Command): Promise<[number, string[], string[]?]> {
+  const [count, ids, claimIds] = await namedBy(tx, command);
+  const known = ids.filter(isUuid);
+  if (!known.length) return [count, ids, claimIds];
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select ${bills.expenseId} as id from ${bills} where ${inArray(bills.homeExpenseId, known)}
+    union select ${bills.homeExpenseId} from ${bills} where ${inArray(bills.expenseId, known)} and ${bills.homeExpenseId} is not null`);
+  return [count, [...new Set([...ids, ...rows.map((r) => r.id)])], claimIds];
+}
+
+// How many new rows each command may create, which Expenses it names, and which Claims it names.
+async function namedBy(tx: Tx, command: Command): Promise<[number, string[], string[]?]> {
   switch (command.type) {
     case "CreateClaim":
       return [1, Array.isArray(command.billIds) ? (await Promise.all(command.billIds.map((id) => expenseOf(tx, bills, id)))).flat() : []];
@@ -1384,6 +1400,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
           ...(fulfilledOn && { fulfilledOn: fulfilledOn.to }),
           ...(vendor && { vendor: vendor.to }),
           ...(gstin && { gstin: gstin.to }),
+          ...(event.personAmount && { personAmountPaise: event.personAmount.paise }),
           differsFromDocument: event.differs,
         })
         .where(eq(bills.id, event.billId));
