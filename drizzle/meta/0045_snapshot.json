@@ -1,5 +1,5 @@
 {
-  "id": "e0a30d87-6740-440f-a014-4b7ecfc13918",
+  "id": "3279cd9e-b6da-45b4-8776-f025898d37ff",
   "prevId": "2621460c-eb82-4ee8-b5e4-3240f3928cba",
   "version": "7",
   "dialect": "postgresql",
@@ -245,6 +245,24 @@
           "primaryKey": false,
           "notNull": false
         },
+        "sent_cover_paise": {
+          "name": "sent_cover_paise",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "home_expense_id": {
+          "name": "home_expense_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "person_amount_paise": {
+          "name": "person_amount_paise",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
         "cancelled_at": {
           "name": "cancelled_at",
           "type": "timestamp with time zone",
@@ -280,25 +298,6 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
-        },
-        "different_by": {
-          "name": "different_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "different_for": {
-          "name": "different_for",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "different_notice": {
-          "name": "different_notice",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "left_on_claim": {
           "name": "left_on_claim",
@@ -382,6 +381,19 @@
           "tableTo": "expenses",
           "columnsFrom": [
             "expense_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "bills_home_expense_id_expenses_id_fk": {
+          "name": "bills_home_expense_id_expenses_id_fk",
+          "tableFrom": "bills",
+          "tableTo": "expenses",
+          "columnsFrom": [
+            "home_expense_id"
           ],
           "columnsTo": [
             "id"
@@ -539,6 +551,14 @@
         "bills_sent_paid_more": {
           "name": "bills_sent_paid_more",
           "value": "\"bills\".\"sent_paid_more_paise\" is null or (\"bills\".\"sent_paid_more_paise\" > 0 and \"bills\".\"paid_more_reason\" is not null)"
+        },
+        "bills_sent_cover": {
+          "name": "bills_sent_cover",
+          "value": "\"bills\".\"sent_cover_paise\" is null or \"bills\".\"sent_cover_paise\" > 0"
+        },
+        "bills_person_amount": {
+          "name": "bills_person_amount",
+          "value": "\"bills\".\"person_amount_paise\" is null or \"bills\".\"person_amount_paise\" > 0"
         },
         "bills_confirmed_fields": {
           "name": "bills_confirmed_fields",
@@ -867,24 +887,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "different_by": {
-          "name": "different_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "different_for": {
-          "name": "different_for",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "claimant_id": {
-          "name": "claimant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {},
@@ -966,31 +968,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "version": {
-          "name": "version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "newer": {
-          "name": "newer",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "set_aside": {
-          "name": "set_aside",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reread": {
-          "name": "reread",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -1320,6 +1297,12 @@
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "removed_by_move_of": {
+          "name": "removed_by_move_of",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },
@@ -2309,7 +2292,6 @@
           "nullsNotDistinct": false,
           "columns": [
             "paperless_id",
-            "checksum",
             "extractor",
             "model",
             "version"

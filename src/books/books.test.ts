@@ -570,13 +570,13 @@ describe("Order flow", () => {
       expect((await read(mickey, placed.expenseId)).refunds).toMatchObject([{ reason: "cancelled", claimAs: null }]);
     });
 
-    it("refuses all that is left of the Bill or more, the expected Bill, and an unknown choice, and changes nothing", async () => {
+    it("refuses more than is left of the Bill, the expected Bill, and an unknown choice, and changes nothing", async () => {
       const mickey = claimant();
       const { expenseId, billId } = await invoiced(mickey);
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
       const before = await auditRowsOf(mickey);
-      // All that is left (₹800.00) is a Return, not a partial Refund.
-      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80000), reason: "partial", claimAs: "full" })).toEqual({ ok: false, reason: "validation", field: "amount" });
+      // More than is left (₹800.00) is refused; all of it is the Return of the rest (owner P8, below).
+      expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80001), reason: "partial", claimAs: "full" })).toEqual({ ok: false, reason: "validation", field: "amount" });
       expect(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(100), reason: "partial", claimAs: "half" as never })).toEqual({ ok: false, reason: "validation", field: "claimAs" });
       const placed = await order(mickey, 80000);
       const afterOrder = await auditRowsOf(mickey);
@@ -584,6 +584,17 @@ describe("Order flow", () => {
       expect((await read(mickey, expenseId)).refunds).toHaveLength(1);
       expect(await auditRowsOf(mickey)).toEqual(afterOrder);
       expect(afterOrder.slice(0, before.length)).toEqual(before);
+    });
+
+    // Owner P8, 22 Dec 2026: a person can always return the rest.
+    it("all that is left after ₹200.00 back is the Return of the rest: ₹800.00 expected back, the Bill cancelled, nothing left open", async () => {
+      const mickey = claimant();
+      const { expenseId, billId } = await invoiced(mickey);
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
+      ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80000), reason: "partial" }));
+      const after = await read(mickey, expenseId);
+      expect(after.refunds.map((r) => [r.reason, r.amount.paise])).toEqual([["partial", 20000], ["returned", 80000]]);
+      expect(after.openAmount).toEqual(rupees(0));
     });
   });
 
@@ -868,7 +879,7 @@ describe("Bill corrections", () => {
     // ₹3,000.00 covers what was still expected: the expected Bill is used up (cancelled, no Refund), never refused.
     const whole = ok(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(300000) }));
     expect(whole.events[1]).toEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "used_up" });
-    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ status: "cancelled" }, { amount: rupees(300000) }] });
+    expect(await read(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), bills: [{ status: "covered_by_another_bill" }, { amount: rupees(300000) }] });
   });
 });
 
@@ -1136,7 +1147,7 @@ describe("The Order page", () => {
     const to = await order(mickey, 50000);
     ok(await books.execute(mickey, { type: "MoveBill", billId: from.billIds[0]!, toExpenseId: to.expenseId }));
     expect(await page(mickey, to.expenseId)).toMatchObject({ openAmount: rupees(0), refunds: [], stillExpected: null, bills: [{ id: from.billIds[0] }] });
-    expect((await read(mickey, to.expenseId)).bills.find((b) => b.id === to.expectedBillId)).toMatchObject({ status: "cancelled", cancelReason: "used_up" });
+    expect((await read(mickey, to.expenseId)).bills.find((b) => b.id === to.expectedBillId)).toMatchObject({ status: "covered_by_another_bill", cancelReason: "used_up" });
     expect(await page(mickey, from.expenseId)).toMatchObject({ openAmount: rupees(0), stillExpected: { amount: rupees(487000) } });
   });
 
@@ -1290,6 +1301,8 @@ describe("Authorization at the Actor Seam", () => {
     UseNewerFile: { type: "UseNewerFile", billId: t.fulfilledBillId },
     KeepFirstFile: { type: "KeepFirstFile", billId: t.fulfilledBillId },
     ReadNewerFile: { type: "ReadNewerFile", billId: t.fulfilledBillId },
+    SetBillShare: { type: "SetBillShare", billId: t.fulfilledBillId, share: rupees(100) },
+    PickWhoClaims: { type: "PickWhoClaims", billId: t.fulfilledBillId },
     // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
     LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
@@ -1683,10 +1696,10 @@ describe("Authorization at the Actor Seam", () => {
     // Every command is accepted somewhere, so the comparison is never only of refusals; but CorrectBill and
     // ConfirmDiffers, ConfirmFields and ReviseExtraction, which need a Bill's document, and no command attaches one yet (Phase 2); and the Payback link
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
-    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts). The auto-attach's Undo, Move and
-    // Notice, and AnswerSamePayment, are reached from attached()'s setup.
-    // A newer file's commands need a Bill's document too (intake.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
+    // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and SetBillShare and PickWhoClaims,
+    // which need two and three Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
+    // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41

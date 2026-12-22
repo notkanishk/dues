@@ -42,6 +42,14 @@ _Avoid_: Funding account, card, bank
 A Claimant's Payment to a colleague who already paid a vendor for the lab. The Payback is the Expense; if the colleague had logged the original payment as their own Expense, the colleague confirms the link, their Expense closes as "paid back by" the Claimant, and their copy of the Bill merges into the Payback's.
 _Avoid_: Reimbursing someone, refund to colleague
 
+**Share**:
+The part of one Bill a Claimant paid, when several people paid it together and each holds the same Bill. Each claims only their own Share, and all the Shares together are never more than the Bill. A Claimant who paid all of it has no Share. Different from a Payback, where one person paid it all and another paid them back.
+_Avoid_: Split, portion, contribution
+
+**Picked to claim**:
+An admin's choice of which Claimant claims a Bill that two or more Claimants hold, when they do not settle it themselves. The other Claimants are passed over: they can no longer claim it, and each is told by a Notice who claims it. The pick lasts only while the picked Claimant's Bill does; when it goes, the others hold the Bill again.
+_Avoid_: Assigned, winner, owner of the bill
+
 **Refund**:
 Money a vendor returns for an Expense after a cancellation, a return, or part of a delivered Bill (a partial Refund). An Expense can have several Refunds. Once received, a Refund counts at the amount actually received, which can differ from the amount expected; a shortfall can be claimed as a No bill. A partial Refund's Bill is claimed net of it, or Claimed in full.
 _Avoid_: Reversal, cashback
@@ -96,7 +104,7 @@ A Bill whose goods have all arrived (or whose service is done). Only Fulfilled B
 _Avoid_: Delivered, complete
 
 **Used up** (of a Bill):
-A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was.
+A Bill still waiting for its invoice (an Order's expected Bill or a delivered one), or a line Claimed without a bill, that an invoice or a moved Bill covered in full, so the Order no longer waits for it and claims it once, through that invoice. No Refund comes for it. If that money comes back (the invoice moves away, or reads smaller), the Bill is waiting again for what came back; a line Claimed without a bill, never more than it was. People read it as "Covered by another bill", never "cancelled".
 _Avoid_: Consumed, absorbed, fulfilled
 
 **Check**:
@@ -140,7 +148,7 @@ A Bill with no document, typed by the Claimant and claimed with a remark: a cash
 _Avoid_: Cash memo, self-bill
 
 **Claimed without a bill**:
-The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up.
+The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up. Once the line is sent on a Claim it stays exactly as sent; a later invoice then claims only what it adds beyond the line (the difference), and later invoices share the line in the order they arrive. Moved onto an Entry without a bill, the line lowers the entry's own No bill by as much (never another moved line), which reads "Claimed on the moved line"; moved off again, the entry's own No bill is its Payment less the lines still on it. A cash entry's own line moved onto another cash entry does the same; away from its entry it claims that entry's whole Payment, never more, and back home it is the entry's own No bill again. A line other bills lowered or used up comes back, by its own Claimant's next command, as far as its Payment is uncovered again, never past the amount the person gave it (or it was made at), else the expected Bill it was claimed for.
 _Avoid_: Leftover No bill
 
 **Entry without a bill**:
@@ -206,11 +214,11 @@ _Avoid_: Retro upload, reconciliation, import
 ## Attention
 
 **Attention item**:
-Something in a Claimant's books that needs them now, such as goods late, a refund owed or a Claim unpaid. It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
+Something in a Claimant's books that needs them now, such as goods late, a refund owed, a Claim unpaid, or a shared bill another holder returned (record your own part if it came back too). It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
 _Avoid_: Notification, alert, task, to-do
 
 **Notice**:
-A one-time message telling a Claimant what Dues did for them on its own, such as "Invoice added" after an automatic attach. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
+A one-time message telling a Claimant what Dues, or an admin, did to their books without them, such as "Invoice added" after an automatic attach, or "Someone else claims this bill" after an admin's pick. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
 _Avoid_: Attention item, toast, notification
 
 **Same thing**:

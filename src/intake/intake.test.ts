@@ -209,7 +209,7 @@ describe("Intake: payment confirmations (3.7)", () => {
   it("an admin never reads a raw code: every stored reason, and an unknown one, comes as a title and a sentence", async () => {
     const reasons: DocumentReason[] = [
       "signed_out", "queued", "no_owner", "owner_no_email", "unknown_owner", "owner_email_shared", "not_found", "paperless_unavailable", "failed", "same_file",
-      "validation: amount", "validation: total", "validation: checksum", "blocked_duplicate: ledger", "blocked_duplicate: on_claim", "blocked_duplicate: shared", "forbidden",
+      "validation: amount", "validation: total", "validation: checksum", "blocked_duplicate: ledger", "blocked_duplicate: on_claim", "blocked_duplicate: shared", "blocked_duplicate: picked", "forbidden",
     ];
     const ids = [...reasons, "some_future_code" as DocumentReason].map((reason) => [arrives(null, read({})), reason] as const); // a code a later version writes
     await Promise.all(ids.map(([id, reason]) => books.documentNotTaken(id, reason)));

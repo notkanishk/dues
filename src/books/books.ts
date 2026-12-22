@@ -1,13 +1,14 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
 import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sharedBills, writeDuplicate } from "./duplicates";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, returnedCopies, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
 import { formatRupees, type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
@@ -37,6 +38,7 @@ import {
   decide,
   orderPage,
   deriveBill,
+  shownBill,
   awaitsDocument,
   deriveExpense,
   deriveRefund,
@@ -70,6 +72,8 @@ import {
   revisedSeller,
   type Slice,
   type Whose,
+  sharesFit,
+  shareWords,
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
 import { decideLedgerImport, type ImportLedgerLines, isLedgerImportCommand, type LedgerImported, ledgerImportEntries, ledgerImportOwners, loadLedgerImportSlice, writeLedgerImport } from "./ledger-import";
@@ -191,6 +195,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         remarks: b.remarks,
         paidMoreReason: b.paidMoreReason,
         sentPaidMore: money(b.sentPaidMorePaise, b.currency),
+        sentCover: money(b.sentCoverPaise, b.currency),
+        home: b.homeExpenseId,
+        personAmount: money(b.personAmountPaise, b.currency),
         paidMoreFor: money(b.paidMoreForPaise, b.currency),
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
@@ -206,6 +213,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         movedFrom: b.movedFrom,
         mergedInto: b.mergedInto,
         movedOff: b.movedOff,
+        share: money(b.sharePaise, b.currency),
+        pickedInstead: b.pickedInstead,
+        pickNotice: b.pickNotice,
         autoAttach,
         newer,
         setAside,
@@ -245,6 +255,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
       deleted: row.deletedAt !== null,
+      byMoveOf: row.removedByMoveOf,
+      ...(row.source === "document" && { source: "document" as const }),
       vendor: row.vendor,
       orderRef: row.orderRef,
       proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
@@ -265,8 +277,24 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   });
 }
 
-// How many new rows each command may create, which Expenses it touches, and which Claims it names.
-async function touches(tx: Tx, command: Command): Promise<[number, string[], string[]?]> {
+type Touched = [number, string[], string[]?, Awaited<ReturnType<typeof holdersOf>>?];
+/**
+ * What a command touches (namedBy), with the Expenses an own line Claimed without a bill ties to those (owner P6, fix round
+ * 4): where such a line of theirs sits away, and the homes of such lines on them, so the core derives every line the command
+ * changes again (ownLinesDerived), under the same locks. PickWhoClaims' also gives its holders (holdersOf), read once.
+ */
+async function touches(tx: Tx, command: Command): Promise<Touched> {
+  const [count, ids, claimIds, holders] = await namedBy(tx, command);
+  const known = ids.filter(isUuid);
+  if (!known.length) return [count, ids, claimIds, holders];
+  const { rows } = await tx.execute<{ id: string }>(sql`
+    select ${bills.expenseId} as id from ${bills} where ${inArray(bills.homeExpenseId, known)}
+    union select ${bills.homeExpenseId} from ${bills} where ${inArray(bills.expenseId, known)} and ${bills.homeExpenseId} is not null`);
+  return [count, [...new Set([...ids, ...rows.map((r) => r.id)])], claimIds, holders];
+}
+
+// How many new rows each command may create, which Expenses it names, and which Claims it names.
+async function namedBy(tx: Tx, command: Command): Promise<Touched> {
   switch (command.type) {
     case "CreateClaim":
       return [1, Array.isArray(command.billIds) ? (await Promise.all(command.billIds.map((id) => expenseOf(tx, bills, id)))).flat() : []];
@@ -348,6 +376,13 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const [doc] = await tx.select({ billId: documents.billId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
       return [0, doc?.billId ? await expenseOf(tx, bills, doc.billId) : []];
     }
+    case "SetBillShare": // the other holders' shares are Slice.peers, their Claimants locked (ownersOf)
+      return [0, await expenseOf(tx, bills, command.billId)];
+    case "PickWhoClaims": {
+      // every holder's Expense, each under its owner's lock (an admin's scope is everyone's)
+      const holders = await holdersOf(tx, command.billId);
+      return [0, [...(await expenseOf(tx, bills, command.billId)), ...holders.map((h) => h.expenseId)], [], holders];
+    }
     case "UndoAttach":
     case "MoveAttach": {
       // Any Expense with a duplicate's copy merged into the Bill, which refuses it. Undo: the keys of the document's own
@@ -370,8 +405,12 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       const closed = await tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.duplicateOf, command.expenseId));
       return [0, [command.expenseId, ...closed.map((r) => r.id)]];
     }
-    case "UndoDeleteExpense":
-      return [0, [command.expenseId]];
+    case "UndoDeleteExpense": {
+      // And the Expense now holding the bill whose Move removed it (owner N8): the Undo moves that bill back, as MoveBill would.
+      if (!isUuid(command.expenseId)) return [0, []];
+      const [row] = await tx.select({ billId: expenses.removedByMoveOf }).from(expenses).where(eq(expenses.id, command.expenseId));
+      return row?.billId ? [1, [command.expenseId, ...(await expenseOf(tx, bills, row.billId))]] : [0, [command.expenseId]];
+    }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
       // draft (C3).
@@ -416,12 +455,13 @@ async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ bi
 }
 
 /**
- * Slice.peers for these Bills: the other Claimants holding each (sharedBills), whether theirs is a Payback and offered to
- * link, and a colleague's copy already merged into it. Nothing else of theirs (owner PB4).
+ * Slice.peers for these Bills: the other Claimants holding each (sharedBills, their shares fitting or not), whether theirs
+ * is a Payback and offered to link, their share and whether it is on a Claim, and a colleague's copy already merged into
+ * it. Nothing else of theirs (owner PB4).
  */
 async function peersOf(tx: NodePgDatabase | Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
   if (!billIds.length) return {};
-  const shared = (await sharedBills(tx, billIds)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered }));
+  const shared = (await sharedBills(tx, billIds)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered, share: r.otherShare, onClaim: r.otherOnClaim }));
   const merged = await tx
     .select({ billId: bills.paidBackInto, claimantId: expenses.claimantId })
     .from(bills)
@@ -449,16 +489,18 @@ async function ownersOf(tx: Tx, actor: Actor, command: Command): Promise<string[
   // Gathered in the command's order, so the sort alone fixes the lock order, never the database's row order.
   const owner = new Map(rows.map((r) => [r.id, r.owner]));
   const side = await paybackSide(tx, actor, command); // both Claimants of a Payback link, in ID order
-  // MarkAsPayback and OfferPaybackLink decide on who else holds the Actor's Bills, so they hold those Claimants' locks too.
+  // LOCKS_PEERS decide on who else holds the Actor's Bills, so they hold those Claimants' locks too.
   // ponytail: a Claimant who adds a copy after this read is not locked; the guard blocks their Claim on it either way.
   const peerLocks =
-    (command.type === "MarkAsPayback" || command.type === "OfferPaybackLink") && owner.size
+    LOCKS_PEERS.has(command.type) && owner.size
       ? Object.values(await peersOf(tx, (await tx.select({ id: bills.id }).from(bills).where(inArray(bills.expenseId, [...owner.keys()]))).map((r) => r.id))).flatMap((ps) => ps.map((p) => p.claimantId))
       : [];
+  // Any command may end a pick of a Bill, writing to each passed-over copy (PickEnded): their Claimants' locks too.
+  const passedLocks = owner.size ? (await passedOverOf(tx, [...owner.keys()])).map((p) => p.claimantId) : [];
   // LogDocument takes another Claimant's first copy of its file off their draft (firstCopiesOf), so it holds their lock too.
   const copies = command.type === "LogDocument" ? await firstCopiesOf(tx, actor, command) : [];
   const copyLocks = copies.length ? [actor.claimantId, ...copies.map((c) => c.claimantId)] : [];
-  const owners = [...new Set([...wanted.flatMap((id) => owner.get(id) ?? []), ...(side ? [side.claimantId] : []), ...peerLocks, ...copyLocks])];
+  const owners = [...new Set([...wanted.flatMap((id) => owner.get(id) ?? []), ...(side ? [side.claimantId] : []), ...peerLocks, ...passedLocks, ...copyLocks])];
   return owners.length ? owners.sort() : [actor.claimantId];
 }
 
@@ -480,13 +522,20 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
       return closeMoves(command).map(([billId]) => billId);
     case "RecallClaim": // none, but its Fund's draft, if one was made since, joins it (C3)
       return [];
+    case "UndoDeleteExpense": { // the bill a Move took from it moves back, as MoveBill's (N8)
+      const moved = expenses[command.expenseId]?.byMoveOf;
+      return moved ? [moved] : null;
+    }
     default:
       return null;
   }
 }
 
-/** The commands whose Bills' peers the core reads (Slice.peers): Payback links, and what would take a colleague's copy away. */
-const NEEDS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
+/** The commands that decide on who else holds the Actor's Bills (Slice.peers), so hold those Claimants' locks (ownersOf). */
+const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
+/** The commands whose Bills' peers the core reads (Slice.peers): LOCKS_PEERS, and what would take a colleague's copy away. */
+// ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
+const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
 const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
@@ -503,10 +552,11 @@ async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Pro
   return rows;
 }
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense"]);
+// MoveBill: an Expense Intake made from the moved bill goes with it only while it holds no payment proof (owner N8).
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "UndoDeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
-  const [count, expenseIds, claimIds = []] = await touches(tx, command);
+  const [count, expenseIds, claimIds = [], picking] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: NEEDS_DOCUMENTS.has(command.type), withDeleted: command.type === "UndoDeleteExpense" || command.type === "ReadNewerFile" });
@@ -623,8 +673,12 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const using = usingId ? Object.values(expenses).find((e) => e.bills.some((b) => b.id === usingId && b.newer)) : undefined;
   const newerFile = using?.bills.find((b) => b.id === usingId)?.newer?.checksum;
   const sameFile = restoring ? await heldElsewhere(tx, restoring) : using && newerFile ? await fileHolder(tx, using.claimantId, newerFile) : undefined;
+  const holders = picking?.map((h) => ({ billId: h.id, claimantId: h.claimantId }));
+  // Any command may end a Bill or change its total, number or file, which ends any pick of it (picksEnded): the copies
+  // passed over for its Expenses' Bills.
+  const passedOver = await passedOverOf(tx, Object.keys(expenses));
   const pointedAt = TAKES_ROWS.has(command.type) ? await pointedAtOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id))) : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(peers && { peers }), ...(holders && { holders }), ...(passedOver?.length && { passedOver }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -706,7 +760,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
   const asked = loaded.flatMap((expense) =>
     expense.bills
       .filter((b) => grouped.has(b.id))
-      .map((bill) => ({ expense, lift: saidDifferent(bill) ? bill.differentFor!.lines : [], held: { id: bill.id, claimantId: expense.claimantId, billNo: bill.billNo, paise: bill.amount?.paise ?? null, seller: { vendor: bill.vendor, gstin: bill.gstin }, checksum: bill.checksum ?? null } satisfies Held })),
+      .map((bill) => ({ expense, lift: saidDifferent(bill) ? bill.differentFor!.lines : [], share: bill.share?.paise ?? null, pickedInstead: bill.pickedInstead ?? null, held: { id: bill.id, claimantId: expense.claimantId, billNo: bill.billNo, paise: bill.amount?.paise ?? null, seller: { vendor: bill.vendor, gstin: bill.gstin }, checksum: bill.checksum ?? null } satisfies Held })),
   );
   if (!asked.length) return { duplicates: out, whose, lifted, ownLines };
   const amounts = [...new Set(asked.flatMap(({ held }) => (held.billNo !== null && held.paise !== null ? [held.paise] : [])))];
@@ -722,7 +776,7 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
   const linesOf = Map.groupBy(lines, (l) => l.paise);
   for (const group of groups) {
     const inGroup = new Set(group);
-    for (const { expense, held, lift } of asked.filter((a) => inGroup.has(a.held.id))) {
+    for (const { expense, share, pickedInstead, held, lift } of asked.filter((a) => inGroup.has(a.held.id))) {
       const { billNo, paise } = held;
       const matched = billNo === null || paise === null ? [] : (linesOf.get(paise) ?? []).filter((l) => compareBills({ billNo, paise, seller: held.seller }, { billNo: l.billNo, paise: l.paise, seller: null }) === "block");
       // An admin said it is a different bill from the one already claimed that it matches (owner P5a): the lines it was
@@ -737,17 +791,27 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
       // and its re-take never makes the say-so and the refusal take turns. Sorted: one match, one record (noteDocument).
       if (ledger.some(isOwn)) ownLines[held.id] = matched.filter(isOwn).map((l) => l.id).sort();
       const others = heldTwiceWith(held);
+      const across = others.filter((o) => o.claimantId !== expense.claimantId);
+      // Several people paid it (owner N18): every holder's share said and together within the bill, so each claims their
+      // own and no other holder's copy, on a Claim or not, blocks it. Never against a copy an admin picked: it claims the
+      // whole bill, so a holder who arrives after the pick is blocked as shared, and the picked copy by none of them.
+      const byShares = across.length > 0 && !across.some((o) => o.picked) && sharesFit([{ share, paise: held.paise }, ...across]);
+      const pickedHere = near.some((o) => o.id === held.id && o.picked);
+      // An admin picked another holder to claim it (owner N19): never claimed, whatever else matches.
+      const picked = pickedInstead ? others.find((o) => o.id === pickedInstead) : undefined;
       const found: Duplicate[] = [
+        ...(pickedInstead ? (["picked"] as const) : []),
         ...(ledger.length ? (["ledger"] as const) : []),
-        ...(others.some((o) => o.claimantId !== expense.claimantId) ? (["shared"] as const) : []),
-        ...(others.some((o) => o.claimId !== null || inGroup.has(o.id)) ? (["on_claim"] as const) : []),
+        ...(across.length && !byShares && !pickedHere ? (["shared"] as const) : []),
+        ...(others.some((o) => (o.claimId !== null || inGroup.has(o.id)) && !(byShares && o.claimantId !== expense.claimantId)) ? (["on_claim"] as const) : []),
       ];
       if (found.length) out[held.id] = found;
       // The first block's other Claimant, by name only: their Ledger line (imported history or a reimbursed Claim's) is
       // claimed; their Bill is claimed once on a submitted Claim, else held. The Claimant's own line names no one.
       const theirs = others.filter((o) => o.claimantId !== expense.claimantId && o.name);
       const claimed = theirs.find((o) => o.submitted);
-      if (ledger.length) {
+      if (picked?.name) whose[held.id] = { claimedBy: picked.name };
+      else if (ledger.length) {
         const name = ledger.some((l) => l.claimantId === expense.claimantId) ? null : ledger.find((l) => l.name)?.name;
         if (name) whose[held.id] = { claimedBy: name };
       } else if (claimed) whose[held.id] = { claimedBy: claimed.name! };
@@ -1013,6 +1077,7 @@ const SUBJECT = {
   link_as_payback: "billId",
   paid_you_back: "billId",
   newer_file: "billId",
+  shared_returned: "billId",
 } as const satisfies { [R in Exclude<AttentionItem["rule"], "needs_description">]: keyof Extract<AttentionItem, { rule: R }> };
 const subjectOf = (item: Exclude<AttentionItem, { rule: "needs_description" }>) => (item as Record<string, unknown>)[SUBJECT[item.rule]] as string;
 
@@ -1028,6 +1093,54 @@ async function expenseOf(tx: Tx, table: typeof bills | typeof refunds, id: strin
   if (!isUuid(id)) return [];
   return (await tx.select({ id: table.expenseId }).from(table).where(eq(table.id, id))).map((r) => r.id);
 }
+
+/**
+ * PickWhoClaims' other holders (owner N19): every live copy another Claimant holds of the picked Bill (heldTwice), and
+ * every copy passed over for it or for the copy picked before it, with that copy, so picking again moves the pick.
+ * Unscoped on purpose (design D6): only an admin's pick reaches them.
+ */
+async function holdersOf(tx: Tx, billId: string) {
+  if (!isUuid(billId)) return [];
+  const [picked] = await tx
+    .select({ id: bills.id, claimantId: expenses.claimantId, billNo: bills.billNo, paise: bills.amountPaise, seller: sellerColumns, checksum: documents.checksum, pickedInstead: bills.pickedInstead })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .leftJoin(documents, eq(documents.paperlessId, bills.paperlessId))
+    .where(and(eq(bills.id, billId), live));
+  if (!picked) return [];
+  const held = heldTwiceAmong(await liveBillsLike(tx, [picked]))(picked).filter((b) => b.claimantId !== picked.claimantId);
+  const anchors = [picked.id, ...(picked.pickedInstead ? [picked.pickedInstead] : [])];
+  const passed = await tx
+    .select({ id: bills.id, expenseId: bills.expenseId, claimantId: expenses.claimantId })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .where(and(or(inArray(bills.pickedInstead, anchors), inArray(bills.id, anchors)), live));
+  const all = [...held.map((b) => ({ id: b.id, expenseId: b.expenseId, claimantId: b.claimantId })), ...passed].filter((b) => b.id !== picked.id);
+  return [...new Map(all.map((b) => [b.id, b])).values()];
+}
+
+/** The live copies passed over for a Bill of these Expenses (BillPassedOver), each with its Claimant. Unscoped (design D6). */
+async function passedOverOf(tx: Tx, expenseIds: readonly string[]) {
+  const ids = expenseIds.filter(isUuid);
+  if (!ids.length) return [];
+  const picked = alias(bills, "picked_bills");
+  const rows = await tx
+    .select({ billId: bills.id, expenseId: bills.expenseId, claimantId: expenses.claimantId, pickedBillId: bills.pickedInstead })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .innerJoin(picked, eq(picked.id, bills.pickedInstead))
+    .where(and(inArray(picked.expenseId, ids), live));
+  return rows.map((r) => ({ ...r, pickedBillId: r.pickedBillId! }));
+}
+
+/**
+ * What a Bill's Claim line reads, for every read model that shows it: the amount less partial Refunds claimed net (O4) and
+ * the part a line Claimed without a bill already claims (N17), with its remark.
+ */
+const claimLine = (expense: ExpenseState, billId: string) => {
+  const { amount, remark } = claimable(expense, billId);
+  return { claimable: amount, claimRemark: remark };
+};
 
 /** An event would change a Claimant whose lock is not held (an admin moved the Bill after the owners were read): rerun. */
 class OwnersMoved extends Error {}
@@ -1052,6 +1165,10 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseClosed":
     case "ExpenseDeleted":
     case "ExpenseRestored":
+    case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
+    case "ClaimedOnSentLine":
+    case "SharedBillReturned":
     case "ExpenseRemainderWrittenOff":
     case "SmallWriteOffWithdrawn":
     case "PaybackLinked":
@@ -1083,6 +1200,10 @@ function entityOf(event: Event): [Entity, string] {
       return ["bill", event.billId];
     case "PaybackOffered":
     case "PaybackOfferCleared":
+    case "BillShareSet":
+    case "PickedToClaim":
+    case "BillPassedOver":
+    case "PickEnded":
     case "BillMerged":
     case "BillMergeUndone":
     case "DocumentKept":
@@ -1108,6 +1229,7 @@ function entityOf(event: Event): [Entity, string] {
     case "BillAddedToClaim":
     case "BillLeftOnClaim":
     case "PaidMoreSent":
+    case "CoverSent":
     case "DraftLineChanged":
       return ["bill", event.billId];
     case "RefundExpected":
@@ -1211,6 +1333,8 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose "${DIFFERENT_BILL_WORDS.action}".`,
   "blocked_duplicate: on_claim": () => `Dues didn't add it: its number and amount match another bill of its owner's already on a claim, so it would be claimed twice. ${NOT_TWICE}`,
   "blocked_duplicate: shared": () => `Dues didn't add it: its number and amount match a bill someone else in Dues already has. ${NOT_TWICE}`,
+  // picked comes only from a bill an admin chose another holder for (owner N19). Intake's new bills carry no pick, so this is a safety net.
+  "blocked_duplicate: picked": () => `Dues didn't add it: an admin chose another person to claim this bill, so it isn't claimed here. Nothing to do.`,
 };
 
 /** "bill B-12 (₹640.00)": a bill as the words name it, its amount after it when it has one (WORDS-22dec rules 1, 5). */
@@ -1343,13 +1467,20 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
       await tx.update(claims).set({ status: "draft", totalPaise: null }).where(eq(claims.id, event.claimId));
-      // Back on a draft, its Bills are claimed as their Expenses now stand (PaidMoreSent holds only while sent).
-      await tx.update(bills).set({ sentPaidMorePaise: null }).where(eq(bills.claimId, event.claimId));
+      // Back on a draft, its Bills are claimed as their Expenses now stand (PaidMoreSent and CoverSent hold only while sent).
+      await tx.update(bills).set({ sentPaidMorePaise: null, sentCoverPaise: null }).where(eq(bills.claimId, event.claimId));
       return;
     case "PaidMoreSent":
       await tx.update(bills).set({ sentPaidMorePaise: event.amount.paise }).where(eq(bills.id, event.billId));
       return;
+    case "CoverSent":
+      await tx.update(bills).set({ sentCoverPaise: event.amount.paise }).where(eq(bills.id, event.billId));
+      return;
     case "DraftLineChanged":
+    case "PaymentLeftWithoutBill":
+    case "SentLineDiffers":
+    case "ClaimedOnSentLine":
+    case "SharedBillReturned":
       return; // a listing only: the line is derived (D3)
     case "ClaimReimbursed":
       await tx.update(claims).set({ status: "reimbursed", reimbursedOn: event.reimbursedOn, receivedPaise: event.received.paise }).where(eq(claims.id, event.claimId));
@@ -1399,6 +1530,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
         movedOff: event.movedOff ?? null,
+        personAmountPaise: event.personAmount?.paise ?? null,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -1465,6 +1597,10 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(bills).set({ differentBy: event.by, differentFor: event.for, differentNotice: true }).where(eq(bills.id, event.billId));
       return;
     case "NoticeAcknowledged":
+      if (event.notice === "pick") {
+        await tx.update(bills).set({ pickNotice: null }).where(eq(bills.id, event.billId));
+        return;
+      }
       if (event.paperlessId !== undefined) {
         await tx.update(documentProblems).set({ notice: false }).where(and(eq(documentProblems.paperlessId, event.paperlessId), eq(documentProblems.billId, event.billId)));
         return;
@@ -1493,7 +1629,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, homeExpenseId: event.home ?? null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
@@ -1549,6 +1685,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
           ...(fulfilledOn && { fulfilledOn: fulfilledOn.to }),
           ...(vendor && { vendor: vendor.to }),
           ...(gstin && { gstin: gstin.to }),
+          ...(event.personAmount && { personAmountPaise: event.personAmount.paise }),
           differsFromDocument: event.differs,
         })
         .where(eq(bills.id, event.billId));
@@ -1634,11 +1771,23 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "ExpenseDeleted":
     case "ExpenseRestored":
-      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null }).where(eq(expenses.id, event.expenseId));
+      await tx.update(expenses).set({ deletedAt: event.type === "ExpenseDeleted" ? at : null, removedByMoveOf: (event.type === "ExpenseDeleted" && event.byMoveOf) || null }).where(eq(expenses.id, event.expenseId));
       return;
     case "PaybackOffered":
     case "PaybackOfferCleared":
       await tx.update(bills).set({ paybackOffered: event.type === "PaybackOffered" }).where(eq(bills.id, event.billId));
+      return;
+    case "BillShareSet":
+      await tx.update(bills).set({ sharePaise: event.share?.paise ?? null }).where(eq(bills.id, event.billId));
+      return;
+    case "PickedToClaim":
+      await tx.update(bills).set({ pickedInstead: null, pickNotice: "picked" }).where(eq(bills.id, event.billId));
+      return;
+    case "BillPassedOver":
+      await tx.update(bills).set({ pickedInstead: event.pickedBillId, pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" }).where(eq(bills.id, event.billId));
+      return;
+    case "PickEnded":
+      await tx.update(bills).set({ pickedInstead: null, pickNotice: "pick_ended" }).where(eq(bills.id, event.billId));
       return;
     case "BillMerged":
     case "BillMergeUndone":
@@ -1694,13 +1843,16 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
 
 // The audit insert meets a racing key first (audit_log_idempotency_key); idempotency_keys_pkey is kept as the backstop.
 // bills_on_claim_number: two Claimants put one Bill on a Claim at once (D5); the rerun sees the other's and is refused.
-// It is an exclusion constraint (migration 0038), so it fails with EXCLUSION_VIOLATION, the others with 23505.
+// It is an exclusion constraint (as migration 0046 last defined it), so it fails with EXCLUSION_VIOLATION, the others with 23505.
 // form_templates_sha256_unique: two admins store the same bytes at once; the rerun finds the other's file and stores nothing.
 const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number", "form_templates_sha256_unique"];
 const isKeyRace = (e: unknown) => {
   const cause = (e as { cause?: { code?: string; constraint?: string } })?.cause;
   return (cause?.code === "23505" || cause?.code === EXCLUSION_VIOLATION) && KEY_CONSTRAINTS.includes(cause.constraint ?? "");
 };
+
+// 40P01 deadlock_detected, 40001 serialization_failure: Postgres rolled the transaction back; a rerun may succeed.
+const isRetryable = (e: unknown) => ["40P01", "40001"].includes((e as { cause?: { code?: string } })?.cause?.code ?? "");
 
 /** What a command will do once its audit rows are in: the events, their audit entries and the writes, or a rejection. */
 type Staged =
@@ -2020,9 +2172,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
       try {
         return await attempt(actor, command, opts.idempotencyKey);
       } catch (e) {
-        // Two Actors raced on one new key, or a Bill changed owner before the lock: the transaction rolled back; rerun it.
+        // Two Actors raced on one new key, a Bill changed owner before the lock, or Postgres chose this transaction as a
+        // deadlock's or a serialization failure's victim: it rolled back whole; rerun it, deciding afresh (idempotent).
         // ponytail: 3 tries, then the error reaches the caller; a backoff or more tries if owners ever churn that fast.
-        if (tries < 3 && (isKeyRace(e) || e instanceof OwnersMoved)) continue;
+        if (tries < 3 && (isKeyRace(e) || isRetryable(e) || e instanceof OwnersMoved)) continue;
         throw e;
       }
     }
@@ -2256,13 +2409,16 @@ export function createBooks({ db, now, enqueue }: Deps) {
       // ponytail: openWarnings reads every Claimant's open Bills and every Ledger line on each call; index by amount and number
       // form if it slows. sharedBills reads only what the shown Bills could match.
       const { warnings, claimNames, onClaim } = await openWarnings(db);
-      const shared = await sharedBills(db, snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id))));
+      const billIds = snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id)));
+      const shared = await sharedBills(db, billIds);
+      const returned = await returnedCopies(db, billIds);
       const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
       const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
-      const others = [...new Set([...warnings, ...shared].map((w) => w.otherClaimantId))];
+      const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
       const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
       const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
-        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [] }, now, zone).map((item) =>
+        // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
+        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
           item.rule === "needs_description"
             ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
             : item.rule === "possible_duplicate"
@@ -2281,7 +2437,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
               : item.rule === "link_as_payback"
                 ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                   // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }) }
+                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
                 : item.rule === "paid_you_back"
                   ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                     // because they offered; the vendor is this Claimant's own.
@@ -2290,6 +2446,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
                     ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
                     : item.rule === "newer_file"
                       ? newerFileItem(item, claimantId, referenceOf(item.billId), referenceOf)
+                      : item.rule === "shared_returned"
+                      ? // Who returned it by name only, never their id or bill (PB4); the bill named is this Claimant's own.
+                        { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), returnedBy: names.get(item.returnedBy) ?? null, text: shareWords.returned(names.get(item.returnedBy) ?? null, referenceOf(item.billId)) }
                       : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
@@ -2366,6 +2525,31 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .leftJoin(claimantsTable, eq(claimantsTable.id, bills.differentBy))
         .where(and(ownExpenses(actor), live, eq(bills.differentNotice, true)))
         .orderBy(bills.reference);
+      // A pick's Notices (owner N19): passed over, with who claims it by name only (PB4); picked, with the admin who
+      // picked; or the pick ended, the copy picked gone.
+      const pickedBills = alias(bills, "picked_bills");
+      const pickedExpenses = alias(expenses, "picked_expenses");
+      const picks = await db
+        .select({ billId: bills.id, expenseId: bills.expenseId, reference: bills.reference, pick: bills.pickNotice, claimedBy: claimantsTable.name })
+        .from(bills)
+        .innerJoin(expenses, eq(expenses.id, bills.expenseId))
+        .leftJoin(pickedBills, eq(pickedBills.id, bills.pickedInstead))
+        .leftJoin(pickedExpenses, eq(pickedExpenses.id, pickedBills.expenseId))
+        .leftJoin(claimantsTable, eq(claimantsTable.id, pickedExpenses.claimantId))
+        .where(and(ownExpenses(actor), live, isNotNull(bills.pickNotice)))
+        .orderBy(bills.id);
+      // Who picked: the actor of the Bill's latest PickedToClaim, read from the audit log (D2), never stored.
+      const pickedIds = picks.filter((p) => p.pick === "picked").map((p) => p.billId);
+      const pickers = pickedIds.length
+        ? await db
+            .select({ billId: auditLog.entityId, name: claimantsTable.name, payload: auditLog.payload })
+            .from(auditLog)
+            .innerJoin(claimantsTable, eq(claimantsTable.id, auditLog.actorId))
+            .where(and(eq(auditLog.event, "PickedToClaim"), inArray(auditLog.entityId, pickedIds)))
+            .orderBy(auditLog.id)
+        : [];
+      // The latest last, so it wins; with the share it cleared (PickedToClaim.shareCleared), as they claim the whole bill now.
+      const pickedBy = new Map(pickers.map((r) => [r.billId, { name: r.name, shareCleared: (r.payload as { shareCleared?: Money } | null)?.shareCleared }]));
       return {
         ok: true as const,
         notices: [
@@ -2378,6 +2562,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
             expenseId,
             reference,
           })),
+          ...picks.map(({ pick, claimedBy, ...r }) =>
+            pick === "picked"
+              ? { notice: "picked_you" as const, title: "You claim this bill" as const, ...r, pickedBy: pickedBy.get(r.billId)?.name ?? null, ...(pickedBy.get(r.billId)?.shareCleared && { shareCleared: pickedBy.get(r.billId)!.shareCleared }) }
+              : pick === "pick_ended"
+                ? { notice: "pick_ended" as const, title: "The pick for this bill ended" as const, ...r }
+                : { notice: "picked_other" as const, title: "Someone else claims this bill" as const, ...r, claimedBy, ...(pick === "passed_over_off_draft" && { takenOffDraft: true as const }) },
+          ),
         ],
       };
     },
@@ -2450,7 +2641,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           notes: row.notes,
           duplicateNotes,
           source: row.source,
-          bills: billStates.map((b) => ({ b, line: claimable(state, b.id) })).map(({ b, line }) => ({
+          bills: billStates.map((b) => ({
             id: b.id,
             reference: b.reference,
             kind: b.kind,
@@ -2468,10 +2659,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
             fulfilledOn: b.fulfilledOn,
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
-            status: deriveBill(b),
-            // What its Claim line reads (O4): the amount less partial Refunds claimed net, and its remark.
-            claimable: line.amount,
-            claimRemark: line.remark,
+            status: shownBill(b),
+            ...claimLine(state, b.id),
           })),
           refunds: refundStates.map((r) => ({
             id: r.id,
@@ -2505,7 +2694,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ok: true as const,
         bills: read.bills.map(({ billId, ...asked }) => {
           const b = found.bills.find((x) => x.id === billId)!;
-          return { billId, reference: b.reference, amount: b.amount, status: deriveBill(b), ...asked }; // choices, and recallFirst on a submitted Claim
+          return { billId, reference: b.reference, amount: b.amount, status: shownBill(b), ...asked }; // choices, and recallFirst on a submitted Claim
         }),
         keepAtMost: read.keepAtMost,
         refunds: read.refunds.map((refundId) => {
@@ -2563,6 +2752,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
               differs: b.differs,
               fulfilledOn: b.fulfilledOn,
               status,
+              ...claimLine(state, b.id),
               commands,
             };
           }),

@@ -237,7 +237,7 @@ describe("Check match and Claim unpaid", () => {
     // Why no link can be made, instead of offer or waiting (orchestrator, 13 Dec 2026).
     expect(itemsFor({ shared: [shared[1]!] })).toEqual([expect.objectContaining({ next: "fix_expense" })]); // their yes would be refused (PB3)
     expect(itemsFor({ shared: [{ ...shared[0]!, otherPayback: true }] })).toEqual([expect.objectContaining({ next: "both_paybacks" })]);
-    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "three_holders" })]);
+    expect(itemsFor({ shared: [{ ...shared[0]!, otherHolders: 2 }] })).toEqual([expect.objectContaining({ next: "share_or_pick" })]);
     expect(itemsFor({ shared: [{ ...shared[1]!, otherPayback: false }] })).toEqual([expect.objectContaining({ next: "mark_payback" })]);
     expect(itemsFor({ shared: [{ ...shared[0]!, offered: true }] })).toEqual([expect.objectContaining({ next: "waiting" })]);
     // The payer's own Expense a draft or closed: the offer would be refused, so "can't link", not "offer".
@@ -390,5 +390,47 @@ describe("Ageing in the Claimant's zone", () => {
     const justAfterMidnight = new Date("2026-12-08T19:00:00Z");
     expect(itemsFor({ expenses: [expense({ paidOn: "2026-12-01" })] }, justAfterMidnight)).toMatchObject([{ rule: "goods_late", days: 8 }]);
     expect(attentionItems(snapshot({ expenses: [expense({ paidOn: "2026-12-01" })] }), justAfterMidnight, "UTC")).toEqual([]);
+  });
+});
+
+describe("a newcomer after a pick (PR #84 round 4 verify)", () => {
+  const r = (paise: number) => ({ paise, currency: "INR" as const });
+  const row = (otherClaimantId: string, picked: boolean) => ({
+    billId: "bJ", otherClaimantId, otherOffered: false, otherPayback: false, otherOpen: true, payback: false, offered: false, claimed: false,
+    otherHolders: 1, otherPayment: r(600000), vendor: "Sample Tools", ...(picked && { otherPicked: true }),
+    shares: { own: true, others: "none", left: r(600000), unsaid: ["B", "D"], fit: false },
+  });
+  it("is told an admin picked, whichever holder's row comes first (never asked to wait for shares that can't free it)", () => {
+    for (const shared of [[row("D", true), row("B", false)], [row("B", false), row("D", true)]]) {
+      const items = itemsFor({ shared } as unknown as Partial<AttentionSnapshot>);
+      expect(items.filter((i) => i.rule === "link_as_payback")).toEqual([expect.objectContaining({ billId: "bJ", next: "picked" })]);
+    }
+  });
+});
+
+describe("a shared bill another holder returned", () => {
+  const mine = (b: Partial<BillState> = {}, refunds: AttentionRefund[] = []) => expense({ kind: "shop", amount: rupees(300000), bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, amount: rupees(600000), share: rupees(300000), ...b })], refunds });
+  const returned = [{ billId: "b-1", returnedBy: "dexter" }];
+
+  it("Dexter recorded his copy as returned and Mickey's is still claimable: Mickey is asked to record his part, naming Dexter and the bill", () => {
+    expect(itemsFor({ expenses: [mine()], returned })).toEqual([{ rule: "shared_returned", title: "A bill you share was returned", billId: "b-1", returnedBy: "dexter" }]);
+    // On a Claim (draft or sent), still his to record.
+    expect(itemsFor({ expenses: [mine({ claim: "submitted", claimId: "c-1" })], returned }).map((i) => i.rule)).toEqual(["shared_returned"]);
+  });
+
+  it("gone once Mickey records his part: his copy returned, or any of it expected back", () => {
+    expect(itemsFor({ expenses: [mine({ cancelled: true })], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+    const back: AttentionRefund = { id: "r-1", billId: "b-1", amount: rupees(100000), reason: "partial", claimAs: "net", received: false, writtenOff: false, expectedSince: NOW };
+    expect(itemsFor({ expenses: [mine({}, [back])], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+  });
+
+  it("never an item Mickey can't act on: his copy already reimbursed, or his payment closed", () => {
+    expect(itemsFor({ expenses: [mine({ claim: "reimbursed", claimId: "c-1" })], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+    expect(itemsFor({ expenses: [{ ...mine(), closedReason: "written_off" as const }], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+  });
+
+  it("one item per bill, however many other holders returned theirs (Dexter and Dee Dee)", () => {
+    const both = [...returned, { billId: "b-1", returnedBy: "dee-dee" }];
+    expect(itemsFor({ expenses: [mine()], returned: both }).filter((i) => i.rule === "shared_returned")).toHaveLength(1);
   });
 });

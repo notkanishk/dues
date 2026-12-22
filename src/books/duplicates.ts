@@ -6,7 +6,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants, claims, documents, duplicatePairs, expenses, ledgerLines, live } from "@/src/db/schema";
 import { billNoForms, billSeller, compareBills, maySameSeller, normaliseBillNo, type Seller, vendorKey } from "./bill-numbers";
 import type { Tx } from "./books";
-import { type Actor, isAdmin, type Rejected, reject, rejectField } from "./core";
+import { type Actor, isAdmin, type Rejected, reject, rejectField, sharesFit } from "./core";
 import { isUuid } from "./funds";
 import { type Money, money } from "@/src/money/money";
 
@@ -255,6 +255,21 @@ export type SharedBill = DuplicateWarning & {
   readonly takenOffDraft?: boolean;
   /** Either side is on a submitted or reimbursed Claim: claimed already, so no link settles it (only the Claim guard's block). */
   readonly claimed: boolean;
+  /** The other side's share (SetBillShare's check, Slice.peers only; never shown): absent or null, none said. */
+  readonly otherShare?: Money | null;
+  /** The other side's copy is on a Claim, a draft included (SetBillShare's check, Slice.peers only; never shown). */
+  readonly otherOnClaim?: boolean;
+  /** An admin picked this side's copy to claim the whole bill (owner N19): it is asked nothing. */
+  readonly picked?: true;
+  /** An admin picked the other side's copy, and this side arrived after: blocked, told so (owner, 15 Dec 2026). */
+  readonly otherPicked?: true;
+  /**
+   * Shares (owner N18) among this copy's holders. own: this side said its share. others: none, some or all of the other
+   * holders said theirs. left: this copy's total less the others' shares (null: total unknown). unsaid: the other holders
+   * who have not said theirs, by id, sorted. fit: every share is said and they fit the bill, so nobody is blocked and no
+   * one is asked (the pair is kept for Slice.peers: a share's change is still bounded by the others). Absent: none read.
+   */
+  readonly shares?: { readonly own: boolean; readonly others: "none" | "some" | "all"; readonly left: Money | null; readonly unsaid: readonly string[]; readonly fit: boolean };
 };
 
 /**
@@ -265,7 +280,7 @@ export type SharedBill = DuplicateWarning & {
  * fileHolder); anyoneHoldsFile: the guard's, across Claimants.
  */
 export const uploaderHoldsFile = and(isNull(bills.cancelledAt), isNull(bills.mergedInto), isNull(expenses.duplicateOf), live);
-export const anyoneHoldsFile = and(uploaderHoldsFile, isNull(expenses.paidBackBy));
+export const anyoneHoldsFile = and(uploaderHoldsFile, isNull(expenses.paidBackBy), isNull(bills.pickedInstead));
 
 /** A Bill as the duplicate guard's block reads it: whose, its number, amount and seller, and its file's checksum. */
 export type Held = { readonly id: string; readonly claimantId: string; readonly billNo: string | null; readonly paise: number | null; readonly seller: Seller | null; readonly checksum: string | null };
@@ -317,15 +332,15 @@ export function heldTwiceAmong<T extends Held>(rows: readonly T[]) {
  * Every live Bill (anyoneHoldsFile) the guard could match with one of these: a numbered one of the same amount, or one holding
  * the same file. One read, unscoped on purpose (design D6), with what both the Claim guard and the Payback prompt need.
  */
-export async function liveBillsLike(q: Q, held: readonly Pick<Held, "billNo" | "paise" | "checksum">[]) {
+export async function liveBillsLike(q: Q, held: readonly Pick<Held, "billNo" | "paise" | "checksum">[], holds: SQL | undefined = anyoneHoldsFile) {
   const paise = [...new Set(held.flatMap((h) => (h.billNo !== null && h.paise !== null ? [h.paise] : [])))];
   const sums = [...new Set(held.flatMap((h) => h.checksum ?? []))];
   // One array parameter each (= any), so a long list never runs into Postgres's parameter limit.
   return paise.length || sums.length
-    ? liveBills(q, or(paise.length ? and(isNotNull(bills.billNo), sql`${bills.amountPaise} = any(${sql.param(paise)}::bigint[])`) : undefined, sums.length ? sql`${documents.checksum} = any(${sql.param(sums)}::text[])` : undefined))
+    ? liveBills(q, or(paise.length ? and(isNotNull(bills.billNo), sql`${bills.amountPaise} = any(${sql.param(paise)}::bigint[])`) : undefined, sums.length ? sql`${documents.checksum} = any(${sql.param(sums)}::text[])` : undefined), holds)
     : [];
 }
-const liveBills = (q: Q, where: SQL | undefined) =>
+const liveBills = (q: Q, where: SQL | undefined, holds: SQL | undefined = anyoneHoldsFile) =>
   q
     .select({
       id: bills.id,
@@ -343,21 +358,24 @@ const liveBills = (q: Q, where: SQL | undefined) =>
       vendor: vendorOrPayee,
       payment: expenses.amountPaise,
       currency: expenses.currency,
+      share: bills.sharePaise,
       open: sql<boolean>`not ${expenses.draft} and ${expenses.closedReason} is null`,
+      // An admin picked this copy to claim the bill (owner N19): a live copy is passed over for it.
+      picked: sql<boolean>`exists (select 1 from bills p join expenses pe on pe.id = p.expense_id where p.picked_instead = ${bills.id} and pe.deleted_at is null)`,
     })
     .from(bills)
     .innerJoin(expenses, eq(bills.expenseId, expenses.id))
     .leftJoin(documents, eq(documents.paperlessId, bills.paperlessId))
     .leftJoin(claims, eq(claims.id, bills.claimId))
     .leftJoin(claimants, eq(claimants.id, expenses.claimantId))
-    .where(and(where, anyoneHoldsFile));
+    .where(and(where, holds));
 
 /**
  * Each of these Bills another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the guard blocks
  * on (heldTwice), as the Claim guard's `shared` block reads them (books.ts duplicatesOf). One entry for each of these
  * Bills' sides, so each is asked. Unscoped on purpose (design D6). A linked pair's merged copy sits on a paid-back Expense,
  * so it is never here (paybacks "Payback is not a duplicate"); nor is a Same thing's merged copy, or a Bill left on the
- * Expense it closed as a duplicate.
+ * Expense it closed as a duplicate. A pair whose shares fit is here, marked (shares.fit): blocked by nothing, asked nothing.
  */
 // ponytail: three reads per call (these Bills, what they match, what those match, for otherHolders), each by amount or
 // checksum (documents_checksum_idx), bounded by the Bills asked about; Home's and the attention list's Everyone view asks
@@ -374,8 +392,17 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
     if (!holdersOf.has(b.id)) holdersOf.set(b.id, new Set(pairsOf(b).map((c) => c.claimantId)).size);
     return holdersOf.get(b.id)!;
   };
-  const out = asked.flatMap((a) =>
-    pairsOf(a).map(
+  const out = asked.flatMap((a) => {
+    const pairs = pairsOf(a);
+    const said = pairs.filter((b) => b.share !== null);
+    const shares = {
+      own: a.share !== null,
+      others: said.length === 0 ? ("none" as const) : said.length === pairs.length ? ("all" as const) : ("some" as const),
+      left: money(a.paise === null ? null : a.paise - said.reduce((t, b) => t + b.share!, 0), a.currency),
+      unsaid: [...new Set(pairs.filter((b) => b.share === null).map((b) => b.claimantId))].sort(),
+      fit: sharesFit([a, ...pairs]), // each claims their own share
+    };
+    return pairs.map(
       (b): Omit<SharedBill, "takenOffDraft"> => ({
         billId: a.id,
         claimantId: a.claimantId,
@@ -390,12 +417,29 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
         otherPayment: money(b.payment, b.currency),
         otherHolders: holders(b),
         claimed: a.submitted || b.submitted,
+        otherShare: money(b.share, b.currency),
+        otherOnClaim: b.claimId !== null,
+        shares,
+        ...(a.picked && { picked: true as const }),
+        ...(b.picked && { otherPicked: true as const }),
       }),
-    ),
-  );
+    );
+  });
   const expenseOf = new Map([...asked, ...rows].map((r) => [r.id, r.expenseId]));
   const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: expenseOf.get(p.billId)!, otherExpenseId: expenseOf.get(p.otherId)! })));
   return out.map((p, i) => ({ ...p, takenOffDraft: off[i]! })).sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
+}
+
+/**
+ * Each of these Bills, still live, whose copy another Claimant recorded as returned (ReturnBill, or the rest of it back): this
+ * Bill and who returned theirs, by id. Matched as the guard matches two holders' copies (heldTwice). Unscoped on purpose
+ * (design D6): only that someone returned it, and who, ever reaches the other holder (reminders "shared_returned").
+ */
+export async function returnedCopies(q: Q, billIds: readonly string[]): Promise<{ billId: string; returnedBy: string }[]> {
+  if (!billIds.length) return [];
+  const asked = await liveBills(q, sql`${bills.id} = any(${sql.param([...billIds])}::uuid[])`);
+  const returned = heldTwiceAmong(await liveBillsLike(q, asked, and(eq(bills.cancelReason, "returned"), isNull(bills.mergedInto), isNull(expenses.duplicateOf), live)));
+  return asked.flatMap((a) => returned(a).filter((b) => b.claimantId !== a.claimantId).map((b) => ({ billId: a.id, returnedBy: b.claimantId })));
 }
 
 /**
