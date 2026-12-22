@@ -7,6 +7,7 @@ import { claimants } from "@/src/claimants";
 import { db } from "@/src/db";
 import { enqueueTo } from "@/src/reactions/paperless";
 import { readExpenses } from "./act";
+import { sum } from "@/src/money/money";
 import { type Books, type ClaimRead, expenseIdsFor, type HomeView, homeView } from "./view";
 
 /** Home's Books: commands write their follow-up jobs to the real queue, as an admin's action does. */
@@ -38,7 +39,7 @@ export async function readHome(books: Books, actor: Actor, profile: { readonly n
   const claimIds = [...home.filedAwaitingMoney.map((c) => c.claimId), ...items.flatMap((i) => (i.rule === "claim_unpaid" ? [i.claimId] : []))];
   const claims = new Map(
     (await Promise.all([...new Set(claimIds)].map((id) => books.claim(actor, id)))).flatMap((r): [string, ClaimRead][] =>
-      r.ok ? [[r.claim.id, { id: r.claim.id, label: r.claim.label, fundId: r.claim.fundId, total: r.claim.total, bills: r.claim.lines.length, submittedOn: r.claim.submittedOn }]] : [],
+      r.ok ? [[r.claim.id, { id: r.claim.id, label: r.claim.label, fundId: r.claim.fundId, total: r.claim.total, exact: sum(r.claim.lines.map((l) => l.amount)), bills: r.claim.lines.length, submittedOn: r.claim.submittedOn }]] : [],
     ),
   );
   const { ok: _ok, ...lists } = home;

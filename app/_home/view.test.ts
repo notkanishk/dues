@@ -170,6 +170,22 @@ describe("Advance and lists", () => {
     expect(v.advances[0].parts.ready).toBe(64_025);
   });
 
+  it("R5: Sent is the claim's exact lines, not its rounded-up total, so the parts foot to the paisa", () => {
+    const claims = new Map([["k-1", { id: "k-1", label: "2026/December1", fundId: "f-1", total: p(236_100), exact: p(236_025), bills: 1, submittedOn: "2026-12-04" }]]);
+    const v = homeView(raw([], { claims, home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [{ claimId: "k-1" }] } as never }));
+    expect(v.advances[0].amounts.sent.paise).toBe(236_025);
+    expect(v.sent[0].amount?.paise).toBe(236_100);
+  });
+  it("R5: what Out holds beyond the three lists is said under the tube, never dropped; none when it foots", () => {
+    const gap = homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never })).advances[0];
+    expect(gap.gap && W.plain(gap.gap)).toBe("₹200.00 of what's out is on none of these lists: a refund still to come, a claim paid short, or a closed payment.");
+    const over = file({ bills: [{ billId: "b-1", block: null, amount: p(30_000), estimated: false }] });
+    const more = homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never, home: { waitingForInvoice: [], readyToFile: [over], filedAwaitingMoney: [] } as never })).advances[0];
+    expect(more.gap && W.plain(more.gap)).toBe("Your bills come to ₹100.00 more than you paid; the claim asks for the bills.");
+    const even = file({ bills: [{ billId: "b-1", block: null, amount: p(20_000), estimated: false }] });
+    expect(homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never, home: { waitingForInvoice: [], readyToFile: [even], filedAwaitingMoney: [] } as never })).advances[0].gap).toBeNull();
+  });
+
   it("15: the tube's boundaries match the board at 350 for the amber day", () => {
     expect(bounds(350, { left: 6800, waiting: 9170, ready: 9185, sent: 24845 })).toEqual([0, 48, 112, 176, 350]);
     expect(segments(bounds(350, { left: 50000, waiting: 0, ready: 0, sent: 0 }), 8, false).map((s) => s.cls)).toEqual(["lit", "em"]);

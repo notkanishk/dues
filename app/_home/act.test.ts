@@ -141,6 +141,13 @@ describe("round 3, A3: a bill that waits for less or more says by how much", () 
     expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, refs, "now").map(W.plain)).toEqual(["E-1 waits for ₹200.25 less.", "E-1 waits for ₹10.25 more."]);
     expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, refs, "past").map(W.plain)).toEqual(["E-1 now waits for ₹200.25 less.", "E-1 now waits for ₹10.25 more."]);
   });
+  it("R5: a bill that waits again starts from nothing: the next move says how much it now waits for, more", () => {
+    const events = [
+      { type: "ExpectedBillReopened", ...at },
+      { type: "ExpectedBillIncreased", ...at, amount: rs(200_000) },
+    ] as never;
+    expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, refs, "now").map(W.plain)).toEqual(["E-1 waits for its bill again.", "E-1 waits for ₹2,000.00 more."]);
+  });
   it("with no amount from before, it says the new amount as the amount, never as a difference", () => {
     const events = [{ type: "ExpectedBillReduced", ...at, amount: rs(29_975) }] as never;
     expect(changesBeyond({ type: "ConfirmMatch", billId: "b-9" }, events, { ...refs, billAmount: () => null }, "now").map(W.plain)).toEqual(["E-1 waits for ₹299.75 for its bill."]);

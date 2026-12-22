@@ -13,7 +13,8 @@ export type NoticeRead = Ok<ReturnType<Books["notices"]>>["notices"][number];
 export type HomeRead = Omit<Ok<ReturnType<Books["home"]>>, "ok">;
 export type AdvanceRead = Ok<ReturnType<Books["advances"]>>["advances"][number];
 export type ExpenseRead = Ok<ReturnType<Books["expense"]>>["expense"];
-export type ClaimRead = { readonly id: string; readonly label: string; readonly fundId: string; readonly total: Money | null; readonly bills: number; readonly submittedOn: string | null };
+/** total: rounded up, as the claim shows it; exact: its lines to the paisa, for the tube. */
+export type ClaimRead = { readonly id: string; readonly label: string; readonly fundId: string; readonly total: Money | null; readonly exact: Money | null; readonly bills: number; readonly submittedOn: string | null };
 export type PromptRead = Omit<Ok<ReturnType<Books["prompt"]>>, "ok">;
 
 /** The only commands Home sends (the server action checks every one again). */
@@ -30,7 +31,7 @@ export type WhatForPay = { readonly expenseId: string; readonly reference: strin
 /** A Needs-you row. No row opens a page yet (owner question 4: those pages do not exist), so none carries a link. */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
-export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money } };
+export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
 export type WaitRow = { readonly key: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
@@ -253,16 +254,19 @@ export function homeView(raw: Raw): HomeView {
     const claim = raw.claims.get(c.claimId);
     if (!claim) return [];
     const on = claim.submittedOn ?? raw.today;
-    return [{ key: c.claimId, fundId: claim.fundId, label: claim.label, days: days(on, raw.today), line: W.sentFrom(fundName.get(claim.fundId) ?? "", claim.bills), amount: claim.total, on: shortDate(on) }];
+    return [{ key: c.claimId, fundId: claim.fundId, label: claim.label, days: days(on, raw.today), line: W.sentFrom(fundName.get(claim.fundId) ?? "", claim.bills), amount: claim.total, exact: claim.exact ?? claim.total, on: shortDate(on) }];
   });
 
   const advances = raw.advances.flatMap((a): AdvanceView[] => {
     if (a.state === "hidden" || !a.total || !a.left) return []; // no advance on this Fund: no block
     const w = totalOf(waiting.filter((r) => r.fundId === a.fundId).map((r) => r.amount));
     const r = totalOf(ready.filter((x) => x.fundId === a.fundId).map((x) => x.exact));
-    const s = totalOf(sent.filter((x) => x.fundId === a.fundId).map((x) => x.amount));
-    // ponytail: the tube splits left + the three lists; "Out" is the advance's own (total less left), so a payment on no list
-    // (closed, written off) is in Out but not drawn. A segment per such reason if the owner wants Out drawn whole.
+    const s = totalOf(sent.filter((x) => x.fundId === a.fundId).map((x) => x.exact));
+    // ponytail: the tube splits left + the three lists; "Out" is the advance's own (total less left). What Out holds beyond
+    // them (a refund to come, a claim paid short, a closed payment; or bills above what was paid) is said under the tube, not
+    // drawn. A segment per reason if the owner wants Out drawn whole.
+    const out = minus(a.total, a.left);
+    const off = out.paise - (w.paise + r.paise + s.paise);
     return [
       {
         fundId: a.fundId,
@@ -272,7 +276,8 @@ export function homeView(raw: Raw): HomeView {
         total: a.total,
         line: W.advanceLine(a.left, a.total),
         parts: { left: a.left.paise, waiting: w.paise, ready: r.paise, sent: s.paise },
-        amounts: { waiting: w, ready: r, sent: s, out: minus(a.total, a.left) },
+        amounts: { waiting: w, ready: r, sent: s, out },
+        gap: off === 0 ? null : W.outGap({ ...out, paise: off }),
       },
     ];
   });
@@ -285,7 +290,7 @@ export function homeView(raw: Raw): HomeView {
     advances,
     waiting: waiting.map(({ fundId: _f, ...w }) => w),
     ready: ready.map(({ fundId: _f, exact: _x, ...r }) => r),
-    sent: sent.map(({ fundId: _f, ...s }) => s),
+    sent: sent.map(({ fundId: _f, exact: _x, ...s }) => s),
     sheet: {
       funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name })),
       fundId: raw.prompt.preselectedFundId,

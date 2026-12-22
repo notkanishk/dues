@@ -67,6 +67,8 @@ export function changesBeyond(command: HomeCommand, events: Events, refs: W.Refs
   const amounts = new Map<string, Money | null>(); // each Bill's amount as the events move it, from what it was before
   return events.flatMap((e) => {
     let was: Money | null = null;
+    // A bill that waits again waits from nothing: its next move says how much it now waits for.
+    if (e.type === "ExpectedBillReopened") amounts.set(e.billId, { paise: 0, currency: "INR" });
     if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
       was = amounts.has(e.billId) ? amounts.get(e.billId)! : (refs.billAmount?.(e.billId) ?? null);
       amounts.set(e.billId, e.amount);

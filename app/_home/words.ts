@@ -61,6 +61,12 @@ export const advanceLine = (left: Money, total: Money): Line => {
   return [`${pct}% left of `, amountPart(total)];
 };
 
+/** Under the tube when the lists don't add up to what's out (positive: Out holds more; negative: the bills ask for more). Draft words. */
+export const outGap = (off: Money): Line =>
+  off.paise > 0
+    ? [amountPart(off), " of what's out is on none of these lists: a refund still to come, a claim paid short, or a closed payment."]
+    : ["Your bills come to ", amountPart({ ...off, paise: -off.paise }), " more than you paid; the claim asks for the bills."];
+
 // ---- Add buttons and the two sheets (Q4; spec drafts) ----
 export const PAYMENT = "Payment";
 export const PAYMENT_NO_BILL = "Payment with no bill"; // #7

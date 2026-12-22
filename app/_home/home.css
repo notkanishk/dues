@@ -74,6 +74,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .hdr.s1 > .g { margin: 0 3px; } /* polish 3: the 16px glyph centred in a 22px lead, words at outer + 30 (under "Dues") */
 .home .ttl18 { font: 600 18px/1.3 var(--f-n); }
 .home .fine { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; }
+.home .adv .gap { margin: 12px 0 0; text-wrap: balance; }
 .home .lbl { font: 600 12.5px/1.4 var(--f-t); color: var(--ink-2); }
 .home .m { font-family: var(--f-m); font-stretch: 87.5%; font-size: .86em; font-weight: 500; letter-spacing: 0; }
 .home .g { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; display: block; }

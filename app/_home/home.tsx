@@ -798,6 +798,11 @@ function Advance({ a }: { a: AdvanceView }) {
           </div>
         </div>
       </div>
+      {a.gap && (
+        <p className="fine gap">
+          <Say l={a.gap} />
+        </p>
+      )}
     </section>
   );
 }
