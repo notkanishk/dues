@@ -988,6 +988,7 @@ function entityOf(event: Event): [Entity, string] {
     case "PaymentLeftWithoutBill":
     case "SentLineDiffers":
     case "EntryLineHeldBack":
+    case "ClaimedOnSentLine":
     case "ExpenseRemainderWrittenOff":
     case "SmallWriteOffWithdrawn":
     case "PaybackLinked":
@@ -1131,6 +1132,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "PaymentLeftWithoutBill":
     case "SentLineDiffers":
     case "EntryLineHeldBack":
+    case "ClaimedOnSentLine":
       return; // a listing only: the line is derived (D3)
     case "ClaimReimbursed":
       await tx.update(claims).set({ status: "reimbursed", reimbursedOn: event.reimbursedOn, receivedPaise: event.received.paise }).where(eq(claims.id, event.claimId));

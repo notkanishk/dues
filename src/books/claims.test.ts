@@ -1381,4 +1381,16 @@ describe("Money answers, 15 Dec 2026", () => {
     expect(ok(await books.execute(mickey, undo)).events).toContainEqual(back);
     expect(await expenseOf(mickey, own.expenseId)).toMatchObject({ openAmount: rupees(0), bills: [expect.objectContaining({ id: added.billId, claimable: rupees(87000) })] });
   });
+
+  it("P6 (22 Dec): a cash line moved onto a cash entry whose own line another line used up takes ₹0.00, stored; moved back it gives back nothing and each entry claims its own", async () => {
+    const mickey = claimant();
+    const [a, b, c] = [await entry(mickey, 250000), await entry(mickey, 250000), await entry(mickey, 30000)];
+    expect(ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillCancelled", billId: a.billId, expenseId: a.expenseId, reason: "used_up" });
+    expect(ok(await books.execute(mickey, { type: "MoveBill", billId: c.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillMoved", billId: c.billId, fromExpenseId: c.expenseId, toExpenseId: a.expenseId, entryTaken: rupees(0) });
+    expect(await db.select({ entryTakenPaise: bills.entryTakenPaise }).from(bills).where(eq(bills.id, c.billId))).toEqual([{ entryTakenPaise: 0 }]);
+    expect(await expenseOf(mickey, a.expenseId)).toMatchObject({ openAmount: rupees(-30000) });
+    const back = ok(await books.execute(mickey, { type: "MoveBill", billId: c.billId, toExpenseId: c.expenseId })).events;
+    expect(back.filter((e) => "billId" in e && e.billId === a.billId)).toEqual([]);
+    expect([await expenseOf(mickey, a.expenseId), await expenseOf(mickey, c.expenseId)]).toMatchObject([{ openAmount: rupees(0) }, { openAmount: rupees(0) }]);
+  });
 });

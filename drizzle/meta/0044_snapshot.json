@@ -539,7 +539,7 @@
         },
         "bills_entry_taken": {
           "name": "bills_entry_taken",
-          "value": "\"bills\".\"entry_taken_paise\" is null or \"bills\".\"entry_taken_paise\" > 0"
+          "value": "\"bills\".\"entry_taken_paise\" is null or \"bills\".\"entry_taken_paise\" >= 0"
         },
         "bills_confirmed_fields": {
           "name": "bills_confirmed_fields",
