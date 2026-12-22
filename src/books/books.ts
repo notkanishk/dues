@@ -1231,7 +1231,7 @@ export const NEWER_FILE_WORDS = {
   refused: (why: NewerFileRefusal["why"], other?: string) =>
     why === "too_big"
       ? `Dues didn't use the newer file: it is over ${MAX_MB} MB, the most Dues reads. The first file stays. To use a smaller copy, add it to the same document in Paperless as a new version; or choose "Keep the first file" to clear this.`
-      : `${why === "same_file" ? `Dues didn't use the newer file: it is the same file as ${other ?? "another of your bills"}, already in Dues.` : "Dues didn't use the newer file: its number and amount match a bill you already claimed, so it would be claimed twice."} The first file stays. Choose "Keep the first file" to clear this.`,
+      : `${why === "same_file" ? `Dues didn't use the newer file: it is the same file as ${other ?? "another bill"}, already in Dues.` : "Dues didn't use the newer file: its number and amount match a bill already claimed, so it would be claimed twice."} The first file stays. Choose "Keep the first file" to clear this.`,
   admin: (bill: string, paperlessId: number, name: string) => ({
     title: `Newer file for ${name}'s ${bill}`,
     text: `${name}'s ${bill} is on a claim already sent, so Dues keeps the first file on it and didn't swap in the newer file of Paperless document #${paperlessId}. ${name} is told. Nothing for you to do.`,

@@ -1057,7 +1057,7 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     expect(more).toEqual([]);
     expect(item).toMatchObject({
       title: `Bill ${bill.reference} (₹648.00) keeps its first file`,
-      text: 'Dues didn\'t use the newer file: its number and amount match a bill you already claimed, so it would be claimed twice. The first file stays. Choose "Keep the first file" to clear this.',
+      text: 'Dues didn\'t use the newer file: its number and amount match a bill already claimed, so it would be claimed twice. The first file stays. Choose "Keep the first file" to clear this.',
       choices: ["Keep the first file"],
     });
     expect(await adminKept(bill.id)).toEqual([
