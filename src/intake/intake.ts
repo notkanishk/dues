@@ -77,7 +77,7 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
       if (outcome.kind === "deferred") await books.setReaderSignedOut(true);
       // The same file twice: the admin's note names the Bill that holds it, and its Claimant is told (a Notice).
       if (outcome.kind === "rejected" && outcome.blocker === "file" && outcome.billIds?.[0]) await books.documentHeldBy(paperlessId, outcome.billIds[0]);
-      else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred") await books.documentNotTaken(paperlessId, outcome.kind === "rejected" ? refused(outcome) : outcome.reason, seen.claimantId ?? null, (outcome.kind === "rejected" && outcome.differentFor) || null);
+      else if (outcome.kind === "parked" || outcome.kind === "rejected" || outcome.kind === "deferred") await books.documentNotTaken(paperlessId, outcome.kind === "rejected" ? refused(outcome) : outcome.reason, seen.claimantId ?? null, outcome.kind === "rejected" ? (outcome.differentFor ?? null) : undefined);
       return outcome;
     },
   };

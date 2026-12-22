@@ -1046,7 +1046,8 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
     await handle(id);
     const bill = await billOf(id);
     const first = await docOf(id);
-    await db.insert(ledgerLines).values({ claimantId: actor.claimantId, claimName: "2026/November1", billNo: no, amountPaise: 64900, source: "import" });
+    // A colleague's claimed bill: the admin's words never say Dexter claimed it.
+    await db.insert(ledgerLines).values({ claimantId: (await claimant(undefined, "Courage")).actor.claimantId, claimName: "2026/November1", billNo: no, amountPaise: 64900, source: "import" });
     const { checksum } = newerFile(id, shop("649", no));
     await handle(id);
     ok(await books.execute(actor, { type: "UseNewerFile", billId: bill.id }));
@@ -1061,7 +1062,7 @@ describe("Intake: a newer file for a bill Dues already took (owner P13, N11; 22 
       choices: ["Keep the first file"],
     });
     expect(await adminKept(bill.id)).toEqual([
-      expect.objectContaining({ text: `Dues didn't use the newer file of Paperless document #${id} for Dexter's bill ${bill.reference} (₹648.00): its number and amount match a bill Dexter already claimed. The first file stays, and Dexter is told. Nothing for you to do.` }),
+      expect.objectContaining({ text: `Dues didn't use the newer file of Paperless document #${id} for Dexter's bill ${bill.reference} (₹648.00): its number and amount match a bill already claimed. The first file stays, and Dexter is told. Nothing for you to do.` }),
     ]);
     ok(await books.execute(actor, { type: "KeepFirstFile", billId: bill.id }));
     expect(await itemsOf(actor)).toEqual([]);
@@ -1208,6 +1209,32 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
     ok(await books.differentBill(admin, id, { confirm: true }));
     expect(await handle(id)).toMatchObject({ kind: "rejected", blocker: "on_claim" });
     expect(await problemOf(id)).toBe("blocked_duplicate: on_claim");
+  });
+
+  it("the say-so outlasts a wait for the reader: signed out at re-take, it is taken once read", async () => {
+    const { id, billId } = await refused();
+    ok(await books.differentBill(admin, id, { confirm: true }));
+    await db.delete(readings).where(eq(readings.paperlessId, id)); // its reading is not kept (a new reader model): read again
+    const signedOut = createIntake({ books, readings: createReadings(db), claimantsFor, paperless, reader: reader({ source: SCRIPTED, extract: async () => ({ status: "refused" }) }), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    try {
+      expect(await signedOut.handleDocument(id)).toEqual({ kind: "deferred", reason: "signed_out" });
+    } finally {
+      await books.setReaderSignedOut(false);
+    }
+    await books.queueAwaitingReader();
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect((await db.select().from(bills).where(eq(bills.id, billId)))[0]).toMatchObject({ paperlessId: id, differentBy: admin.claimantId });
+  });
+
+  it("a claimed bill of hers imported between refusal and re-take is noted with the first: one more say-so takes it in", async () => {
+    const { actor, id, no, line } = await refused();
+    ok(await books.differentBill(admin, id, { confirm: true }));
+    const [second] = await db.insert(ledgerLines).values({ claimantId: actor.claimantId, claimName: "2026/November2", billNo: no, amountPaise: 77000, source: "import" }).returning({ id: ledgerLines.id });
+    expect(await handle(id)).toMatchObject({ kind: "rejected", blocker: "ledger" });
+    const [noted] = await db.select({ for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, id));
+    expect(noted?.for?.lines).toEqual([line, second!.id].sort());
+    ok(await books.differentBill(admin, id, { confirm: true }));
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
   });
 
   it("lists what it will do before it is confirmed, then takes the document in, names the admin, and tells the person", async () => {

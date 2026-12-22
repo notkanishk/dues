@@ -729,8 +729,10 @@ async function duplicatesOf(q: NodePgDatabase | Tx, loaded: readonly ExpenseStat
       // said for block no more while it has the number and amount said for (saidDifferent); every other line still does.
       const ledger = matched.filter((l) => !lift.includes(l.id));
       if (matched.length > ledger.length) lifted[held.id] = matched.filter((l) => lift.includes(l.id)).map((l) => l.id).sort();
-      const mine = ledger.filter((l) => l.claimantId === expense.claimantId).map((l) => l.id).sort(); // sorted: one match, one record (noteDocument)
-      if (mine.length) ownLines[held.id] = mine;
+      // Every own line it matches, the lifted ones too: a say-so then covers them all, so a line added between a refusal
+      // and its re-take never makes the say-so and the refusal take turns. Sorted: one match, one record (noteDocument).
+      const isOwn = (l: { claimantId: string }) => l.claimantId === expense.claimantId;
+      if (ledger.some(isOwn)) ownLines[held.id] = matched.filter(isOwn).map((l) => l.id).sort();
       const others = heldTwiceWith(held);
       const found: Duplicate[] = [
         ...(ledger.length ? (["ledger"] as const) : []),
@@ -1203,7 +1205,7 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   "validation: total": BAD_AMOUNT,
   // LogDocument refuses a duplicate only on the bill an Expense ID puts on an entry on a Claim (core.ts logDocument), and
   // only the Claimant's own copy: another Claimant's is taken. Blocks are near-certain matches (duplicate-guard).
-  "blocked_duplicate: ledger": (_id, name) => `Dues didn't add it: its number and amount match a bill ${name ?? "its owner"} already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose "${DIFFERENT_BILL_WORDS.action}".`,
+  "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose "${DIFFERENT_BILL_WORDS.action}".`,
   "blocked_duplicate: on_claim": () => `Dues didn't add it: its number and amount match another bill of its owner's already on a claim, so it would be claimed twice. ${NOT_TWICE}`,
   "blocked_duplicate: shared": () => `Dues didn't add it: its number and amount match a bill someone else in Dues already has. ${NOT_TWICE}`,
 };
@@ -1238,7 +1240,7 @@ export const NEWER_FILE_WORDS = {
   }),
   adminRefused: (bill: string, paperlessId: number, name: string, why: NewerFileRefusal["why"]) => ({
     title: `Newer file not used for ${name}'s ${bill}`,
-    text: `Dues didn't use the newer file of Paperless document #${paperlessId} for ${name}'s ${bill}: ${why === "same_file" ? `it is the same file as another of ${name}'s bills` : why === "too_big" ? `it is over ${MAX_MB} MB, the most Dues reads` : `its number and amount match a bill ${name} already claimed`}. The first file stays, and ${name} is told. Nothing for you to do.`,
+    text: `Dues didn't use the newer file of Paperless document #${paperlessId} for ${name}'s ${bill}: ${why === "same_file" ? `it is the same file as another of ${name}'s bills` : why === "too_big" ? `it is over ${MAX_MB} MB, the most Dues reads` : "its number and amount match a bill already claimed"}. The first file stays, and ${name} is told. Nothing for you to do.`,
   }),
 } as const;
 
@@ -1288,15 +1290,19 @@ export function documentNote({ paperlessId, reason, heldBy, name = null }: { pap
  * Expense has it (a late job's note never lands on a document already logged). heldBy: the same file twice, the Bill that
  * holds the file, whose Claimant gets a Notice: raised once per holding Bill, so a repeat after it was acknowledged stays quiet.
  */
-async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason: DocumentReason, at: Date, { unlessTaken = false, heldBy = null as string | null, claimantId = null as string | null, differentFor = null as DifferentFor | null } = {}) {
-  // An admin's say-so (different_by) stands only for the match it was said for: noted again for another match, it goes.
+async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason: DocumentReason, at: Date, { unlessTaken = false, heldBy = null as string | null, claimantId = null as string | null, differentFor = undefined as DifferentFor | null | undefined } = {}) {
+  // An admin's say-so (different_by) stands only for the match it was said for: a refusal noted for another match (or
+  // none: differentFor null) ends it. A note that judged no match (differentFor undefined: waiting for the reader,
+  // parked, failed, the same file) keeps both, so the say-so holds when the document is taken again.
+  const judged = differentFor !== undefined;
   await q.execute(sql`
     insert into ${documentProblems} (paperless_id, reason, updated_at, bill_id, notice, claimant_id, different_for)
-    select ${paperlessId}, ${reason}, ${at.toISOString()}, ${heldBy}::uuid, ${heldBy !== null}, ${claimantId}::uuid, ${differentFor === null ? null : JSON.stringify(differentFor)}::jsonb
+    select ${paperlessId}, ${reason}, ${at.toISOString()}, ${heldBy}::uuid, ${heldBy !== null}, ${claimantId}::uuid, ${differentFor ? JSON.stringify(differentFor) : null}::jsonb
     where ${unlessTaken ? sql`not exists (select 1 from ${documents} where ${documents.paperlessId} = ${paperlessId})` : sql`true`}
     on conflict (paperless_id) do update set reason = excluded.reason, updated_at = excluded.updated_at, bill_id = excluded.bill_id,
-      claimant_id = excluded.claimant_id, different_for = excluded.different_for,
-      different_by = case when ${documentProblems}.different_for = excluded.different_for then ${documentProblems}.different_by end,
+      claimant_id = excluded.claimant_id,
+      different_for = ${judged ? sql`excluded.different_for` : sql`${documentProblems}.different_for`},
+      different_by = ${judged ? sql`case when ${documentProblems}.different_for = excluded.different_for then ${documentProblems}.different_by end` : sql`${documentProblems}.different_by`},
       notice = excluded.notice and (${documentProblems}.notice or ${documentProblems}.bill_id is distinct from excluded.bill_id)`);
 }
 
@@ -2160,8 +2166,11 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async documentTaken(paperlessId: number) {
       return (await db.select({ id: documents.paperlessId }).from(documents).where(eq(documents.paperlessId, paperlessId))).length > 0;
     },
-    /** claimantId: the person Intake took it to be, when it got that far (the admin's words name them; owner P5a). */
-    async documentNotTaken(paperlessId: number, reason: DocumentReason, claimantId: string | null = null, differentFor: DifferentFor | null = null) {
+    /**
+     * claimantId: the person Intake took it to be, when it got that far (the admin's words name them; owner P5a).
+     * differentFor: a refusal's match (null: a refusal with none); undefined for a note that judged no match (noteDocument).
+     */
+    async documentNotTaken(paperlessId: number, reason: DocumentReason, claimantId: string | null = null, differentFor?: DifferentFor | null) {
       await noteDocument(db, paperlessId, reason, now(), { unlessTaken: true, claimantId, differentFor });
     },
     /**

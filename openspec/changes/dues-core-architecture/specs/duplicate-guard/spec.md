@@ -125,6 +125,8 @@ The system SHALL let an admin, and only an admin, take in a document Intake refu
 - **THEN** the duplicate guard blocks it again: the say-so holds only for the number and amount it was given for
 - **AND** it lifts only its owner's own Ledger lines the refusal matched, never another person's with the same number and amount, which still block; a match with no line of the owner's own is never said for
 - **AND** it is for the document as refused: Intake notes the number, amount and lines it refused for, and a document read again that no longer matches exactly that (a newer version, say) is refused again, and the say-so goes
+- **AND** the lines noted are every one of the owner's own lines the match meets, those already said for too, so a line of theirs added before the re-take is refused once and then said for with the first
+- **AND** a wait before the re-take (the reader signed out or queued, Paperless unreachable, an error) never ends the say-so: only a refusal does
 - **AND** it lifts that match only: any other block (another bill of theirs on a claim) still refuses the document
 
 #### Scenario: Before confirm

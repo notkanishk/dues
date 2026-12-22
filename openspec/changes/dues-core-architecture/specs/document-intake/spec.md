@@ -375,7 +375,7 @@ When Paperless calls again for a document Dues took as a Bill and the document's
 #### Scenario: Newer file not used
 - **WHEN** the newer file is refused when it is read (the same file as another of their bills, a bill already claimed, or over 50 MB, the most Dues reads)
 - **THEN** the first file stays in force with its values, the newer file is never raised again, and the Claimant reads "Bill B-12 (₹640.00) keeps its first file" with why and "Choose "Keep the first file" to clear this."
-- **AND** an admin reads "Newer file not used for Dexter's bill B-12 (₹640.00)", ending "Nothing for you to do", until Dexter clears it
+- **AND** an admin reads "Newer file not used for Dexter's bill B-12 (₹640.00)", ending "Nothing for you to do", until Dexter clears it; for a bill already claimed it says only that ("a bill already claimed"), never whose, since it may be a colleague's
 
 #### Scenario: Closed or deleted while it is read
 - **WHEN** the Expense is closed or deleted after "Use the newer file" and before the read
