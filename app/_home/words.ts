@@ -37,8 +37,15 @@ export const DAYS = "days";
 export const DAY = "day";
 export const sentOn = (date: string) => `Sent ${date}`;
 export const sentFrom = (fund: string, bills: number) => `${fund}, ${bills} ${bills === 1 ? "bill" : "bills"}`;
-/** A Ready row's line (spec draft "5 bills, 1 to check."): how many bills, and how many are not confirmed yet. */
-export const readyLine = (bills: number, toCheck: number) => `${bills} ${bills === 1 ? "bill" : "bills"}${toCheck ? `, ${toCheck} to check` : ""}.`;
+/** A Ready row's line (round 4 draft "5 bills: 1 to check, 2 need your answer."): how many bills, how many are not
+ * confirmed yet, and how many can't be claimed until the person answers. */
+export const readyLine = (bills: number, toCheck: number, answer = 0) => {
+  // A count and its words never part at a wrap (no "2" left at a line end).
+  const why = [...(toCheck ? [`${toCheck}\u00a0to check`] : []), ...(answer ? [`${answer}\u00a0${answer === 1 ? "needs" : "need"} your answer`] : [])];
+  return `${bills} ${bills === 1 ? "bill" : "bills"}${why.length ? `: ${why.join(", ")}` : ""}.`;
+};
+/** A Waiting row's line when some of the payment already has its bill (round 4 draft). */
+export const hasItsBill = (has: Money, of: Money): Line => [amountPart(has), " of ", amountPart(of), " has its bill."];
 export const BILL_MISSING = "Bill still missing"; // #28, the mark line on a Waiting row over 14 days
 
 // ---- The Advance block (board; B1 #6) ----
@@ -71,6 +78,7 @@ export const ADD_PAYMENT = "Add payment";
 export const PAYMENT_ADDED = "Payment added.";
 /** A retry whose first save went through (A4): what was saved, and which later changes were not. */
 export const replaySaved = (amount: Money, payee: string | null): Line => ["Payment added: ", amountPart(amount), payee ? ` to ${payee}.` : "."];
+export const replayWhatFor = (whatFor: string): Line => [`Saved what it was for: ${whatFor}.`];
 export const notSaved = (fields: readonly string[]): Line => [`Your later change to ${fields.join(" and ")} was not saved.`];
 export const ADD_ITS_BILL = "Add its bill when you have it.";
 /** The Bill limit, bill review's own words (warn, never block). */

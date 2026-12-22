@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
+import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, deriveBill, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, newerWaiting, openCheck, type RefundState, type Slice, todayIn, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -302,6 +302,9 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   return items;
 }
 
+/** Why a ready Bill Home shows on Ready to file is held off any Claim beyond fileBlock: an open Check, a newer file. */
+export type HomeBlock = { readonly reason: "check" } | { readonly reason: "newer_file" };
+
 /** Where a shared Bill stands once anyone said a share (owner N18), or null while no one has. */
 function shareNext(s: SharedBill) {
   if (!s.shares) return null;
@@ -318,7 +321,8 @@ function shareNext(s: SharedBill) {
 export function homeLists(snapshot: AttentionSnapshot) {
   const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers, whose: snapshot.whose };
   const drafts = new Map(snapshot.claims.filter((c) => c.status === "draft").map((c) => [c.id, c]));
-  type Line = { billId: string; block: FileBlock | null; amount: Money | null; estimated: boolean };
+  /** HomeBlock: a ready Bill an open Check or a newer file holds, which fileBlock leaves off: on Ready too, as blocked. */
+  type Line = { billId: string; block: FileBlock | HomeBlock | null; amount: Money | null; estimated: boolean };
   const files = new Map<string, { lines: Line[]; draft: { claimId: string; lines: Line[] } | null }>();
   const fileOf = (fundId: string) => files.get(fundId) ?? files.set(fundId, { lines: [], draft: null }).get(fundId)!;
   for (const e of snapshot.expenses) {
@@ -332,7 +336,10 @@ export function homeLists(snapshot: AttentionSnapshot) {
         continue;
       }
       // Shown with its block, never dropped silently (duplicate-guard "Cross-Claimant disclosure"; claims "Default selection").
-      const block = fileBlock(slice, b.id);
+      // Home round 4: every rupee of Out sits in one part, so a Bill held by an open Check or a newer file counts in Ready too.
+      const held: HomeBlock | null = !e.draft && !e.closedReason && deriveBill(b) === "ready" ? (openCheck(b) ? { reason: "check" } : newerWaiting(b) ? { reason: "newer_file" } : null) : null;
+      const found = fileBlock(slice, b.id);
+      const block = found === undefined ? (held ?? undefined) : found;
       if (block === undefined) continue;
       fileOf(e.fundId).lines.push({ billId: b.id, block, amount: claimable(e, b.id).amount, estimated: estimated(b) });
     }
@@ -342,14 +349,15 @@ export function homeLists(snapshot: AttentionSnapshot) {
   // Bill with no document), each exact in paise; the total stays rounded up, so the parts may sum below it (the UI labels it).
   const split = (lines: Line[]) => ({ notEstimated: sum(amounts(lines.filter((l) => !l.estimated))), estimated: sum(amounts(lines.filter((l) => l.estimated))) });
   return {
-    waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id })),
+    // amount: what still waits for a bill, its Bills with no document; an order's added bill is in Ready, never here too.
+    waitingForInvoice: snapshot.expenses.filter(waitingForInvoice).map((e) => ({ expenseId: e.id, amount: sum(e.bills.filter(lacksDocument).flatMap((b) => claimable(e, b.id).amount ?? [])) })),
     // billIds: what filing the File sends; total: theirs, rounded up (claims "Total rounded up"). The draft Claim filing adds
     // onto (C3) is beside them with its own total, never summed in (owner question FL3).
     readyToFile: [...files].map(([fundId, { lines, draft }]) => {
       const fileable = lines.filter((l) => l.block === null && l.amount !== null);
       return {
         fundId,
-        bills: lines.map(({ billId, block, estimated }) => ({ billId, block, estimated })),
+        bills: lines.map(({ billId, block, amount, estimated }) => ({ billId, block, amount, estimated })),
         billIds: fileable.map((l) => l.billId),
         total: claimTotal(amounts(fileable)),
         ...split(fileable),

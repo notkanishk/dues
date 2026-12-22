@@ -133,6 +133,15 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       return { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replaySaved(was.amount, was.payee ?? null), notSaved: differs.length ? W.notSaved(differs) : null } };
     }
   }
+  // The What-for sheet's, the same way (round 4): its retry would otherwise preview a change already made and fail.
+  if (key && command.type === "CorrectExpense") {
+    const seen = await books.keyed(actor, key);
+    if (seen?.command.type === "CorrectExpense" && seen.command.expenseId === command.expenseId) {
+      const was = seen.command.whatFor ?? "";
+      const differs = was !== (command.whatFor ?? "");
+      return { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replayWhatFor(was), notSaved: differs ? W.notSaved([W.FIELD.whatFor.replace(/\?$/, "").toLowerCase()]) : null } };
+    }
+  }
 
   const p = await books.preview(actor, command);
   if (!p.ok) return { ok: false };

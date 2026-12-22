@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, expenses, paymentMethods } from "@/src/db/schema";
+import { bills, claimants, claims, expenses, paymentMethods } from "@/src/db/schema";
 import { act, changesBeyond } from "./act";
 import { readHome } from "./load";
 import { UNDO_COMMANDS } from "./view";
@@ -207,6 +207,22 @@ describe("the two sheets", () => {
     expect(home.ok && home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1);
   });
 
+  it("R4: the What-for sheet's retry after a lost answer says what was saved, never \"Nothing changed\"", async () => {
+    const courage = await named("Courage");
+    const logged = ok(await books.execute(courage, { type: "LogNoBillEntry", kind: "service", amount: { paise: 90_000, currency: "INR" }, paidOn: "2026-11-22", payee: "Auto" })).events[0];
+    if (logged?.type !== "ExpenseLogged") throw new Error("expected a payment");
+    const say = { type: "CorrectExpense", expenseId: logged.expenseId, whatFor: "Auto to Sample Tools" };
+    const key = randomUUID();
+    await save(courage, say, key); // went through; the answer was lost
+    const same = await act(books, courage, say, undefined, key);
+    expect(same.ok && same.state === "done" && same.replay && [W.plain(same.replay.saved), same.replay.notSaved]).toEqual(["Saved what it was for: Auto to Sample Tools.", null]);
+    const edited = await act(books, courage, { ...say, whatFor: "Auto to Sample Electronics" }, undefined, key);
+    expect(edited.ok && edited.state === "done" && edited.replay && [W.plain(edited.replay.saved), W.plain(edited.replay.notSaved!)]).toEqual([
+      "Saved what it was for: Auto to Sample Tools.",
+      "Your later change to what for was not saved.",
+    ]);
+  });
+
   it("8: a payment method sent is the one saved", async () => {
     const courage = await named("Courage");
     const [method] = await db.insert(paymentMethods).values({ claimantId: courage.claimantId, label: "Cash" }).returning();
@@ -218,9 +234,8 @@ describe("the two sheets", () => {
 });
 
 describe("The advance foots (round 3, A1)", () => {
-  // ponytail: it.fails pins the gap. A no-bill payment with no What for is in Out and in none of the three parts; where it
-  // belongs is the owner's choice (round 3 report). When it gets a home, this goes red: make it a plain it.
-  it.fails("every rupee of Out sits in exactly one part: Waiting + Ready + Sent = Out", async () => {
+  // Decided (round 4): a bill that can't be claimed until the person answers counts in Ready, and the Ready row says so.
+  it("every rupee of Out sits in exactly one part: Waiting + Ready + Sent = Out", async () => {
     const daisy = await named("Daisy");
     ok(await books.execute(daisy, { type: "SetAdvance", fundId: MAKERSPACE, total: { paise: 5_000_000, currency: "INR" } }));
     const rs = (paise: number) => ({ paise, currency: "INR" as const });
@@ -232,5 +247,43 @@ describe("The advance foots (round 3, A1)", () => {
     const a = view.advances.find((x) => x.fundId === MAKERSPACE)!;
     expect(a.amounts.out.paise).toBe(774_000);
     expect(a.amounts.waiting.paise + a.amounts.ready.paise + a.amounts.sent.paise).toBe(a.amounts.out.paise);
+  });
+
+  it("the capture day foots: an order's added bill is in Ready only, blocked bills in Ready, to the paisa of Out", async () => {
+    const rs = (paise: number) => ({ paise, currency: "INR" as const });
+    const [daisy, mickey] = [await named("Daisy"), await named("Mickey")];
+    ok(await books.execute(daisy, { type: "SetAdvance", fundId: MAKERSPACE, total: rs(5_000_000) }));
+    const log = (kind: "shop" | "online", paise: number, payee: string, whatFor: string, paidOn = "2026-11-15") => books.execute(daisy, { type: "LogExpense", kind, amount: rs(paise), paidOn, payee, whatFor });
+    ok(await log("shop", 640_000, "Sample Electronics", "Soldering stations", "2026-11-08"));
+    ok(await log("shop", 250_000, "Sample Tools", "Stepper motors", "2026-11-22"));
+    ok(await log("online", 487_000, "Sample Tools", "Solder"));
+    // Intake reads a ₹2,100.00 bill for the Solder order: it attaches, ₹2,770.00 still expected.
+    ok(await books.execute({ ...daisy, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6), read: { type: "bill", total: rs(210_000), billDate: "2026-11-21", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null }, billKind: "invoice", billNo: `SI-${randomInt(10 ** 6)}` }));
+    ok(await books.execute(daisy, { type: "LogNoBillEntry", kind: "service", amount: rs(44_000), paidOn: "2026-11-21", payee: "Auto", whatFor: "Auto to Sample Tools" }));
+    ok(await books.execute(daisy, { type: "LogNoBillEntry", kind: "service", amount: rs(90_000), paidOn: "2026-11-22", payee: "Auto" })); // no What for
+    // "Did Mickey pay you back?": Daisy's ₹1,150.00 bill waits for her answer.
+    const billNo = `ST-${randomInt(10 ** 9)}`;
+    const mine = await holding(mickey, 115_000, billNo, true);
+    await holding(daisy, 115_000, billNo, false);
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
+    // Sent: one ₹24,845.00 claim.
+    const sentBill = ok(await books.execute(daisy, { type: "LogNoBillEntry", kind: "service", amount: rs(2_484_500), paidOn: "2026-11-01", payee: "Sample Fab", whatFor: "Laser cutting" })).events.find((e) => e.type === "BillAdded");
+    if (sentBill?.type !== "BillAdded") throw new Error("expected a Bill");
+    const created = ok(await books.execute(daisy, { type: "CreateClaim", billIds: [sentBill.billId] })).events[0];
+    if (created?.type !== "ClaimCreated") throw new Error("expected a Claim");
+    await db.update(claims).set({ name: `2026/December${randomInt(10 ** 6)}`, nameMonth: "2026-12" }).where(eq(claims.id, created.claimId));
+    ok(await books.execute(daisy, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-24" }));
+
+    const view = await readHome(books, daisy, { name: "Daisy", timeZone: "Asia/Kolkata" }, NOW);
+    const a = view.advances.find((x) => x.fundId === MAKERSPACE)!;
+    expect([a.amounts.out, a.amounts.waiting, a.amounts.ready, a.amounts.sent].map((m) => m.paise)).toEqual([4_110_500, 1_167_000, 459_000, 2_484_500]);
+    expect(a.parts.waiting + a.parts.ready + a.parts.sent).toBe(a.amounts.out.paise);
+    // Waiting holds only what still waits for a bill: the row, its sentence and the Needs-you line.
+    const solder = view.waiting.find((w) => w.whatFor === "Solder")!;
+    expect([solder.amount?.paise, solder.part && W.plain(solder.part)]).toEqual([277_000, "₹2,100.00 of ₹4,870.00 has its bill."]);
+    const late = view.needs.filter((r) => r.title === "Not arrived yet").map((r) => W.plain(r.text));
+    expect(late).toContain("₹2,770.00 for Solder, paid 10 days ago. Add its bill when it arrives, or mark the item cancelled.");
+    // Ready: the full figure, and the row says which bills wait for an answer.
+    expect(view.ready).toEqual([expect.objectContaining({ fund: "Makerspace", amount: rs(459_000), line: "4 bills: 1\u00a0to check, 2\u00a0need your answer." })]);
   });
 });

@@ -226,6 +226,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .wr :is(.w2, .w3) > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home .wr .w2 { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
 .home .wr .w3 { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); margin-top: 1px; }
+.home .wr .w4 { grid-column: 2 / -1; margin: 4px 0 0; font: 400 12.5px/1.4 var(--f-t); color: var(--ink-2); } /* round 4: wraps, never cut */
 .home .seatd { text-align: center; }
 .home .seatd .num { display: block; font: 500 22px/1 var(--f-n); font-variant-numeric: lining-nums tabular-nums; color: var(--ink); }
 .home .seatd .num.o { color: var(--low-text); }

@@ -402,6 +402,11 @@ export function Home({ view }: { view: HomeView }) {
                 <div className="w3">
                   <span>{r.fund}</span>
                 </div>
+                {r.part && (
+                  <p className="w4">
+                    <Say l={r.part} />
+                  </p>
+                )}
                 {r.days > 14 && (
                   <div className="mline">
                     <G n="age" />
@@ -446,7 +451,7 @@ export function Home({ view }: { view: HomeView }) {
       </div>
 
       {sheet && (sheet.mode === "whatfor" ? (
-        <WhatForSheet list={sheet.list} opener={sheet.opener} onClose={(saved) => { setSheet(null); if (saved) { showToast([[W.whatForSaved(saved)]]); router.refresh(); } }} />
+        <WhatForSheet list={sheet.list} opener={sheet.opener} onClose={(saved, notes) => { setSheet(null); if (saved) { showToast([[W.whatForSaved(saved)], ...notes]); router.refresh(); } }} />
       ) : (
         <PaymentSheet
           mode={sheet.mode}
@@ -1017,7 +1022,7 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
 }
 
 /** "Say what 3 payments were for": the board's What for? sheet, one payment after another (owner question 3). */
-function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; opener: HTMLElement | null; onClose(saved: number): void }) {
+function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; opener: HTMLElement | null; onClose(saved: number, notes: readonly W.Line[]): void }) {
   const [i, setI] = useState(0);
   const [text, setText] = useState("");
   const [saved, setSaved] = useState(0);
@@ -1026,15 +1031,17 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
   /** One idempotency key per payment, kept across retries until its save succeeds. */
   const keys = useRef<Record<string, string>>({});
   const [pending, setPending] = useState<{ lines: readonly W.Line[]; fingerprint: string } | null>(null);
+  /** A replayed save whose text was changed since (round 4): what was saved, and that the change was not. */
+  const notes = useRef<W.Line[]>([]);
   const input = useRef<HTMLInputElement>(null);
-  const sheet = useSheet(opener, () => onClose(saved));
+  const sheet = useSheet(opener, () => onClose(saved, notes.current));
   const p = list[i];
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [i]);
   const next = (n: number) => {
     setText("");
     setErr(null);
     setPending(null);
-    if (i + 1 >= list.length) onClose(n);
+    if (i + 1 >= list.length) onClose(n, notes.current);
     else setI(i + 1);
   };
   const save = async () => {
@@ -1051,6 +1058,7 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
       setBusy(false);
       if (!r.ok) return setErr(W.FAILED);
       if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
+      if (r.replay?.notSaved) notes.current.push(r.replay.saved, r.replay.notSaved);
       setSaved(saved + 1);
       next(saved + 1);
     } catch {

@@ -270,8 +270,8 @@ describe("Filing by Fund", () => {
       fundId: MAKERSPACE_ID,
       claimantId: mickey.claimantId,
       bills: [
-        { billId: clean, block: null, estimated: false, reference: expect.stringMatching(/^B-\d+$/) },
-        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, estimated: true, reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: clean, block: null, amount: rupees(25000), estimated: false, reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, amount: rupees(61000), estimated: true, reference: expect.stringMatching(/^B-\d+$/) },
       ],
       billIds: [clean],
       total: rupees(25000),
@@ -284,13 +284,13 @@ describe("Filing by Fund", () => {
     expect(await books.execute(mickey, create(blocked.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "ledger" });
   });
 
-  it("Home asks the duplicate guard what filing asks: X and Y share a number and amount and X has an open Check, so Y's File files Y alone and Home does not block it", async () => {
+  it("Home asks the duplicate guard what filing asks: X and Y share a number and amount and X has an open Check, so Y's File files Y alone and Home does not block it (X shows held by its Check, Home round 4)", async () => {
     const mickey = claimant();
     const no = `GPB-${randomUUID().slice(0, 8)}`;
     const [x, y, other] = [await invoice(mickey, 118000, no), await invoice(mickey, 118000, no), await invoice(mickey, 118000, `GPB-${randomUUID().slice(0, 8)}`)];
     ok(await books.execute(intake(mickey), { type: "RaiseCheck", billId: x.billId, couldAlsoBe: [other.expenseId] }));
     const [file] = await filesOf(mickey);
-    expect(file).toMatchObject({ bills: [{ billId: y.billId, block: null }, { billId: other.billId, block: null }], billIds: [y.billId, other.billId] });
+    expect(file).toMatchObject({ bills: [{ billId: x.billId, block: { reason: "check" } }, { billId: y.billId, block: null }, { billId: other.billId, block: null }], billIds: [y.billId, other.billId] });
     expect(ok(await books.execute(mickey, create(y.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 

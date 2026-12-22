@@ -2,7 +2,7 @@
 // database). Only "own" reads come in (Q12: Home never widens, an admin's included).
 import type { createBooks } from "@/src/books/books";
 import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
-import { minus, type Money, sum } from "@/src/money/money";
+import { claimTotal, minus, type Money, sum } from "@/src/money/money";
 import type { Parts } from "./tube";
 import * as W from "./words";
 
@@ -31,7 +31,8 @@ export type WhatForPay = { readonly expenseId: string; readonly reference: strin
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money } };
-export type WaitRow = { readonly key: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly whatFor: string | null; readonly fund: string };
+/** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
+export type WaitRow = { readonly key: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
 export type SentRow = { readonly key: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
 export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
@@ -107,6 +108,18 @@ export function homeView(raw: Raw): HomeView {
     const e = ex(id);
     return e && { amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee };
   };
+  // What of a payment still waits for a bill (its Bills with no document), else its whole amount: never what has its bill.
+  const waits = new Map(raw.home.waitingForInvoice.map((w) => [w.expenseId, w.amount]));
+  const waitingPay = (id: string) => {
+    const p = pay(id);
+    const w = waits.get(id);
+    return p && w?.paise ? { ...p, amount: w } : p;
+  };
+  const billPay = (expenseId: string, billId: string) => {
+    const p = pay(expenseId);
+    const b = ex(expenseId)?.bills.find((x) => x.id === billId);
+    return p && b?.amount ? { ...p, amount: b.amount } : p;
+  };
   const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
 
   const needs = raw.items
@@ -173,11 +186,11 @@ export function homeView(raw: Raw): HomeView {
         case "shared_returned":
           return row(i.billId, "fix", "low", { title: i.title, text: [i.text] });
         case "goods_late":
-          return row(`${i.expenseId}:${i.billId}`, "late", "age", W.NEED.goodsLate(W.lead(pay(i.expenseId)), i.days), {}, i.days);
+          return row(`${i.expenseId}:${i.billId}`, "late", "age", W.NEED.goodsLate(W.lead(billPay(i.expenseId, i.billId)), i.days), {}, i.days);
         case "refund_owed":
           return row(i.refundId, "late", "age", W.NEED.refundOwed(i.days), {}, i.days);
         case "invoice_waiting":
-          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(pay(i.expenseId)), i.days), {}, i.days);
+          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days), {}, i.days);
         case "claim_unpaid":
           return row(i.claimId, "late", "age", W.NEED.claimUnpaid(raw.claims.get(i.claimId)?.label ?? i.reference, i.days), {}, i.days);
         default:
@@ -219,18 +232,22 @@ export function homeView(raw: Raw): HomeView {
   const waiting = raw.home.waitingForInvoice.flatMap((w): (WaitRow & { fundId: string })[] => {
     const e = ex(w.expenseId);
     if (!e) return [];
-    return [{ key: w.expenseId, fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount: e.amount, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
+    const amount = w.amount.paise ? w.amount : e.amount;
+    const part = e.amount && amount && amount.paise < e.amount.paise ? W.hasItsBill(minus(e.amount, amount), e.amount) : null;
+    return [{ key: w.expenseId, fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount, part, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
   });
-  // A fund with nothing to claim (every Bill blocked, no draft) has no row: what blocks it is a Needs-you row (A2).
+  // Round 4 (decided): a Bill that waits for the person's answer (blocked) counts in Ready, and the row says how many.
   const ready = raw.home.readyToFile.flatMap((f) => {
-    const n = f.billIds.length + (f.draft?.billIds.length ?? 0);
+    const n = f.bills.length + (f.draft?.billIds.length ?? 0);
     if (!n) return [];
-    const toCheck = f.bills.filter((b) => b.estimated && f.billIds.includes(b.billId)).length;
-    // the ready Bills' total, else (only a draft claim) the draft's; never the two summed (owner FL3)
-    const amount = f.canFile ? f.total : (f.draft?.total ?? null);
-    // The tube's part is exact paise, ready Bills and draft together: the row's total is rounded up, the advance is not.
-    const exact = sum([f.notEstimated, f.estimated, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
-    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck), amount, exact }];
+    const toCheck = f.bills.filter((b) => b.estimated && !b.block).length;
+    const answer = f.bills.filter((b) => b.block).length;
+    // The Bills' full figure, rounded up as a claim's, blocked ones included, else (only a draft claim) the draft's; never the two summed (owner FL3).
+    const own = f.bills.flatMap((b) => b.amount ?? []);
+    const amount = own.length ? claimTotal(own) : (f.draft?.total ?? null);
+    // The tube's part is exact paise, every Bill and the draft together: the row's total is rounded up, the advance is not.
+    const exact = sum([...own, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
+    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact }];
   });
   const sent = raw.home.filedAwaitingMoney.flatMap((c) => {
     const claim = raw.claims.get(c.claimId);

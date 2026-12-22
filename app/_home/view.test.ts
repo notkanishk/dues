@@ -143,16 +143,27 @@ describe("Advance and lists", () => {
     expect(homeView(raw([], { advances: [] })).advances).toEqual([]);
   });
 
-  // Round 3, A2 and A1: a Ready row is only a fund with something to claim; the Ready part is exact, ready Bills and draft.
+  // Round 4 (decided, replaces round 3's A2): a bill that waits for an answer counts in Ready and the row says so; the
+  // Ready part is exact, every bill and the draft.
   const p = (paise: number) => ({ paise, currency: "INR" as const });
   const file = (more: Record<string, unknown>) => ({ fundId: "f-1", bills: [], billIds: [], total: p(0), notEstimated: p(0), estimated: p(0), canFile: false, draft: null, ...more });
-  it("A2: a fund whose bills are all blocked (no What for) has no Ready row: no \"Makerspace, 0 bills.\"", () => {
-    const blocked = file({ bills: [{ billId: "b-1", block: { reason: "needs_description", field: "whatFor" }, estimated: false }] });
+  it("R4: a fund whose bills all wait for an answer has a Ready row that says so, at the full figure; never \"0 bills\"", () => {
+    const blocked = file({ bills: [{ billId: "b-1", block: { reason: "needs_description", field: "whatFor" }, amount: p(90_000), estimated: false }] });
     const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [blocked], filedAwaitingMoney: [] } as never }));
-    expect(v.ready).toEqual([]);
+    expect(v.ready).toEqual([{ key: "f-1", fund: "Makerspace", line: "1 bill: 1\u00a0needs your answer.", amount: p(90_000) }]);
+    expect(v.advances[0].amounts.ready.paise).toBe(90_000);
+  });
+  it("R4: the Ready line counts bills to check and bills that need an answer apart", () => {
+    expect([W.readyLine(3, 0), W.readyLine(3, 1), W.readyLine(5, 1, 2), W.readyLine(2, 0, 1)]).toEqual(["3 bills.", "3 bills: 1\u00a0to check.", "5 bills: 1\u00a0to check, 2\u00a0need your answer.", "2 bills: 1\u00a0needs your answer."]);
+  });
+  it("R4: a Waiting row holds only what still waits for a bill, and says how much has its bill", () => {
+    const order = expense("e-1", "E-1", { amount: p(487_000), payee: "Sample Tools", whatFor: "Solder" });
+    const v = homeView(raw([], { expenses: new Map([["e-1", order]]), home: { waitingForInvoice: [{ expenseId: "e-1", amount: p(277_000) }], readyToFile: [], filedAwaitingMoney: [] } as never }));
+    expect([v.waiting[0].amount, v.waiting[0].part && W.plain(v.waiting[0].part)]).toEqual([p(277_000), "₹2,100.00 of ₹4,870.00 has its bill."]);
+    expect(v.advances[0].amounts.waiting.paise).toBe(277_000);
   });
   it("A1: the Ready part is exact to the paisa and holds a draft claim's bills too; the row keeps the rounded-up total", () => {
-    const both = file({ billIds: ["b-1"], canFile: true, total: p(44_100), notEstimated: p(44_025), draft: { claimId: "c-1", billIds: ["b-2"], total: p(20_000), notEstimated: p(20_000), estimated: p(0) } });
+    const both = file({ bills: [{ billId: "b-1", block: null, amount: p(44_025), estimated: false }], billIds: ["b-1"], canFile: true, total: p(44_100), notEstimated: p(44_025), draft: { claimId: "c-1", billIds: ["b-2"], total: p(20_000), notEstimated: p(20_000), estimated: p(0) } });
     const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [both], filedAwaitingMoney: [] } as never }));
     expect(v.ready.map((r) => r.amount?.paise)).toEqual([44_100]);
     expect(v.advances[0].amounts.ready.paise).toBe(64_025);
