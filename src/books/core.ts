@@ -3129,7 +3129,8 @@ function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
     if (on && !locked(b) && line.covered.paise && line.amount?.paise === 0) return true;
     // Its own Bills at their own amounts, less what came back: what one paid more claims is the Payment's money, never a
     // second time (S4), and the part a line claimed without a bill already claims counts as the bill's (N17).
-    if (!b.cancelled && !isLeftover(b) && b.fulfilledOn && b.amount) own += b.amount.paise - line.net.paise;
+    // A share is the bill's own part (N18): never let through on the whole bill's total.
+    if (!b.cancelled && !isLeftover(b) && b.fulfilledOn && b.amount) own += ownPart(b)!.paise - line.net.paise;
   }
   return claimed > Math.max(expense.amount.paise, own);
 }
@@ -3336,7 +3337,8 @@ function keptOnSentLine(expense: ExpenseState, bill: BillState, events: Event[])
  * claims is listed (SentLineDiffers).
  */
 function returnRest(expense: ExpenseState, bill: BillState, refundId: string): Event[] {
-  const back = minus(sum([bill.amount!, claimableOf(expense, bill).more]), refundedOf(expense, bill.id));
+  // With a share, the share is what of it was the Claimant's (N18): that comes back to them, never the other holders' part.
+  const back = minus(sum([ownPart(bill)!, claimableOf(expense, bill).more]), refundedOf(expense, bill.id));
   return keptOnSentLine(expense, bill, [
     ...cancelBill(expense.id, bill, "returned"),
     ...(back.paise > 0 ? [{ type: "RefundExpected" as const, refundId, expenseId: expense.id, billId: bill.id, amount: back, reason: "returned" as const }] : []),
@@ -3387,7 +3389,7 @@ export const awaited = (refund: RefundState) => deriveRefund(refund) === "expect
  */
 export const moneyWords = {
   /** The claim remark of a bill a line Claimed without a bill already claims part of (N17). */
-  coverRemark: (bill: Money, covered: Money) => `Bill ${formatRupees(bill)}; ${formatRupees(covered)} already claimed without a bill`,
+  coverRemark: (bill: Money | null, covered: Money) => `${bill ? `Bill ${formatRupees(bill)}; ` : ""}${formatRupees(covered)} already claimed without a bill`,
   /** ClaimedOnSentLine: "Don't claim it" on a bill the sent line covers (P15). */
   claimedOnSentLine: (e: { readonly amount: Money; readonly sentLine: Money }) => `${formatRupees(e.amount)} of this bill was already claimed on the ${formatRupees(e.sentLine)} sent`,
   /**
@@ -3409,7 +3411,8 @@ export function claimable(expense: ExpenseState, billId: string): { amount: Mone
   // N18's: "Part of bill ₹6,000.00", the bill's total beside a line claiming only its Claimant's share.
   const part = bill && shareOf(bill) ? `Part of bill ${formatRupees(bill.amount!)}` : null;
   const paid = bill && more.paise ? `Bill ${formatRupees(bill.amount!)}; paid ${formatRupees(expense.amount!)}: ${bill.paidMoreReason}` : null;
-  const sentBefore = bill && covered.paise ? moneyWords.coverRemark(bill.amount!, covered) : null;
+  // Beside "Part of bill", the bill's total is said once (N18 with N17).
+  const sentBefore = bill && covered.paise ? moneyWords.coverRemark(part ? null : bill.amount!, covered) : null;
   const refunded = amount && net.paise ? `${formatRupees(net)} refunded` : null;
   return { amount, remark: [part, paid, sentBefore, refunded].filter(Boolean).join("; ") || null };
 }
@@ -3447,7 +3450,8 @@ function coverOf(expense: ExpenseState, bill: BillState): Money {
   if (locked(bill)) return bill.sentCover ?? zero;
   const at = coverPool(expense);
   if (!at || !at.later.includes(bill)) return zero;
-  const net = (b: BillState) => b.amount!.paise - netOff(expense, b.id).paise;
+  // A bill's own part is its share when its Claimant paid only part (N18): never covered past it.
+  const net = (b: BillState) => ownPart(b)!.paise - netOff(expense, b.id).paise;
   let pool = at.pool - sentCovers(expense);
   for (const b of at.later.filter((b) => !locked(b))) {
     const upTo = Math.max(0, Math.min(pool, net(b)));
@@ -3471,7 +3475,8 @@ function coverPool(expense: ExpenseState) {
   const lastLine = expense.bills.indexOf(leftovers.at(-1)!);
   const later = own.filter((b) => b.paperlessId !== null && expense.bills.indexOf(b) > lastLine);
   const linesPaise = leftovers.reduce((t, b) => t + b.amount!.paise, 0);
-  const billsPaise = own.reduce((t, b) => t + b.amount!.paise - netOff(expense, b.id).paise, 0);
+  // Each at its own part (a share, N18), as the Open amount counts it: the Payment never pays for another holder's part.
+  const billsPaise = own.reduce((t, b) => t + ownPart(b)!.paise - netOff(expense, b.id).paise, 0);
   const pool = Math.max(0, Math.min(linesPaise, linesPaise + billsPaise - expense.amount.paise));
   return { pool, later, lowerable: leftovers.some((b) => !locked(b)) };
 }
