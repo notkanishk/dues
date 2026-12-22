@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { retagJob } from "@/test/retag";
@@ -1123,6 +1123,25 @@ describe("Submitting, recall and Reimbursement", () => {
     await expect(db.update(bills).set({ billNo: `SI-${tail}` }).where(eq(bills.id, loser))).rejects.toMatchObject({ cause: { constraint: "bills_on_claim_number" } });
   });
 
+  it("A command whose transaction deadlocks (40P01) is rerun whole: the loser of one Bill on two Claims is still blocked, never an error", async () => {
+    // Postgres may pick either racer as the deadlock victim; here the second one's first try is that victim, every time.
+    const { mickey, dexter, tail, a, b } = await twoDrafts([null, null]);
+    ok(await books.execute(mickey, { type: "CorrectBill", billId: a.billId, billNo: `SI-${tail}` }));
+    let victim = true;
+    const deadlocking = Object.create(db, {
+      transaction: {
+        value: (run: Parameters<typeof db.transaction>[0]) => {
+          if (!victim) return db.transaction(run);
+          victim = false;
+          return db.transaction((tx) => tx.execute(sql`do $$ begin raise exception 'deadlock detected' using errcode = '40P01'; end $$`));
+        },
+      },
+    }) as typeof db;
+    const flaky = createBooks({ db: deadlocking, now: () => NOW, enqueue: async (_, job) => void enqueued.push(job) });
+    expect(await flaky.execute(dexter, { type: "CorrectBill", billId: b.billId, billNo: `si ${tail}` })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(victim).toBe(false);
+  });
+
   it("Two known different sellers' Bills of one number and amount go on two Claimants' Claims at once: both hold (warned, not blocked)", async () => {
     const { mickey, dexter, tail, a, b } = await twoDrafts(["Duckburg Components", "Gizmo Parts Bazaar"]);
     const results = await Promise.all([
@@ -1382,12 +1401,12 @@ describe("Money answers, 15 Dec 2026", () => {
     expect(await expenseOf(mickey, own.expenseId)).toMatchObject({ openAmount: rupees(0), bills: [expect.objectContaining({ id: added.billId, claimable: rupees(87000) })] });
   });
 
-  it("P6 (22 Dec): a cash line moved onto a cash entry whose own line another line used up takes ₹0.00, stored; moved back it gives back nothing and each entry claims its own", async () => {
+  it("P6 (22 Dec): a cash line moved onto a cash entry whose own line another line used up keeps its home, stored; moved back it changes nothing there and each entry claims its own", async () => {
     const mickey = claimant();
     const [a, b, c] = [await entry(mickey, 250000), await entry(mickey, 250000), await entry(mickey, 30000)];
     expect(ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillCancelled", billId: a.billId, expenseId: a.expenseId, reason: "used_up" });
-    expect(ok(await books.execute(mickey, { type: "MoveBill", billId: c.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillMoved", billId: c.billId, fromExpenseId: c.expenseId, toExpenseId: a.expenseId, entryTaken: rupees(0) });
-    expect(await db.select({ entryTakenPaise: bills.entryTakenPaise }).from(bills).where(eq(bills.id, c.billId))).toEqual([{ entryTakenPaise: 0 }]);
+    expect(ok(await books.execute(mickey, { type: "MoveBill", billId: c.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillMoved", billId: c.billId, fromExpenseId: c.expenseId, toExpenseId: a.expenseId, home: c.expenseId });
+    expect(await db.select({ home: bills.homeExpenseId }).from(bills).where(eq(bills.id, c.billId))).toEqual([{ home: c.expenseId }]);
     expect(await expenseOf(mickey, a.expenseId)).toMatchObject({ openAmount: rupees(-30000) });
     const back = ok(await books.execute(mickey, { type: "MoveBill", billId: c.billId, toExpenseId: c.expenseId })).events;
     expect(back.filter((e) => "billId" in e && e.billId === a.billId)).toEqual([]);

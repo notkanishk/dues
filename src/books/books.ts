@@ -180,7 +180,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         paidMoreReason: b.paidMoreReason,
         sentPaidMore: money(b.sentPaidMorePaise, b.currency),
         sentCover: money(b.sentCoverPaise, b.currency),
-        entryTaken: money(b.entryTakenPaise, b.currency),
+        home: b.homeExpenseId,
         paidMoreFor: money(b.paidMoreForPaise, b.currency),
         cancelled: b.cancelledAt !== null,
         usedUp: b.cancelReason === "used_up",
@@ -987,7 +987,6 @@ function entityOf(event: Event): [Entity, string] {
     case "ExpenseRestored":
     case "PaymentLeftWithoutBill":
     case "SentLineDiffers":
-    case "EntryLineHeldBack":
     case "ClaimedOnSentLine":
     case "ExpenseRemainderWrittenOff":
     case "SmallWriteOffWithdrawn":
@@ -1131,7 +1130,6 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "DraftLineChanged":
     case "PaymentLeftWithoutBill":
     case "SentLineDiffers":
-    case "EntryLineHeldBack":
     case "ClaimedOnSentLine":
       return; // a listing only: the line is derived (D3)
     case "ClaimReimbursed":
@@ -1244,7 +1242,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     }
     case "BillMoved": // moved on, it is no longer the kept Expense's by a Same thing
-      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, entryTakenPaise: event.entryTaken?.paise ?? null }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ expenseId: event.toExpenseId, movedFrom: null, homeExpenseId: event.home ?? null }).where(eq(bills.id, event.billId));
       return;
     case "ExpectedBillReduced":
     case "ExpectedBillIncreased":
@@ -1452,6 +1450,9 @@ const isKeyRace = (e: unknown) => {
   const cause = (e as { cause?: { code?: string; constraint?: string } })?.cause;
   return (cause?.code === "23505" || cause?.code === EXCLUSION_VIOLATION) && KEY_CONSTRAINTS.includes(cause.constraint ?? "");
 };
+
+// 40P01 deadlock_detected, 40001 serialization_failure: Postgres rolled the transaction back; a rerun may succeed.
+const isRetryable = (e: unknown) => ["40P01", "40001"].includes((e as { cause?: { code?: string } })?.cause?.code ?? "");
 
 /** What a command will do once its audit rows are in: the events, their audit entries and the writes, or a rejection. */
 type Staged =
@@ -1726,9 +1727,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
       try {
         return await attempt(actor, command, opts.idempotencyKey);
       } catch (e) {
-        // Two Actors raced on one new key, or a Bill changed owner before the lock: the transaction rolled back; rerun it.
+        // Two Actors raced on one new key, a Bill changed owner before the lock, or Postgres chose this transaction as a
+        // deadlock's or a serialization failure's victim: it rolled back whole; rerun it, deciding afresh (idempotent).
         // ponytail: 3 tries, then the error reaches the caller; a backoff or more tries if owners ever churn that fast.
-        if (tries < 3 && (isKeyRace(e) || e instanceof OwnersMoved)) continue;
+        if (tries < 3 && (isKeyRace(e) || isRetryable(e) || e instanceof OwnersMoved)) continue;
         throw e;
       }
     }
