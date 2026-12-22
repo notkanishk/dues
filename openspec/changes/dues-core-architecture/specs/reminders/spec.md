@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Needs-attention rules
-The system SHALL raise an attention item for each of these conditions: Draft waiting (an Expense draft for more than 24 hours since it was logged); Goods late (a Bill expected more than 7 days after the paid-on date); Refund owed (a Refund Dues waits for, expected for more than 10 days, on an open Expense; on a closed one, only a partial Refund a Recall turned from claimed in full to claimed net on a Bill that close left on its Claim, owner H5); Mismatch (nothing expected but Bills plus Refunds plus the amount written off differ from the Payment, raised at once); Invoice waiting (an Expense in Waiting for invoice for more than 14 days after the paid-on date with a Fulfilled Bill that lacks a document, raised once; the only invoice reminder); Needs description (an Expense without "what for"); Couldn't read (a Payment proof whose amount could not be extracted); Check match (a Bill attached with another candidate Expense, not confirmed); Link as payback? (the same Bill held by two Claimants with no link); Paid you back? (the paying Claimant offered a link to the colleague, see paybacks); Claim unpaid (a Claim submitted more than 45 days); Possible duplicate (a duplicate-guard warning).
+The system SHALL raise an attention item for each of these conditions: Draft waiting (an Expense draft for more than 24 hours since it was logged); Goods late (a Bill expected more than 7 days after the paid-on date); Refund owed (a Refund Dues waits for, expected for more than 10 days, on an open Expense; on a closed one, only a partial Refund a Recall turned from claimed in full to claimed net on a Bill that close left on its Claim, owner H5); Mismatch (nothing expected but Bills plus Refunds plus the amount written off differ from the Payment, raised at once); Invoice waiting (an Expense in Waiting for invoice for more than 14 days after the paid-on date with a Fulfilled Bill that lacks a document, raised once; the only invoice reminder); Needs description (an Expense without "what for"); Couldn't read (a Payment proof whose amount could not be extracted); Check match (a Bill attached with another candidate Expense, not confirmed); Link as payback? (the same Bill held by two Claimants with no link); Paid you back? (the paying Claimant offered a link to the colleague, see paybacks); Claim unpaid (a Claim submitted more than 45 days); Possible duplicate (a duplicate-guard warning); A bill you share was returned (another holder of a shared Bill recorded their copy as returned while this Claimant's copy is still claimed or claimable, until it is returned or any of it is expected back; see paybacks).
 
 #### Scenario: Draft waiting
 - **WHEN** a draft Expense is 25 hours old
@@ -70,6 +70,11 @@ The system SHALL raise an attention item for each of these conditions: Draft wai
 #### Scenario: Possible duplicate
 - **WHEN** a duplicate-guard warning is open
 - **THEN** "Possible duplicate" is raised
+
+#### Scenario: A bill you share was returned
+- **WHEN** Dee Dee records her copy of a bill Mickey also holds as returned, and Mickey's copy B-432 is still claimable
+- **THEN** Mickey sees "Dee Dee recorded bill B-432 as returned. If your part came back too, record it on your payment." (draft words), and any Notice on his copy (such as "The pick for this bill ended") stays as it was
+- **THEN** once Mickey records his copy as returned, or any of it expected back, the item is gone
 
 ### Requirement: Items clear when the condition ends
 The system SHALL remove an attention item as soon as its condition no longer holds, without a manual dismissal.

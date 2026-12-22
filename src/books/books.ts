@@ -7,7 +7,7 @@ import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, clai
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { compareBills } from "./bill-numbers";
-import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
+import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, returnedCopies, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
 import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
 import { type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
@@ -433,7 +433,7 @@ async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ bi
  */
 async function peersOf(tx: NodePgDatabase | Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
   if (!billIds.length) return {};
-  const shared = (await sharedBills(tx, billIds)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered, share: r.otherShare, onClaim: r.otherOnClaim, copyId: r.otherId }));
+  const shared = (await sharedBills(tx, billIds)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered, share: r.otherShare, onClaim: r.otherOnClaim }));
   const merged = await tx
     .select({ billId: bills.paidBackInto, claimantId: expenses.claimantId })
     .from(bills)
@@ -503,13 +503,11 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
   }
 }
 
-/**
- * The commands that decide on who else holds the Actor's Bills (Slice.peers), so hold those Claimants' locks (ownersOf).
- * ReturnBill and ExpectRefund (the rest back is a return) write a Notice on each other holder's copy (SharedBillReturnNoticed).
- */
-const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "SetBillShare", "ReturnBill", "ExpectRefund"]);
+/** The commands that decide on who else holds the Actor's Bills (Slice.peers), so hold those Claimants' locks (ownersOf). */
+const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
 /** The commands whose Bills' peers the core reads (Slice.peers): LOCKS_PEERS, and what would take a colleague's copy away. */
-const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
+// ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
+const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
 const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
@@ -989,6 +987,7 @@ const SUBJECT = {
   possible_duplicate: "billId",
   link_as_payback: "billId",
   paid_you_back: "billId",
+  shared_returned: "billId",
 } as const satisfies { [R in Exclude<AttentionItem["rule"], "needs_description">]: keyof Extract<AttentionItem, { rule: R }> };
 const subjectOf = (item: Exclude<AttentionItem, { rule: "needs_description" }>) => (item as Record<string, unknown>)[SUBJECT[item.rule]] as string;
 
@@ -1109,7 +1108,6 @@ function entityOf(event: Event): [Entity, string] {
     case "PickedToClaim":
     case "BillPassedOver":
     case "PickEnded":
-    case "SharedBillReturnNoticed":
     case "BillMerged":
     case "BillMergeUndone":
     case "DocumentKept":
@@ -1365,6 +1363,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         fromBillId: event.fromBillId,
         fromRefundId: event.fromRefundId ?? null,
         movedOff: event.movedOff ?? null,
+        personAmountPaise: event.personAmount?.paise ?? null,
         billNo: event.billNo ?? null,
         billDate: event.billDate ?? null,
         paperlessId: event.paperlessId ?? null,
@@ -1590,9 +1589,6 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "PickEnded":
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "pick_ended" }).where(eq(bills.id, event.billId));
-      return;
-    case "SharedBillReturnNoticed": // another holder's copy: its Notice only, its money never changes
-      await tx.update(bills).set({ pickNotice: "shared_returned" }).where(eq(bills.id, event.billId));
       return;
     case "BillMerged":
     case "BillMergeUndone":
@@ -2136,13 +2132,16 @@ export function createBooks({ db, now, enqueue }: Deps) {
       // ponytail: openWarnings reads every Claimant's open Bills and every Ledger line on each call; index by amount and number
       // form if it slows. sharedBills reads only what the shown Bills could match.
       const { warnings, claimNames, onClaim } = await openWarnings(db);
-      const shared = await sharedBills(db, snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id))));
+      const billIds = snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id)));
+      const shared = await sharedBills(db, billIds);
+      const returned = await returnedCopies(db, billIds);
       const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
       const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
-      const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])])])];
+      const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
       const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
       const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
-        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [] }, now, zone).map((item) =>
+        // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
+        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
           item.rule === "needs_description"
             ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
             : item.rule === "possible_duplicate"
@@ -2168,7 +2167,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
                     { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
                   : item.rule === "same_payment"
                     ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
-                    : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
+                    : item.rule === "shared_returned"
+                      ? // Who returned it by name only, never their id or bill (PB4); the bill named is this Claimant's own.
+                        { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), returnedBy: names.get(item.returnedBy) ?? null, text: shareWords.returned(names.get(item.returnedBy) ?? null, referenceOf(item.billId)) }
+                      : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
       // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
@@ -2251,17 +2253,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
         : [];
       // The latest last, so it wins; with the share it cleared (PickedToClaim.shareCleared), as they claim the whole bill now.
       const pickedBy = new Map(pickers.map((r) => [r.billId, { name: r.name, shareCleared: (r.payload as { shareCleared?: Money } | null)?.shareCleared }]));
-      // Who recorded the bill as returned: the returnedBy of the copy's latest SharedBillReturnNoticed, from the audit log (D2).
-      const returnedIds = picks.filter((p) => p.pick === "shared_returned").map((p) => p.billId);
-      const returners = returnedIds.length
-        ? await db
-            .select({ billId: auditLog.entityId, name: claimantsTable.name })
-            .from(auditLog)
-            .innerJoin(claimantsTable, eq(claimantsTable.id, sql`(${auditLog.payload} ->> 'returnedBy')::uuid`))
-            .where(and(eq(auditLog.event, "SharedBillReturnNoticed"), inArray(auditLog.entityId, returnedIds)))
-            .orderBy(auditLog.id)
-        : [];
-      const returnedBy = new Map(returners.map((r) => [r.billId, r.name]));
       return {
         ok: true as const,
         notices: [
@@ -2272,9 +2263,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
               ? { notice: "picked_you" as const, title: "You claim this bill" as const, ...r, pickedBy: pickedBy.get(r.billId)?.name ?? null, ...(pickedBy.get(r.billId)?.shareCleared && { shareCleared: pickedBy.get(r.billId)!.shareCleared }) }
               : pick === "pick_ended"
                 ? { notice: "pick_ended" as const, title: "The pick for this bill ended" as const, ...r }
-                : pick === "shared_returned"
-                  ? { notice: "shared_returned" as const, title: "A bill you share was returned" as const, ...r, returnedBy: returnedBy.get(r.billId) ?? null, text: shareWords.returned(returnedBy.get(r.billId) ?? null, r.reference) }
-                  : { notice: "picked_other" as const, title: "Someone else claims this bill" as const, ...r, claimedBy, ...(pick === "passed_over_off_draft" && { takenOffDraft: true as const }) },
+                : { notice: "picked_other" as const, title: "Someone else claims this bill" as const, ...r, claimedBy, ...(pick === "passed_over_off_draft" && { takenOffDraft: true as const }) },
           ),
         ],
       };

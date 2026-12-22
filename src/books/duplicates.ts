@@ -332,15 +332,15 @@ export function heldTwiceAmong<T extends Held>(rows: readonly T[]) {
  * Every live Bill (anyoneHoldsFile) the guard could match with one of these: a numbered one of the same amount, or one holding
  * the same file. One read, unscoped on purpose (design D6), with what both the Claim guard and the Payback prompt need.
  */
-export async function liveBillsLike(q: Q, held: readonly Pick<Held, "billNo" | "paise" | "checksum">[]) {
+export async function liveBillsLike(q: Q, held: readonly Pick<Held, "billNo" | "paise" | "checksum">[], holds: SQL | undefined = anyoneHoldsFile) {
   const paise = [...new Set(held.flatMap((h) => (h.billNo !== null && h.paise !== null ? [h.paise] : [])))];
   const sums = [...new Set(held.flatMap((h) => h.checksum ?? []))];
   // One array parameter each (= any), so a long list never runs into Postgres's parameter limit.
   return paise.length || sums.length
-    ? liveBills(q, or(paise.length ? and(isNotNull(bills.billNo), sql`${bills.amountPaise} = any(${sql.param(paise)}::bigint[])`) : undefined, sums.length ? sql`${documents.checksum} = any(${sql.param(sums)}::text[])` : undefined))
+    ? liveBills(q, or(paise.length ? and(isNotNull(bills.billNo), sql`${bills.amountPaise} = any(${sql.param(paise)}::bigint[])`) : undefined, sums.length ? sql`${documents.checksum} = any(${sql.param(sums)}::text[])` : undefined), holds)
     : [];
 }
-const liveBills = (q: Q, where: SQL | undefined) =>
+const liveBills = (q: Q, where: SQL | undefined, holds: SQL | undefined = anyoneHoldsFile) =>
   q
     .select({
       id: bills.id,
@@ -368,7 +368,7 @@ const liveBills = (q: Q, where: SQL | undefined) =>
     .leftJoin(documents, eq(documents.paperlessId, bills.paperlessId))
     .leftJoin(claims, eq(claims.id, bills.claimId))
     .leftJoin(claimants, eq(claimants.id, expenses.claimantId))
-    .where(and(where, anyoneHoldsFile));
+    .where(and(where, holds));
 
 /**
  * Each of these Bills another Claimant holds too, with no confirmed Payback link: two Claimants' live Bills the guard blocks
@@ -428,6 +428,18 @@ export async function sharedBills(q: Q, billIds: readonly string[]): Promise<Sha
   const expenseOf = new Map([...asked, ...rows].map((r) => [r.id, r.expenseId]));
   const off = await takenOffDraft(q, out.map((p) => ({ ...p, expenseId: expenseOf.get(p.billId)!, otherExpenseId: expenseOf.get(p.otherId)! })));
   return out.map((p, i) => ({ ...p, takenOffDraft: off[i]! })).sort((x, y) => (x.billId === y.billId ? (x.otherId < y.otherId ? -1 : 1) : x.billId < y.billId ? -1 : 1));
+}
+
+/**
+ * Each of these Bills, still live, whose copy another Claimant recorded as returned (ReturnBill, or the rest of it back): this
+ * Bill and who returned theirs, by id. Matched as the guard matches two holders' copies (heldTwice). Unscoped on purpose
+ * (design D6): only that someone returned it, and who, ever reaches the other holder (reminders "shared_returned").
+ */
+export async function returnedCopies(q: Q, billIds: readonly string[]): Promise<{ billId: string; returnedBy: string }[]> {
+  if (!billIds.length) return [];
+  const asked = await liveBills(q, sql`${bills.id} = any(${sql.param([...billIds])}::uuid[])`);
+  const returned = heldTwiceAmong(await liveBillsLike(q, asked, and(eq(bills.cancelReason, "returned"), isNull(bills.mergedInto), isNull(expenses.duplicateOf), live)));
+  return asked.flatMap((a) => returned(a).filter((b) => b.claimantId !== a.claimantId).map((b) => ({ billId: a.id, returnedBy: b.claimantId })));
 }
 
 /**

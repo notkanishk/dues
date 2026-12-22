@@ -144,7 +144,7 @@ A Bill with no document, typed by the Claimant and claimed with a remark: a cash
 _Avoid_: Cash memo, self-bill
 
 **Claimed without a bill**:
-The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up. Once the line is sent on a Claim it stays exactly as sent; a later invoice then claims only what it adds beyond the line (the difference), and later invoices share the line in the order they arrive. Moved onto an Entry without a bill, the line lowers the entry's own No bill by as much (never another moved line), which reads "Claimed on the moved line"; moved off again, the entry's own No bill is its Payment less the lines still on it. A cash entry's own line moved onto another cash entry does the same; away from its entry it claims that entry's whole Payment, never more, and back home it is the entry's own No bill again.
+The part of an Order's Payment that no invoice covers, claimed as a No bill because the Claimant said the invoice will not come ("Claim without a bill"). Never more than that uncovered part: an invoice that arrives later takes its amount off the line, or uses it up. Once the line is sent on a Claim it stays exactly as sent; a later invoice then claims only what it adds beyond the line (the difference), and later invoices share the line in the order they arrive. Moved onto an Entry without a bill, the line lowers the entry's own No bill by as much (never another moved line), which reads "Claimed on the moved line"; moved off again, the entry's own No bill is its Payment less the lines still on it. A cash entry's own line moved onto another cash entry does the same; away from its entry it claims that entry's whole Payment, never more, and back home it is the entry's own No bill again. A line other bills lowered or used up comes back, by its own Claimant's next command, as far as its Payment is uncovered again, never past the amount the person gave it (or it was made at), else the expected Bill it was claimed for.
 _Avoid_: Leftover No bill
 
 **Entry without a bill**:
@@ -206,7 +206,7 @@ _Avoid_: Retro upload, reconciliation, import
 ## Attention
 
 **Attention item**:
-Something in a Claimant's books that needs them now, such as goods late, a refund owed or a Claim unpaid. It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
+Something in a Claimant's books that needs them now, such as goods late, a refund owed, a Claim unpaid, or a shared bill another holder returned (record your own part if it came back too). It exists exactly while its condition holds and goes away by itself when the condition ends; nobody dismisses it.
 _Avoid_: Notification, alert, task, to-do
 
 **Notice**:

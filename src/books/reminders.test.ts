@@ -407,3 +407,20 @@ describe("a newcomer after a pick (PR #84 round 4 verify)", () => {
     }
   });
 });
+
+describe("a shared bill another holder returned (PR #84 fix round 4)", () => {
+  const mine = (b: Partial<BillState> = {}, refunds: AttentionRefund[] = []) => expense({ kind: "shop", amount: rupees(300000), bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, amount: rupees(600000), share: rupees(300000), ...b })], refunds });
+  const returned = [{ billId: "b-1", returnedBy: "dexter" }];
+
+  it("Dexter recorded his copy as returned and Mickey's is still claimable: Mickey is asked to record his part, naming Dexter and the bill", () => {
+    expect(itemsFor({ expenses: [mine()], returned })).toEqual([{ rule: "shared_returned", title: "A bill you share was returned", billId: "b-1", returnedBy: "dexter" }]);
+    // On a Claim (draft or sent), still his to record.
+    expect(itemsFor({ expenses: [mine({ claim: "submitted", claimId: "c-1" })], returned }).map((i) => i.rule)).toEqual(["shared_returned"]);
+  });
+
+  it("gone once Mickey records his part: his copy returned, or any of it expected back", () => {
+    expect(itemsFor({ expenses: [mine({ cancelled: true })], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+    const back: AttentionRefund = { id: "r-1", billId: "b-1", amount: rupees(100000), reason: "partial", claimAs: "net", received: false, writtenOff: false, expectedSince: NOW };
+    expect(itemsFor({ expenses: [mine({}, [back])], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+  });
+});

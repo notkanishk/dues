@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { eq, TransactionRollbackError } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
@@ -363,6 +364,47 @@ describe("Audit log", () => {
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql"))) {
       const statements = readFileSync(new URL(file, dir), "utf8").replace(/--.*$/gm, "");
       expect(statements, file).not.toMatch(forbidden);
+    }
+  });
+});
+
+// PR #84 fix round 4 (22 Dec 2026): no deploy raises a line by itself. Migration 0046 keeps each live line Claimed without a
+// bill that its derivation would bring back (below its expected Bill, or its own source) at today's amount, as the person's.
+describe("Migration 0046: lines Claimed without a bill kept at today's amount", () => {
+  const backfill = () =>
+    readFileSync(new URL("../../drizzle/0046_bill_shares.sql", import.meta.url), "utf8")
+      .split("--> statement-breakpoint")
+      .find((statement) => statement.includes('SET "person_amount_paise"'));
+
+  it("keeps a line typed down, and an Order's own line, at today's amount; any other row is left as it is", async () => {
+    expect(backfill()).toBeDefined();
+    const client = await pool.connect();
+    try {
+      await client.query("begin"); // rolled back after: the statement runs on these rows only, never another test's
+      const tx = drizzle(client);
+      const [expense] = await tx.insert(expenses).values({ claimantId: mickey, kind: "online", amountPaise: 500000, fundId: MAKERSPACE }).returning();
+      const [expected] = await tx.insert(bills).values({ expenseId: expense!.id, amountPaise: 400000 }).returning();
+      const line = (amountPaise: number, more: Partial<typeof bills.$inferInsert> = {}) => ({ expenseId: expense!.id, kind: "no_bill" as const, amountPaise, remarks: "No invoice from seller", fromBillId: expected!.id, ...more });
+      const self = randomUUID();
+      const rows = await tx
+        .insert(bills)
+        .values([
+          line(200000), // typed down before this deploy: kept at ₹2,000.00
+          line(400000), // at its expected Bill: nothing to bring back
+          line(100000, { personAmountPaise: 300000 }), // a person's amount already: theirs
+          line(100000, { cancelledAt: new Date() }), // cancelled: not live
+          line(300000, { id: self, fromBillId: self }), // the Order's own line: kept at ₹3,000.00
+          { expenseId: expense!.id, kind: "no_bill" as const, amountPaise: 100000, remarks: "No bill (cash)" }, // an entry's own No bill: 0045's
+        ])
+        .returning();
+      await client.query(backfill()!);
+      const after = await tx.select({ id: bills.id, person: bills.personAmountPaise }).from(bills).where(eq(bills.expenseId, expense!.id));
+      const personOf = new Map(after.map((r) => [r.id, r.person]));
+      expect(rows.map((r) => personOf.get(r.id))).toEqual([200000, null, 300000, null, 300000, null]);
+      expect(personOf.get(expected!.id)).toBeNull();
+    } finally {
+      await client.query("rollback");
+      client.release();
     }
   });
 });
