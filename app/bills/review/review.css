@@ -303,6 +303,13 @@
 .review .A-hero.stop.s-check { background: var(--low-soft); }
 .review .A-hero .strip { margin-bottom: 12px; }
 .review .A-hero .detail { margin-top: 8px; }
+/* S4: paid more than the bill. A question over the editor's own pocket, one line under it */
+.review .why { margin-top: 12px; text-align: left; }
+.review .why-l { display: block; font: 600 13px/1.538 var(--f-t); color: var(--ink); margin-bottom: 4px; }
+.review .why .hint { margin-top: 6px; font-variant-numeric: lining-nums tabular-nums; }
+/* "Edit total" stays on the printed box's edge, with the facts (D1); a left-aligned hero keeps it on the left */
+.review :is(.A-hero, .B-hero):has(.why):not(:has(.strip .crop.slot, .B-read.L)) .detail .acts { justify-content: flex-end; padding-right: 12px; }
+@media (max-width: 719px), (pointer: coarse) { .review .why input.ed { min-height: 44px; } }
 /* the leader: a lit wire from the row to its box */
 .review .A-lead { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: none; z-index: 5; }
 .review .A-lead.on { opacity: 1; transition: opacity var(--t-tint) var(--e-tint); }

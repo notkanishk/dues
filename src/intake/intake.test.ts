@@ -363,7 +363,7 @@ describe("Intake: what a reader leaves for review", () => {
     const invoice = read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "470" });
     const one = arrives(first.username, invoice, { type: "Invoice" });
     expect(await handle(one)).toMatchObject({ kind: "logged" });
-    // The second copy is read with no bill number, so only the file ties the two.
+    // The second copy is not read again: it takes the first copy's Reading (same file, same reader).
     const two = arrives(second.username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_date: "3 Dec 2026", grand_total: "470" }), { type: "Invoice", checksum: docs.get(one)!.checksum });
     expect(await handle(two)).toMatchObject({ kind: "logged" });
     expect(await notTaken(two)).toEqual([]);
@@ -536,6 +536,63 @@ describe("Intake: Readings (3.2b)", () => {
     expect(mine.map((r) => r.id)).toEqual(["scripted/none/1", "own/none/1"]);
     expect(mine[1]!.extraction.invoices[0]).toMatchObject({ vendor_name: "S".repeat(200), bill_number: "9".repeat(64) });
     expect(await store.of(id, randomUUID())).toEqual([]);
+  });
+});
+
+describe("Intake: the same file read once", () => {
+  const invoice = () => read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "530" });
+  /** Mickey's copy is read and logged; returns its id. */
+  const firstCopy = async () => {
+    const mickey = await claimant(undefined, "Mickey");
+    const one = arrives(mickey.username, invoice(), { type: "Invoice" });
+    expect(await handle(one)).toMatchObject({ kind: "logged" });
+    return one;
+  };
+  const billOf = async (id: DocumentId) => (await db.select().from(bills).where(eq(bills.paperlessId, id)))[0];
+
+  it("a second person's copy of a file the same reader already read is not read again: its Reading is reused, the same values logged", async () => {
+    const one = await firstCopy();
+    const dexter = await claimant();
+    // Were it read, it would be "couldn't read": the values below can only come from the first Reading.
+    const two = arrives(dexter.username, { status: "contract_mismatch", reason: "invalid" }, { type: "Invoice", checksum: docs.get(one)!.checksum });
+    const readsSoFar = extracts;
+    expect(await handle(two)).toMatchObject({ kind: "logged" });
+    expect(extracts).toBe(readsSoFar); // no paid read
+    expect(await billOf(two)).toMatchObject({ amountPaise: 53000, billDate: "2026-12-03", vendor: "Sample Tools", billNo: (await billOf(one))!.billNo });
+    expect(await db.select().from(readings).where(eq(readings.paperlessId, two))).toEqual([
+      expect.objectContaining({ checksum: docs.get(one)!.checksum, extractor: "scripted", model: "none", version: "1", by: "provider", claimantId: dexter.actor.claimantId }),
+    ]);
+  });
+
+  it("a file with another checksum is read", async () => {
+    await firstCopy();
+    const dexter = await claimant();
+    const two = arrives(dexter.username, invoice(), { type: "Invoice" });
+    const readsSoFar = extracts;
+    expect(await handle(two)).toMatchObject({ kind: "logged" });
+    expect(extracts).toBe(readsSoFar + 1);
+  });
+
+  it("the same file is read again by another version of the reader", async () => {
+    const one = await firstCopy();
+    const dexter = await claimant();
+    const two = arrives(dexter.username, invoice(), { type: "Invoice", checksum: docs.get(one)!.checksum });
+    let asked = 0;
+    const newer = createIntake({ books, readings: createReadings(db), claimantsFor, paperless, reader: reader({ source: { ...SCRIPTED, version: "2" }, extract: async () => ((asked++), answers.get(two)!) }), pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    expect(await newer.handleDocument(two, 1)).toMatchObject({ kind: "logged" });
+    expect(asked).toBe(1);
+  });
+
+  it("while the reader is signed out the document waits, even when the same file was read before", async () => {
+    const one = await firstCopy();
+    const dexter = await claimant();
+    const two = arrives(dexter.username, { status: "contract_mismatch", reason: "invalid" }, { type: "Invoice", checksum: docs.get(one)!.checksum });
+    const out = reader({ source: SCRIPTED, extract: async () => ({ status: "refused" }) });
+    await out.read({ images: [], pages: [] }, 1); // refused: signed out from now on
+    expect(out.signedOut).toBe(true);
+    const signedOut = createIntake({ books, readings: createReadings(db), claimantsFor, paperless, reader: out, pageText: cannedPageText({ name: "c", model: "n", version: "0" }, { status: "unavailable", reason: "unsupported" }), now: () => clock });
+    expect(await signedOut.handleDocument(two, 1)).toMatchObject({ kind: "deferred", reason: "signed_out" });
+    expect(await billOf(two)).toBeUndefined();
   });
 });
 

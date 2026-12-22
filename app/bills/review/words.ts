@@ -60,6 +60,22 @@ export const PRIMARY = {
   confirmField: (k: FieldKey, v: string) => `Confirm ${NAMES_LOWER[k]}${J}${v}`,
   check: (k: FieldKey) => `Check ${NAMES_LOWER[k]}`,
   bill: (again: boolean, total: string, differs: boolean) => `Confirm ${again ? "again" : "bill"}${J}${total}${differs ? `${J}≠ Payment` : ""}`,
+  /** S4: paid more, the reason saved: the primary names what is claimed. */
+  claim: (again: boolean, paid: string) => `Confirm ${again ? "again" : "bill"}${J}claim ${paid}`,
+};
+
+// S4: paid more than the bill (owner, 14 Dec 2026: the build spec's words). `gap` and `paid` are formatted amounts.
+export const PAID = {
+  more: (gap: string) => `you paid ${gap} more`, // the evidence, after its state word
+  billMore: (gap: string) => `${gap} more than you paid`,
+  confirmedMore: (gap: string) => `You paid ${gap} more`, // a confirmed Bill's second line
+  confirmedBillMore: (gap: string) => `The bill is ${gap} more than you paid`,
+  question: "Why did you pay more?",
+  help: (paid: string) => `You claim the ${paid} you paid, with this reason.`,
+  ask: "Say why you paid more",
+  first: "Say why you paid more first.",
+  spokenMore: (gap: string) => `you paid ${gap} more than the bill`, // the total's group name
+  spokenBillMore: (gap: string) => `the bill is ${gap} more than you paid`,
 };
 
 // Status line
@@ -102,6 +118,7 @@ export function stepName(e: UndoEntry): string {
     absent: `${f} not on the bill`,
     mark: `${f} mark`,
     "from-page": `${f} from the page`,
+    reason: "reason edit",
   }[e.kind];
   return `${what}, ${e.ref}`;
 }
@@ -144,7 +161,7 @@ export const POINTING_ENDED = "Pointing ended";
 export const NO_TEXT_CHIP = "No text layer here."; // Q10
 
 // Rows, candidates
-export const ACT = { point: "Point to it", edit: "Edit", notBill: "Not on the bill" };
+export const ACT = { point: "Point to it", edit: "Edit", editTotal: "Edit total", notBill: "Not on the bill" };
 export const pageSays = (page: string, reader: string) => ({ a: "Page says ", page, b: `${J}reader said `, reader });
 export const USE_PAGE = "Use the page value";
 export const KEEP_READER = "Keep the reader’s value";
@@ -155,7 +172,8 @@ export const OPEN_PAPERLESS = "Open in paperless";
 export const NOT_FOUND_SLOT = "Not found on the page";
 
 // Toast
-export const confirmedToast = (ref: string) => `Confirmed ${ref}`;
+/** With `claim` when what is claimed is not the figure on screen (S4: paid more): said again in the result. */
+export const confirmedToast = (ref: string, claim?: string) => `Confirmed ${ref}${claim ? `${J}claim ${claim}` : ""}`;
 export const UNDO = "Undo";
 
 // The Bill limit (12 Dec; owner's words). Every form takes the limit formatted: no figure is typed here.

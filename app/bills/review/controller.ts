@@ -1,7 +1,7 @@
 // Bill review's controller: the comp's store functions (bench.html 681-845) that turn the Claimant's input into seam
 // commands. Nothing changes a Bill until `act` answers. Its outside world comes in as Deps, so a test drives it whole.
 import { parseDateText, validIso } from "@/src/dates/dates";
-import { type Money, parseAmount } from "@/src/money/money";
+import { formatRupees, type Money, parseAmount } from "@/src/money/money";
 import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
 import {
   asGstin,
@@ -13,7 +13,9 @@ import {
   type Focus,
   isStop,
   overLimit,
+  paidMore,
   type Pending,
+  reasonOnly,
   sameValue,
   stops,
 } from "@/src/review/state";
@@ -76,6 +78,8 @@ const refusalText = (r: Refusal) => {
       return W.UNSEEN;
     case "reading":
       return W.READING;
+    case "reason":
+      return W.PAID.first;
     case "invalid":
       return r.what === "value" ? W.NOT_VALID[r.field] : W.cantDo(r.field);
     case "malformed":
@@ -188,7 +192,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     if (r.ok) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
       then(r);
-    } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" ? { focus: stops(cur(), ctx())[0], zoom: "field" as const } : {}) });
+    } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" || r.refusal.why === "reason" ? { focus: stops(cur(), ctx())[0] ?? "total", zoom: "field" as const } : {}) });
     let said = "";
     if (crossed.length > 1) {
       const refs = crossed.map((b) => b.ref);
@@ -246,8 +250,10 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       if (why) return emit({ status: blockedText(why) });
       const st = stops(b, ctx());
       if (st.length) return emit({ focus: st[0], zoom: "field", status: W.toCheck(st.length) }, "focus");
+      // S4: what is claimed is not the figure on screen, so the toast names it after, as the primary did before
+      const claim = paidMore(b, ctx().bills) ? formatRupees(b.payment.amount) : undefined;
       send({ type: "confirm-bill", ...on(b) }, () => {
-        emit({ toast: { text: W.confirmedToast(b.ref), t: Date.now(), ref: b.ref } }, "none");
+        emit({ toast: { text: W.confirmedToast(b.ref, claim), t: Date.now(), ref: b.ref } }, "none");
         c.advance();
       });
     },
@@ -279,12 +285,28 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const why = blockedReason(b);
       if (why) return emit({ status: blockedText(why) });
       const k = s.focus;
+      // S4: where the primary says "Say why you paid more" (text.ts primaryInfo), Enter puts the caret in the reason's field
+      const askFirst = reasonOnly(b, ctx());
       if (k && k !== "confirm" && isStop(b, k, ctx())) {
+        if (k === "total" && askFirst) return c.askWhy();
         const f = b.fields[k];
         if (f.state === "missing") return emit({ editing: k }, "edit");
         return c.confirmField(k, f.candidates || s.pending ? 1 : 0);
       }
+      if (askFirst && stops(b, ctx())[0] === "total") return c.askWhy();
       c.confirmBill();
+    },
+    /** S4: the caret goes into the reason's field (the shell moves it on "why"). */
+    askWhy() {
+      emit({ focus: "total", editing: null, zoom: "field", status: "" }, "why");
+    },
+    /** S4: an empty answer, or the one already saved, sends nothing, as the text fields do. */
+    saveReason(raw: string) {
+      const b = cur();
+      const reason = raw.trim();
+      if (!reason || reason === b.reason) return;
+      const was = b.confirmed;
+      send({ type: "reason", ...on(b), reason }, () => emit(afterChange(was)));
     },
     startEdit(k: FieldKey) {
       if (cur().reading === "reading" && k !== "total") return;

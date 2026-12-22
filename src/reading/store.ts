@@ -47,6 +47,20 @@ export function createReadings(db: NodePgDatabase) {
         .onConflictDoNothing({ target: [readings.paperlessId, readings.extractor, readings.model, readings.version] });
       return true;
     },
+    /**
+     * What this reader (name, model, version) already read of the same file, for any document and any Claimant: one who
+     * holds the same file holds the same values. Only the server's reader reads (owner Q15), so every Reading is its own.
+     */
+    // ponytail: no index on readings.checksum; a scan is fine at a lab's volume, add one if this shows up slow.
+    async earlierReading(checksum: string, source: ReaderSource): Promise<RawExtraction | null> {
+      const [row] = await db
+        .select({ extraction: readings.extraction })
+        .from(readings)
+        .where(and(eq(readings.checksum, checksum), eq(readings.extractor, source.name), eq(readings.model, source.model), eq(readings.version, source.version)))
+        .orderBy(readings.id)
+        .limit(1);
+      return row ? RawExtraction.parse(row.extraction) : null;
+    },
     /** A document's Readings for its Claimant, as the fold takes them. With one reader, none names who read it (owner Q16). */
     async of(paperlessId: number, claimantId: string): Promise<Reading[]> {
       const rows = await db.select().from(readings).where(and(eq(readings.paperlessId, paperlessId), eq(readings.claimantId, claimantId))).orderBy(readings.id);

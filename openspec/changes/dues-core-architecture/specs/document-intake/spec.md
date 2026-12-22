@@ -335,3 +335,7 @@ The system SHALL store each extractor's result for a document as an append-only 
 #### Scenario: Printed values converted by Dues
 - **WHEN** a Reading has grand total "2270-00"
 - **THEN** the proposed total is ₹2,270.00
+
+#### Scenario: Same file already read
+- **WHEN** a document arrives whose file this reader (same name, model and version) already read for another document
+- **THEN** the file is not read again: that Reading is kept as this document's Reading, for this document's own Claimant, and the same fold runs on it
