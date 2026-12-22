@@ -1,7 +1,7 @@
 -- Numbered 0045_bill_shares before #83 took 0045 (0045_money_lines); renumbered, unchanged.
 -- Additive (owner N18/N19, 15 Dec 2026): bills gains share_paise ("I paid only part of this bill"), picked_instead (an
 -- admin picked another holder's copy to claim it; set null when that copy's row goes) with its index, and pick_notice (a
--- pick's Notice until acknowledged). The claim-number rule bills_on_claim_number is redefined (dropped and added again):
+-- pick's Notice until acknowledged; also "another holder returned this bill", shared_returned). The claim-number rule bills_on_claim_number is redefined (dropped and added again):
 -- as migration 0038 made it, except that it leaves out a Bill whose share is below its total, so copies each claiming
 -- their own share sit on Claims together; a share as much as the bill or more counts as the whole bill and is held to it.
 -- No row changes.
@@ -11,7 +11,7 @@ ALTER TABLE "bills" ADD COLUMN "pick_notice" text;--> statement-breakpoint
 ALTER TABLE "bills" ADD CONSTRAINT "bills_picked_instead_bills_id_fk" FOREIGN KEY ("picked_instead") REFERENCES "public"."bills"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "bills_picked_instead_idx" ON "bills" USING btree ("picked_instead") WHERE "bills"."picked_instead" is not null;--> statement-breakpoint
 ALTER TABLE "bills" ADD CONSTRAINT "bills_share" CHECK ("bills"."share_paise" is null or "bills"."share_paise" > 0);--> statement-breakpoint
-ALTER TABLE "bills" ADD CONSTRAINT "bills_pick_notice" CHECK ("bills"."pick_notice" in ('passed_over', 'passed_over_off_draft', 'picked', 'pick_ended'));--> statement-breakpoint
+ALTER TABLE "bills" ADD CONSTRAINT "bills_pick_notice" CHECK ("bills"."pick_notice" in ('passed_over', 'passed_over_off_draft', 'picked', 'pick_ended', 'shared_returned'));--> statement-breakpoint
 ALTER TABLE "bills" DROP CONSTRAINT "bills_on_claim_number";--> statement-breakpoint
 ALTER TABLE "bills" ADD CONSTRAINT "bills_on_claim_number" EXCLUDE USING gist (
   (lower(regexp_replace("bill_no", '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff/._#\u2010-\u2015-]', '', 'g'))) WITH =,

@@ -268,7 +268,7 @@ export const bills = pgTable(
     pickedInstead: uuid("picked_instead").references((): AnyPgColumn => bills.id, { onDelete: "set null" }),
     // A pick's Notice to this Bill's Claimant, until they acknowledge it (books.notices): passed_over, another copy was
     // picked (passed_over_off_draft: and this one was taken off its Draft Claim); picked, this one was; pick_ended, the
-    // copy picked instead is gone. Null: none.
+    // copy picked instead is gone; shared_returned, another holder recorded their copy as returned. Null: none.
     pickNotice: text("pick_notice", { enum: PICK_NOTICES }),
     createdAt: createdAt(),
   },

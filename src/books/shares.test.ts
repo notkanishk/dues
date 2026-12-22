@@ -151,8 +151,23 @@ describe("Shares, round 2 (owner decisions on PR #84, 15 Dec 2026)", () => {
     const { events } = ok(await books.execute(mickey, { type: "ReturnBill", billId: mine }));
     expect(events).toContainEqual(expect.objectContaining({ type: "RefundExpected", billId: mine, amount: rupees(300000), reason: "returned" }));
     expect(events).toContainEqual(expect.objectContaining({ type: "SharedBillReturned", billId: mine, claimantIds: [dexter.claimantId] }));
-    const [copy] = await db.select({ cancelledAt: bills.cancelledAt, share: bills.sharePaise }).from(bills).where(eq(bills.id, theirs));
-    expect(copy).toEqual({ cancelledAt: null, share: 300000 });
+    const [copy] = await db.select({ cancelledAt: bills.cancelledAt, share: bills.sharePaise, amount: bills.amountPaise, reference: bills.reference }).from(bills).where(eq(bills.id, theirs));
+    expect(copy).toMatchObject({ cancelledAt: null, share: 300000, amount: 600000 });
+    // Dexter is told once, on his own copy, by name and his bill's reference; Mickey, who returned it, is not.
+    const told = await books.notices(dexter);
+    expect(told.ok && told.notices).toEqual([
+      expect.objectContaining({
+        notice: "shared_returned",
+        billId: theirs,
+        returnedBy: "Mickey",
+        text: `Mickey recorded bill ${copy!.reference} as returned. If your part came back too, record it on your payment.`,
+      }),
+    ]);
+    const mine2 = await books.notices(mickey);
+    expect(mine2.ok && mine2.notices).toEqual([]);
+    ok(await books.execute(dexter, { type: "AcknowledgeNotice", billId: theirs }));
+    const after = await books.notices(dexter);
+    expect(after.ok && after.notices).toEqual([]);
   });
 
   it("a share needs another holder of the bill: alone it is refused", async () => {

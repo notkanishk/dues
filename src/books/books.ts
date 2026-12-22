@@ -69,6 +69,7 @@ import {
   type Slice,
   type Whose,
   sharesFit,
+  shareWords,
 } from "./core";
 import { advancesOf, decideFund, formTemplateOf, fundEntries, type FundCommand, type FundEvent, fundOwners, isFundCommand, listFunds, sha256Of, loadFundSlice, isUuid, templatesOf, visible, writeFund } from "./funds";
 import { decideLedgerImport, type ImportLedgerLines, isLedgerImportCommand, type LedgerImported, ledgerImportEntries, ledgerImportOwners, loadLedgerImportSlice, writeLedgerImport } from "./ledger-import";
@@ -432,7 +433,7 @@ async function paybackSide(tx: Tx, actor: Actor, command: Command): Promise<{ bi
  */
 async function peersOf(tx: NodePgDatabase | Tx, billIds: readonly string[]): Promise<NonNullable<Slice["peers"]>> {
   if (!billIds.length) return {};
-  const shared = (await sharedBills(tx, billIds)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered, share: r.otherShare, onClaim: r.otherOnClaim }));
+  const shared = (await sharedBills(tx, billIds)).map((r) => ({ billId: r.billId, claimantId: r.otherClaimantId, payback: r.otherPayback, offered: r.otherOffered, share: r.otherShare, onClaim: r.otherOnClaim, copyId: r.otherId }));
   const merged = await tx
     .select({ billId: bills.paidBackInto, claimantId: expenses.claimantId })
     .from(bills)
@@ -502,11 +503,13 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
   }
 }
 
-/** The commands that decide on who else holds the Actor's Bills (Slice.peers), so hold those Claimants' locks (ownersOf). */
-const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
+/**
+ * The commands that decide on who else holds the Actor's Bills (Slice.peers), so hold those Claimants' locks (ownersOf).
+ * ReturnBill and ExpectRefund (the rest back is a return) write a Notice on each other holder's copy (SharedBillReturnNoticed).
+ */
+const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "SetBillShare", "ReturnBill", "ExpectRefund"]);
 /** The commands whose Bills' peers the core reads (Slice.peers): LOCKS_PEERS, and what would take a colleague's copy away. */
-// ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
-const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
+const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense"]);
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
 const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
@@ -1106,6 +1109,7 @@ function entityOf(event: Event): [Entity, string] {
     case "PickedToClaim":
     case "BillPassedOver":
     case "PickEnded":
+    case "SharedBillReturnNoticed":
     case "BillMerged":
     case "BillMergeUndone":
     case "DocumentKept":
@@ -1586,6 +1590,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "PickEnded":
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "pick_ended" }).where(eq(bills.id, event.billId));
+      return;
+    case "SharedBillReturnNoticed": // another holder's copy: its Notice only, its money never changes
+      await tx.update(bills).set({ pickNotice: "shared_returned" }).where(eq(bills.id, event.billId));
       return;
     case "BillMerged":
     case "BillMergeUndone":
@@ -2244,6 +2251,17 @@ export function createBooks({ db, now, enqueue }: Deps) {
         : [];
       // The latest last, so it wins; with the share it cleared (PickedToClaim.shareCleared), as they claim the whole bill now.
       const pickedBy = new Map(pickers.map((r) => [r.billId, { name: r.name, shareCleared: (r.payload as { shareCleared?: Money } | null)?.shareCleared }]));
+      // Who recorded the bill as returned: the returnedBy of the copy's latest SharedBillReturnNoticed, from the audit log (D2).
+      const returnedIds = picks.filter((p) => p.pick === "shared_returned").map((p) => p.billId);
+      const returners = returnedIds.length
+        ? await db
+            .select({ billId: auditLog.entityId, name: claimantsTable.name })
+            .from(auditLog)
+            .innerJoin(claimantsTable, eq(claimantsTable.id, sql`(${auditLog.payload} ->> 'returnedBy')::uuid`))
+            .where(and(eq(auditLog.event, "SharedBillReturnNoticed"), inArray(auditLog.entityId, returnedIds)))
+            .orderBy(auditLog.id)
+        : [];
+      const returnedBy = new Map(returners.map((r) => [r.billId, r.name]));
       return {
         ok: true as const,
         notices: [
@@ -2254,7 +2272,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
               ? { notice: "picked_you" as const, title: "You claim this bill" as const, ...r, pickedBy: pickedBy.get(r.billId)?.name ?? null, ...(pickedBy.get(r.billId)?.shareCleared && { shareCleared: pickedBy.get(r.billId)!.shareCleared }) }
               : pick === "pick_ended"
                 ? { notice: "pick_ended" as const, title: "The pick for this bill ended" as const, ...r }
-                : { notice: "picked_other" as const, title: "Someone else claims this bill" as const, ...r, claimedBy, ...(pick === "passed_over_off_draft" && { takenOffDraft: true as const }) },
+                : pick === "shared_returned"
+                  ? { notice: "shared_returned" as const, title: "A bill you share was returned" as const, ...r, returnedBy: returnedBy.get(r.billId) ?? null, text: shareWords.returned(returnedBy.get(r.billId) ?? null, r.reference) }
+                  : { notice: "picked_other" as const, title: "Someone else claims this bill" as const, ...r, claimedBy, ...(pick === "passed_over_off_draft" && { takenOffDraft: true as const }) },
           ),
         ],
       };

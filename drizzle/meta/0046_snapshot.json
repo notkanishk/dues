@@ -617,7 +617,7 @@
         },
         "bills_pick_notice": {
           "name": "bills_pick_notice",
-          "value": "\"bills\".\"pick_notice\" in ('passed_over', 'passed_over_off_draft', 'picked', 'pick_ended')"
+          "value": "\"bills\".\"pick_notice\" in ('passed_over', 'passed_over_off_draft', 'picked', 'pick_ended', 'shared_returned')"
         },
         "bills_could_also_be": {
           "name": "bills_could_also_be",
