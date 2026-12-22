@@ -1943,7 +1943,8 @@ function picksEnded(prior: Slice, after: Slice): Event[] | Rejected {
   const sent = new Set<string>();
   for (const id of new Set((prior.passedOver ?? []).map((p) => p.pickedBillId))) {
     const [was, now] = [billIn(prior, id), billIn(after, id)];
-    const changed = !!was && !!now && (was.amount?.paise !== now.amount?.paise || was.billNo !== now.billNo || was.paperlessId !== now.paperlessId);
+    // Its file is its document or, after a newer file is taken, that file's checksum (paybacks: "total, number or file").
+    const changed = !!was && !!now && (was.amount?.paise !== now.amount?.paise || was.billNo !== now.billNo || was.paperlessId !== now.paperlessId || (was.checksum ?? null) !== (now.checksum ?? null));
     if (changed && locked(was)) sent.add(id);
     else if (!now || changed) ends.add(id);
   }

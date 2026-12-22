@@ -576,7 +576,7 @@ describe("Shares and picks meet a newer file and an admin's say-so (#85 on #84, 
     expect(await claimIt(mickey, mine)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "picked", claimedBy: "Dexter" });
   });
 
-  it("a newer file for the copy an admin picked, off a draft: the swap is held for its choice, and the pick holds through it", async () => {
+  it("a newer file for the copy an admin picked, off a draft: the swap is held for its choice, and once taken the pick ends (the admin chose on the first file)", async () => {
     const [mickey, dexter, admin] = [await named("Mickey"), await named("Dexter"), await named("Bubbles", ["claimant", "admin"])];
     const checksum = aFile();
     const billNo = `SI-${randomUUID().slice(0, 6)}`;
@@ -588,7 +588,9 @@ describe("Shares and picks meet a newer file and an admin's say-so (#85 on #84, 
     expect(await claimIt(dexter, theirs)).toMatchObject({ ok: false, detail: "newer_file" });
     ok(await books.execute(dexter, { type: "UseNewerFile", billId: theirs }));
     ok(await books.execute(intake(dexter), readAs(theirs, billNo)));
-    expect(await claimIt(mickey, mine)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "picked", claimedBy: "Dexter" });
+    // paybacks spec: a pick ends when the picked copy's total, number or file changes. Both are back to an unsaid share.
+    expect((await db.select({ pickedInstead: bills.pickedInstead }).from(bills).where(eq(bills.id, mine)))[0]).toEqual({ pickedInstead: null });
+    expect(await claimIt(mickey, mine)).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
     expect(await newerItems(mickey)).toEqual([]);
   });
 
