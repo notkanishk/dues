@@ -115,6 +115,10 @@ _Avoid_: Verified, approved, reviewed
 A Bill's amount as read from its document whose total the Claimant has not yet confirmed (unverified); its other values don't matter. Ready to file shows how much of a File is estimated and how much is not. Not estimated covers a confirmed total and a Bill with no document, which carries the Claimant's own amount and is neither estimated nor confirmed.
 _Avoid_: Unverified total, guess, provisional
 
+**Newer file**:
+A later file of a Bill's document, added in Paperless after Dues took the first. The Bill keeps the first file's values and cannot go on a Claim until the Claimant chooses "Use the newer file", which reads it again for review as a new Bill, or "Keep the first file". A Bill on a submitted Claim always keeps its first file.
+_Avoid_: Version, replacement, re-upload
+
 **Invoice**:
 A Bill issued by the vendor with a bill number, typically a GST tax invoice.
 _Avoid_: Tax receipt

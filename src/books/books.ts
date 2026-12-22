@@ -141,7 +141,15 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   // And its document's auto-attach record (documents.auto_attach), in the same read: decide spends a Notice whenever any
   // command leaves its Undo refused, so every command needs it. paperless_id is unique: at most one row per Bill.
   const billRows = await q
-    .select({ bill: bills, claimStatus: claims.status, autoAttach: documents.autoAttach, checksum: sql<string | null>`(select ${documents.checksum} from ${documents} where ${documents.paperlessId} = ${bills.paperlessId})` })
+    .select({
+      bill: bills,
+      claimStatus: claims.status,
+      autoAttach: documents.autoAttach,
+      newer: documents.newer,
+      keptFirst: documents.keptFirst,
+      reread: documents.reread,
+      checksum: sql<string | null>`(select ${documents.checksum} from ${documents} where ${documents.paperlessId} = ${bills.paperlessId})`,
+    })
     .from(bills)
     .leftJoin(claims, eq(bills.claimId, claims.id))
     .leftJoin(documents, and(eq(documents.paperlessId, bills.paperlessId), eq(documents.billId, bills.id)))
@@ -160,7 +168,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = (billsOf.get(row.id) ?? [])
-      .map(({ bill: b, claimStatus, autoAttach, checksum }) => ({
+      .map(({ bill: b, claimStatus, autoAttach, checksum, newer, keptFirst, reread }) => ({
         id: b.id,
         reference: b.reference,
         cancelReason: b.cancelReason,
@@ -195,6 +203,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         mergedInto: b.mergedInto,
         movedOff: b.movedOff,
         autoAttach,
+        newer,
+        keptFirst,
+        reread: reread === true,
       }));
     const ownRefunds = (refundsOf.get(row.id) ?? [])
       .map((r) => ({
@@ -320,7 +331,15 @@ async function touches(tx: Tx, command: Command): Promise<[number, string[], str
       return [0, [command.expenseId, ...(kept?.id ? [kept.id] : []), ...merging.map((r) => r.id)]];
     }
     case "AcknowledgeNotice":
+    case "UseNewerFile":
+    case "KeepFirstFile":
       return [0, await expenseOf(tx, bills, command.billId)];
+    case "FindNewerFile": {
+      // The Bill its document names (documents.bill_id): never a copy merged into it.
+      if (!Number.isSafeInteger(command.paperlessId)) return [0, []];
+      const [doc] = await tx.select({ billId: documents.billId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
+      return [0, doc?.billId ? await expenseOf(tx, bills, doc.billId) : []];
+    }
     case "UndoAttach":
     case "MoveAttach": {
       // Any Expense with a duplicate's copy merged into the Bill, which refuses it. Undo: the keys of the document's own
@@ -581,7 +600,11 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(inArray(documentProblems.billId, deleting.bills.map((b) => b.id))).orderBy(documentProblems.paperlessId)).map((r) => r.id)
     : undefined;
   const restoring = command.type === "UndoDeleteExpense" ? own(expenses, command.expenseId) : undefined;
-  const sameFile = restoring ? await heldElsewhere(tx, restoring) : undefined;
+  // "Use the newer file": a live Bill of its Claimant's that already holds the newer file (the same-file rule).
+  const usingId = command.type === "UseNewerFile" ? command.billId : undefined;
+  const using = usingId ? Object.values(expenses).find((e) => e.bills.some((b) => b.id === usingId && b.newer)) : undefined;
+  const newerFile = using?.bills.find((b) => b.id === usingId)?.newer?.checksum;
+  const sameFile = restoring ? await heldElsewhere(tx, restoring) : using && newerFile ? await fileHolder(tx, using.claimantId, newerFile) : undefined;
   const pointedAt = TAKES_ROWS.has(command.type) ? await pointedAtOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id))) : undefined;
   return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(peers && { peers }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
@@ -910,6 +933,12 @@ async function attentionSnapshots(q: NodePgDatabase, actor: Actor, view: View) {
   return { snapshots, referenceOf: (id: string) => references.get(id)! };
 }
 
+/** A newer file's item as the Claimant reads it (NEWER_FILE_WORDS): the bill, what to do, and its two choices. */
+function newerFileItem(item: Extract<AttentionItem, { rule: "newer_file" }>, claimantId: string, reference: string) {
+  const text = item.claim !== "none" ? NEWER_FILE_WORDS[item.claim]() : item.offDraft ? NEWER_FILE_WORDS.offDraft(reference) : NEWER_FILE_WORDS.none(reference);
+  return { ...item, claimantId, reference, title: NEWER_FILE_WORDS.title(reference), text, choices: [NEWER_FILE_WORDS.use, NEWER_FILE_WORDS.keep] as const };
+}
+
 /** What each rule's item is about: the id whose Reference it carries. A new rule must name one here. */
 const SUBJECT = {
   draft_waiting: "expenseId",
@@ -924,6 +953,7 @@ const SUBJECT = {
   possible_duplicate: "billId",
   link_as_payback: "billId",
   paid_you_back: "billId",
+  newer_file: "billId",
 } as const satisfies { [R in Exclude<AttentionItem["rule"], "needs_description">]: keyof Extract<AttentionItem, { rule: R }> };
 const subjectOf = (item: Exclude<AttentionItem, { rule: "needs_description" }>) => (item as Record<string, unknown>)[SUBJECT[item.rule]] as string;
 
@@ -980,6 +1010,10 @@ function entityOf(event: Event): [Entity, string] {
     case "NoticeAcknowledged":
     case "DocumentUnlinked":
     case "BillDocumentDetached":
+    case "NewerFileFound":
+    case "NewerFileUsed":
+    case "NewerFileKept":
+    case "NewerFileRead":
       return ["bill", event.billId];
     case "BillMovedFromDuplicate":
     case "BillMoveFromDuplicateUndone":
@@ -1113,6 +1147,24 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   "blocked_duplicate: on_claim": () => `Dues didn't add it: its number and amount match another bill of its owner's already on a claim, so it would be claimed twice. ${NOT_TWICE}`,
   "blocked_duplicate: shared": () => `Dues didn't add it: its number and amount match a bill someone else in Dues already has. ${NOT_TWICE}`,
 };
+
+/**
+ * The words for a newer file of a Bill's document (owner P13, N11; WORDS-22dec rules: the bill and the next step first, an
+ * ending that says what to do), by where the Bill is (reminders newer_file). An admin's line for one on a sent Claim too.
+ */
+export const NEWER_FILE_WORDS = {
+  title: (bill: string) => `Bill ${bill} has a newer file in Paperless`,
+  none: (bill: string) => `Use the newer file, or keep the first file. Until you choose, ${bill} can't go on a claim.`,
+  offDraft: (bill: string) => `It came off your next claim. Use the newer file, or keep the first file. Until you choose, ${bill} can't go on a claim.`,
+  submitted: () => "It's on a claim you've sent, so the first file stays on it. To use the newer file, take that claim back first; or keep the first file.",
+  reimbursed: () => "It's on a claim that has been paid, so the first file stays. Keep the first file to clear this.",
+  use: "Use the newer file",
+  keep: "Keep the first file",
+  admin: (bill: string, paperlessId: number, name: string) => ({
+    title: `Newer file for bill ${bill}`,
+    text: `${name}'s bill ${bill} is on a claim already sent, so Dues keeps the first file on it and didn't swap in the newer file of Paperless document #${paperlessId}. ${name} is told. Nothing for you to do.`,
+  }),
+} as const;
 
 /** A document_problems row as an admin reads it. heldBy: the same file twice, the Bill that holds it (its Reference). */
 export function documentNote({ paperlessId, reason, heldBy }: { paperlessId: number; reason: string; heldBy: { reference: string; released: boolean } | null }) {
@@ -1272,6 +1324,20 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "AutoAttached":
       await tx.update(documents).set({ autoAttach: event.attach }).where(eq(documents.paperlessId, event.paperlessId));
+      return;
+    case "NewerFileFound":
+      await tx.update(documents).set({ newer: event.newer }).where(eq(documents.paperlessId, event.paperlessId));
+      return;
+    case "NewerFileUsed":
+      // The Bill holds the newer file from now on (the same-file rule reads it), and Intake reads it: reviewed as a new bill's.
+      await tx.update(documents).set({ checksum: event.checksum, version: event.version, newer: null, reread: true }).where(eq(documents.paperlessId, event.paperlessId));
+      await tx.update(bills).set({ confirmedFields: [], differsFromDocument: false }).where(eq(bills.id, event.billId));
+      return;
+    case "NewerFileKept":
+      await tx.update(documents).set({ keptFirst: event.checksum, newer: null }).where(eq(documents.paperlessId, event.paperlessId));
+      return;
+    case "NewerFileRead":
+      await tx.update(documents).set({ reread: false }).where(eq(documents.paperlessId, event.paperlessId));
       return;
     case "NoticeAcknowledged":
       if (event.paperlessId !== undefined) {
@@ -1893,7 +1959,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const { claim, lines } = read;
       const ids = lines.flatMap(({ bill }) => (bill.paperlessId === null ? [] : [bill.paperlessId]));
       const taken = ids.length
-        ? await db.select({ paperlessId: documents.paperlessId, claimantId: documents.claimantId, checksum: documents.checksum }).from(documents).where(inArray(documents.paperlessId, ids))
+        ? await db
+            .select({ paperlessId: documents.paperlessId, claimantId: documents.claimantId, checksum: documents.checksum, version: documents.version, keptFirst: documents.keptFirst })
+            .from(documents)
+            .where(inArray(documents.paperlessId, ids))
         : [];
       const document = new Map(taken.map((d) => [d.paperlessId, d]));
       return {
@@ -1952,7 +2021,21 @@ export function createBooks({ db, now, enqueue }: Deps) {
      */
     async queueAwaitingReader() {
       const rows = await db.update(documentProblems).set({ reason: QUEUED, updatedAt: now() }).where(inArray(documentProblems.reason, [SIGNED_OUT, QUEUED])).returning({ id: documentProblems.paperlessId });
-      return rows.map((r) => r.id).sort((a, b) => a - b);
+      // And every newer file its Claimant chose that is not read yet (owner P13): it is read on the next job for it.
+      const rereads = await db.select({ id: documents.paperlessId }).from(documents).where(eq(documents.reread, true));
+      return [...new Set([...rows, ...rereads].map((r) => r.id))].sort((a, b) => a - b);
+    },
+    /**
+     * A document Dues has taken, as Intake reads it when paperless calls again (owner P4, P13): whose it is, the Bill it is
+     * (null: a Payment proof), the file Dues holds (checksum and version; a null checksum: taken before 0036) and what is
+     * known of a newer one. Null: not taken.
+     */
+    async heldFile(paperlessId: number) {
+      const [row] = await db
+        .select({ claimantId: documents.claimantId, billId: documents.billId, checksum: documents.checksum, version: documents.version, newer: documents.newer, keptFirst: documents.keptFirst, reread: documents.reread })
+        .from(documents)
+        .where(eq(documents.paperlessId, paperlessId));
+      return row ?? null;
     },
     /** The Claimant's Bill that already holds a file with this checksum (the same-file rule, before the reader is asked). */
     async fileHeldBy(claimantId: string, checksum: string) {
@@ -2012,7 +2095,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
                     { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
                   : item.rule === "same_payment"
                     ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
-                    : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
+                    : item.rule === "newer_file"
+                      ? newerFileItem(item, claimantId, referenceOf(item.billId))
+                      : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
         ),
       );
       // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
@@ -2041,7 +2126,11 @@ export function createBooks({ db, now, enqueue }: Deps) {
           claimantId: null,
         }));
       const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];
-      return { ok: true as const, items: [...items, ...reader, ...notTaken] };
+      // A newer file Dues would not swap in, its Bill on a sent or paid Claim (owner P13): an admin is told too, by name.
+      const kept = everyone ? items.flatMap((i) => (i.rule === "newer_file" && i.claim !== "none" ? [i] : [])) : [];
+      const keptNames = kept.length ? new Map((await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, kept.map((i) => i.claimantId)))).map((r) => [r.id, r.name])) : new Map<string, string>();
+      const adminKept = kept.map((i) => ({ rule: "newer_file_kept" as const, ...NEWER_FILE_WORDS.admin(i.reference, i.paperlessId, keptNames.get(i.claimantId) ?? "Its owner"), billId: i.billId, paperlessId: i.paperlessId, claimantId: null }));
+      return { ok: true as const, items: [...items, ...reader, ...notTaken, ...adminKept] };
     },
 
     /**

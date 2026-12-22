@@ -21,6 +21,11 @@ export type PaperlessDocument = {
   fields: Record<string, unknown>;
   /** The document's date, YYYY-MM-DD. */
   created: string;
+  /**
+   * Its newest file (paperless versions, newest first; the root when it has none): the one a download serves. Its checksum
+   * differs from `checksum` once someone adds a new version of the file (owner P13: a newer file). version: its id.
+   */
+  newest: { checksum: string; version: DocumentId };
 };
 
 /**
@@ -52,8 +57,8 @@ export type Result<T> = { status: "ok"; value: T } | Failure;
 
 export type Paperless = {
   getDocument(id: DocumentId): Promise<Result<PaperlessDocument>>;
-  /** archive: paperless's searchable PDF when it made one, else the original. */
-  download(id: DocumentId, kind: "archive" | "original"): Promise<Result<Uint8Array>>;
+  /** archive: paperless's searchable PDF when it made one, else the original. version: that version's file; absent: the newest. */
+  download(id: DocumentId, kind: "archive" | "original", version?: DocumentId): Promise<Result<Uint8Array>>;
   annotate(id: DocumentId, annotation: Annotation): Promise<Result<void>>;
   /**
    * Resolves only once paperless has consumed the file. rejected: paperless's consumer refused it (bad type, or a

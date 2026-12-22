@@ -2,7 +2,7 @@
 // fetching the document, owner → Claimant, the reader call and its retry, converting what was read, the Payment method
 // hints; Books decides under the Claimant's lock what the document means (LogDocument, design D5).
 import type { createBooks, ParkedReason, RefusedReason, Result } from "@/src/books/books";
-import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, type Rejected, todayIn } from "@/src/books/core";
+import { type Actor, DEFAULT_TIME_ZONE, type LogDocument, type LogExpense, type Rejected, type ReviseExtraction, todayIn } from "@/src/books/core";
 import { jpegWithin, pageJpeg } from "@/src/images/jpeg";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { Money } from "@/src/money/money";
@@ -13,8 +13,9 @@ import { READ_RETRY, type reader } from "@/src/reading/read";
 import { clip, type createReadings, MAX_ID, MAX_NAME } from "@/src/reading/store";
 
 export type IntakeOutcome =
+  /** Books changed something: the document is taken, or, taken already, a newer file of it was found or read (owner P13). */
   | { kind: "logged"; events: Extract<Result, { ok: true }>["events"] }
-  /** linked: taken already (a repeated webhook); own_upload: a document Dues made (a Claim form). */
+  /** linked: taken already, its file unchanged (a repeated webhook, or paperless's "updated"); own_upload: a document Dues made (a Claim form). */
   | { kind: "skipped"; reason: "linked" | "own_upload" }
   /**
    * Nothing created, and an admin is shown why: no paperless owner, or one with no email; an owner whose email no
@@ -33,7 +34,7 @@ export type IntakeOutcome =
   | { kind: "rejected"; reason: Rejected["reason"]; field?: string; blocker?: Rejected["blocker"]; billIds?: readonly string[] };
 
 export type IntakeDeps = {
-  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "documentTaken" | "documentNotTaken" | "documentSkipped" | "fileHeldBy" | "documentHeldBy" | "setReaderSignedOut">;
+  books: Pick<ReturnType<typeof createBooks>, "execute" | "paymentMethods" | "heldFile" | "documentNotTaken" | "documentSkipped" | "fileHeldBy" | "documentHeldBy" | "setReaderSignedOut">;
   /** Claimants' `claimantsForPaperlessUser`: the Claimants with exactly this email, at most two (none, one, or several). */
   claimantsFor: (email: string) => Promise<string[]>;
   paperless: Paperless;
@@ -79,10 +80,11 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
   };
 
   async function take(paperlessId: DocumentId, attempt: number, outages: number): Promise<IntakeOutcome> {
-    if (await books.documentTaken(paperlessId)) return { kind: "skipped", reason: "linked" };
     const signedOut: IntakeOutcome = { kind: "deferred", reason: "signed_out" };
     const down = (): IntakeOutcome =>
       outages + 1 >= PAPERLESS_RETRY.attempts ? { kind: "parked", reason: "paperless_unavailable" } : { kind: "retry", afterMs: PAPERLESS_RETRY.afterMs, attempt, outages: outages + 1 };
+    const held = await books.heldFile(paperlessId);
+    if (held) return again(paperlessId, held, attempt, outages, down, signedOut);
     const got = await paperless.getDocument(paperlessId);
     if (got.status === "not_found") return { kind: "parked", reason: "not_found" };
     if (got.status === "unavailable") return down();
@@ -128,7 +130,64 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
     // ponytail: the first invoice of a file only
     const read = outcome.kind === "reading" ? valuesOf(fold({ readings: await readings.of(paperlessId, claimantId), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]) : undefined;
     const command = await commandFor(doc, read, today, at, actor);
-    const result = await books.execute(actor, outcome.kind === "couldnt_read" ? { ...command, couldntRead: outcome.reason } : command);
+    return outcomeOf(await books.execute(actor, outcome.kind === "couldnt_read" ? { ...command, couldntRead: outcome.reason } : command));
+  }
+
+  /**
+   * A document Dues has taken, called again (owner P4: paperless's "Document Updated" fires for Dues' own write-back too).
+   * Only a Bill's document with a checksum is looked at, by one getDocument: its newest file the one Dues holds, or one
+   * already raised or set aside, changes nothing; another is a newer file (FindNewerFile, owner P13). A newer file its
+   * Claimant chose is read here instead (reread). Nothing is downloaded or read otherwise, so no call leads to another.
+   */
+  async function again(paperlessId: DocumentId, held: NonNullable<Awaited<ReturnType<IntakeDeps["books"]["heldFile"]>>>, attempt: number, outages: number, down: () => IntakeOutcome, signedOut: IntakeOutcome): Promise<IntakeOutcome> {
+    const linked: IntakeOutcome = { kind: "skipped", reason: "linked" };
+    if (!held.billId || !held.checksum) return linked; // a Payment proof, or taken before checksums were kept
+    const actor: Actor = { claimantId: held.claimantId, roles: ["claimant"], via: "intake" };
+    const got = await paperless.getDocument(paperlessId);
+    if (got.status === "not_found") return linked;
+    if (got.status === "unavailable") return down();
+    if (got.status !== "ok") throw new Error(`intake: paperless ${got.status} for document ${paperlessId}`);
+    if (held.reread) return reread(paperlessId, { ...held, billId: held.billId, checksum: held.checksum }, got.value, actor, attempt, outages, down, signedOut);
+    const { checksum, version } = got.value.newest;
+    if ([held.checksum, held.newer?.checksum, held.keptFirst].includes(checksum.toLowerCase())) return linked;
+    return outcomeOf(await books.execute(actor, { type: "FindNewerFile", paperlessId, checksum, version }));
+  }
+
+  /**
+   * The newer file its Claimant chose (UseNewerFile), read as a new bill's: the file Dues now holds, by its version, and
+   * only its own Readings folded (a Reading of the same file for any document is reused). Its values go on the Bill, every
+   * field unconfirmed; one the reader leaves blank keeps the first file's value, for review. The read ends either way.
+   */
+  async function reread(paperlessId: DocumentId, held: { claimantId: string; billId: string; checksum: string; version: number | null }, doc: PaperlessDocument, actor: Actor, attempt: number, outages: number, down: () => IntakeOutcome, signedOut: IntakeOutcome): Promise<IntakeOutcome> {
+    const done = (values: Omit<ReviseExtraction, "type" | "billId" | "reread"> = {}) => books.execute(actor, { type: "ReviseExtraction", billId: held.billId, reread: true, ...values });
+    if (billReader.signedOut) return signedOut;
+    const file = await paperless.download(paperlessId, "original", held.version ?? undefined);
+    if (file.status === "unavailable") return down();
+    if (file.status === "too_big" || file.status === "not_found") return outcomeOf(await done()); // values kept, for review
+    if (file.status !== "ok") throw new Error(`intake: paperless ${file.status} downloading document ${paperlessId}`);
+    const pages = await pageText.read({ bytes: file.value, mime: doc.mime, checksum: held.checksum });
+    const textLayer = Array.isArray(pages) && pages.some((p) => p.words.length > 0);
+    const earlier = await readings.earlierReading(held.checksum, billReader.source);
+    const outcome = earlier ? ({ kind: "reading", extraction: earlier } as const) : await billReader.read({ images: await imagesOf(file.value, doc.mime, textLayer), pages }, attempt);
+    if (outcome.kind === "retry") return { kind: "retry", afterMs: outcome.afterMs, attempt: attempt + 1, outages };
+    if (outcome.kind === "couldnt_read") return outcome.reason === "signed_out" ? signedOut : outcomeOf(await done());
+    await books.setReaderSignedOut(false);
+    await readings.add({ paperlessId, checksum: held.checksum, source: billReader.source, claimantId: held.claimantId, extraction: outcome.extraction });
+    const today = todayIn(DEFAULT_TIME_ZONE, now());
+    const read = valuesOf(fold({ readings: await readings.of(paperlessId, held.claimantId, held.checksum), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]);
+    const values = {
+      ...(read?.total && { total: read.total }),
+      ...(read?.date && read.date <= today && { date: read.date }),
+      ...(read?.billNo && { billNo: read.billNo }),
+      ...(read?.vendor && { vendor: read.vendor }),
+      ...(read?.gstin && { gstin: read.gstin }),
+    };
+    const revised = await done(values);
+    // Values Books will not take (the guard, a check): the read still ends, the first file's values left for review.
+    return outcomeOf(revised.ok ? revised : await done());
+  }
+
+  function outcomeOf(result: Result): IntakeOutcome {
     if (result.ok) return { kind: "logged", events: result.events };
     return { kind: "rejected", reason: result.reason, ...(result.field && { field: result.field }), ...(result.blocker && { blocker: result.blocker }), ...(result.billIds && { billIds: result.billIds }) };
   }

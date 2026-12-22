@@ -347,3 +347,27 @@ The system SHALL store each extractor's result for a document as an append-only 
 #### Scenario: Same file already read
 - **WHEN** a document arrives whose file this reader (same name, model and version) already read for another document
 - **THEN** the file is not read again: that Reading is kept as this document's Reading, for this document's own Claimant, and the same fold runs on it
+
+### Requirement: A newer file
+When Paperless calls again for a document Dues took as a Bill and the document's newest file (a Paperless version) is not the one Dues holds, the system SHALL keep the first file's values, SHALL mark the Bill "newer file waiting" and tell the Claimant, and SHALL keep the Bill off every Claim until the Claimant chooses "Use the newer file" or "Keep the first file" (owner P13, N11; 22 Dec 2026). The package mails the file Dues holds, by its Paperless version, and refuses before any download while a newer file is waiting. No screen yet: commands, events, the read model and the attention item only.
+
+#### Scenario: Found
+- **WHEN** Paperless calls again and the newest file of a Bill's document differs from the file Dues holds, from a newer file already waiting, and from one the Claimant chose not to use
+- **THEN** nothing is read, the Bill keeps its values, and the Claimant's item reads "Bill B-12 has a newer file in Paperless" with "Use the newer file" and "Keep the first file"
+- **AND** the Bill cannot go on a Claim, and a Claim holding it cannot be submitted, until they choose
+- **AND** a Bill on a Draft Claim comes off it, and the item says "It came off your next claim."
+
+#### Scenario: Use the newer file
+- **WHEN** the Claimant chooses "Use the newer file"
+- **THEN** Intake reads the newer file and its values are proposed for review as for a new Bill (nothing confirmed), and the item ends
+- **AND** the same-file rule applies: a newer file another live Bill of theirs holds is refused, naming that Bill
+- **AND** the Bill stays off Claims until the newer file is read
+
+#### Scenario: Keep the first file
+- **WHEN** the Claimant chooses "Keep the first file"
+- **THEN** the item ends and that newer file is never raised again; the first file is the one mailed
+
+#### Scenario: On a sent Claim
+- **WHEN** a newer file is found for a Bill on a submitted or reimbursed Claim
+- **THEN** the first file stays on it and is never swapped; the Claimant is told so in plain words, and an admin is told by name, ending "Nothing for you to do"
+- **AND** "Use the newer file" is refused until the Claim is taken back; "Keep the first file" clears both items

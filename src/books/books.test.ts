@@ -1285,6 +1285,10 @@ describe("Authorization at the Actor Seam", () => {
     UndoAttach: { type: "UndoAttach", billId: t.attachedBillId ?? t.fulfilledBillId },
     MoveAttach: { type: "MoveAttach", billId: t.attachedBillId ?? t.fulfilledBillId, toExpenseId: otherExpenseId },
     AcknowledgeNotice: { type: "AcknowledgeNotice", billId: t.attachedBillId ?? t.fulfilledBillId },
+    // A newer file (owner P13) needs a Bill's document, which no command here attaches: found nowhere, refused as not_found.
+    FindNewerFile: { type: "FindNewerFile", paperlessId: nextPaperlessId++, checksum: "a".repeat(64), version: 2 },
+    UseNewerFile: { type: "UseNewerFile", billId: t.fulfilledBillId },
+    KeepFirstFile: { type: "KeepFirstFile", billId: t.fulfilledBillId },
     // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
     LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
@@ -1322,7 +1326,7 @@ describe("Authorization at the Actor Seam", () => {
     const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
     for (const command of Object.values(touching)) {
       // Only Intake raises a Check (owner C2), checked first: as Intake, Dexter still finds nothing of Mickey's.
-      expect(await books.execute((command.type === "RaiseCheck" || command.type === "ReviseExtraction") ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
+      expect(await books.execute((command.type === "RaiseCheck" || command.type === "ReviseExtraction" || command.type === "FindNewerFile") ? { ...dexter, via: "intake" } : dexter, command), command.type).toEqual({ ok: false, reason: "not_found" });
     }
     // Dexter's own Bill into Mickey's Expense, and Mickey's Order read as Dexter.
     expect(await books.execute(dexter, everyCommand(own, t.expenseId).MoveBill)).toEqual({ ok: false, reason: "not_found" });
@@ -1341,7 +1345,7 @@ describe("Authorization at the Actor Seam", () => {
       for (const command of Object.values(touching)) {
         // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's. ConfirmFields
         // is a session's only, refused before any lookup either way.
-        const refused = ((command.type === "RaiseCheck" || command.type === "ReviseExtraction") && via === "mcp") || command.type === "ConfirmFields" ? "forbidden" : "not_found";
+        const refused = ((command.type === "RaiseCheck" || command.type === "ReviseExtraction" || command.type === "FindNewerFile") && via === "mcp") || command.type === "ConfirmFields" ? "forbidden" : "not_found";
         expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: refused });
       }
       expect(await books.expense(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
@@ -1647,7 +1651,7 @@ describe("Authorization at the Actor Seam", () => {
         const name = names[(start + k) % names.length]!;
         // Only Intake raises a Check (owner C2), acting as the document owner's Claimant: in both worlds, and for the strangers.
         // LogDocument likewise: Intake logs a document as its owner's Claimant.
-        const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "ReviseExtraction" || name === "LogDocument" ? { ...owner, via: "intake" } : actor);
+        const as = (actor: Actor, owner = actor): Actor => (name === "RaiseCheck" || name === "ReviseExtraction" || name === "LogDocument" || name === "FindNewerFile" ? { ...owner, via: "intake" } : actor);
         // Courage, another Claimant, or a role-less Actor first: the same command and reads on Mickey's books.
         const [who, refused] = (start + k) % 2 ? [courage, "not_found"] : [roleless, "forbidden"];
         const rows = await ownerRows(mickey);
@@ -1680,7 +1684,8 @@ describe("Authorization at the Actor Seam", () => {
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts). The auto-attach's Undo, Move and
     // Notice, and AnswerSamePayment, are reached from attached()'s setup.
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
+    // A newer file's commands need a Bill's document too (intake.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41
@@ -1717,7 +1722,7 @@ describe("Authorization at the Actor Seam", () => {
       ];
       for (const command of commands) {
         // LogExpense and LogNoBillEntry with every id real are the commands here that may go through.
-        if (command.type === "LogDocument") continue; // names no id; Intake's alone (intake.test.ts)
+        if (command.type === "LogDocument" || command.type === "FindNewerFile") continue; // name no id; Intake's alone (intake.test.ts)
         if ((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !("fundId" in command) && !("purposeId" in command) && !("paymentMethodId" in command)) continue;
         const result = await books.execute((command.type === "RaiseCheck" || command.type === "ReviseExtraction") ? { ...mickey, via: "intake" } : mickey, command); // only Intake raises a Check (C2)
         expect(result.ok ? "ok" : result.reason, `${command.type} ${JSON.stringify(command)}`).toMatch(/^(not_found|validation)$/);

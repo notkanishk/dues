@@ -55,6 +55,12 @@ export type AttentionItem =
       /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
       readonly takenOffDraft?: true;
     }
+  /**
+   * A newer file for a Bill's document waits for its Claimant's choice: Use the newer file / Keep the first file (owner P13).
+   * claim: where the Bill is: on none (offDraft: Dues took it off the Draft Claim), or on a sent ("submitted") or paid
+   * ("reimbursed") Claim, where the first file stays and is not swapped. Books words it (NEWER_FILE_WORDS).
+   */
+  | { readonly rule: "newer_file"; readonly title: "Newer file"; readonly expenseId: string; readonly billId: string; readonly paperlessId: number; readonly claim: "none" | "submitted" | "reimbursed"; readonly offDraft: boolean }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
   | { readonly rule: "paid_you_back"; readonly title: "Paid you back?"; readonly billId: string; readonly otherClaimantId: string; readonly amount: Money | null; readonly vendor: string | null };
 
@@ -148,6 +154,10 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
         const days = daysFrom(todayIn(zone, r.expectedSince), today);
         return awaited(r) && days > 10 ? [{ rule: "refund_owed" as const, title: "Refund owed" as const, expenseId: e.id, refundId: r.id, days }] : [];
       });
+    // On any Expense but a draft, a sent or paid one's included: the choice is the Claimant's however the Expense stands.
+    for (const b of e.bills)
+      if (b.newer && !b.cancelled && !e.draft && b.paperlessId !== null)
+        items.push({ rule: "newer_file", title: "Newer file", expenseId: e.id, billId: b.id, paperlessId: b.paperlessId, claim: b.claim === "submitted" || b.claim === "reimbursed" ? b.claim : "none", offDraft: !!b.newer.offDraft });
     const { status, reason } = deriveExpense(e);
     if (status !== "open") {
       // On a closed Expense only a partial Refund a Recall turned net raises it: its Bill, left on its Claim at the close,

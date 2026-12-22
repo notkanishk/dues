@@ -1,5 +1,5 @@
 import { isNull, sql } from "drizzle-orm";
-import { type AutoAttach, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX } from "../books/core";
+import { type AutoAttach, type NewerFile, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -118,6 +118,14 @@ export const documents = pgTable(
     // paperless's SHA-256 of the original file (ADR 0002), lower case, as Intake read it; null for documents taken before
     // 0036. The duplicate guard's "same file" rule reads it.
     checksum: text("checksum"),
+    // A newer file for a Bill's document (owner P13, N11; 22 Dec 2026). version: paperless's version id of the file Dues
+    // holds (null: the document's first file, its root). newer: the newest file in paperless when it is not that one, until
+    // the Claimant chooses (NewerFile); keptFirst: the newer file they chose not to use, so it is never raised again;
+    // reread: the newer file was chosen, and Intake reads it next.
+    version: integer("version"),
+    newer: jsonb("newer").$type<NewerFile>(),
+    keptFirst: text("kept_first"),
+    reread: boolean("reread").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -169,7 +177,8 @@ export const readings = pgTable(
   },
   (t) => [
     check("readings_by", sql`${t.by} in ('provider', 'claude_code')`),
-    unique("readings_one_per_reader").on(t.paperlessId, t.extractor, t.model, t.version),
+    // Per file too: a newer file of the same document is read again by the same reader (owner P13).
+    unique("readings_one_per_reader").on(t.paperlessId, t.checksum, t.extractor, t.model, t.version),
   ],
 );
 
