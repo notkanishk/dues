@@ -23,7 +23,7 @@ export type AttentionSnapshot = {
   readonly blockers?: Readonly<Record<string, readonly Duplicate[]>>;
   /** Per blocked Bill, the other Claimant whose Ledger line or Bill blocks it (Slice.whose). */
   readonly whose?: Readonly<Record<string, Whose>>;
-  /** Their live Bills whose copy another Claimant recorded as returned, and who, by id (duplicates.ts returnedCopies); absent: none read. */
+  /** Shared Bills whose copy another Claimant recorded as returned, and who, by id (duplicates.ts returnedCopies); absent: none read. */
   readonly returned?: readonly { readonly billId: string; readonly returnedBy: string }[];
 };
 export type AttentionItem =
@@ -71,7 +71,7 @@ export type AttentionItem =
   /**
    * Another holder of this shared Bill recorded their copy as returned (returnedBy, by id) while this copy is still claimed
    * or claimable: "<name> recorded bill <reference> as returned. If your part came back too, record it on your payment."
-   * (core shareWords; draft words, for the owner's word sheet). Gone once this copy is returned or any of it is expected back.
+   * (core shareWords; draft words, for the owner's word sheet). Gone once this copy is returned or any of it is expected back; never for a reimbursed copy or a closed payment (nothing left to record). One per Bill.
    */
   | { readonly rule: "shared_returned"; readonly title: "A bill you share was returned"; readonly billId: string; readonly returnedBy: string }
   /** "<other> says he paid you back <amount> for <vendor>: yes / no" (owner PB1), on the colleague's copy. */
@@ -201,9 +201,14 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     const title = undescribed.length === 1 ? "1 payment needs a description" : `${undescribed.length} payments need a description`;
     items.push({ rule: "needs_description", title, expenseIds: undescribed });
   }
+  // Only while Mickey can still record his part (ReturnBill / ExpectRefund refuse a reimbursed copy or a closed payment);
+  // one item per bill, naming the first holder who returned theirs.
+  const toldOf = new Set<string>();
   for (const { billId, returnedBy } of snapshot.returned ?? []) {
-    const e = snapshot.expenses.find((x) => x.bills.some((b) => b.id === billId && !b.cancelled));
-    if (e && !e.refunds.some((r) => r.billId === billId)) items.push({ rule: "shared_returned", title: "A bill you share was returned", billId, returnedBy });
+    const e = snapshot.expenses.find((x) => !x.closedReason && x.bills.some((b) => b.id === billId && !b.cancelled && b.claim !== "reimbursed"));
+    if (!e || toldOf.has(billId) || e.refunds.some((r) => r.billId === billId)) continue;
+    toldOf.add(billId);
+    items.push({ rule: "shared_returned", title: "A bill you share was returned", billId, returnedBy });
   }
   for (const c of snapshot.claims) {
     const days = c.submittedOn ? daysFrom(c.submittedOn, today) : 0;

@@ -408,7 +408,7 @@ describe("a newcomer after a pick (PR #84 round 4 verify)", () => {
   });
 });
 
-describe("a shared bill another holder returned (PR #84 fix round 4)", () => {
+describe("a shared bill another holder returned", () => {
   const mine = (b: Partial<BillState> = {}, refunds: AttentionRefund[] = []) => expense({ kind: "shop", amount: rupees(300000), bills: [bill({ fulfilledOn: "2026-12-09", paperlessId: 7, amount: rupees(600000), share: rupees(300000), ...b })], refunds });
   const returned = [{ billId: "b-1", returnedBy: "dexter" }];
 
@@ -422,5 +422,15 @@ describe("a shared bill another holder returned (PR #84 fix round 4)", () => {
     expect(itemsFor({ expenses: [mine({ cancelled: true })], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
     const back: AttentionRefund = { id: "r-1", billId: "b-1", amount: rupees(100000), reason: "partial", claimAs: "net", received: false, writtenOff: false, expectedSince: NOW };
     expect(itemsFor({ expenses: [mine({}, [back])], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+  });
+
+  it("never an item Mickey can't act on: his copy already reimbursed, or his payment closed", () => {
+    expect(itemsFor({ expenses: [mine({ claim: "reimbursed", claimId: "c-1" })], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+    expect(itemsFor({ expenses: [{ ...mine(), closedReason: "written_off" as const }], returned }).filter((i) => i.rule === "shared_returned")).toEqual([]);
+  });
+
+  it("one item per bill, however many other holders returned theirs (Dexter and Dee Dee)", () => {
+    const both = [...returned, { billId: "b-1", returnedBy: "dee-dee" }];
+    expect(itemsFor({ expenses: [mine()], returned: both }).filter((i) => i.rule === "shared_returned")).toHaveLength(1);
   });
 });

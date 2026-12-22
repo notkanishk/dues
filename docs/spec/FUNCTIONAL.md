@@ -360,6 +360,7 @@ Runs on: confirming an Expense, attaching a Bill, Amazon pick, adding a Bill to 
 | Check match | Bill attached with another candidate Expense, not yet confirmed |
 | Link as payback? | Same Bill held by two Claimants, no Payback link |
 | Paid you back? | The paying Claimant offered a link; the colleague answers yes or no |
+| A bill you share was returned | Another holder of a shared Bill recorded their copy as returned, while this Claimant's copy is live, not reimbursed, on an open Expense, with nothing of it yet expected back; one per Bill, naming who returned it. Fix: record your part as returned or expected back |
 | Claim unpaid | Claim `submitted` > 45 days |
 | Possible duplicate | §7 warn |
 
