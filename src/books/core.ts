@@ -1419,18 +1419,34 @@ function entryLineBack(expense: ExpenseState, line: BillState): Event[] | null {
   const own = movedLine(line) ? ownLineOf(expense) : undefined;
   if (!own) return null;
   // ponytail: an own No bill on a sent Claim stays as sent; what the line took then shows as the entry's Mismatch.
-  if (!line.entryTaken?.paise || locked(own) || !expense.amount) return [];
+  // A line that took ₹0.00 still leaves room: what an earlier line held back comes back with it (P6, fix round 2). One the
+  // person cancelled (not used up) stays cancelled.
+  if (locked(own) || (own.cancelled && !own.usedUp) || !expense.amount) return [];
+  const taken = line.entryTaken?.paise ?? 0;
   const at = { billId: own.id, expenseId: expense.id };
   const now = own.cancelled ? 0 : own.amount!.paise;
   const others = expense.bills.reduce((t, b) => t + (b.cancelled || b === own || b === line ? 0 : b.amount!.paise), 0);
   // The Payment's room, filled up to: what an earlier line held back comes back once the line over it leaves (N13, round 4).
   const paise = Math.max(now, expense.amount.paise - others);
-  const heldBack = now + line.entryTaken.paise - paise;
+  const heldBack = now + taken - paise;
   return [
     ...(own.cancelled && paise > 0 ? [{ type: "ExpectedBillReopened" as const, ...at }] : []),
     ...(paise > 0 && paise !== own.amount!.paise ? [{ type: "ExpectedBillIncreased" as const, ...at, amount: { ...own.amount!, paise } }] : []),
     ...(heldBack > 0 ? [{ type: "EntryLineHeldBack" as const, ...at, amount: { ...own.amount!, paise: heldBack } }] : []),
   ];
+}
+/**
+ * An entry's own No bill that lines moved onto it lowered (entryTaken), itself moved away (owner P6, fix round 2): back up
+ * first by what they took, never past its Payment, listed, so the money they took from it is never left unclaimed. Null when
+ * it is not such a line, or nothing was taken.
+ */
+function ownLineBack(expense: ExpenseState, bill: BillState) {
+  if (ownLineOf(expense)?.id !== bill.id || !bill.amount || !expense.amount) return null;
+  const taken = expense.bills.reduce((t, b) => t + (!b.cancelled && movedLine(b) ? (b.entryTaken?.paise ?? 0) : 0), 0);
+  // ponytail: the lines keep their entryTaken once it leaves; the Payment caps what a later own line gets back from them.
+  const paise = Math.min(bill.amount.paise + taken, Math.max(bill.amount.paise, expense.amount.paise));
+  if (paise <= bill.amount.paise) return null;
+  return { type: "ExpectedBillIncreased" as const, billId: bill.id, expenseId: expense.id, amount: { ...bill.amount, paise } };
 }
 /**
  * What a Move leaves behind when it takes an Expense's last Bill (owner N8): an Expense Intake made from that very bill (its
@@ -1858,18 +1874,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const { expense, bill } = found;
       if (bill.cancelled) return reject("invalid_transition"); // cancelled is for good, even after a recall
       if (!bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // goods never came: cancel instead
-      if (stays(expense, bill)) return reject("invalid_transition");
+      if (bill.fromRefundId) return reject("invalid_transition"); // a shortfall's No bill stays with its Refund (A3b)
+      // Part of it back already, the rest is returned all the same (owner P8, fix round 2): a person can always return the rest.
       const [refundId] = slice.newIds as [string];
-      // Dues expects back what is returned (owner P8, 22 Dec 2026): here the whole bill, paid more included (S4), however much
-      // of it a line Claimed without a bill covers (N17), so none is lost. Part of a bill returned is a partial Refund of that
-      // part (ExpectRefund "partial"); stays() leaves none on this one.
-      const back = sum([bill.amount, claimableOf(expense, bill).more]);
-      return ok([
-        // On a submitted Claim it stays on it, a line the university pays; any money owed back is sorted outside Dues (owner S1).
-        ...cancelBill(expense.id, bill, "returned"),
-        // Never a ₹0.00 Refund; what the line Claimed without a bill then claims is listed (SentLineDiffers).
-        ...(back.paise > 0 ? [{ type: "RefundExpected" as const, refundId, expenseId: expense.id, billId: bill.id, amount: back, reason: "returned" as const }] : []),
-      ]);
+      return ok(returnRest(expense, bill, refundId));
     }
     case "CorrectExpense": {
       const expense = own(slice.expenses, command.expenseId);
@@ -2098,12 +2106,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // Don't claim it, and every Bill without a document: off any draft Claim first, as a return does (O3), then cancelled.
         // On a reimbursed Claim the money came: the Bill stays reimbursed, left on its Claim so no later close asks again, and
         // anything owed back is sorted outside Dues (owner S1).
-        const current = after.expenses[expense.id]!;
-        const bill = current.bills.find((b) => b.id === id)!;
+        // What the sent lines already claim of it is read off the Expense before the close, once for all the bills it drops,
+        // so the parts listed never add up past the sent lines (P15, fix round 2).
+        const bill = after.expenses[expense.id]!.bills.find((b) => b.id === id)!;
         take(
           bill.claim === "reimbursed"
             ? [{ type: "BillLeftOnClaim", billId: id, expenseId: expense.id, reason: command.reason }]
-            : [...cancelBill(expense.id, bill, "cancelled"), ...claimedOnSentLine(current, bill)],
+            : [...cancelBill(expense.id, bill, "cancelled"), ...claimedOnSentLine(expense, expense.bills.find((b) => b.id === id)!)],
         );
       }
       // A Move above gave money back and reopened a Bill used up (reopenUsedUp): one nobody chose about, so not claimed, as
@@ -2219,8 +2228,12 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "DetachBill": {
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
-      const { expense, bill } = found;
-      if (!movable(expense, bill) || !bill.amount) return reject("invalid_transition");
+      const { expense } = found;
+      if (!movable(expense, found.bill) || !found.bill.amount) return reject("invalid_transition");
+      // An entry's own No bill moved away goes back up first by what lines moved onto it took (P6, fix round 2).
+      const restored = command.type === "MoveBill" ? ownLineBack(expense, found.bill) : null;
+      const bill = restored ? { ...found.bill, amount: restored.amount } : found.bill;
+      if (!bill.amount) return reject("invalid_transition");
       // A line Claimed without a bill moved off a cash entry gives its own No bill back what it took (owner N13 (b)).
       const out = entryLineBack(expense, bill) ?? moveExpected(expense, bill.amount.paise);
       if (command.type === "DetachBill") {
@@ -2321,7 +2334,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Moved to an Expense its Check names, the Check is answered; moved anywhere else, it stays open (claims "Moved to another
       // Fund with an open Check").
       const answered: Event[] = bill.couldAlsoBe?.includes(target.id) ? [{ type: "CheckCleared", billId: bill.id, expenseId: expense.id, by: "moved" }] : [];
-      return ok([...off, ...out, ...answered, moved, ...into, ...onto, ...emptied]);
+      return ok([...(restored ? [restored] : []), ...off, ...out, ...answered, moved, ...into, ...onto, ...emptied]);
     }
     case "RaiseCheck": {
       // Only Intake raises a Check, as it attaches the Bill (owner C2); a Claimant, an admin or a token is forbidden, first.
@@ -3095,16 +3108,38 @@ function partialRefund(slice: Slice, command: ExpectRefund): Decision {
   if (bill.cancelled || !bill.fulfilledOn || !bill.amount) return reject("invalid_transition"); // Fulfilled Bills only
   if (bill.fromRefundId) return reject("invalid_transition"); // a shortfall's No bill: its gap is already a Refund's
   if (command.claimAs !== undefined && !CLAIM_AS.includes(command.claimAs)) return rejectField("claimAs");
-  // Less than what is left: all of it back is a Return (ReturnBill), not a partial Refund.
-  if (!isPayment(command.amount) || !leaves(bill.amount, sum([refundedOf(expense, bill.id), command.amount]))) return rejectField("amount");
+  // Never more than is left; all that is left back is the Return of the rest (ReturnBill), never refused (owner P8, fix round 2).
+  const left = minus(bill.amount, refundedOf(expense, bill.id));
+  if (!isPayment(command.amount) || command.amount.paise > left.paise) return rejectField("amount");
   const sent = bill.claim === "submitted";
   if (sent && command.claimAs === "net") return rejectField("claimAs");
   const [refundId] = slice.newIds as [string];
-  return ok([
-    { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? (sent ? "full" : "net"), ...(sent && { whileSent: true as const }) },
-  ]);
+  if (command.amount.paise === left.paise) return ok(returnRest(expense, bill, refundId));
+  const expected: Event = { type: "RefundExpected", refundId, expenseId: expense.id, billId: bill.id, amount: command.amount, reason: "partial", claimAs: command.claimAs ?? (sent ? "full" : "net"), ...(sent && { whileSent: true as const }) };
+  // What of it the sent lines Claimed without a bill already claim, the bill unable to claim that much less, is listed
+  // (owner P8, fix round 2): the Open amount falls by it, never silently.
+  const after = apply({ newIds: [], expenses: { [expense.id]: expense } }, expected).expenses[expense.id]!;
+  const [was, now] = [openAmount(expense), openAmount(after)];
+  const kept = was && now ? was.paise - now.paise : 0;
+  const total = sentLineTotal(expense);
+  return ok([expected, ...(kept > 0 && total ? [{ type: "ClaimedOnSentLine" as const, billId: bill.id, expenseId: expense.id, amount: { ...command.amount, paise: kept }, sentLine: total }] : [])]);
 }
 
+/**
+ * A Fulfilled Bill sent back, all that is left of it (W2.5): off any draft Claim, cancelled for good, and what is not back yet
+ * expected: the bill, paid more included (S4), less its partial Refunds, however much of it a line Claimed without a bill
+ * covers (N17), so none is lost (owner P8, 22 Dec 2026). On a submitted Claim it stays on it, a line the university pays; any
+ * money owed back is sorted outside Dues (owner S1). A part back claimed in full stays so on its line, but the Open amount
+ * counts it once the rest is returned (countedRefundAmounts), so all that came back covers the Payment. Never a ₹0.00 Refund; what a line Claimed without a bill then
+ * claims is listed (SentLineDiffers).
+ */
+function returnRest(expense: ExpenseState, bill: BillState, refundId: string): Event[] {
+  const back = minus(sum([bill.amount!, claimableOf(expense, bill).more]), refundedOf(expense, bill.id));
+  return [
+    ...cancelBill(expense.id, bill, "returned"),
+    ...(back.paise > 0 ? [{ type: "RefundExpected" as const, refundId, expenseId: expense.id, billId: bill.id, amount: back, reason: "returned" as const }] : []),
+  ];
+}
 /**
  * Whether a Bill moves or detaches, on its own side (MoveBill, DetachBill, closeChoices): only a Fulfilled Bill, as the
  * expected remainder is the Order's own and cancelled is for good, and none that stays with its Expense.
@@ -3153,6 +3188,12 @@ export const moneyWords = {
   coverRemark: (bill: Money, covered: Money) => `Bill ${formatRupees(bill)}; ${formatRupees(covered)} already claimed without a bill`,
   /** ClaimedOnSentLine: "Don't claim it" on a bill the sent line covers (P15). */
   claimedOnSentLine: (e: { readonly amount: Money; readonly sentLine: Money }) => `${formatRupees(e.amount)} of this bill was already claimed on the ${formatRupees(e.sentLine)} sent`,
+  /**
+   * RefundExpected whileSent: part of a bill on a sent claim returned (P8), claimed in full while that claim stands. "Asks",
+   * not "paid": a bill on a paid claim takes no refund (locked).
+   */
+  refundWhileSent: (e: { readonly amount: Money }) =>
+    `${formatRupees(e.amount)} comes back from the shop. Your sent claim already asks the university for it, so settle it with them outside Dues.`,
 };
 
 /**
@@ -3256,9 +3297,14 @@ const takesBillOff = (e: Event) =>
  */
 function claimedOnSentLine(expense: ExpenseState, bill: BillState): Event[] {
   const { covered } = claimableOf(expense, bill);
+  const sentLine = sentLineTotal(expense);
+  if (!covered.paise || !sentLine) return [];
+  return [{ type: "ClaimedOnSentLine", billId: bill.id, expenseId: expense.id, amount: covered, sentLine }];
+}
+/** Σ the lines Claimed without a bill on a submitted or reimbursed Claim, or null with none. */
+function sentLineTotal(expense: ExpenseState): Money | null {
   const sent = expense.bills.filter((b) => isLeftover(b) && !b.cancelled && locked(b) && !!b.amount);
-  if (!covered.paise || !sent.length) return [];
-  return [{ type: "ClaimedOnSentLine", billId: bill.id, expenseId: expense.id, amount: covered, sentLine: sum(sent.map((b) => b.amount!)) }];
+  return sent.length ? sum(sent.map((b) => b.amount!)) : null;
 }
 /** What lines Claimed without a bill back for Bills sent less (CoverSent): never lowered below it while those stay sent. */
 const sentCovers = (expense: ExpenseState) => expense.bills.reduce((t, b) => t + (locked(b) ? (b.sentCover?.paise ?? 0) : 0), 0);
@@ -3762,9 +3808,15 @@ export const deriveRefund = (refund: RefundState): RefundStatus =>
  * back (A3). A partial Refund claimed net counts here and in its Bill's claimable amount, so it moves nothing; one on a
  * Bill claimed in full is outside Dues and counts in neither (O4).
  */
-/** The Refunds the Open amount counts: not written off, not claimed in full; once received, at what came back (A3). */
+/**
+ * The Refunds the Open amount counts: not written off, not claimed in full; once received, at what came back (A3). A part
+ * claimed in full counts once the rest of its Bill is returned (returnRest, owner P8): the Bill then covers nothing, the
+ * money back all of it.
+ */
 const countedRefundAmounts = (expense: ExpenseState) =>
-  expense.refunds.filter((r) => !r.writtenOff && !outsideDues(r)).map((r) => (r.received && r.receivedAmount) || r.amount);
+  expense.refunds
+    .filter((r) => !r.writtenOff && (!outsideDues(r) || expense.refunds.some((x) => x.reason === "returned" && x.billId === r.billId)))
+    .map((r) => (r.received && r.receivedAmount) || r.amount);
 function openAmount(expense: ExpenseState): Money | null {
   const covering = [
     ...expense.bills.filter((b) => !b.cancelled).map((b) => claimableOf(expense, b).amount),
