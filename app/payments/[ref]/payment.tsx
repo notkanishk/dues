@@ -505,6 +505,14 @@ export function Payment({ view }: { view: PaymentView }) {
             {W.HOME}
           </a>
           <span className="fine">{W.HOME_FINE}</span>
+          {!view.open && (
+            <>
+              <a className="tbtn" href="/finished">
+                {HW.FINISHED}
+              </a>
+              <span className="fine">{HW.FINISHED_FINE}</span>
+            </>
+          )}
         </footer>
       </div>
 

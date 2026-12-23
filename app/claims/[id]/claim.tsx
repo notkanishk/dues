@@ -635,6 +635,14 @@ export function Claim({ view }: { view: ClaimView }) {
             {W.HOME}
           </a>
           <span className="fine">{W.HOME_FINE}</span>
+          {view.status === "done" && (
+            <>
+              <a className="tbtn" href="/finished">
+                {HW.FINISHED}
+              </a>
+              <span className="fine">{HW.FINISHED_FINE}</span>
+            </>
+          )}
         </footer>
       </div>
 

@@ -2334,6 +2334,55 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
+     * The Finished page (finished spec 23 Dec): the Actor's OWN closed and settled Expenses with their Bills, and their own
+     * reimbursed Claims with their Bills' References. Never another Claimant's, an admin's by session included (spec Q13),
+     * so nothing is audited (auditRead logs only another's). Status is deriveExpense's, never a second definition in SQL.
+     */
+    async finished(actor: Actor) {
+      if (!mayEnter(actor)) return forbidden;
+      // ponytail: loads every live, confirmed payment the person ever made, then derives; fine for hundreds. A first cut in
+      // SQL (no open bill or awaited refund), or one year at a time, when someone's list grows past that.
+      const ids = await db.select({ id: expenses.id }).from(expenses).where(and(ownExpenses(actor), live, eq(expenses.draft, false)));
+      const loaded = await loadExpenses(db, actor, ids.map((r) => r.id));
+      const payments = loaded.flatMap(({ row, bills: billStates, state }) => {
+        const status = deriveExpense(state).status;
+        if (status !== "closed" && status !== "settled") return [];
+        return [
+          {
+            id: row.id,
+            reference: row.reference,
+            kind: row.kind,
+            status,
+            closedReason: state.closedReason,
+            amount: state.amount,
+            paidOn: row.paidOn,
+            payee: row.payee,
+            vendor: row.vendor,
+            whatFor: row.whatFor,
+            fundId: row.fundId,
+            bills: billStates.map((b) => ({ reference: b.reference, status: shownBill(b), billNo: b.billNo, vendor: b.vendor ?? null, description: b.description, amount: b.amount })),
+          },
+        ];
+      });
+      const rows = await db.select().from(claims).where(and(eq(claims.claimantId, actor.claimantId), eq(claims.status, "reimbursed")));
+      const refs = rows.length ? await db.select({ claimId: bills.claimId, reference: bills.reference }).from(bills).where(inArray(bills.claimId, rows.map((r) => r.id))).orderBy(bills.id) : [];
+      const refsOf = Map.groupBy(refs, (b) => b.claimId);
+      return {
+        ok: true as const,
+        payments,
+        claims: rows.map((r) => ({
+          id: r.id,
+          name: claimLabel(r.name),
+          fundId: r.fundId,
+          total: money(r.totalPaise, r.currency)!, // claims_submitted: set once sent
+          received: money(r.receivedPaise, r.currency)!, // claims_reimbursed: set exactly when reimbursed
+          reimbursedOn: r.reimbursedOn!,
+          bills: (refsOf.get(r.id) ?? []).map((b) => b.reference),
+        })),
+      };
+    },
+
+    /**
      * One Claim (claims "Claim record"): its lines, each one Bill at its claimable amount with its remark, What for and
      * Purpose; the exact sum and the total rounded up to the rupee, both derived on read while it is a draft (D3).
      */

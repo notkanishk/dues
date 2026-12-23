@@ -159,8 +159,6 @@
 .clm .land .paper { animation: clm-land 320ms var(--e-settle); }
 .clm .land > :is(section.plate, .plate:not(#steps)) { animation: clm-in var(--t-strike) ease-out; }
 
-.clm .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 20px 20px 0; }
-.clm .foot .tbtn { padding: 12px 0; white-space: nowrap; }
 
 @media (pointer: coarse) {
   .clm :is(.ctab .p1 a, .jump, .cpy, .fopen .tbtn, .toff .tbtn, .fix) { position: relative; }

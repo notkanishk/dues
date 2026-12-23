@@ -75,6 +75,15 @@ describe("a finished payment", () => {
   });
 });
 
+describe("the foot (finished spec Q12)", () => {
+  it("a finished payment's foot links to Finished beside Home; an open one's only to Home", async () => {
+    const links = (host: ParentNode) => [...host.querySelectorAll("footer.foot a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    for (const e of [expense({ status: "closed", closedReason: "written_off", reason: null }), expense({ status: "settled", reason: null })])
+      expect(links(await mount(<Payment view={view(e)} />))).toEqual([["Home", "/"], ["Finished", "/finished"]]);
+    expect(links(await mount(<Payment view={view()} />))).toEqual([["Home", "/"]]);
+  });
+});
+
 describe("Delete, under More", () => {
   it("4, 5: More opens its list on its own line and stays the same control; Esc closes it and gives focus back", async () => {
     const host = await mount(<Payment view={view()} />);

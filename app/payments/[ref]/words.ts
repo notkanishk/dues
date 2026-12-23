@@ -22,6 +22,8 @@ export const STATUS = {
   closedDuplicate: () => ({ title: "Closed", text: [`It is the same payment as another one, which stays. ${NOTHING}`] as Line }),
   closedWrittenOff: () => ({ title: "Closed", text: [`You closed it without claiming the rest. ${NOTHING}`] as Line }),
   settled: () => ({ title: "Money received", text: [`The university paid the claim this payment was on. ${NOTHING}`] as Line }),
+  /** Settled with no bill paid by the university: its bills cancelled, no money still to come back (brief 23 Dec, new words). */
+  nothingLeft: () => ({ title: "Nothing left to claim", text: [`Its bills were cancelled and no money is still to come back. ${NOTHING}`] as Line }),
   check: (n: number, one: { amount: Money | null; ref: string } | null) => ({
     title: `Check ${n} ${n === 1 ? "bill" : "bills"}`,
     text: (one

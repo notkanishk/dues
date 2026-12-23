@@ -20,7 +20,7 @@ import * as W from "./words";
 
 // ---------- small parts ----------
 
-export type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file" | "x";
+export type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file" | "x" | "search";
 export const Defs = () => (
   <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
     <defs>
@@ -34,6 +34,7 @@ export const Defs = () => (
       <symbol id="g-file" viewBox="0 0 16 16"><path d="M4 1.9h5.2L12.4 5v9.1H4z" /><path d="M9 1.9v3.3h3.4M6.2 8.4h4M6.2 11h4" /></symbol>
       <symbol id="g-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" strokeWidth="1.8" /></symbol>
       <symbol id="g-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" strokeWidth="1.8" /></symbol>
+      <symbol id="g-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.75" /><path d="M10.5 10.5l3.6 3.6" /></symbol>
     </defs>
   </svg>
 );
@@ -493,6 +494,13 @@ export function Home({ view }: { view: HomeView }) {
         </div>
 
         <div className="padds">{addButtons(true)}</div>
+
+        <footer className="foot">
+          <a className="tbtn" href="/finished">
+            {W.FINISHED}
+          </a>
+          <span className="fine">{W.FINISHED_FINE}</span>
+        </footer>
       </div>
 
       {sheet && (sheet.mode === "whatfor" ? (

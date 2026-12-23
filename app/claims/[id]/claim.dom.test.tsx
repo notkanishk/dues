@@ -472,4 +472,9 @@ describe("a finished claim", () => {
     expect(host.querySelector(".tag")!.textContent).toBe(W.RECEIVED_TAG);
     expect(host.querySelector("#s3")!.textContent).toBe("Money received 23 Dec₹300.00, the whole claim. Nothing for you to do.");
   });
+  it("its foot links to Finished beside Home (finished spec Q12); a sent claim's only to Home", async () => {
+    const links = (host: ParentNode) => [...host.querySelectorAll("footer.foot a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(links(await mount(sent({ status: "done", received: { on: "23 Dec", amount: rs(300) } })))).toEqual([["Home", "/"], ["Finished", "/finished"]]);
+    expect(links(await mount(sent()))).toEqual([["Home", "/"]]);
+  });
 });

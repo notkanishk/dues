@@ -117,6 +117,12 @@ export type PaymentView = {
   readonly close: Offers["close"];
 };
 
+/**
+ * Did the university pay a bill of this payment? A settled payment is also one whose bills were all cancelled with no
+ * refund awaited (core deriveExpense), and then no money came. The one test, for this page and the Finished page.
+ */
+export const universityPaid = (bills: readonly { readonly status: string }[]) => bills.some((b) => b.status === "reimbursed");
+
 const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 type Bill = ExpenseRead["bills"][number];
 type Refund = ExpenseRead["refunds"][number];
@@ -135,7 +141,7 @@ export function paymentView(raw: Raw): PaymentView {
   const status = ((): Status => {
     const done = (w: { title: string; text: HW.Line }): Status => ({ glyph: "ok", tone: "c-ok", ...w, main: null });
     if (e.status === "closed") return done(e.paidBackBy ? W.STATUS.closedPaidBack(e.paidBackBy) : e.closedReason === "duplicate" ? W.STATUS.closedDuplicate() : W.STATUS.closedWrittenOff());
-    if (e.status === "settled") return done(W.STATUS.settled());
+    if (e.status === "settled") return done(universityPaid(e.bills) ? W.STATUS.settled() : W.STATUS.nothingLeft());
     const checking = e.bills.filter((b) => toCheck.has(b.id));
     if (checking.length) {
       const one = checking.length === 1 ? { amount: checking[0]!.amount, ref: checking[0]!.reference } : null;

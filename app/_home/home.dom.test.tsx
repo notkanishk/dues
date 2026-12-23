@@ -73,6 +73,15 @@ describe("the status line", () => {
   });
 });
 
+describe("Home's foot (finished spec, test 14)", () => {
+  it("links to Finished for everyone, with its fine line", async () => {
+    const host = await mount(<Home view={homeView(raw([]))} />);
+    const foot = host.querySelector("footer.foot")!;
+    expect(foot.querySelector("a")!.getAttribute("href")).toBe("/finished");
+    expect(foot.textContent).toBe("FinishedPayments and claims that are done");
+  });
+});
+
 describe("rows that open a payment's page", () => {
   it("a Waiting row's title links to the payment, stretched over the row; a Needs-you row's too, with its chevron", async () => {
     const e = { id: "e-7", reference: "E-7", amount: { paise: 640000, currency: "INR" }, payee: "Sample Electronics", vendor: null, whatFor: "Soldering stations", fundId: "f-1", paidOn: "2026-12-06", bills: [] } as never;

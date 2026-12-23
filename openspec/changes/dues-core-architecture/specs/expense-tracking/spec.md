@@ -927,3 +927,14 @@ The system SHALL claim the higher of a Bill's printed amount and what was paid f
 #### Scenario: Confirm without a reason
 - **WHEN** the Claimant confirms every review field of that ₹300.00 Bill with no reason saved
 - **THEN** the confirm is refused, naming the reason
+
+### Requirement: The Finished page
+The system SHALL list, on one page, the Claimant's OWN Expenses that are closed or settled and their OWN Claims that are reimbursed (owner Q7, 22 Dec 2026), never another Claimant's, an admin's by session included; never a draft, deleted or open Expense, nor a Claim not yet reimbursed. The page is read only, and reading only one's own writes no audit entry. A settled Expense reads "Money received" only when one of its Bills was reimbursed; one whose Bills were all cancelled with no Refund awaited reads "Nothing left to claim", there and on its own page. Its search filters the rows already read, with no request per keystroke, and every row listed shows why it matched.
+
+#### Scenario: Only one's own finished rows
+- **WHEN** an admin opens the Finished page while another Claimant has a reimbursed Claim
+- **THEN** only the admin's own closed and settled Expenses and reimbursed Claims are listed
+
+#### Scenario: Settled with no money from the university
+- **WHEN** an Order's only Bill is cancelled and its Refund received, so the Expense is settled
+- **THEN** it reads "Nothing left to claim", never that the university paid it
