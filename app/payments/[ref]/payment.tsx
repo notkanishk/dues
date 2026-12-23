@@ -108,19 +108,20 @@ export function Payment({ view }: { view: PaymentView }) {
    * A bill row's result closes when the pointer leaves the plate (mouse), or after 1.6 s (touch and keys), unless it holds an
    * Undo; then the page shows what Books now returns, and focus that was in it goes to the row's first control.
    */
+  const rowNow = useRef(rowHeld);
+  rowNow.current = rowHeld;
   const settleRow = useCallback(() => {
-    setRowHeld((h) => {
-      if (!h || h.undo) return h;
-      const block = document.querySelector(`[data-at="${h.at}"]`);
-      const had = !!block?.contains(document.activeElement);
-      router.refresh();
-      if (had)
-        requestAnimationFrame(() => {
-          const row = document.querySelector(`[data-bill="${h.at}"]`) ?? null;
-          (row?.querySelector<HTMLElement>("a, button") ?? document.querySelector<HTMLElement>("#bills a, #bills button"))?.focus({ preventScroll: true });
-        });
-      return null;
-    });
+    // read from a ref, not inside a state updater: refreshing the router there is a setState during render
+    const h = rowNow.current;
+    if (!h || h.undo) return;
+    const had = !!document.querySelector(`[data-at="${h.at}"]`)?.contains(document.activeElement);
+    setRowHeld(null);
+    router.refresh();
+    if (had)
+      requestAnimationFrame(() => {
+        const row = document.querySelector(`[data-bill="${h.at}"]`) ?? null;
+        (row?.querySelector<HTMLElement>("a, button") ?? document.querySelector<HTMLElement>("#bills a, #bills button"))?.focus({ preventScroll: true });
+      });
   }, [router]);
   const landRow = (at: string, lines: readonly HW.Line[], undo: PayCommand | null) => {
     const height = document.querySelector<HTMLElement>(`[data-at="${at}"]`)?.offsetHeight ?? 0;
@@ -238,9 +239,13 @@ export function Payment({ view }: { view: PaymentView }) {
         <div className="also res" data-res tabIndex={-1} style={{ minHeight: rowHeld.height || undefined }}>
           <div className="done-l">
             <G n="ok" c="c-ok" />
-            <p>
-              <Say l={rowHeld.lines.flatMap((l, i) => (i ? [" ", ...l] : [...l]))} />
-            </p>
+            <div>
+              {rowHeld.lines.map((l, i) => (
+                <p key={i}>
+                  <Say l={l} />
+                </p>
+              ))}
+            </div>
           </div>
           {rowHeld.undo && (
             <div className="acts">
@@ -273,7 +278,7 @@ export function Payment({ view }: { view: PaymentView }) {
     if (step.step === "noMore" && noMore?.kind === "noMore")
       return (
         <>
-          <NoMore m={noMore} busy={busy} onChoose={(choice) => runRow(at, { type: "CloseOrder", billId: at, choice }, W.BILL_MORE.noMore.name)} />
+          <NoMore m={noMore} busy={busy} onCancel={close} onChoose={(choice) => runRow(at, { type: "CloseOrder", billId: at, choice }, W.BILL_MORE.noMore.name)} />
           {err}
         </>
       );
@@ -677,7 +682,7 @@ function RefundComing({ m, busy, onGo, onCancel }: { m: Extract<More, { kind: "r
 }
 
 /** No more bills coming: what happened to the money with no bill (#72–#77), each choice the engine takes, with its line. */
-function NoMore({ m, busy, onChoose }: { m: Extract<More, { kind: "noMore" }>; busy: boolean; onChoose(c: CloseChoice): void }) {
+function NoMore({ m, busy, onChoose, onCancel }: { m: Extract<More, { kind: "noMore" }>; busy: boolean; onChoose(c: CloseChoice): void; onCancel(): void }) {
   const first = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => first.current?.focus({ preventScroll: true }), []);
   const small = m.choices.length === 1 && m.choices[0] === "not_claiming";
@@ -694,11 +699,16 @@ function NoMore({ m, busy, onChoose }: { m: Extract<More, { kind: "noMore" }>; b
               {item[c].name}
             </button>
             <span className="fine">
-              <Say l={item[c].line(m.left)} />
+              <Say l={item[c].line(c === "claim_without_bill" && m.noBill ? m.noBill : m.left)} />
             </span>
           </li>
         ))}
       </ul>
+      <div className="acts">
+        <button type="button" className="btn gh sm" onClick={onCancel}>
+          {HW.CANCEL}
+        </button>
+      </div>
     </div>
   );
 }
@@ -758,8 +768,11 @@ function CloseSheet({ view, asks, opener, onClose }: { view: PaymentView; asks: 
     const bills = Object.fromEntries(Object.entries(d.bills).filter(([id, c]) => ask?.bills.find((b) => b.billId === id)?.choices.includes(c)));
     choose({ ...d, reason, bills });
   };
+  const p = pending?.sig === sig ? pending : null;
+  // bills kept and nothing else changes: nothing is sent (r2, item 4)
+  const nothing = !!p && !p.lines.length && Object.values(d.bills).includes("keep");
   const save = async () => {
-    if (busy) return;
+    if (busy || nothing) return;
     if (!command) {
       setErr(W.CLOSE.answerFirst);
       const first = document.querySelector<HTMLInputElement>(".sheet [role=radiogroup]:not(:has(input:checked)) input");
@@ -769,7 +782,6 @@ function CloseSheet({ view, asks, opener, onClose }: { view: PaymentView; asks: 
     setErr(null);
     setBusy(true);
     try {
-      const p = pending?.sig === sig ? pending : null;
       const r = await send(view.ref, command, p?.fingerprint, draftKey.current);
       setBusy(false);
       if (!r.ok) return setErr(r.said ?? HW.FAILED);
@@ -780,11 +792,10 @@ function CloseSheet({ view, asks, opener, onClose }: { view: PaymentView; asks: 
       setErr(failWords());
     }
   };
-  const p = pending?.sig === sig ? pending : null;
-  const also: readonly HW.Line[] | null = !command ? [[W.CLOSE.answerFirst]] : p ? (p.lines.length ? p.lines : [[W.SHEET.nothingElse]]) : null;
+  const also: readonly HW.Line[] | null = !command ? [[W.CLOSE.answerFirst]] : nothing ? [[W.CLOSE.nothing]] : p ? (p.lines.length ? p.lines : [[W.SHEET.nothingElse]]) : null;
 
   return (
-    <dialog className="sheet" ref={sheet.ref} aria-labelledby="cl-t" aria-describedby="cl-d" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="cl-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
       <i className="pool" />
       <div className="grab" aria-hidden="true" />
       <form
@@ -799,9 +810,6 @@ function CloseSheet({ view, asks, opener, onClose }: { view: PaymentView; asks: 
         <h2 className="ttl18" id="cl-t">
           {W.CLOSE.title}
         </h2>
-        <p className="sub" id="cl-d">
-          {W.CLOSE.intro}
-        </p>
         <div className="lbl" id="cl-why">
           {W.CLOSE.why}
         </div>
@@ -875,7 +883,7 @@ function CloseSheet({ view, asks, opener, onClose }: { view: PaymentView; asks: 
           <button type="button" className="btn gh" style={{ flex: 1 }} onClick={() => onClose()}>
             {HW.CANCEL}
           </button>
-          <button type="submit" form="cl-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
+          <button type="submit" form="cl-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || nothing || undefined} data-nothing={nothing || undefined}>
             {W.CLOSE.go}
           </button>
         </div>

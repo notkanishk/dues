@@ -47,10 +47,17 @@ const MORE_ON = new Set(["expected", "ready", "claimed"]);
 export async function offersFor(books: Books, actor: Actor, e: ExpenseRead): Promise<Offers> {
   if (e.status !== "open" && e.status !== "draft") return NO_OFFERS;
   const takes = async (c: AnyCommand) => (await books.preview(actor, c)).ok;
+  /** What "Claim it with no bill" adds: the engine's own amount (the part nothing else covers), or null when it is refused. */
+  const adds = async (billId: string) => {
+    const r = await books.preview(actor, { type: "CloseOrder", billId, choice: "claim_without_bill" });
+    const made = r.ok ? r.events.find((x) => x.type === "BillAdded") : undefined;
+    return made?.type === "BillAdded" ? made.amount : null;
+  };
   // Every candidate is asked of every bill with a More: the engine, not the bill's look, says which apply.
   const bill = async (b: ExpenseRead["bills"][number]): Promise<[string, BillOffer]> => {
     const billId = b.id;
-    const [cancel, ret, cancelPart, net, full, detach, ...noMore] = await Promise.all([
+    const [noBill, cancel, ret, cancelPart, net, full, detach, ...noMore] = await Promise.all([
+      adds(billId),
       takes({ type: "CancelBill", billId }),
       takes({ type: "ReturnBill", billId }),
       takes({ type: "ExpectRefund", billId, amount: PROBE }),
@@ -62,7 +69,7 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead): Pro
     const claimAs = [...(net ? (["net"] as const) : []), ...(full ? (["full"] as const) : [])];
     // money back on an arrived bill is a part refund; on a bill to come, part of it cancelled (claimAs is refused there)
     const refund = claimAs.length ? { reason: "partial" as const, claimAs } : cancelPart ? { reason: "cancelled" as const, claimAs: [] } : null;
-    return [billId, { cancel, return: ret, refund, detach, noMore: CHOICES.filter((_, i) => noMore[i]) }];
+    return [billId, { cancel, return: ret, refund, detach, noMore: CHOICES.filter((_, i) => noMore[i] && (CHOICES[i] !== "claim_without_bill" || noBill)), noBill }];
   };
   const close = async (reason: CloseReason): Promise<CloseAsk | null> => {
     const r = await books.closeChoices(actor, e.id, reason);

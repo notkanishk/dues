@@ -35,6 +35,8 @@ export type BillOffer = {
   readonly refund: { readonly reason: "cancelled" | "partial"; readonly claimAs: readonly ("net" | "full")[] } | null;
   readonly detach: boolean;
   readonly noMore: readonly CloseChoice[];
+  /** What "Claim it with no bill" adds, from the engine's preview; null when it is not offered. */
+  readonly noBill: Money | null;
 };
 /** What the Close sheet asks for one reason: each bill with the choices the engine takes (never "move" here), each refund to answer. */
 export type CloseAsk = {
@@ -52,7 +54,7 @@ export const NO_OFFERS: Offers = { bills: {}, short: [], close: null };
 export type More =
   | { readonly kind: "cancel" | "return" | "detach" }
   | { readonly kind: "refund"; readonly reason: "cancelled" | "partial"; readonly claimAs: readonly ("net" | "full")[]; readonly bill: Money | null; readonly claimable: Money | null }
-  | { readonly kind: "noMore"; readonly choices: readonly CloseChoice[]; readonly left: Money };
+  | { readonly kind: "noMore"; readonly choices: readonly CloseChoice[]; readonly left: Money; readonly noBill: Money | null };
 
 export type Glyph = "ok" | "low" | "over" | "age" | "file";
 export type Tone = "c-ok" | "c-low" | "c-i3";
@@ -224,11 +226,12 @@ export function paymentView(raw: Raw): PaymentView {
       ...(o.return ? [{ kind: "return" as const }] : []),
       ...(o.refund ? [{ kind: "refund" as const, ...o.refund, bill: b.amount, claimable: b.claimable }] : []),
       ...(o.detach ? [{ kind: "detach" as const }] : []),
-      ...(o.noMore.length && b.amount ? [{ kind: "noMore" as const, choices: o.noMore, left: b.amount }] : []),
+      ...(o.noMore.length && b.amount ? [{ kind: "noMore" as const, choices: o.noMore, left: b.amount, noBill: o.noBill }] : []),
     ];
   };
   const rows = [...e.bills.flatMap((b) => [billRow(b), ...e.refunds.filter((r) => r.billId === b.id).map(refundRow)]), ...e.refunds.filter((r) => !e.bills.some((b) => b.id === r.billId)).map(refundRow)];
-  const real = e.bills.filter((b) => b.status !== "expected" && b.kind !== "no_bill").length;
+  // r2, item 6: a bill with its document, or one still to come; never one to come that was cancelled or closed out, nor money with no bill
+  const real = e.bills.filter((b) => b.status === "expected" || (b.kind !== null && b.kind !== "no_bill")).length;
 
   // ---- Details: names from the person's own lists ----
   const fundName = raw.funds.find((f) => f.id === e.fundId)?.name ?? null;

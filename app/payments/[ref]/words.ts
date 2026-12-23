@@ -108,6 +108,8 @@ export const FIELD_NAMES = { amount: "what you paid", payee: "paid to", paidOn: 
 /** The payment's own change, said whenever what you paid changes, so "Nothing else changes." never follows it. */
 export const paidChange = (from: Money | null, to: Money): Line => ["What you paid: ", ...(from ? [amountPart(from), " to "] : []), amountPart(to), "."];
 export const billToCome = (to: Money, past: boolean): Line => [past ? "The bill to come changed to " : "The bill to come changes to ", amountPart(to), "."];
+/** Word sheet #111: "E-12 waits for ₹100.00 less." */
+export const waitsLess = (on: string | null, by: Money, past: boolean): Line => [...(on ? [refPart(on)] : ["This payment"]), past ? " now waits for " : " waits for ", amountPart(by), " less."];
 /** Any other bill's new amount (round 3): "B-12 on E-31 changes to ₹5,000.00." */
 export const billChange = (bill: string | null, on: string | null, to: Money, past: boolean): Line => [
   ...(bill ? [refPart(bill)] : ["A bill"]),
@@ -169,8 +171,10 @@ export const REFUND_COMING = {
 export const NO_MORE = {
   ask: (left: Money): Line => [amountPart(left), " of this order has no bill. What happened?"],
   askSmall: (left: Money): Line => [amountPart(left), " left over. Close the order without claiming it?"],
-  refund: { name: "Refund coming", line: (_left: Money): Line => ["Part of this bill's money is coming back."] },
-  claim: { name: "Claim it with no bill", line: (left: Money): Line => ["You still paid it. ", amountPart(left), " goes on your next claim with no bill."] },
+  /** left: all the rest, which the refund is for (CloseOrder refund_coming). */
+  refund: { name: "Refund coming", line: (left: Money): Line => ["The rest, ", amountPart(left), ", is coming back."] },
+  /** what the engine adds with no bill (its preview: the part nothing else covers), which can be less than the rest */
+  claim: { name: "Claim it with no bill", line: (adds: Money): Line => ["You still paid it. ", amountPart(adds), " goes on your next claim with no bill."] },
   drop: { name: "Don't claim it", line: (_left: Money): Line => ["You cover it yourself. Nothing is claimed."] },
 };
 /** The ₹20.00 a refund came back short (#85; spec "Claim the ₹20.00"). */
@@ -183,7 +187,6 @@ export const CLOSE = {
   name: "Close this payment",
   line: "You won't claim the rest, or it is the same as another payment.",
   title: "Close this payment",
-  intro: "For a payment you won't claim the rest of, or one that is the same as another.",
   why: "Why",
   reasons: { written_off: "I won't claim the rest", duplicate: "Same as another payment" },
   bill: (ref: string, amount: Money | null): Line => ["Bill ", refPart(ref), ...(amount ? [", ", amountPart(amount)] : [])],
@@ -194,12 +197,26 @@ export const CLOSE = {
   go: "Close payment",
   closed: (ref: string): Line => [refPart(ref), " was closed."],
   tooMuch: "The bills you still claim come to more than is left of what you paid. Correct a bill or what you paid first.",
+  // r2, item 8: one sentence per refusal (proposed words)
+  cantKeep: (bill: string) => `"Still claim it" isn't possible for ${bill} now. Choose another answer for it.`,
+  cantLeave: (bill: string) => `${bill} isn't on a claim you've sent, so it can't stay on one. Choose another answer for it.`,
+  /** Answers that change nothing: nothing is sent (r2, item 4). */
+  nothing: "Nothing changes.",
+  /** A kept bill holds the payment open (r2, item 4; proposed words). */
+  staysOpen: (ref: string, bills: readonly string[], past: boolean): Line => [
+    refPart(ref),
+    past ? " stayed open for " : " stays open for ",
+    ...bills.flatMap((b, i): Line => [...(i ? [i === bills.length - 1 ? " and " : ", "] : []), refPart(b)]),
+    ".",
+  ],
 };
 
 // ---- What these steps change (word sheet B9 #109, #114–#118; the rest proposed) ----
 export const PART2 = {
   toComeCancelled: (past: boolean): Line => [past ? "The bill to come was cancelled." : "The bill to come is cancelled."],
   refundExpected: (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."],
+  /** A part back on a bill claimed in full: Dues neither waits for it nor counts it (r2, item 2; proposed words). */
+  untracked: (whole: Money | null, back: Money): Line => [...(whole ? ["You claim the whole ", amountPart(whole), ". "] : ["You claim the whole bill. "]), "The ", amountPart(back), " coming back is not tracked by Dues."],
   refundStopped: (amount: Money, past: boolean): Line => [past ? "Dues stopped waiting for the " : "Dues stops waiting for the ", amountPart(amount), " refund."],
   notClaimed: (amount: Money, on: string | null): Line => [amountPart(amount), ...(on ? [" of ", refPart(on)] : []), " won't be claimed."],
   claimableAgain: (amount: Money, on: string | null): Line => [amountPart(amount), ...(on ? [" of ", refPart(on)] : []), " can be claimed again."],

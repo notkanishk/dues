@@ -193,8 +193,8 @@ describe("the Edit sheet", () => {
 const toCome = { id: "b-2", reference: "B-432", kind: null, amount: rs(770), billNo: null, billDate: null, status: "expected", fulfilledOn: null, claimable: rs(770), confirmed: true };
 const offers = (more: Partial<Offers> = {}): Offers => ({
   bills: {
-    "b-1": { cancel: false, return: true, refund: { reason: "partial", claimAs: ["net", "full"] }, detach: true, noMore: [] },
-    "b-2": { cancel: true, return: false, refund: { reason: "cancelled", claimAs: [] }, detach: false, noMore: ["refund_coming", "claim_without_bill", "not_claiming"] },
+    "b-1": { cancel: false, return: true, refund: { reason: "partial", claimAs: ["net", "full"] }, detach: true, noMore: [], noBill: null },
+    "b-2": { cancel: true, return: false, refund: { reason: "cancelled", claimAs: [] }, detach: false, noMore: ["refund_coming", "claim_without_bill", "not_claiming"], noBill: rs(570) },
   },
   short: [],
   close: null,
@@ -239,12 +239,31 @@ describe("a bill's More", () => {
     const slot = row(host, "b-2").querySelector(".bslot")!;
     expect(slot.textContent).toContain("This also happens");
     expect(document.activeElement?.textContent).toBe("Go ahead");
-    queue.push({ ok: true, state: "done", lines: [["The bill to come was cancelled. Dues now waits for a ", { a: "₹770.00" }, " refund."]], undo: null });
+    queue.push({ ok: true, state: "done", lines: [["The bill to come was cancelled. Dues now waits for a ", { a: "₹770.00" }, " refund."], ["Nothing for you to do."]], undo: null });
     await click(button(slot, "Go ahead"));
     expect(calls.at(-1)).toMatchObject({ command: { type: "CancelBill" }, fingerprint: "fp-c" });
-    expect(slot.querySelector("[data-res]")!.textContent).toBe("The bill to come was cancelled. Dues now waits for a ₹770.00 refund.");
+    // polish 1: each line its own paragraph in the text column, the glyph in the lead column
+    expect([...slot.querySelectorAll("[data-res] .done-l > div > p")].map((p) => p.textContent)).toEqual(["The bill to come was cancelled. Dues now waits for a ₹770.00 refund.", "Nothing for you to do."]);
+    expect(slot.querySelector("[data-res] .done-l > .g")).not.toBeNull();
     expect(button(slot, "Undo")).toBeUndefined();
-    expect(host.querySelector(".sr[role=status]")!.textContent).toContain("Dues now waits for a ₹770.00 refund.");
+    expect(host.querySelector(".sr[role=status]")!.textContent).toBe("The bill to come was cancelled. Dues now waits for a ₹770.00 refund. Nothing for you to do.");
+  });
+
+  it("r2, item 9: No more bills coming has Cancel; it and Esc close the block and give focus back to the row's More", async () => {
+    const host = await mount(<Payment view={order()} />);
+    const more = row(host, "b-2").querySelector<HTMLButtonElement>(".bm")!;
+    for (const how of ["Cancel", "Escape"]) {
+      await click(more);
+      await click(button(row(host, "b-2"), "No more bills coming"));
+      const slot = row(host, "b-2").querySelector(".bslot")!;
+      expect(slot.querySelector(".q")).not.toBeNull();
+      if (how === "Cancel") await click(button(slot, "Cancel"));
+      else await key("Escape");
+      expect(slot.textContent).toBe("");
+      await run(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
+      expect(document.activeElement).toBe(more);
+    }
+    expect(calls).toEqual([]);
   });
 
   it("No more bills coming asks what happened, with the engine's three choices; the result offers Undo, which sends UndoCloseOrder", async () => {
@@ -254,7 +273,8 @@ describe("a bill's More", () => {
     const slot = row(host, "b-2").querySelector(".bslot")!;
     expect(slot.querySelector(".q")!.textContent).toBe("₹770.00 of this order has no bill. What happened?");
     expect([...slot.querySelectorAll(".ml .tbtn")].map((b) => b.textContent)).toEqual(["Refund coming", "Claim it with no bill", "Don't claim it"]);
-    expect(slot.textContent).toContain("You still paid it. ₹770.00 goes on your next claim with no bill.");
+    // r2, item 3: the rest comes back; with no bill, what the engine adds (its preview), not the rest
+    expect([...slot.querySelectorAll(".ml .fine")].map((f) => f.textContent)).toEqual(["The rest, ₹770.00, is coming back.", "You still paid it. ₹570.00 goes on your next claim with no bill.", "You cover it yourself. Nothing is claimed."]);
     expect(document.activeElement?.textContent).toBe("Refund coming");
     queue.push({ ok: true, state: "preview", lines: [[{ a: "₹770.00" }, " of ", { m: "E-213" }, " won't be claimed."]], fingerprint: "fp-n" });
     await click(button(slot, "Don't claim it"));
@@ -271,7 +291,7 @@ describe("a bill's More", () => {
   });
 
   it("under ₹10.00 left only Don't claim it, asked as closing the order", async () => {
-    const host = await mount(<Payment view={view(expense({ bills: [expense().bills[0], { ...toCome, amount: rs(5) }] }), offers({ bills: { "b-2": { cancel: true, return: false, refund: null, detach: false, noMore: ["not_claiming"] } } }))} />);
+    const host = await mount(<Payment view={view(expense({ bills: [expense().bills[0], { ...toCome, amount: rs(5) }] }), offers({ bills: { "b-2": { cancel: true, return: false, refund: null, detach: false, noMore: ["not_claiming"], noBill: null } } }))} />);
     await click(row(host, "b-2").querySelector(".bm")!);
     await click(button(row(host, "b-2"), "No more bills coming"));
     const slot = row(host, "b-2").querySelector(".bslot")!;
@@ -322,6 +342,9 @@ describe("Close this payment", () => {
       await click(button(host.querySelector("#slot")!, "Close this payment"));
       const sheet = document.querySelector("dialog.sheet")!;
       expect(sheet.querySelector("h2")!.textContent).toBe("Close this payment");
+      // owner yes (polish question 1): straight from the title to Why
+      expect(sheet.querySelector("h2")!.nextElementSibling!.textContent).toBe("Why");
+      expect(sheet.hasAttribute("aria-describedby")).toBe(false);
       expect([...sheet.querySelectorAll(".chip")].map((c) => c.textContent)).toEqual(["I won't claim the rest", "Same as another payment", "Still claim it", "Don't claim it"]);
       expect(sheet.textContent).not.toContain("Move to another payment");
       await click(button(sheet, "Close payment"));
@@ -346,5 +369,42 @@ describe("Close this payment", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("r2, item 4: Close with Still claim it", () => {
+  const close = { written_off: { bills: [{ billId: "b-1", ref: "B-431", amount: rs(4870), choices: ["keep", "drop"] as const }], refunds: [] }, duplicate: null };
+  const answer = async (lines: PayResult) => {
+    const host = await mount(<Payment view={view(expense(), offers({ close }))} />);
+    await click(button(host, "More"));
+    await click(button(host.querySelector("#slot")!, "Close this payment"));
+    const sheet = document.querySelector("dialog.sheet")!;
+    await click(sheet.querySelector<HTMLInputElement>("input[value=written_off]")!);
+    calls.length = 0;
+    queue.push(lines);
+    await click(sheet.querySelector<HTMLInputElement>("input[value=keep]")!);
+    await run(async () => {});
+    return sheet;
+  };
+  it("lists that the payment stays open and what is not claimed, before Close payment; the toast says it in the past", async () => {
+    const sheet = await answer({ ok: true, state: "preview", lines: [[{ m: "E-213" }, " stays open for ", { m: "B-431" }, "."], [{ a: "₹100.00" }, " of ", { m: "E-213" }, " won't be claimed."]], fingerprint: "fp-k" });
+    expect([...sheet.querySelectorAll(".sh-also li")].map((l) => l.textContent)).toEqual(["E-213 stays open for B-431.", "₹100.00 of E-213 won't be claimed."]);
+    queue.push({ ok: true, state: "done", lines: [[{ m: "E-213" }, " stayed open for ", { m: "B-431" }, "."], [{ a: "₹100.00" }, " of ", { m: "E-213" }, " won't be claimed."], ["Nothing for you to do."]], undo: null });
+    await click(button(sheet, "Close payment"));
+    expect(calls.at(-1)).toMatchObject({ fingerprint: "fp-k" });
+    expect(document.querySelector("#toast")!.textContent).toBe("E-213 stayed open for B-431.₹100.00 of E-213 won't be claimed.Nothing for you to do.");
+  });
+  it("answers that change nothing: Nothing changes., Close payment disabled-looking but focusable, and nothing is sent", async () => {
+    const sheet = await answer({ ok: true, state: "preview", lines: [], fingerprint: "fp-0" });
+    expect(sheet.querySelector(".sh-also")!.textContent).toContain("Nothing changes.");
+    const go = button(sheet, "Close payment")!;
+    expect(go.getAttribute("aria-disabled")).toBe("true");
+    expect(go.hasAttribute("disabled")).toBe(false);
+    go.focus();
+    expect(document.activeElement).toBe(go);
+    calls.length = 0;
+    await click(go);
+    expect(calls).toEqual([]);
+    expect(document.querySelector("dialog.sheet")).not.toBeNull();
   });
 });

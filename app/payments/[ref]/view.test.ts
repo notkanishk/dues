@@ -91,12 +91,22 @@ describe("Bills", () => {
     expect(bills(expense())[0]!.claim).toBeNull();
   });
 
-  it("a bill to come: Not arrived yet. until its goods come, then Arrived 8 Dec. (no number, no repeat of the head); not counted", () => {
+  it("a bill to come: Not arrived yet. until its goods come, then Arrived 8 Dec. (no number, no repeat of the head); counted while still to come (r2, item 6)", () => {
     const toCome = (fulfilledOn: string | null) => bill("440", { status: "expected", fulfilledOn, billNo: null, billDate: null, confirmed: false });
     const v = paymentView(raw(expense({ bills: [bill("431"), toCome(null)] })));
     expect(v.rows.map((r) => r.kind === "bill" && [HW.plain(r.title), r.state])).toEqual([["Bill B-431", "Ready to claim."], ["Bill to come", "Not arrived yet."]]);
     expect(bills(expense({ bills: [toCome("2026-12-08")] }))[0]!.state).toBe("Arrived 8 Dec.");
-    expect([v.billsTitle, v.billCount]).toEqual(["Bills", 1]);
+    expect([v.billsTitle, v.billCount]).toEqual(["Bills", 2]);
+  });
+
+  it("r2, item 6: the count is the bills with a document or still to come; never a bill to come cancelled or closed out, nor money with no bill", () => {
+    const count = (bs: unknown[]) => paymentView(raw(expense({ bills: bs }))).billCount;
+    const toCome = (more: Record<string, unknown> = {}) => bill("440", { kind: null, status: "expected", fulfilledOn: null, billNo: null, billDate: null, confirmed: false, ...more });
+    expect(count([bill("431"), toCome()])).toBe(2);
+    expect(count([bill("431"), toCome({ status: "cancelled" })])).toBe(1);
+    expect(count([bill("431"), toCome({ status: "cancelled", closedAs: "not_claiming" })])).toBe(1);
+    expect(count([bill("431"), bill("432", { kind: "no_bill", billNo: null })])).toBe(1);
+    expect(count([bill("431"), bill("433", { status: "cancelled" })])).toBe(2); // a returned bill still has its document
   });
 
   it("part 2: a bill to come closed out with No more bills coming says so, never Item cancelled", () => {
