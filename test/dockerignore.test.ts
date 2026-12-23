@@ -22,7 +22,7 @@ describe(".dockerignore", () => {
   });
 
   it("keeps tests and local files out", () => {
-    for (const path of ["proxy.test.ts", "app/api/health/route.test.ts", ".env", "private/DEPLOY.local.md", ".next/BUILD_ID"]) {
+    for (const path of ["proxy.test.ts", "app/api/health/route.test.ts", "app/_home/home.dom.test.tsx", ".env", "private/DEPLOY.local.md", ".next/BUILD_ID"]) {
       expect(inContext(path), path).toBe(false);
     }
   });

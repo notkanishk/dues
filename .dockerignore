@@ -13,3 +13,4 @@
 !scripts/intake-resend.ts
 !drizzle/
 **/*.test.ts
+**/*.test.tsx
