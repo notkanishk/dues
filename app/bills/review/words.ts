@@ -32,7 +32,8 @@ export const daysFrom = (n: number) => `${n} days from Payment`;
 export const notPayment = (payment: string) => `≠ Payment ${payment}`;
 export const gap = (diff: string, less: boolean) => `${diff} ${less ? "less" : "more"}`;
 export const differsBy = (payment: string, gapText: string) => `${notPayment(payment)}${J}${gapText}`;
-export const equalsPayment = (day: string, method: string) => `equals Payment ${day}, ${method}`;
+/** A Payment with no method recorded (a real one may have none) says only its day. */
+export const equalsPayment = (day: string, method: string) => `equals Payment ${day}${method ? `, ${method}` : ""}`;
 
 export const READING = "Reading the bill…";
 export const READING_SPOKEN = "reading the bill"; // mid-sentence, in a name or the live line: no capital, no ellipsis
@@ -147,7 +148,7 @@ export const invoiceChip = (i: number, n: number, pages: string) => `Invoice ${i
 export const TALLY_MISSING = "one total missing";
 export const TALLY = { plus: " + ", equals: (sum: string) => ` = ${sum} ` };
 
-export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].join(J);
+export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].filter(Boolean).join(J);
 
 // Pointing captions
 export const caption = {

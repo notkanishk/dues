@@ -107,6 +107,20 @@
 .review .btn[disabled] .kh { border-color: var(--line-strong); }
 .review .btn.pri[aria-disabled="true"] { cursor: progress; }
 .review .btn.sm { min-height: 32px; border-radius: 16px; font-size: 13px; padding: 0 14px; }
+/* "This also happens" (round 2): Home's block (app/_shared/also.tsx), seated under the action that asked. Home's values
+ * (12 above, 10 inside, a hairline, 13/1.45 lines, small buttons 8 apart), on this screen's tokens; 44px targets stay. */
+.review .also { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); text-align: left; }
+.review .row .also { margin-left: 96px; }
+.review .row.title .also { margin-left: 0; }
+.review .also .lbl { font: 600 12.5px/1.4 var(--f-t); color: var(--ink-2); }
+.review .also ul { margin: 0; padding: 0; }
+.review .also li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; list-style: none; }
+.review .also .a { font-weight: 600; color: var(--ink); }
+.review .also .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.review .also .btn { min-height: 44px; border-radius: 22px; font-size: 13px; padding: 0 16px; }
+.review .also .btn.acc { background: var(--accent-dense); color: var(--accent-ink); border-color: transparent; }
+.review .also .btn.acc:hover { background: var(--pill-hov); }
+.review .also .btn.gh { border-color: transparent; color: var(--ink-2); }
 .review .lnk { background: none; border: 0; padding: 0; color: var(--accent-text); font: 600 13px/1.538 var(--f-t); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; min-height: 24px; text-decoration: none; white-space: nowrap; }
 .review .lnk:hover { text-decoration: underline; text-underline-offset: 3px; }
 .review .lnk svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }

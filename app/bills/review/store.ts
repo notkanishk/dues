@@ -11,7 +11,7 @@ import { type Actor, BILL_FIELDS, type BillField, mayBeAbsent } from "@/src/book
 import { toCheckBills } from "@/src/books/reminders";
 import { validIso } from "@/src/dates/dates";
 import { bills, documents, expenses } from "@/src/db/schema";
-import type { Money } from "@/src/money/money";
+import { type Money, sum } from "@/src/money/money";
 import {
   type ActResult,
   type BillReview,
@@ -110,7 +110,9 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
       expenseRef: e.reference,
       version: parseInt(createHash("sha256").update(JSON.stringify(held)).digest("hex").slice(0, 12), 16),
       invoiceOf: null, // ponytail: one Bill per file today; a file holding several Bills shows each whole
-      payment: { amount: e.amount ?? { paise: 0, currency: "INR" }, date: e.paidOn ?? "", method: (e.paymentMethodId && methods.get(e.paymentMethodId)) || "" },
+      // The part of the Payment this Bill stands for: what its other Bills (an order's still-expected rest) don't. So a
+      // delivery's bill is judged against its own part, never "paid more" by the rest still to come.
+      payment: { amount: { paise: (e.amount?.paise ?? 0) - sum(e.bills.filter((x) => x.id !== b.id && !x.cancelReason).flatMap((x) => x.amount ?? [])).paise, currency: "INR" }, date: e.paidOn ?? "", method: (e.paymentMethodId && methods.get(e.paymentMethodId)) || "" },
       reading: "ready",
       pages: rendered && rendered.pages.map((p, i) => ({ number: i + 1, src: `/bills/review/file/${encodeURIComponent(row.ref)}/${i + 1}?c=${(row.checksum ?? "").slice(0, 16)}`, width: p.width, height: p.height, words: null })),
       sourceUrl: null,

@@ -118,6 +118,8 @@ describe("bill review on real bills", () => {
     if (added?.type !== "BillAdded") throw new Error("expected a delivery");
     await db.update(bills).set({ kind: "invoice", billNo: "GPB-1", billDate: "2026-11-21", vendor: "Gizmo Parts Bazaar", paperlessId: randomInt(10 ** 8) }).where(eq(bills.id, added.billId));
     const { visit, bills: [b] } = await review.load(pluto);
+    // judged against its own part of the payment, not "paid ₹1,800.00 more" for the rest still to come
+    expect(b.payment.amount).toEqual(rs(120_000));
     const cmd = { type: "set", field: "total", value: rs(150_000), from: "typed", ...on(b, visit) } as const;
     const first = okAct(await review.act(pluto, cmd));
     expect(first.preview?.lines.map((l) => HW.plain(l as HW.Line))).toEqual([expect.stringMatching(/ waits for ₹300\.00 less\.$/)]);

@@ -139,3 +139,11 @@ describe("S4: paid more than the bill, in words", () => {
     expect(overLimit((await cab(998000, 1005000)).b)).toBe(false);
   });
 });
+
+describe("a real Payment with no method recorded (23 Dec)", () => {
+  it("says only its day: no dangling comma or separator", async () => {
+    const W = await import("./words");
+    expect(W.equalsPayment("14 Dec", "")).toBe("equals Payment 14 Dec");
+    expect(W.payLine("₹1,180.00", "14 Dec 2026", "")).toBe(`Payment${W.J}₹1,180.00${W.J}14 Dec 2026`);
+  });
+});

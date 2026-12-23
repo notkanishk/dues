@@ -524,6 +524,19 @@ describe("This also happens", () => {
     expect(t.get().asking).toBeNull();
     expect(t.get().status).toMatch(/E-1 now waits for ₹300\.00 less\.$/);
   });
+  it("an undo asks the same way; its status and what else changed are two sentences", async () => {
+    const t = await asking();
+    t.c.goAhead();
+    await new Promise((r) => setTimeout(r, 0));
+    t.c.historyOpen();
+    t.c.historyApply();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.get().asking?.fingerprint).toBe("fp-1");
+    t.c.goAhead();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.get().status).toMatch(/^Undone: [^]*\S\. E-1 now waits for ₹300\.00 less\.$/);
+    expect(t.get().status).not.toMatch(/\.\./);
+  });
   it("Cancel runs nothing and gives focus back to the editor that asked", async () => {
     const t = await asking();
     t.c.cancelAsk();

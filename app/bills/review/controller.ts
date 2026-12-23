@@ -209,7 +209,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
       then(r);
       // what else it changed, in the past tense, after what the step itself says
-      if (r.lines?.length) emit({ status: [get().status, plainAll(r.lines)].filter(Boolean).join(" ") });
+      if (r.lines?.length) emit({ status: [get().status.replace(/[^.]$/, "$&."), plainAll(r.lines)].filter(Boolean).join(" ") });
     } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" || r.refusal.why === "reason" ? { focus: stops(cur(), ctx())[0] ?? "total", zoom: "field" as const } : {}) });
     let said = "";
     if (crossed.length > 1) {
