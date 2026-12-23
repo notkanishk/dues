@@ -89,7 +89,7 @@ describe.skipIf(!Bun.which("pdftoppm"))("shrinker, scanned PDFs (owner Q20): pag
     // A6 is 4.14 × 5.85 in: 621 × 878 px at 150 dpi (pdftoppm rounds up), on both pages (the page is the same, whatever the image in it).
     expect(sizes.map((m) => [m.format, m.width, m.height])).toEqual([["jpeg", 621, 878], ["jpeg", 621, 878]]);
     expect(original).toEqual(before);
-  });
+  }, 30_000); // pdftoppm renders two 300 ppi pages: past the 5s default on a CI runner (failed main 3cbe363, 3091c22)
 
   it("never enlarges: a rebuilt PDF no smaller than the original is null (left as it is)", async () => {
     const original = await scannedPdf([[300, 424]]);
