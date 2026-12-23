@@ -697,7 +697,7 @@ The system SHALL keep a Bill's amount, Bill number and date editable after its d
 - **THEN** the system refuses
 
 ### Requirement: Bill review commands on a Bill's document values
-The system SHALL let the Claimant, in bill review, correct a Bill's seller and GSTIN as well as its amount, Bill number and date (a GSTIN only in the form the reader checks); SHALL confirm what the Claimant typed unless the correction says not to, so a value can be set and left for checking; SHALL let the Claimant mark the GSTIN, or the Bill number of a Bill that is not an Invoice, as "Not on the bill", which confirms it with no value, and MUST refuse that for the total, the date, the seller and an Invoice's number; and SHALL let the Claimant undo a confirm of fields, taking back exactly the fields named, only while the Bill is not on a submitted or reimbursed Claim. Each command's changes, its own and any automatic ones, are listed before it is confirmed and in its result, and each is written to the audit log. Spots the Claimant marks on the bill are not stored.
+The system SHALL let the Claimant, in bill review, correct a Bill's seller and GSTIN as well as its amount, Bill number and date (a GSTIN only in the form the reader checks); SHALL confirm what the Claimant typed unless the correction says not to, so a value can be set and left for checking; SHALL let the Claimant mark the GSTIN, or the Bill number of a Bill that is not an Invoice, as "Not on the bill", which confirms it with no value, and MUST refuse that for the total, the date, the seller and an Invoice's number; and SHALL let the Claimant undo a confirm of fields, taking back exactly the fields named, only while the Bill is not on a submitted or reimbursed Claim. Each command's changes, its own and any automatic ones, are listed before it is confirmed and in its result, and each is written to the audit log. Spots the Claimant marks on the bill are not stored. One step of bill review (an edit, a confirm, an Undo over several Bills) runs as one transaction: all its commands or none, each deciding on the ones before it. Undo is offered only for a step with a reverse: a total typed where none was read has none, and "Undo confirm" undoes only a confirm made in the same visit. "Not on the bill" for the last open field waits for why the Claimant paid more, as "Confirm bill" does.
 
 #### Scenario: Seller corrected and confirmed
 - **WHEN** the Claimant changes a Bill's seller from "Duckburg Components" to "Duckburg Components Pvt Ltd"
@@ -730,6 +730,14 @@ The system SHALL let the Claimant, in bill review, correct a Bill's seller and G
 #### Scenario: Bill review and Home count the same Bills
 - **WHEN** a Claimant has two Bills to check, one of them on a Draft Claim
 - **THEN** Home shows "Check 2 bills", its Ready row says "2 to check", and bill review lists those two Bills
+
+#### Scenario: A Bill to check wherever its payment stands
+- **WHEN** a Claimant has a Bill to check on Ready, one held because its payment has no What for, and one whose delivery has not come
+- **THEN** Home shows "Check 3 bills" and bill review lists all three; a Bill on a submitted Claim is not listed
+
+#### Scenario: An undo of several Bills is all or none
+- **WHEN** the Claimant undoes two corrections on two Bills of one Order
+- **THEN** each move of the Order's rest is listed from where the one before left it, and either both Bills go back or neither does
 
 ### Requirement: Settling needs received Refunds
 The system SHALL NOT mark an Expense settled while any Refund is still expected, even when the Open amount is zero. A partial Refund claimed in full is never waited for and does not hold settling back.
