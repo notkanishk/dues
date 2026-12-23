@@ -62,6 +62,7 @@ export const BILL_STATE = {
   claimed: "On a claim.",
   reimbursed: "Money received.",
   cancelled: "Item cancelled.",
+  closedOut: "No more bills coming.",
   // FUNCTIONAL W2.9 (N9, N13); word sheet #22, #23 name the bill or the money when the read gives them: it does not yet.
   covered: "Included in another bill.",
   movedLine: "Included in money you moved here.",
@@ -107,6 +108,8 @@ export const FIELD_NAMES = { amount: "what you paid", payee: "paid to", paidOn: 
 /** The payment's own change, said whenever what you paid changes, so "Nothing else changes." never follows it. */
 export const paidChange = (from: Money | null, to: Money): Line => ["What you paid: ", ...(from ? [amountPart(from), " to "] : []), amountPart(to), "."];
 export const billToCome = (to: Money, past: boolean): Line => [past ? "The bill to come changed to " : "The bill to come changes to ", amountPart(to), "."];
+/** Word sheet #111: "E-12 waits for ₹100.00 less." */
+export const waitsLess = (on: string | null, by: Money, past: boolean): Line => [...(on ? [refPart(on)] : ["This payment"]), past ? " now waits for " : " waits for ", amountPart(by), " less."];
 /** Any other bill's new amount (round 3): "B-12 on E-31 changes to ₹5,000.00." */
 export const billChange = (bill: string | null, on: string | null, to: Money, past: boolean): Line => [
   ...(bill ? [refPart(bill)] : ["A bill"]),
@@ -144,4 +147,88 @@ export const REFUSED = {
   undoTaken: (ref: string) => `Can't bring ${ref} back: one of its bills came in again since, as a new payment. ${NOTHING}`,
   undoNotExact: (ref: string) => `Can't bring ${ref} back: deleting it also changed your next claim, and Undo can't change that back. ${NOTHING}`,
   undoMoneyBack: (ref: string) => `Can't bring ${ref} back: a refund on its bill keeps it with the order it moved to. ${NOTHING}`,
+};
+
+// ---- Part 2: a bill's More (spec "Under a bill's More"; word sheet B5, B6, B9) ----
+/** Each item's name and the one line saying when to use it (spec table; #69, #71). */
+export const BILL_MORE = {
+  cancel: { name: "Item cancelled", line: "The shop cancelled this item." },
+  return: { name: "Item returned", line: "You sent this item back." },
+  refund: { name: "Refund coming", line: "Part of this bill's money is coming back." },
+  detach: { name: "Make it its own payment", line: "This bill was paid for separately." },
+  noMore: { name: "No more bills coming", line: "Nothing else will arrive for this money." },
+} as const;
+/** Refund coming: how much, and how the bill is claimed (#83, #84). net, before an amount is typed: no figure to show. */
+export const REFUND_COMING = {
+  amount: "How much is coming back",
+  error: "Type how much is coming back first.",
+  claimAs: "How to claim the bill",
+  tooMuch: "That's more than is left of this bill.",
+  net: (claim: Money | null, back: Money | null): Line => (claim && back ? ["Claim ", amountPart(claim), " (less the ", amountPart(back), " refund)"] : ["Claim it less the refund"]),
+  full: (bill: Money): Line => ["Claim the full bill (", amountPart(bill), ")"],
+};
+/** No more bills coming: the question and its three answers (#72–#77). */
+export const NO_MORE = {
+  ask: (left: Money): Line => [amountPart(left), " of this order has no bill. What happened?"],
+  askSmall: (left: Money): Line => [amountPart(left), " left over. Close the order without claiming it?"],
+  /** left: all the rest, which the refund is for (CloseOrder refund_coming). */
+  refund: { name: "Refund coming", line: (left: Money): Line => ["The rest, ", amountPart(left), ", is coming back."] },
+  /** what the engine adds with no bill (its preview: the part nothing else covers), which can be less than the rest */
+  claim: { name: "Claim it with no bill", line: (adds: Money): Line => ["You still paid it. ", amountPart(adds), " goes on your next claim with no bill."] },
+  drop: { name: "Don't claim it", line: (_left: Money): Line => ["You cover it yourself. Nothing is claimed."] },
+};
+/** The ₹20.00 a refund came back short (#85; spec "Claim the ₹20.00"). */
+export const claimShort = (amount: Money) => `Claim the ${formatRupees(amount)}`;
+export const SHORT_CLAIMED = { title: "Ready to claim", line: (amount: Money): Line => ["You claim the ", amountPart(amount), " the shop kept, with no bill."] };
+export const UNDONE = "Undone.";
+
+// ---- The Close sheet (spec "The Close sheet") ----
+export const CLOSE = {
+  name: "Close this payment",
+  line: "You won't claim the rest, or it is the same as another payment.",
+  title: "Close this payment",
+  why: "Why",
+  reasons: { written_off: "I won't claim the rest", duplicate: "Same as another payment" },
+  bill: (ref: string, amount: Money | null): Line => ["Bill ", refPart(ref), ...(amount ? [", ", amountPart(amount)] : [])],
+  choices: { keep: "Still claim it", drop: "Don't claim it", leave: "Leave it on the sent claim" },
+  refund: (amount: Money): Line => ["Refund of ", amountPart(amount)],
+  refundChoices: { expected: "Still expect it", written_off: "Stop waiting for it" },
+  answerFirst: "Answer each question first.",
+  go: "Close payment",
+  closed: (ref: string): Line => [refPart(ref), " was closed."],
+  tooMuch: "The bills you still claim come to more than is left of what you paid. Correct a bill or what you paid first.",
+  // r2, item 8: one sentence per refusal (proposed words)
+  cantKeep: (bill: string) => `"Still claim it" isn't possible for ${bill} now. Choose another answer for it.`,
+  cantLeave: (bill: string) => `${bill} isn't on a claim you've sent, so it can't stay on one. Choose another answer for it.`,
+  /** Answers that change nothing: nothing is sent (r2, item 4). */
+  nothing: "Nothing changes.",
+  /** A kept bill holds the payment open (r2, item 4; proposed words). */
+  staysOpen: (ref: string, bills: readonly string[], past: boolean): Line => [
+    refPart(ref),
+    past ? " stayed open for " : " stays open for ",
+    ...bills.flatMap((b, i): Line => [...(i ? [i === bills.length - 1 ? " and " : ", "] : []), refPart(b)]),
+    ".",
+  ],
+};
+
+// ---- What these steps change (word sheet B9 #109, #114–#118; the rest proposed) ----
+export const PART2 = {
+  toComeCancelled: (past: boolean): Line => [past ? "The bill to come was cancelled." : "The bill to come is cancelled."],
+  refundExpected: (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."],
+  /** A part back on a bill claimed in full: Dues neither waits for it nor counts it (r2, item 2; proposed words). */
+  untracked: (whole: Money | null, back: Money): Line => [...(whole ? ["You claim the whole ", amountPart(whole), ". "] : ["You claim the whole bill. "]), "The ", amountPart(back), " coming back is not tracked by Dues."],
+  refundStopped: (amount: Money, past: boolean): Line => [past ? "Dues stopped waiting for the " : "Dues stops waiting for the ", amountPart(amount), " refund."],
+  notClaimed: (amount: Money, on: string | null): Line => [amountPart(amount), ...(on ? [" of ", refPart(on)] : []), " won't be claimed."],
+  claimableAgain: (amount: Money, on: string | null): Line => [amountPart(amount), ...(on ? [" of ", refPart(on)] : []), " can be claimed again."],
+  noBillAdded: (amount: Money, past: boolean): Line => [amountPart(amount), past ? " will go on your next claim with no bill." : " goes on your next claim with no bill."],
+  noBillTaken: (amount: Money): Line => [amountPart(amount), " no longer goes on your next claim."],
+  leftOnClaim: (bill: string | null, past: boolean): Line => [...(bill ? [refPart(bill)] : ["The bill"]), past ? " stayed on the claim you sent." : " stays on the claim you sent."],
+  sentAlready: (amount: Money, bill: string | null, sent: Money): Line => [amountPart(amount), " of ", ...(bill ? [refPart(bill)] : ["this bill"]), " already went to the university inside the ", amountPart(sent), " you sent with no bill."],
+  sharedReturned: (bill: string | null, past: boolean): Line => ["The others who have ", ...(bill ? [refPart(bill)] : ["this bill"]), past ? " were asked about their part." : " are asked about their part."],
+  ownPayment: (bill: string | null, made: string | null, past: boolean): Line => [
+    ...(bill ? [refPart(bill)] : ["The bill"]),
+    past ? " became a payment of its own" : " becomes a payment of its own",
+    ...(past && made ? [", ", refPart(made)] : []),
+    ".",
+  ],
 };

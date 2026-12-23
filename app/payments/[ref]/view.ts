@@ -4,6 +4,7 @@
 import type { Books, ExpenseRead, HomeRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import { formatRupees, type Money } from "@/src/money/money";
+import type { CloseChoice } from "@/src/books/core";
 import { BILL_LIMIT } from "@/src/review/state";
 import * as W from "./words";
 
@@ -23,12 +24,47 @@ export type Raw = {
   readonly prompt: PromptRead;
   readonly purposes: readonly PurposeRead[];
   readonly methods: readonly MethodRead[];
+  /** What the engine takes now (load.ts asks it); NO_OFFERS when only the status is wanted. */
+  readonly offers?: Offers;
 };
+
+/** One bill's More items as the engine takes them now. refund: a bill to come's part cancelled, or an arrived bill's part back with how it may be claimed. */
+export type BillOffer = {
+  readonly cancel: boolean;
+  readonly return: boolean;
+  readonly refund: { readonly reason: "cancelled" | "partial"; readonly claimAs: readonly ("net" | "full")[] } | null;
+  readonly detach: boolean;
+  readonly noMore: readonly CloseChoice[];
+  /** What "Claim it with no bill" adds, from the engine's preview; null when it is not offered. */
+  readonly noBill: Money | null;
+};
+/** What the Close sheet asks for one reason: each bill with the choices the engine takes (never "move" here), each refund to answer. */
+export type CloseAsk = {
+  readonly bills: readonly { readonly billId: string; readonly ref: string; readonly amount: Money | null; readonly choices: readonly ("keep" | "drop" | "leave")[] }[];
+  readonly refunds: readonly { readonly refundId: string; readonly amount: Money }[];
+};
+export type Offers = {
+  readonly bills: Readonly<Record<string, BillOffer>>;
+  /** Refunds received short whose shortfall the engine would take as a claim now. */
+  readonly short: readonly string[];
+  readonly close: { readonly written_off: CloseAsk | null; readonly duplicate: CloseAsk | null } | null;
+};
+export const NO_OFFERS: Offers = { bills: {}, short: [], close: null };
+/** A bill's More item, in the spec's order. */
+export type More =
+  | { readonly kind: "cancel" | "return" | "detach" }
+  | { readonly kind: "refund"; readonly reason: "cancelled" | "partial"; readonly claimAs: readonly ("net" | "full")[]; readonly bill: Money | null; readonly claimable: Money | null }
+  | { readonly kind: "noMore"; readonly choices: readonly CloseChoice[]; readonly left: Money; readonly noBill: Money | null };
 
 export type Glyph = "ok" | "low" | "over" | "age" | "file";
 export type Tone = "c-ok" | "c-low" | "c-i3";
 /** The one main button: a link to bill checking, Edit with the amount, or the Refund received step. */
-export type Main = { readonly kind: "check"; readonly href: string } | { readonly kind: "correct" } | { readonly kind: "refund"; readonly refundId: string; readonly amount: Money } | null;
+export type Main =
+  | { readonly kind: "check"; readonly href: string }
+  | { readonly kind: "correct" }
+  | { readonly kind: "refund"; readonly refundId: string; readonly amount: Money }
+  | { readonly kind: "short"; readonly refundId: string; readonly amount: Money }
+  | null;
 export type Status = { readonly glyph: Glyph; readonly tone: Tone; readonly title: string; readonly text: HW.Line; readonly main: Main };
 export type BillRow = {
   readonly kind: "bill";
@@ -43,6 +79,8 @@ export type BillRow = {
   readonly fine: HW.Line | null;
   readonly claim: HW.Line | null;
   readonly limit: boolean;
+  /** Its More items; empty: no More (a finished payment, or a bill that is cancelled, included or money received). */
+  readonly more: readonly More[];
 };
 export type RefundRow = { readonly kind: "refund"; readonly key: string; readonly glyph: Glyph; readonly tone: Tone; readonly title: string; readonly amount: Money | null; readonly state: string };
 export type Detail = { readonly label: string; readonly value: string; readonly mono?: boolean; readonly wrap?: boolean };
@@ -75,6 +113,8 @@ export type PaymentView = {
   readonly billCount: number | null;
   readonly details: readonly Detail[];
   readonly edit: EditView;
+  /** The Close sheet's questions for each reason; null: no "Close this payment". */
+  readonly close: Offers["close"];
 };
 
 const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -89,6 +129,7 @@ export function paymentView(raw: Raw): PaymentView {
   const waited = e.paidOn ? days(e.paidOn, raw.today) : 0;
   const late = waited > 14;
   const open = e.status === "open" || e.status === "draft";
+  const offers = raw.offers ?? NO_OFFERS;
 
   // ---- the status: the first true row of the spec's table ----
   const status = ((): Status => {
@@ -117,6 +158,12 @@ export function paymentView(raw: Raw): PaymentView {
     if (!e.amount) return { glyph: "low", tone: "c-low", ...HW.NEED.couldntRead([]), main: null };
     return done(W.STATUS.nothing());
   })();
+  // "Claim the ₹20.00": the status's main button while the engine still takes it, when nothing else has the button
+  const shortOf = e.refunds.find((r) => offers.short.includes(r.id));
+  const withShort: Status =
+    shortOf?.receivedAmount && !status.main && e.status !== "closed" && e.status !== "settled"
+      ? { ...status, main: { kind: "short", refundId: shortOf.id, amount: { ...shortOf.amount, paise: shortOf.amount.paise - shortOf.receivedAmount.paise } } }
+      : status;
 
   // ---- Bills, each refund under its bill ----
   const refundRow = (r: Refund): RefundRow => {
@@ -141,7 +188,10 @@ export function paymentView(raw: Raw): PaymentView {
             : gone
               ? ["over", "c-i3"]
               : ["file", "c-i3"];
-    const state = toCome
+    // a bill to come closed out with "No more bills coming" (part 2) is not an item cancelled
+    const state = b.closedAs
+      ? W.BILL_STATE.closedOut
+      : toCome
       ? b.fulfilledOn
         ? W.BILL_STATE.arrived(b.fulfilledOn)
         : W.BILL_STATE.notArrived
@@ -165,10 +215,23 @@ export function paymentView(raw: Raw): PaymentView {
       fine: fine?.length ? fine : null,
       claim: differs ? W.youClaim(b.claimable!, net.length === 1 ? net[0]!.amount : null) : null,
       limit: over,
+      more: open ? moreOf(b) : [],
     };
   };
+  const moreOf = (b: Bill): More[] => {
+    const o = offers.bills[b.id];
+    if (!o) return [];
+    return [
+      ...(o.cancel ? [{ kind: "cancel" as const }] : []),
+      ...(o.return ? [{ kind: "return" as const }] : []),
+      ...(o.refund ? [{ kind: "refund" as const, ...o.refund, bill: b.amount, claimable: b.claimable }] : []),
+      ...(o.detach ? [{ kind: "detach" as const }] : []),
+      ...(o.noMore.length && b.amount ? [{ kind: "noMore" as const, choices: o.noMore, left: b.amount, noBill: o.noBill }] : []),
+    ];
+  };
   const rows = [...e.bills.flatMap((b) => [billRow(b), ...e.refunds.filter((r) => r.billId === b.id).map(refundRow)]), ...e.refunds.filter((r) => !e.bills.some((b) => b.id === r.billId)).map(refundRow)];
-  const real = e.bills.filter((b) => b.status !== "expected" && b.kind !== "no_bill").length;
+  // r2, item 6: a bill with its document, or one still to come; never one to come that was cancelled or closed out, nor money with no bill
+  const real = e.bills.filter((b) => b.status === "expected" || (b.kind !== null && b.kind !== "no_bill")).length;
 
   // ---- Details: names from the person's own lists ----
   const fundName = raw.funds.find((f) => f.id === e.fundId)?.name ?? null;
@@ -198,7 +261,7 @@ export function paymentView(raw: Raw): PaymentView {
     whatFor: e.whatFor,
     amount: e.amount,
     open,
-    status,
+    status: withShort,
     rows,
     billsTitle: e.refunds.length ? W.BILLS_AND_REFUNDS : W.BILLS,
     billCount: e.refunds.length || !real ? null : real,
@@ -215,6 +278,7 @@ export function paymentView(raw: Raw): PaymentView {
       purpose: purpose && { id: purpose.id, name: purpose.name },
       today: raw.today,
     },
+    close: open ? offers.close : null,
   };
 }
 

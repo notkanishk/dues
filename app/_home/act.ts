@@ -107,7 +107,8 @@ async function nameFor(books: Books, actor: Actor, billId: string) {
   return (item && "paidBackBy" in item ? item.paidBackBy : item && "heldBy" in item ? item.heldBy : null) ?? null;
 }
 
-export const fingerprintOf = (lines: readonly W.Line[]) => createHash("sha256").update(JSON.stringify(lines)).digest("base64url");
+/** The preview's lines and the commands they were previewed for: one command's fingerprint never runs another (payment r2, item 2). */
+export const fingerprintOf = (lines: readonly W.Line[], commands: readonly AnyCommand[]) => createHash("sha256").update(JSON.stringify([lines, commands])).digest("base64url");
 
 export type Ran =
   | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
@@ -125,7 +126,7 @@ export async function previewThenExecute(books: Books, actor: Actor, commands: r
   if (!p.ok) return { state: "refused", ...refusedOf(p) };
   const before = await refsFor(books, actor, p.each.flatMap((r) => r.events));
   const also = [...word(commands, p.each, before, "now", name), ...extra];
-  const now = fingerprintOf(also);
+  const now = fingerprintOf(also, commands);
   if (fingerprint !== now) return { state: "preview", lines: also, fingerprint: now };
   const r = await books.executeAll(actor, commands, key ? { idempotencyKey: key } : {});
   if (!r.ok) return { state: "refused", ...refusedOf(r) };
