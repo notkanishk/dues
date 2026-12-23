@@ -17,7 +17,7 @@ export function fromConfig(config: PageTextConfig): PageTextSource[] {
 }
 
 const require = createRequire(import.meta.url);
-const wasmPath = require.resolve("@embedpdf/pdfium/pdfium.wasm");
+const wasmPath = require.resolve(/* turbopackIgnore: true */ "@embedpdf/pdfium/pdfium.wasm");
 const pdfiumVersion: string = JSON.parse(readFileSync(new URL("../package.json", `file://${wasmPath}`), "utf8")).version;
 let pdfium: Promise<WrappedPdfiumModule> | undefined;
 

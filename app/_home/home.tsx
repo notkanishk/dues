@@ -8,7 +8,9 @@ import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useR
 import { formatRupees, type Money, parseAmount } from "@/src/money/money";
 import { BILL_LIMIT } from "@/src/review/state";
 import { Also, Say } from "../_shared/also";
-import { Toast } from "../_shared/toast";
+import { handOff, takeHandOff, Toast } from "../_shared/toast";
+import { prepare } from "../claims/[id]/actions";
+import { PREPARE } from "../claims/[id]/words";
 import { act } from "./actions";
 import type { ActResult } from "./act";
 import { bounds, segments, ticks } from "./tube";
@@ -213,6 +215,36 @@ export function Home({ view }: { view: HomeView }) {
   const showToast = (lines: readonly W.Line[]) => {
     setToast({ t: Date.now(), lines });
     say(W.plainAll(lines));
+  };
+  // a result handed over by the page before (a claim that went: its last bill, or every bill, taken off)
+  useEffect(() => {
+    const lines = takeHandOff<W.Line>();
+    if (lines?.length) {
+      setToast({ t: Date.now(), lines });
+      say(W.plainAll(lines));
+    }
+  }, [say]);
+
+  /** Prepare claim (claim spec): one key per fund, kept until it succeeds, so a double press or a retry makes one claim. */
+  const prepareKeys = useRef<Record<string, string>>({});
+  const prepareFund = async (fundId: string) => {
+    const k = `ready:${fundId}`;
+    if (busy) return;
+    setBusy(k);
+    setErrors(({ [k]: _, ...rest }) => rest);
+    try {
+      const r = await prepare(fundId, (prepareKeys.current[fundId] ??= key()));
+      if (!r.ok) {
+        setBusy(null);
+        return fail(k);
+      }
+      delete prepareKeys.current[fundId];
+      if (r.said) handOff([[r.said]]);
+      router.push(`/claims/${r.claimId}`);
+    } catch {
+      setBusy(null);
+      fail(k);
+    }
   };
 
   // Done for you: OK holds the message's space until the pointer leaves the plate
@@ -419,8 +451,22 @@ export function Home({ view }: { view: HomeView }) {
                 <div>
                   <h3 className="l1">{r.fund}</h3>
                   <p className="l2">{r.line}</p>
+                  {errors[`ready:${r.key}`] && <Err text={errors[`ready:${r.key}`]} />}
                 </div>
-                <div className="rt-r">{r.amount && <span className="a">{formatRupees(r.amount)}</span>}</div>
+                <div className="rt-r">
+                  {r.amount && <span className="a">{formatRupees(r.amount)}</span>}
+                  {r.claimId ? (
+                    <a className="btn acc" href={`/claims/${r.claimId}`}>
+                      {PREPARE}
+                    </a>
+                  ) : (
+                    r.prepare && (
+                      <button type="button" className="btn acc" aria-disabled={busy === `ready:${r.key}` || undefined} onClick={() => prepareFund(r.key)}>
+                        {PREPARE}
+                      </button>
+                    )
+                  )}
+                </div>
               </div>
             ))}
           </List>

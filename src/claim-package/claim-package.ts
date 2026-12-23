@@ -62,21 +62,9 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
   }
 }
 
-type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];
-
-async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name: string) {
-  const [templates, form, purposes, profile] = await Promise.all([
-    // The Claim's Claimant's version of the Fund, whoever builds it (an admin builds another Claimant's Claim as theirs).
-    deps.books.fundTemplates(actor, claim.fundId, claim.claimantId),
-    deps.books.formTemplateFile(actor, claim.fundId, claim.claimantId),
-    deps.books.purposes(actor),
-    deps.profile(claim.claimantId),
-  ]);
-  if (!templates.ok) return templates;
-  if (!form.ok) return form;
-  if (!purposes.ok) return purposes;
-  const purposeName = new Map(purposes.purposes.map((p) => [p.id, p.name]));
-  const lines = claim.lines.map((l): ClaimLine => {
+/** The form's lines of a Claim as claimForPackage reads it: what a build is made from. */
+export function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
+  return claim.lines.map((l): ClaimLine => {
     // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
     if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
     const what = [l.description, l.whatFor].find(described);
@@ -97,6 +85,25 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
       fileName: null, // ponytail: no edited name is stored yet (bills.file_name waits on the filing review, tasks 4.8j)
     };
   });
+}
+/** SHA-256 of a build's lines: the page compares the claim's lines now with the ones its made files came from. */
+export const linesDigest = (lines: readonly ClaimLine[]) => sha256Of(new TextEncoder().encode(JSON.stringify(lines)));
+
+type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];
+
+async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name: string) {
+  const [templates, form, purposes, profile] = await Promise.all([
+    // The Claim's Claimant's version of the Fund, whoever builds it (an admin builds another Claimant's Claim as theirs).
+    deps.books.fundTemplates(actor, claim.fundId, claim.claimantId),
+    deps.books.formTemplateFile(actor, claim.fundId, claim.claimantId),
+    deps.books.purposes(actor),
+    deps.profile(claim.claimantId),
+  ]);
+  if (!templates.ok) return templates;
+  if (!form.ok) return form;
+  if (!purposes.ok) return purposes;
+  const purposeName = new Map(purposes.purposes.map((p) => [p.id, p.name]));
+  const lines = packageLines(claim, purposeName);
   const pkg = build({ claimName: name, lines }, templates.templates, profile);
   if (!pkg.ok) return pkg;
   const rendered = await renderForm(pkg, form.template ?? deps.genericForm, deps.converter);
@@ -127,7 +134,7 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
      * SHA-256 of the lines this package was built from (design §6 `AttachClaimForm{paperlessId, linesDigest}`), for the
      * caller to record with the form, so a later change to the lines can be told (`stale_form`, not enforced yet).
      */
-    linesDigest: sha256Of(new TextEncoder().encode(JSON.stringify(lines))),
+    linesDigest: linesDigest(lines),
     package: pkg,
     docx: rendered.docx,
     formPdf: rendered.pdf,
