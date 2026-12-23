@@ -48,10 +48,12 @@ const okAct = (r: ActResult) => {
   return r;
 };
 const on = (b: ReviewBill, visit: string) => ({ ref: b.ref, version: b.version, visit });
-const send = async (actor: Actor, cmd: ReviewCommand) => {
-  const r = await review.act(actor, cmd);
-  return r.ok && r.preview ? review.act(actor, cmd, r.preview.fingerprint) : r;
+/** As the screen sends: a preview comes back first, and its fingerprint runs it. */
+const send2 = async (seam: typeof review, actor: Actor, cmd: ReviewCommand) => {
+  const r = await seam.act(actor, cmd);
+  return r.ok && r.preview ? seam.act(actor, cmd, r.preview.fingerprint) : r;
 };
+const send = (actor: Actor, cmd: ReviewCommand) => send2(review, actor, cmd);
 
 beforeAll(() => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
@@ -102,7 +104,7 @@ describe("bill review on real bills", () => {
     expect(b.fields.gstin).toMatchObject({ confirmed: true, absent: true });
     b = okAct(await send(minnie, { type: "set", field: "date", value: "2026-11-18", from: "typed", ...on(b, visit) })).bills[0];
     expect([b.confirmed, b.fields.date.confirmed, b.fields.date.value, b.fields.total.confirmed]).toEqual([false, false, "2026-11-18", true]);
-    const undone = okAct(await review.act(minnie, { type: "undo-last", visit, steps: 1 }));
+    const undone = okAct(await send(minnie, { type: "undo-last", visit, steps: 1 }));
     expect(undone.bills[0]).toMatchObject({ confirmed: true, fields: { date: { value: "2026-11-19", confirmed: true } } });
     // the toast's Undo confirm: the fields the confirm ticked wait again, those confirmed one by one stay
     const back = okAct(await send(minnie, { type: "undo-confirm", ...on(undone.bills[0], visit) })).bills[0];
@@ -142,5 +144,118 @@ describe("bill review on real bills", () => {
     expect(r.bills[0].fields.gstin).toMatchObject({ confirmed: true, absent: true });
     expect(await review.act(daisy, { type: "absent", field: "total", ...on(r.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "invalid", field: "total", what: "action" } });
     expect(await review.act(daisy, { type: "confirm-field", field: "total", ...on(b, visit) })).toMatchObject({ ok: false, refusal: { why: "stale" } });
+  });
+
+  /** Confirms these fields one at a time, each through its preview. */
+  const confirmEach = async (actor: Actor, b: ReviewBill, visit: string, fields: readonly ("total" | "date" | "billNo" | "vendor" | "gstin")[]) => {
+    for (const field of fields) b = okAct(await send(actor, { type: "confirm-field", field, ...on(b, visit) })).bills[0];
+    return b;
+  };
+
+  it("one step is one transaction: the undo of a total on a confirmed bill restores it confirmed, though the edit opened a gap", async () => {
+    const huey = await named("Huey");
+    await read(huey, 50_000);
+    let { visit, bills: [b] } = await review.load(huey);
+    b = await confirmEach(huey, b, visit, ["vendor", "total", "date", "billNo"]);
+    b = okAct(await send(huey, { type: "confirm-bill", ...on(b, visit) })).bills[0];
+    b = okAct(await send(huey, { type: "set", field: "total", value: rs(40_000), from: "typed", ...on(b, visit) })).bills[0];
+    expect([b.confirmed, b.fields.total.confirmed]).toEqual([false, false]); // paid ₹100.00 more than the bill now
+    const undone = okAct(await send(huey, { type: "undo-last", visit, steps: 1 }));
+    expect(undone.bills[0]).toMatchObject({ confirmed: true, fields: { total: { value: rs(50_000), confirmed: true } } });
+  });
+
+  it("a step over two bills of one order words each move of the rest from where the one before left it", async () => {
+    const dewey = await named("Dewey");
+    const [logged, expected] = ok(await books.execute(dewey, { type: "LogExpense", kind: "online", amount: rs(300_000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
+    if (logged?.type !== "ExpenseLogged" || expected?.type !== "BillAdded") throw new Error("expected an order");
+    for (const [paise, no] of [[120_000, "GPB-1"], [80_000, "GPB-2"]] as const) {
+      const added = ok(await books.execute(dewey, { type: "SplitExpectedBill", billId: expected.billId, amount: rs(paise), fulfilledOn: "2026-11-21" })).events.find((e) => e.type === "BillAdded");
+      if (added?.type !== "BillAdded") throw new Error("expected a delivery");
+      await db.update(bills).set({ kind: "invoice", billNo: no, billDate: "2026-11-21", vendor: "Gizmo Parts Bazaar", paperlessId: randomInt(10 ** 8) }).where(eq(bills.id, added.billId));
+    }
+    const { visit, bills: two } = await review.load(dewey);
+    const bigger = two.find((x) => (x.fields.total.value as { paise: number }).paise === 120_000)!;
+    const smaller = two.find((x) => (x.fields.total.value as { paise: number }).paise === 80_000)!;
+    expect(two).toHaveLength(2);
+    okAct(await send(dewey, { type: "set", field: "total", value: rs(150_000), from: "typed", ...on(bigger, visit) })); // the rest: ₹1,000.00 → ₹700.00
+    okAct(await send(dewey, { type: "set", field: "total", value: rs(100_000), from: "typed", ...on(smaller, visit) })); // → ₹500.00
+    const u = okAct(await review.act(dewey, { type: "undo-last", visit, steps: 2 }));
+    const words = (ls: readonly unknown[] | undefined) => (ls ?? []).map((l) => HW.plain(l as HW.Line));
+    expect(words(u.preview?.lines)).toEqual([expect.stringMatching(/ waits for ₹300\.00 more\.$/), expect.stringMatching(/ waits for ₹200\.00 more\.$/)]);
+    const done = okAct(await review.act(dewey, { type: "undo-last", visit, steps: 2 }, u.preview!.fingerprint));
+    expect(words(done.lines)).toEqual([expect.stringMatching(/ now waits for ₹300\.00 more\.$/), expect.stringMatching(/ now waits for ₹200\.00 more\.$/)]);
+  });
+
+  it("a total typed where none was read has no Undo: there is nothing to take it back to", async () => {
+    const louie = await named("Louie");
+    const { billId } = await read(louie, 30_000);
+    await db.update(bills).set({ amountPaise: null }).where(eq(bills.id, billId));
+    const { visit, bills: [b] } = await review.load(louie);
+    const r = okAct(await send(louie, { type: "set", field: "total", value: rs(30_000), from: "typed", ...on(b, visit) }));
+    expect(r.bills[0].fields.total.value).toEqual(rs(30_000));
+    expect(r.step).toBeUndefined();
+    expect(await review.act(louie, { type: "undo-last", visit, steps: 1 })).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
+  });
+
+  it("Undo confirm with no confirm from this visit is refused, and nothing reopens", async () => {
+    const scrooge = await named("Scrooge");
+    await read(scrooge, 25_000);
+    let { visit, bills: [b] } = await review.load(scrooge);
+    b = await confirmEach(scrooge, b, visit, ["vendor", "total", "date", "billNo"]);
+    b = okAct(await send(scrooge, { type: "confirm-bill", ...on(b, visit) })).bills[0];
+    const later = await review.load(scrooge); // another visit: the confirm is not one of its steps
+    expect(await review.act(scrooge, { type: "undo-confirm", ...on(b, later.visit) })).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
+    expect((await review.act(scrooge, { type: "confirm-field", field: "total", ...on(b, visit) })).bills[0]?.confirmed).toBe(true);
+  });
+
+  it("Not on the bill as the last open field waits for why the bill was paid more, as Confirm bill does", async () => {
+    const gyro = await named("Gyro");
+    const { billId } = await read(gyro, 50_000);
+    await db.update(bills).set({ amountPaise: 45_000 }).where(eq(bills.id, billId));
+    let { visit, bills: [b] } = await review.load(gyro);
+    b = await confirmEach(gyro, b, visit, ["vendor", "total", "date", "billNo"]);
+    expect(await send(gyro, { type: "absent", field: "gstin", ...on(b, visit) })).toMatchObject({ ok: false, refusal: { why: "reason" } });
+  });
+
+  it("a command that changes nothing else still needs its preview's fingerprint, as Home's do", async () => {
+    const launchpad = await named("Launchpad");
+    await read(launchpad, 15_000);
+    const { visit, bills: [b] } = await review.load(launchpad);
+    const first = okAct(await review.act(launchpad, { type: "confirm-field", field: "total", ...on(b, visit) }));
+    expect(first.preview).toEqual({ lines: [], fingerprint: expect.any(String) });
+    expect((await review.load(launchpad)).bills[0].fields.total.confirmed).toBe(false);
+  });
+
+  it("after a restart an unknown visit is rebuilt from the books, never an empty list", async () => {
+    const gladstone = await named("Gladstone");
+    await read(gladstone, 18_000);
+    await read(gladstone, 19_000);
+    const { visit, bills: [b] } = await review.load(gladstone);
+    const restarted = storeReview({ db, books, images });
+    okAct(await send2(restarted, gladstone, { type: "confirm-field", field: "total", ...on(b, visit) }));
+    expect((await restarted.load(gladstone, visit)).bills).toHaveLength(2);
+  });
+
+  it("lists every own bill with a document not confirmed, held or not yet delivered too; every Ready one to check is in it", async () => {
+    const magica = await named("Magica");
+    await read(magica, 40_000);
+    // held: a payment with no What for can't be filed yet
+    const [heldLog, heldBill] = ok(await books.execute(magica, { type: "LogExpense", kind: "shop", amount: rs(22_000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar" })).events;
+    if (heldLog?.type !== "ExpenseLogged" || heldBill?.type !== "BillAdded") throw new Error("expected a Bill");
+    await db.update(bills).set({ kind: "invoice", billNo: "GPB-9", billDate: "2026-11-19", vendor: "Gizmo Parts Bazaar", paperlessId: randomInt(10 ** 8) }).where(eq(bills.id, heldBill.billId));
+    // an order's bill whose delivery has not come
+    const [, waiting] = ok(await books.execute(magica, { type: "LogExpense", kind: "online", amount: rs(9_000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Wire" })).events;
+    if (waiting?.type !== "BillAdded") throw new Error("expected a Bill");
+    await db.update(bills).set({ kind: "invoice", billNo: "GPB-10", billDate: "2026-11-19", vendor: "Gizmo Parts Bazaar", paperlessId: randomInt(10 ** 8) }).where(eq(bills.id, waiting.billId));
+    const batch = await review.load(magica);
+    const refs = new Set(batch.bills.map((x) => x.ref));
+    expect(refs.size).toBe(3);
+    const home = await books.home(magica, "own");
+    if (!home.ok) throw new Error("expected Home");
+    const ready = home.readyToFile.flatMap((f) => f.bills.filter((x) => x.toCheck));
+    expect(ready.length).toBeGreaterThanOrEqual(2); // the held one is on Ready, with its block
+    expect(ready.every((x) => refs.has(x.reference))).toBe(true);
+    const view = await readHome(books, magica, { name: "Magica", timeZone: "Asia/Kolkata" }, NOW);
+    expect(view.needs.find((r) => r.href === "/bills/review")?.title).toBe("Check 3 bills");
   });
 });

@@ -33,7 +33,7 @@ const raw = (items: Item[] = [], notices: NoticeRead[] = [], prompt: Partial<Raw
   today: "2026-12-22",
   items,
   notices,
-  home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [] },
+  home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] },
   advances: [],
   prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, ...prompt } as unknown as Raw["prompt"],
   expenses: new Map(),

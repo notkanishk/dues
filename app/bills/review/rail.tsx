@@ -173,6 +173,7 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
   if (reading(v, k) && k !== "total") return <span className="st">{W.READING}</span>;
   const p = pend(v, k);
   const conf = f.confirmed && conflict(b, k, v.ctx.bills);
+  const st = stateText(b, k, v.ctx.bills) + (f.confirmed && k === "total" && conf ? W.J + payText(b, v.ctx.bills) : ""); // empty: no position, no line
   // S4: on a Bill paid more, "Edit total" stays until the Bill is confirmed, the total's own confirm included
   const keepEdit = k === "total" && totalOpen(b, v.ctx);
   const acts: React.ReactNode[] = [];
@@ -198,7 +199,7 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
   }
   return (
     <>
-      {!noState && <span className={`st s-${conf ? "conflict" : ds}`}>{stateText(b, k, v.ctx.bills) + (f.confirmed && k === "total" && conf ? W.J + payText(b, v.ctx.bills) : "")}</span>}
+      {!noState && st && <span className={`st s-${conf ? "conflict" : ds}`}>{st}</span>}
       {f.candidates && !f.confirmed && (
         <>
           {f.hint && <div className="hint">{f.hint}</div>}
@@ -495,14 +496,14 @@ export function Pay({ v, canUndo }: { v: FieldView; canUndo: boolean }) {
     </>
   );
 }
-/** The status line, "Undo confirm" at its right on a confirmed bill, then the primary (comp 1038-1039). */
-export function Foot({ v, locked, ed }: { v: FieldView; locked: boolean; ed?: Ed }) {
+/** The status line, "Undo confirm" at its right on a bill this visit confirmed (undo: its confirm is a step here), then the primary (comp 1038-1039). */
+export function Foot({ v, undo, ed }: { v: FieldView; undo: boolean; ed?: Ed }) {
   const p = primaryInfo(v.b, v.ctx, { focus: v.ui.focus, locating: v.ui.locating, done: v.ui.done });
   return (
     <>
       <div className="stat">
         <span>{v.ui.status || p.hint || ""}</span>
-        {v.b.confirmed && !v.ui.done && !locked && (
+        {v.b.confirmed && !v.ui.done && undo && (
           <button type="button" className="lnk" data-act="undoconfirm" aria-disabled={v.ui.busy || undefined}>
             {W.UNDO_CONFIRM}
           </button>

@@ -54,7 +54,7 @@ export type ReviewBill = {
   readonly payment: { readonly amount: Money; readonly date: string; readonly method: string };
   readonly reading: "ready" | "reading" | "failed";
   readonly pages: readonly Page[] | null; // this Bill's pages, in order · null: no preview at all
-  readonly sourceUrl: string | null; // "Open in paperless"
+  readonly sourceUrl: string | null; // "Open in Paperless"
   readonly fields: Readonly<Record<FieldKey, ReviewField>>;
   readonly confirmed: boolean;
   readonly reopened: boolean;
@@ -197,8 +197,6 @@ export interface BillReview {
   load(actor: Actor, visit?: string): Promise<ReviewBatch>;
   /** fingerprint: the preview's, brought back to run a command whose preview listed other changes. */
   act(actor: Actor, command: ReviewCommand, fingerprint?: string): Promise<ActResult>;
-  /** Demo only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. The store has none.
-   *  It stays on this seam, optional, so the page has one call site and needs no knowledge of which adapter answers:
-   *  under the store adapter `address?.()` is a no-op, and no command reaches it from the client. */
+  /** Demo and tests only (the fixture's): what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. The store has none. */
   address?(actor: Actor, q: { batch?: string; sim?: string; reset?: boolean; bill?: string }): void;
 }

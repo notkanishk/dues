@@ -1,7 +1,7 @@
 // A Bill's file as page images for bill review (round 2, 23 Dec, item 4): read through Dues' own Paperless account, read
 // only, and rendered on our server with poppler (pdftoppm); an image file is shown as it is. Cached on disk per file
 // checksum, so a file is fetched and rendered once.
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pageJpeg } from "@/src/images/jpeg";
@@ -56,11 +56,15 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(tmpdir(),
     if (!files.length) return null;
     const out = at(checksum);
     const tmp = `${out}.${process.pid}.${Date.now()}`;
-    await mkdir(tmp, { recursive: true });
-    await Promise.all(files.map((f, i) => writeFile(join(tmp, String(i + 1)), f.bytes)));
     const rendered: Rendered = { mime, pages: files.map((f) => f.size) };
-    await writeFile(join(tmp, "meta.json"), JSON.stringify(rendered));
-    await rename(tmp, out).catch(() => {}); // another render won the race: its copy is the same file
+    try {
+      await mkdir(tmp, { recursive: true });
+      await Promise.all(files.map((f, i) => writeFile(join(tmp, String(i + 1)), f.bytes)));
+      await writeFile(join(tmp, "meta.json"), JSON.stringify(rendered));
+      await rename(tmp, out).catch(() => {}); // another render won the race: its copy is the same file
+    } finally {
+      await rm(tmp, { recursive: true, force: true }); // gone once renamed; left behind by a lost race or a failed write
+    }
     return rendered;
   }
 

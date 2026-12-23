@@ -4,18 +4,19 @@
 // changes beyond itself, before it runs, with Go ahead and Cancel. Its look stays with each screen's stylesheet, as the toast's.
 import { Fragment } from "react";
 import * as W from "../_home/words";
+import { ALSO, type Line } from "./words";
 
 /** A sentence: amounts in the Amount style, Dues numbers in Mono. */
-export const Say = ({ l }: { l: W.Line }) => (
+export const Say = ({ l }: { l: Line }) => (
   <>
     {l.map((s, i) => (typeof s === "string" ? <Fragment key={i}>{s}</Fragment> : "a" in s ? <span key={i} className="a">{s.a}</span> : <span key={i} className="m">{s.m}</span>))}
   </>
 );
 
-export function Also({ lines, busy, onGo, onCancel }: { lines: readonly W.Line[]; busy: boolean; onGo(): void; onCancel(): void }) {
+export function Also({ lines, busy, onGo, onCancel }: { lines: readonly Line[]; busy: boolean; onGo(): void; onCancel(): void }) {
   return (
     <div className="also">
-      <div className="lbl">{W.ALSO}</div>
+      <div className="lbl">{ALSO}</div>
       <ul>
         {lines.map((l, i) => (
           <li key={i}>

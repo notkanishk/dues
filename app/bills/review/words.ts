@@ -24,7 +24,6 @@ export const NOTE = {
   absent: "not on the bill",
   equals: "equals Payment",
   onPage: "on the page",
-  notFound: "not found on page",
   nothingRead: "nothing read",
   part: "part of Payment",
 } as const;
@@ -168,9 +167,8 @@ export const USE_PAGE = "Use the page value";
 export const KEEP_READER = "Keep the reader’s value";
 
 // Slots
-export const PREVIEW_UNAVAILABLE = "Dues couldn’t show the bill’s file"; // brief 23 Dec: plain words for a file it can’t fetch
-export const OPEN_PAPERLESS = "Open in paperless";
-export const NOT_FOUND_SLOT = "Not found on the page";
+export const FILE_NOT_SHOWN = "Dues couldn’t show the bill’s file"; // brief 23 Dec: plain words for a file it can’t fetch
+export const OPEN_PAPERLESS = "Open in Paperless";
 
 // Toast
 /** With `claim` when what is claimed is not the figure on screen (S4: paid more): said again in the result. */

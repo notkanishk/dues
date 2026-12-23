@@ -29,7 +29,7 @@ export type Glyph = "check" | "low" | "age" | "file";
 export type Group = "question" | "fix" | "late" | "waiting";
 const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
-/** A Needs-you row. No row opens a page yet (owner question 4: those pages do not exist), so none carries a link. */
+/** A Needs-you row. href: the page it opens; only Check N bills has one (bill review), the other pages do not exist yet (owner question 4). */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
@@ -124,6 +124,7 @@ export function homeView(raw: Raw): HomeView {
   };
   const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
 
+  const toCheck = toCheckBills(raw.home).length;
   const needs = raw.items
     .flatMap((i): (NeedRow & { days: number })[] => {
       const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: W.Line }, more: Partial<NeedRow> = {}, d = 0) => [{ key: `${i.rule}:${key}`, group, days: d, glyph, title: w.title, text: w.text, answers: [], ...more }];
@@ -199,8 +200,8 @@ export function homeView(raw: Raw): HomeView {
           return []; // the Everyone view's admin items never reach an "own" read
       }
     })
-    // Check N bills (spec Q3): bill review's list, so its N is the Ready rows' "to check" summed (one definition).
-    .concat(((n) => (n ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(n), answers: [], href: "/bills/review" }] : []))(toCheckBills(raw.home).length))
+    // Check N bills (spec Q3): bill review's list, every bill to check (one definition); each Ready row's "to check" is among them.
+    .concat(toCheck ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(toCheck), answers: [], href: "/bills/review" }] : [])
     .map((r, n) => ({ r, n }))
     .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
     .map(({ r: { days: _d, ...r } }) => r);

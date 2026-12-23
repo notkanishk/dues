@@ -154,6 +154,35 @@ describe("Transactions", () => {
   });
 });
 
+describe("A list of commands: one step, one transaction", () => {
+  const whatFor = async (actor: Actor, id: string) => {
+    const r = await books.expense(actor, id);
+    return r.ok ? r.expense.whatFor : null;
+  };
+  it("previews them in order, each seeing the ones before it, and writes nothing", async () => {
+    const mickey = claimant();
+    const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100, { whatFor: "Solder" })));
+    const say = { type: "CorrectExpense", expenseId: id, whatFor: "Flux" } as const;
+    const p = await books.previewAll(mickey, [say, say]);
+    // the second sees the first: it changes nothing more
+    expect(p).toMatchObject({ ok: true, each: [{ events: [{ type: "ExpenseCorrected" }] }, { events: [] }] });
+    expect(await whatFor(mickey, id)).toBe("Solder");
+  });
+
+  it("executes all or none: a refused command anywhere leaves nothing changed and no audit row", async () => {
+    const mickey = claimant();
+    const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100, { whatFor: "Solder" })));
+    const audits = (await auditRowsOf(mickey)).length;
+    const r = await books.executeAll(mickey, [{ type: "CorrectExpense", expenseId: id, whatFor: "Flux" }, { type: "CorrectBill", billId: randomUUID(), amount: rupees(50) }]);
+    expect(r).toMatchObject({ ok: false, reason: "not_found" });
+    expect(await whatFor(mickey, id)).toBe("Solder");
+    expect(await auditRowsOf(mickey)).toHaveLength(audits);
+    const done = await books.executeAll(mickey, [{ type: "CorrectExpense", expenseId: id, whatFor: "Flux" }, { type: "CorrectExpense", expenseId: id, whatFor: "Wire" }]);
+    expect(done).toMatchObject({ ok: true, each: [{ events: [{ type: "ExpenseCorrected" }] }, { events: [{ type: "ExpenseCorrected" }] }] });
+    expect(await whatFor(mickey, id)).toBe("Wire");
+  });
+});
+
 describe("Idempotency", () => {
   it("returns the original result when a key is replayed, and writes nothing more", async () => {
     const mickey = claimant();

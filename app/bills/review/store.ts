@@ -5,13 +5,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { executeLines, fingerprintOf, previewLines } from "@/app/_home/act";
+import { previewThenExecute } from "@/app/_home/act";
 import type { AnyCommand, createBooks } from "@/src/books/books";
-import { type Actor, BILL_FIELDS, type BillField, mayBeAbsent } from "@/src/books/core";
+import { type Actor, BILL_FIELDS, type BillField, FIELD_OF, mayBeAbsent } from "@/src/books/core";
 import { toCheckBills } from "@/src/books/reminders";
 import { validIso } from "@/src/dates/dates";
 import { bills, documents, expenses } from "@/src/db/schema";
-import { type Money, sum } from "@/src/money/money";
+import { type Money, minus, sum, zero } from "@/src/money/money";
 import {
   type ActResult,
   type BillReview,
@@ -44,8 +44,8 @@ type Step = { step: HistoryStep; billId: string; before: Held; after: Held };
 /** One visit: its Bills (in order, kept as they are checked), its steps, and the spots marked on the bill. */
 type Visit = { claimantId: string; refs: string[]; steps: Step[]; marks: Map<string, Map<FieldKey, Place>> };
 
-/** Bill review's field to CorrectBill's key. */
-const KEY: Record<FieldKey, "amount" | "billDate" | "billNo" | "vendor" | "gstin"> = { total: "amount", date: "billDate", billNo: "billNo", vendor: "vendor", gstin: "gstin" };
+/** Bill review's field to CorrectBill's key (core's map, turned round). */
+const KEY = Object.fromEntries(FIELD_OF.map(([key, field]) => [field, key])) as Record<FieldKey, (typeof FIELD_OF)[number][0]>;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** ponytail: visits live in this process, newest 200; a restart starts a fresh visit (the screen reloads). Store them if two web processes ever run. */
 const MAX_VISITS = 200;
@@ -112,7 +112,7 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
       invoiceOf: null, // ponytail: one Bill per file today; a file holding several Bills shows each whole
       // The part of the Payment this Bill stands for: what its other Bills (an order's still-expected rest) don't. So a
       // delivery's bill is judged against its own part, never "paid more" by the rest still to come.
-      payment: { amount: { paise: (e.amount?.paise ?? 0) - sum(e.bills.filter((x) => x.id !== b.id && !x.cancelReason).flatMap((x) => x.amount ?? [])).paise, currency: "INR" }, date: e.paidOn ?? "", method: (e.paymentMethodId && methods.get(e.paymentMethodId)) || "" },
+      payment: { amount: minus(e.amount ?? zero, sum(e.bills.filter((x) => x.id !== b.id && !x.cancelReason).flatMap((x) => x.amount ?? []))), date: e.paidOn ?? "", method: (e.paymentMethodId && methods.get(e.paymentMethodId)) || "" },
       reading: "ready",
       pages: rendered && rendered.pages.map((p, i) => ({ number: i + 1, src: `/bills/review/file/${encodeURIComponent(row.ref)}/${i + 1}?c=${(row.checksum ?? "").slice(0, 16)}`, width: p.width, height: p.height, words: null })),
       sourceUrl: null,
@@ -133,11 +133,16 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
     return (await Promise.all(rs.map((r) => view(actor, r, v.marks.get(r.ref), methods)))).filter((x) => x !== null);
   };
 
-  /** The visit by its id, made under that id when this process has not seen it (a new load, or a restart since). */
-  function visitOf(actor: Actor, id: string, refs: string[] = []): Visit | null {
+  /** The person's own Bills to check now, in Books' order (the one list Home counts). */
+  async function toCheckRefs(actor: Actor) {
+    const home = await books.home(actor, "own");
+    return (await rows(actor, { ids: home.ok ? toCheckBills(home).map((b) => b.billId) : [] })).map((r) => r.ref);
+  }
+  /** The visit by its id; one this process has not seen (a new load, or a restart since) is made under that id, its Bills rebuilt from the books. */
+  async function visitOf(actor: Actor, id: string): Promise<Visit | null> {
     const v = visits.get(id);
     if (v) return v.claimantId === actor.claimantId ? v : null;
-    const made: Visit = { claimantId: actor.claimantId, refs, steps: [], marks: new Map() };
+    const made: Visit = { claimantId: actor.claimantId, refs: await toCheckRefs(actor), steps: [], marks: new Map() };
     visits.set(id, made);
     while (visits.size > MAX_VISITS) visits.delete(visits.keys().next().value!);
     return made;
@@ -145,15 +150,26 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
 
   const snap = (b: ReviewBill): BillSnap => structuredClone({ ref: b.ref, fields: b.fields, confirmed: b.confirmed, reopened: b.reopened, reason: b.reason });
 
-  /** The Books commands that take a Bill from what it holds now back to `to` (an undo): values first, set without confirming, then the confirms. */
-  function restore(billId: string, now: Held, to: Held): AnyCommand[] {
+  /**
+   * The Books commands that take a Bill from what it holds now back to `to` (an undo), run as one step: each changed value
+   * set by one CorrectBill carrying the confirmed state it goes back to (and the reason, last, so the paid-more check sees
+   * it), then the confirms of values that did not change. null: no reverse (a total typed where none was read).
+   */
+  function restore(billId: string, now: Held, to: Held): AnyCommand[] | null {
     const changed = FIELD_KEYS.filter((k) => !same(now.values[k], to.values[k]));
-    const out: AnyCommand[] = [];
-    if (changed.length || now.reason !== to.reason)
-      out.push({ type: "CorrectBill", billId, ...Object.fromEntries(changed.map((k) => [KEY[k], to.values[k]])), ...(now.reason !== to.reason ? { paidMoreReason: to.reason } : {}), confirm: false });
-    const left = now.confirmed.filter((k) => !changed.includes(k)); // set without confirming reopens what it changed
-    const confirm = to.confirmed.filter((k) => !left.includes(k));
-    const unconfirm = left.filter((k) => !to.confirmed.includes(k));
+    if (changed.includes("total") && to.values.total === null) return null;
+    const out: AnyCommand[] = [false, true].flatMap((confirm) => {
+      const keys = changed.filter((k) => to.confirmed.includes(k) === confirm);
+      return keys.length ? [{ type: "CorrectBill" as const, billId, ...Object.fromEntries(keys.map((k) => [KEY[k], to.values[k]])), confirm }] : [];
+    });
+    if (now.reason !== to.reason) {
+      const last = out.at(-1) as Extract<AnyCommand, { type: "CorrectBill" }> | undefined;
+      if (last) out[out.length - 1] = { ...last, paidMoreReason: to.reason };
+      else out.push({ type: "CorrectBill", billId, paidMoreReason: to.reason });
+    }
+    const kept = FIELD_KEYS.filter((k) => !changed.includes(k));
+    const unconfirm = kept.filter((k) => now.confirmed.includes(k) && !to.confirmed.includes(k));
+    const confirm = kept.filter((k) => !now.confirmed.includes(k) && to.confirmed.includes(k));
     if (unconfirm.length) out.push({ type: "UnconfirmFields", billId, fields: unconfirm as BillField[] });
     if (confirm.length) out.push({ type: "ConfirmFields", billId, fields: confirm as BillField[] });
     return out;
@@ -167,28 +183,12 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
     return { why: "invalid", field, what: "action" };
   };
 
-  /**
-   * Home's path for one or more commands: each is previewed (the first of a Bill's is the only one that moves money: the
-   * confirms that follow change nothing else); with other changes and no matching fingerprint, the preview comes back
-   * and nothing runs. ponytail: the commands run one by one, not in one transaction; Books has no batch.
-   */
+  /** Home's path (previewThenExecute) for one step: its commands previewed, then run all or none with the preview's fingerprint. */
   async function run(actor: Actor, cmds: AnyCommand[], fingerprint: string | undefined, field: FieldKey) {
-    const previews = [];
-    for (const c of cmds) {
-      const p = await previewLines(books, actor, c);
-      if (!p.ok) return { kind: "refused", refused: refusalOf(p.refused, field) } as const;
-      previews.push(p);
-    }
-    const lines = previews.flatMap((p) => p.lines);
-    const fp = fingerprintOf(lines);
-    if (lines.length && fingerprint !== fp) return { kind: "preview", preview: { lines: lines as Line[], fingerprint: fp } } as const;
-    const past: Line[] = [];
-    for (const [i, c] of cmds.entries()) {
-      const r = await executeLines(books, actor, c, previews[i]!.before);
-      if (!r.ok) return { kind: "refused", refused: refusalOf(r.refused, field) } as const;
-      past.push(...(r.done.past as Line[]));
-    }
-    return { kind: "done", past } as const;
+    const r = await previewThenExecute(books, actor, cmds, fingerprint);
+    if (r.state === "refused") return { kind: "refused", refused: refusalOf(r, field) } as const;
+    if (r.state === "preview") return { kind: "preview", preview: { lines: r.lines as Line[], fingerprint: r.fingerprint } } as const;
+    return { kind: "done", past: r.past as Line[] } as const;
   }
 
   return {
@@ -199,14 +199,11 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
     },
 
     async load(actor, visit) {
-      const known = visit ? visits.get(visit) : undefined;
-      if (visit && known && known.claimantId === actor.claimantId) return { visit, bills: (await views(actor, await rows(actor, { refs: known.refs }), known)).map((x) => x.bill) };
-      const home = await books.home(actor, "own");
-      const list = home.ok ? toCheckBills(home) : [];
-      const rs = await rows(actor, { ids: list.map((b) => b.billId) });
+      const known = visit ? await visitOf(actor, visit) : null;
+      if (visit && known) return { visit, bills: (await views(actor, await rows(actor, { refs: known.refs }), known)).map((x) => x.bill) };
       const id = randomUUID();
-      const v = visitOf(actor, id, rs.map((r) => r.ref))!;
-      return { visit: id, bills: (await views(actor, rs, v)).map((x) => x.bill) };
+      const v = (await visitOf(actor, id))!;
+      return { visit: id, bills: (await views(actor, await rows(actor, { refs: v.refs }), v)).map((x) => x.bill) };
     },
 
     async act(actor, input, fingerprint) {
@@ -214,7 +211,7 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
       if (!cmd) return malformed;
       const fp = typeof fingerprint === "string" ? fingerprint : undefined;
       if (cmd.type === "undo-last") return undoLast(actor, cmd.visit, cmd.steps, fp);
-      const v = visitOf(actor, cmd.visit);
+      const v = await visitOf(actor, cmd.visit);
       if (!v) return { ok: false, refusal: { why: "gone" }, bills: [] };
       const [row] = await rows(actor, { refs: [cmd.ref] });
       if (!row) return { ok: false, refusal: { why: "gone" }, bills: [] };
@@ -279,9 +276,10 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
           break;
         case "undo-confirm": {
           if (!b.confirmed) return refuse({ why: "nothing-to-undo" });
-          // The confirm's own step names what it confirmed; without one (another visit) every field waits again.
+          // The confirm's own step names what it confirmed; without one (another visit) there is no Undo.
           const last = v.steps.findLast((s) => s.billId === now.billId && s.step.entry.kind === "bill-confirm");
-          cmds = restore(now.billId, now.held, { ...now.held, confirmed: last ? last.before.confirmed : [] });
+          if (!last) return refuse({ why: "nothing-to-undo" });
+          cmds = restore(now.billId, now.held, { ...now.held, confirmed: last.before.confirmed })!; // values unchanged: always a reverse
           kind = "reopen";
           break;
         }
@@ -291,9 +289,12 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
       if (r.kind === "preview") return { ok: true, preview: r.preview, bills: [b] };
       const after = (await views(actor, await rows(actor, { ids: [now.billId] }), v))[0]; // read again: the confirms moved
       if (!after) return { ok: false, refusal: { why: "gone" }, bills: [] };
+      const lines = r.past.length ? { lines: r.past } : {};
+      // Undo only where a reverse exists: a total typed where none was read has nothing to go back to.
+      if (!restore(now.billId, after.held, now.held)) return { ok: true, bills: [after.bill], ...lines };
       const step: HistoryStep = { entry: { kind, field: "field" in cmd ? cmd.field : null, ref: b.ref }, bills: [{ before: snap(b), after: snap(after.bill) }] };
       v.steps.push({ step, billId: now.billId, before: now.held, after: after.held });
-      return { ok: true, bills: [after.bill], step, ...(r.past.length ? { lines: r.past } : {}) };
+      return { ok: true, bills: [after.bill], step, ...lines };
     },
   };
 
@@ -313,7 +314,9 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
       const mine = chosen.filter((s) => s.billId === id);
       const cur = now.find((x) => x.billId === id)!;
       if (!same(cur.held, mine.at(-1)!.after)) return refuse({ why: "stale" }); // changed since, elsewhere
-      cmds.push(...restore(id, cur.held, mine[0]!.before));
+      const back = restore(id, cur.held, mine[0]!.before);
+      if (!back) return refuse({ why: "nothing-to-undo" }); // never recorded: a step with no reverse is not a step
+      cmds.push(...back);
     }
     const r = await run(actor, cmds, fingerprint, chosen[0]!.step.entry.field ?? "total");
     if (r.kind === "refused") return refuse(r.refused);

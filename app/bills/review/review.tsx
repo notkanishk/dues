@@ -415,6 +415,8 @@ function Bar({ s, phone }: { s: Store; phone: boolean }) {
 
 // ---------- laptop ----------
 
+/** Undo confirm only where its reverse exists: this visit's own confirm of the bill. */
+const confirmedHere = (s: Store, b: ReviewBill) => s.steps.some((x) => x.entry.kind === "bill-confirm" && x.entry.ref === b.ref);
 type LayoutProps = { s: Store; b: ReviewBill; ctx: Ctx; ui: UI; hooks: ViewHooks; ed: Ed; vwRef: React.RefObject<Viewer | null> };
 
 const viewerReason = (s: Store) => (["busy", "none", "help", "focus-back"].includes(s.reason) ? "none" : s.reason);
@@ -458,7 +460,7 @@ function Laptop({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
             <Rail v={{ b, ctx, ui }} ed={ed} canUndo={canUndo(s)} />
           </div>
           <footer className="A-foot">
-            <Foot v={{ b, ctx, ui }} locked={false} ed={ed} />
+            <Foot v={{ b, ctx, ui }} undo={confirmedHere(s, b)} ed={ed} />
           </footer>
         </section>
       </main>
@@ -510,7 +512,7 @@ function Phone({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
         </div>
       </main>
       <div className="B-pin" inert={s.viewOpen}>
-        <Foot v={p} locked={false} ed={ed} />
+        <Foot v={p} undo={confirmedHere(s, b)} ed={ed} />
       </div>
       <div className="B-ovl" role="dialog" aria-modal="true" aria-label={W.PHONE.layer} hidden={!s.viewOpen}>
         <div className="B-ovl-top">

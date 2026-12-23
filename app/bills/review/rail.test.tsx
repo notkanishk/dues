@@ -35,10 +35,10 @@ describe("in flight", () => {
   it("the primary and the candidates are aria-disabled, and only then", async () => {
     const bs = await bills();
     const v = (busy: boolean) => ({ b: bs[1], ctx: { bills: bs }, ui: ui(busy) }); // B-432: a date to choose
-    const busy = renderToStaticMarkup(<><Foot v={v(true)} locked={false} /><Row v={v(true)} k="date" ed={ed} /></>);
+    const busy = renderToStaticMarkup(<><Foot v={v(true)} undo /><Row v={v(true)} k="date" ed={ed} /></>);
     expect(busy.match(/<button[^>]*data-act="(confirm|pick)"[^>]*>/g)?.every((b) => b.includes('aria-disabled="true"'))).toBe(true);
     expect(busy.match(/data-act="pick"/g)?.length).toBe(2);
-    const idle = renderToStaticMarkup(<><Foot v={v(false)} locked={false} /><Row v={v(false)} k="date" ed={ed} /></>);
+    const idle = renderToStaticMarkup(<><Foot v={v(false)} undo /><Row v={v(false)} k="date" ed={ed} /></>);
     expect(idle).not.toContain("aria-disabled");
   });
   it("an open editor is read-only", async () => {
@@ -93,7 +93,7 @@ describe("a field's accessible name", () => {
     const html = renderToStaticMarkup(<Rail v={{ b: bs[2], ctx: { bills: bs }, ui: ui(false, { focus: null }) }} ed={ed} canUndo={false} />);
     const name = /<section class="A-hero[^"]*"[^>]*aria-label="([^"]+)"/.exec(html)![1];
     // S4: its Expense's only invoice, paid more: said in the paid-more words, once
-    expect(name).toBe("Total, ₹1,150.00, Not found on page, you paid ₹30.00 more than the bill");
+    expect(name).toBe("Total, ₹1,150.00, you paid ₹30.00 more than the bill");
     expect(name).not.toMatch(/≠|differs/);
   });
 });

@@ -3,7 +3,7 @@
 import { parseDateText, validIso } from "@/src/dates/dates";
 import { formatRupees, type Money, parseAmount } from "@/src/money/money";
 import type { ActResult, FieldKey, HistoryStep, Line, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
-import { ALSO, plainAll } from "../../_home/words";
+import { ALSO, plainAll } from "../../_shared/words";
 import {
   asGstin,
   blockedReason,
@@ -180,6 +180,8 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     let r: ActResult;
     try {
       r = await h.act(cmd, fingerprint);
+      // As Home sends (home.tsx send): a preview with nothing else in it runs at once with its fingerprint.
+      if (r.ok && r.preview && !r.preview.lines.length) r = await h.act(cmd, r.preview.fingerprint);
     } catch {
       try {
         const batch = await h.reload(get().visit);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -39,5 +39,12 @@ describe("bill review's page images", () => {
     expect(await imgs.pages(42, "a".repeat(64))).toBeNull();
     expect(await imgs.page("../etc", 1)).toBeNull();
     expect(await pageImages(null).pages(42, "b".repeat(64))).toBeNull();
+  });
+  it("a render that loses the race to another's copy leaves no temp folder behind", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pages-"));
+    await mkdir(join(dir, sha(pdf)));
+    await writeFile(join(dir, sha(pdf), "1"), "the other render's page"); // its copy, still being written
+    await pageImages(counting(pdf).p, dir).pages(43, sha(pdf));
+    expect(await readdir(dir)).toEqual([sha(pdf)]);
   });
 });

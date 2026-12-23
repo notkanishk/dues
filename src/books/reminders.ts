@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, deriveBill, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, newerWaiting, openCheck, type RefundState, type Slice, todayIn, toCheck, type Whose } from "./core";
+import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, deriveBill, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, newerWaiting, openCheck, type RefundState, type Slice, todayIn, toCheck, locked, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -312,19 +312,21 @@ function shareNext(s: SharedBill) {
   return s.shares.others === "none" ? null : ("say_share" as const);
 }
 
+export type ToCheck = { readonly billId: string; readonly expenseId: string };
+type ReadyFile = { readonly bills: readonly (ToCheck & { readonly toCheck: boolean })[]; readonly draft: { readonly toCheck: readonly ToCheck[] } | null };
+/** A Ready File's Bills to check, its draft Claim's too: Home's "N to check" on that File's row. */
+export const toCheckIn = (f: ReadyFile): ToCheck[] => [...f.bills.filter((b) => b.toCheck).map(({ billId, expenseId }) => ({ billId, expenseId })), ...(f.draft?.toCheck ?? [])];
+/** To check (GLOSSARY): every own Bill with a document not confirmed, wherever its payment stands (a draft payment, a
+ *  delivery not yet come, held, on a Draft Claim); a sent one can't change, so it is not. "Check N bills" counts these and
+ *  bill review lists exactly these; each Ready File's "N to check" is among them. */
+export const toCheckBills = (home: { readonly toCheck: readonly ToCheck[] }) => home.toCheck;
+
 /**
  * Home's three lists as data (expense-tracking "Home lists and the Advance block"): Waiting for invoice; Ready to file,
  * every ready Bill with why filing would not take it now (fileBlock, claimableBill's rule), in one File per Claim that
  * would be built, so one per Fund (claims "One Claim per Fund"), in the order first met, with the Fund's draft Claim merged
  * in (owner FL4); Filed awaiting money, submitted Claims not yet reimbursed. A draft Expense is on none of them.
  */
-/** To check (GLOSSARY), as Home lists it: each Ready File's Bills to check, its draft Claim's too, in Ready's order. Home's
- *  "N to check" and "Check N bills" count these and bill review lists exactly these, so they always agree. */
-export type ToCheck = { readonly billId: string; readonly expenseId: string };
-type ReadyFile = { readonly bills: readonly (ToCheck & { readonly toCheck: boolean })[]; readonly draft: { readonly toCheck: readonly ToCheck[] } | null };
-export const toCheckIn = (f: ReadyFile): ToCheck[] => [...f.bills.filter((b) => b.toCheck).map(({ billId, expenseId }) => ({ billId, expenseId })), ...(f.draft?.toCheck ?? [])];
-export const toCheckBills = (home: { readonly readyToFile: readonly ReadyFile[] }) => home.readyToFile.flatMap(toCheckIn);
-
 export function homeLists(snapshot: AttentionSnapshot) {
   const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])), duplicates: snapshot.blockers, whose: snapshot.whose };
   const drafts = new Map(snapshot.claims.filter((c) => c.status === "draft").map((c) => [c.id, c]));
@@ -374,5 +376,6 @@ export function homeLists(snapshot: AttentionSnapshot) {
       };
     }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
+    toCheck: snapshot.expenses.flatMap((e) => e.bills.filter((b) => !b.cancelled && !locked(b) && toCheck(b)).map((b) => ({ billId: b.id, expenseId: e.id }))),
   };
 }

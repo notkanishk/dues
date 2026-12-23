@@ -146,15 +146,15 @@ export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId:
 /** Bill review's fields (the review screen's FieldKey). A Bill with a document is confirmed once all of them are. */
 export const BILL_FIELDS = ["total", "date", "billNo", "vendor", "gstin"] as const;
 export type BillField = (typeof BILL_FIELDS)[number];
-/** Confirmed: the Claimant confirmed every review field (Bill review's "Confirm bill"). To check (GLOSSARY, `toCheck`): a Bill
- *  with a document not yet confirmed; held or on a Draft Claim too. Home's counts and bill review's list read only this. */
+/** Confirmed: the Claimant confirmed every review field (Bill review's "Confirm bill"). */
 export const billConfirmed = (bill: BillState) => BILL_FIELDS.every((f) => bill.confirmed?.includes(f));
+/** To check (GLOSSARY): a Bill with a document not yet confirmed; held or on a Draft Claim too. Home's counts and bill review's list read only this. */
+export const toCheck = (bill: BillState) => bill.paperlessId !== null && !billConfirmed(bill);
 /**
  * Estimated (unverified): a Bill whose amount came from reading its document and whose total is not yet confirmed (GLOSSARY
  * Estimated; the other review fields don't matter here). A Bill with no document (a No bill, an entry) carries the
  * Claimant's own amount: never estimated, and never "confirmed" either.
  */
-export const toCheck = (bill: BillState) => bill.paperlessId !== null && !billConfirmed(bill);
 export const estimated = (bill: BillState) => bill.paperlessId !== null && !bill.confirmed?.includes("total");
 /**
  * The Claimant confirms these review fields of a Bill with a document as they stand (Bill review: a field's confirm, or
@@ -2315,7 +2315,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (locked(bill)) return reject("locked");
       const value = command.field === "gstin" ? bill.gstin : bill.billNo;
       if (value != null) return decideOne(slice, { type: "CorrectBill", billId: bill.id, [command.field]: null }, actor, now);
-      return ok(bill.confirmed?.includes(command.field) ? [] : [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: [command.field] }]);
+      if (bill.confirmed?.includes(command.field)) return ok([]);
+      // The last open field is Confirm bill: held for why the Claimant paid more, as ConfirmFields and CorrectBill hold it (S4).
+      if (billConfirmed({ ...bill, confirmed: [...(bill.confirmed ?? []), command.field] }) && needsReason(expense, bill)) return rejectField("paidMoreReason");
+      return ok([{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: [command.field] }]);
     }
     case "ReviseExtraction": {
       if (actor.via !== "intake") return reject("forbidden");
@@ -3563,7 +3566,7 @@ const cancelBill = (expenseId: string, bill: BillState, reason: "cancelled" | "r
  * return and a partial Refund reach one on a submitted Claim, and a close asks about it.
  */
 // ponytail: reimbursed counts as submitted; the spec names only submitted.
-const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim === "reimbursed";
+export const locked = (bill: BillState) => bill.claim === "submitted" || bill.claim === "reimbursed";
 /** A Bill with an open Check (bill-matching "Anything else raises a Check"). */
 export const openCheck = (bill: BillState) => !!bill.couldAlsoBe?.length;
 /**
@@ -4328,7 +4331,7 @@ const valueOf = (bill: BillState, field: BillField) =>
   ({ total: bill.amount, date: bill.billDate, billNo: bill.billNo, vendor: bill.vendor ?? null, gstin: bill.gstin ?? null })[field];
 
 /** CorrectBill's fields as Bill review names them. */
-const FIELD_OF = [["amount", "total"], ["billNo", "billNo"], ["billDate", "date"], ["vendor", "vendor"], ["gstin", "gstin"]] as const;
+export const FIELD_OF = [["amount", "total"], ["billNo", "billNo"], ["billDate", "date"], ["vendor", "vendor"], ["gstin", "gstin"]] as const;
 
 /** Each corrected field's value after the change. */
 const after = (changes: Readonly<Record<string, Change<unknown>>>) =>

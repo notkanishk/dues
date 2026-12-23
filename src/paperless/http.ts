@@ -69,6 +69,10 @@ const ok = <T>(value: T) => ({ status: "ok", value }) as const;
 const mismatch = (detail: string): Failure => ({ status: "contract_mismatch", detail });
 const lost = (signal: AbortSignal): Failure => ({ status: "unavailable", reason: signal.aborted ? "timeout" : "network" });
 
+/** Dues' own Paperless account, as the environment names it (PAPERLESS_URL, PAPERLESS_TOKEN); null while either is unset. */
+export const paperlessFromEnv = (env: NodeJS.ProcessEnv = process.env): Paperless | null =>
+  env.PAPERLESS_URL && env.PAPERLESS_TOKEN ? paperlessHttp({ baseUrl: env.PAPERLESS_URL, token: env.PAPERLESS_TOKEN }) : null;
+
 export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
   const base = new URL(config.baseUrl.endsWith("/") ? config.baseUrl : `${config.baseUrl}/`);
   const local = base.protocol === "http:" && config.allowInsecureLocal && LOOPBACK.test(base.hostname);

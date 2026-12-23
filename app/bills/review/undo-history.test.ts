@@ -33,12 +33,12 @@ describe("the undo history's rows", () => {
     expect(d.lines).toEqual([]); // fields the bill confirm ticked are not lines of their own
   });
 
-  it("a mark only changes the state words: Marked by you, back to Not found on page", async () => {
+  it("a mark only changes the state words: Marked by you, back to no location words (a dash)", async () => {
     const { actor, visit, bills } = await start();
     const b = bills[2]; // B-433, its total not found on the page
     const r = await fixtureReview.act(actor, { type: "mark", ref: b.ref, field: "total", at: { page: 1, rect: [60, 70, 20, 4] }, version: b.version, visit });
     if (!r.ok || !r.step) throw new Error("refused");
-    expect(diffSnap(r.step.bills[0].before, r.step.bills[0].after, bills).lines).toEqual([{ k: "total", from: "Marked by you", to: "Not found on page" }]);
+    expect(diffSnap(r.step.bills[0].before, r.step.bills[0].after, bills).lines).toEqual([{ k: "total", from: "Marked by you", to: "—" }]);
   });
 });
 

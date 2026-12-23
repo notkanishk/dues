@@ -28,11 +28,11 @@ describe("the five bills at rest", () => {
     expect(stateText(b, "date", bills)).toBe("Check this");
     expect(primaryInfo(b, { bills }, { focus: "date", locating: null, done: false }).label).toBe("Take 1 · 6 Nov 2026");
   });
-  it("B-433: not found on the page, and paid more (S4): its own stop first", async () => {
+  it("B-433: no position for its total (no location words, item 8), and paid more (S4): its own stop first", async () => {
     const bills = await batch();
     const b = bills[2];
     expect(conflict(b, "total", bills)).toBe(false); // S4: no longer the Payment-disagreement stop
-    expect(evText(b, bills)).toBe("Not found on page · you paid ₹30.00 more");
+    expect(evText(b, bills)).toBe("You paid ₹30.00 more");
     expect(stops(b, { bills })).toEqual(["total", "date"]);
     expect(primaryInfo(b, { bills }, { focus: "total", locating: null, done: false }).label).toBe("Confirm total · ₹1,150.00");
   });
