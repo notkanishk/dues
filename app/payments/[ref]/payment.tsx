@@ -1,19 +1,20 @@
 "use client";
 
-// One payment's page (payment spec 23 Dec, part 1): the head (who, what for, what you paid, a status and one main button),
-// the bills with their refunds, and the details. Home's parts, sheet and blocks; every change is previewed first ("This
-// also happens") and its result stays where it was pressed. Nothing moves under the hand: a pressed control keeps its box,
-// new choices open on their own line under it.
+// One payment's page (payment spec 23 Dec, parts 1 and 2): the head (who, what for, what you paid, a status and one main
+// button), the bills with their refunds, and the details. Home's parts, sheet and blocks; every change is previewed first
+// ("This also happens") and its result stays where it was pressed. Nothing moves under the hand: a pressed control keeps
+// its box, new choices open on their own line under it (the head's slot, or the bill row's own).
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as HW from "@/app/_home/words";
 import { Also, Say } from "@/app/_shared/also";
 import { Toast } from "@/app/_shared/toast";
 import { Defs, Err, Fig, failWords, G, hoverable, initials, key, Mark, useSheet } from "@/app/_home/home";
-import { formatRupees, type Money, parseAmount } from "@/src/money/money";
+import type { CloseChoice } from "@/src/books/core";
+import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
 import { act } from "./actions";
 import type { PayCommand, PayResult } from "./act";
-import { amountText, type BillRow, type PaymentView, type RefundRow } from "./view";
+import { amountText, type BillRow, type CloseAsk, type More, type PaymentView, type RefundRow } from "./view";
 import * as W from "./words";
 
 /** A preview that changes nothing beyond the command is followed at once with its fingerprint (Home's send). */
@@ -22,24 +23,33 @@ const send = async (ref: string, command: PayCommand, fingerprint?: string, k?: 
   return r.ok && r.state === "preview" && !r.lines.length ? act(ref, command, r.fingerprint, k) : r;
 };
 
+/** Where a step sits: the head, or a bill's row (its id). */
+const HEAD = "head";
 type Done = (r: Extract<PayResult, { state: "done" }>) => void;
-type Ask = { readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly onDone: Done };
-type Held = { readonly title: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean };
+type Ask = { readonly at: string; readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly onDone: Done };
+type Held = { readonly title: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean; readonly short?: { readonly refundId: string; readonly amount: Money } | null };
 type Open = "more" | "refund" | null;
+/** A bill row's open block: its More list, or one of its steps that asks something first. */
+type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" };
+/** A bill row's result, held at the height of the block it replaces. */
+type RowHeld = { readonly at: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly height: number };
 
 export function Payment({ view }: { view: PaymentView }) {
   const router = useRouter();
   const [open, setOpen] = useState<Open>(null);
+  const [step, setStep] = useState<Step | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
+  const [rowHeld, setRowHeld] = useState<RowHeld | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ at: string; text: string } | null>(null);
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
+  const [closing, setClosing] = useState<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ t: number; lines: readonly HW.Line[] } | null>(null);
   const live = useRef<HTMLDivElement>(null);
   const stat = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  /** One idempotency key per action on this payment (Delete, its Undo, a refund's Refund received), kept until it succeeds. */
+  /** One idempotency key per action on this payment (Delete, its Undo, a refund's or a bill's step), kept until it succeeds. */
   const keys = useRef<Record<string, string>>({});
   const deleted = !!held?.deleted;
   const controls = view.open && !deleted;
@@ -53,50 +63,85 @@ export function Payment({ view }: { view: PaymentView }) {
   // Read the page again when the window regains focus, unless something is open or held (a deleted payment never: it is gone).
   useEffect(() => {
     const f = () => {
-      if (!open && !ask && !held && !sheet) router.refresh();
+      if (!open && !step && !ask && !held && !rowHeld && !sheet && !closing) router.refresh();
     };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
-  }, [open, ask, held, sheet, router]);
+  }, [open, step, ask, held, rowHeld, sheet, closing, router]);
 
   const close = useCallback(() => {
     setOpen(null);
+    setStep(null);
     setAsk(null);
     setError(null);
     requestAnimationFrame(() => opener.current?.isConnected && opener.current.focus({ preventScroll: true }));
   }, []);
-  // Esc closes the open block and gives focus back to what opened it (the sheet closes itself).
+  // Esc closes the open block and gives focus back to what opened it (the sheets close themselves).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || sheet || (!open && !ask)) return;
+      if (e.key !== "Escape" || sheet || closing || (!open && !step && !ask)) return;
       e.preventDefault();
       close();
     };
     document.addEventListener("keydown", k);
     return () => document.removeEventListener("keydown", k);
-  }, [open, ask, sheet, close]);
+  }, [open, step, ask, sheet, closing, close]);
   // focus follows: Go ahead when "This also happens" opens; the result when it lands
   useLayoutEffect(() => {
-    if (ask) document.querySelector<HTMLElement>("#slot [data-go]")?.focus({ preventScroll: true });
+    if (ask) document.querySelector<HTMLElement>(`[data-at="${ask.at}"] [data-go]`)?.focus({ preventScroll: true });
   }, [ask]);
 
   /** A result without Undo gives the status back once the pointer leaves the head, or after 1.6 s for touch and keys. */
-  const settle = useCallback(() => setHeld((h) => (h && !h.undo && !h.deleted ? null : h)), []);
+  const settle = useCallback(() => setHeld((h) => (h && !h.undo && !h.deleted && !h.short ? null : h)), []);
   const land = (h: Held) => {
     setOpen(null);
+    setStep(null);
     setAsk(null);
+    setRowHeld(null);
     setHeld(h);
     say(`${h.title}. ${HW.plainAll(h.lines)}`);
     requestAnimationFrame(() => stat.current?.focus({ preventScroll: true }));
-    if (!h.undo && !h.deleted && !hoverable()) window.setTimeout(settle, 1600);
+    if (!h.undo && !h.deleted && !h.short && !hoverable()) window.setTimeout(settle, 1600);
   };
 
-  /** Run a command from the head: previewed first; it waits for Go ahead if it changes anything else. */
-  const run = async (command: PayCommand, title: string, onDone: Done, go?: Ask) => {
+  /**
+   * A bill row's result closes when the pointer leaves the plate (mouse), or after 1.6 s (touch and keys), unless it holds an
+   * Undo; then the page shows what Books now returns, and focus that was in it goes to the row's first control.
+   */
+  const settleRow = useCallback(() => {
+    setRowHeld((h) => {
+      if (!h || h.undo) return h;
+      const block = document.querySelector(`[data-at="${h.at}"]`);
+      const had = !!block?.contains(document.activeElement);
+      router.refresh();
+      if (had)
+        requestAnimationFrame(() => {
+          const row = document.querySelector(`[data-bill="${h.at}"]`) ?? null;
+          (row?.querySelector<HTMLElement>("a, button") ?? document.querySelector<HTMLElement>("#bills a, #bills button"))?.focus({ preventScroll: true });
+        });
+      return null;
+    });
+  }, [router]);
+  const landRow = (at: string, lines: readonly HW.Line[], undo: PayCommand | null) => {
+    const height = document.querySelector<HTMLElement>(`[data-at="${at}"]`)?.offsetHeight ?? 0;
+    setOpen(null);
+    setStep(null);
+    setAsk(null);
+    setHeld((h) => (h?.deleted ? h : null));
+    setRowHeld({ at, lines, undo, height });
+    say(HW.plainAll(lines));
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-at="${at}"] [data-res]`)?.focus({ preventScroll: true }));
+    // Undo stays in its place; the rows behind it re-read at once
+    if (undo) router.refresh();
+    else if (!hoverable()) window.setTimeout(settleRow, 1600);
+  };
+
+  /** Run a command: previewed first; it waits for Go ahead if it changes anything else. at: the head, or the bill's row. */
+  const run = async (command: PayCommand, title: string, onDone: Done, go?: Ask, at: string = HEAD) => {
     if (busy) return;
     setBusy(true);
     setError(null);
-    const action = "refundId" in command ? `${command.type}:${command.refundId}` : command.type;
+    const action = `${command.type}:${"billId" in command ? command.billId : "refundId" in command ? command.refundId : ""}`;
     const k = (keys.current[action] ??= key());
     let r: PayResult;
     try {
@@ -107,12 +152,12 @@ export function Payment({ view }: { view: PaymentView }) {
     setBusy(false);
     if (!r.ok) {
       const words = r.said ?? failWords();
-      setError(words);
+      setError({ at, text: words });
       say(words);
       return;
     }
     if (r.state === "preview") {
-      setAsk({ command, title, lines: r.lines, fingerprint: r.fingerprint, onDone });
+      setAsk({ at, command, title, lines: r.lines, fingerprint: r.fingerprint, onDone });
       say(`${title}. ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
       return;
     }
@@ -122,31 +167,142 @@ export function Payment({ view }: { view: PaymentView }) {
 
   const doDelete = () =>
     run({ type: "DeleteExpense", expenseId: view.id }, W.DELETE.title, (r) => land({ title: W.DELETED, lines: r.lines, undo: r.undo, deleted: true }));
-  const undo = (u: PayCommand) =>
-    run(u, HW.UNDO, (r) => {
-      setHeld(null);
-      setToast({ t: Date.now(), lines: r.lines });
-      say(HW.plainAll(r.lines));
-      router.refresh();
-      requestAnimationFrame(() => stat.current?.focus({ preventScroll: true }));
-    });
+  const undo = (u: PayCommand, at: string = HEAD) =>
+    run(
+      u,
+      HW.UNDO,
+      (r) => {
+        // a bill's Undo answers in the row's own block, as its step did; the rows behind it re-read at once
+        if (at !== HEAD) {
+          landRow(at, r.lines, null);
+          router.refresh();
+          return;
+        }
+        setHeld(null);
+        setRowHeld(null);
+        setToast({ t: Date.now(), lines: r.lines });
+        say(HW.plainAll(r.lines));
+        router.refresh();
+        requestAnimationFrame(() => stat.current?.focus({ preventScroll: true }));
+      },
+      undefined,
+      at,
+    );
   const received = (refundId: string, on: string, amount: Money) =>
     run({ type: "MarkRefundReceived", refundId, refundedOn: on, amount }, W.REFUND_BLOCK.title, (r) => {
-      land({ title: W.REFUND_BLOCK.title, lines: r.lines, undo: null, deleted: false });
+      land({ title: W.REFUND_BLOCK.title, lines: r.lines, undo: null, deleted: false, short: r.short ?? null });
       router.refresh();
     });
-  const go = () => ask && run(ask.command, ask.title, ask.onDone, ask);
-  const toggle = (what: Exclude<Open, null>, el: HTMLElement) => {
-    if (busy) return;
+  /** "Claim the ₹20.00": runs at once (nothing else changes), with Undo in its place. */
+  const claimShort = (refundId: string, amount: Money, el: HTMLElement) => {
     opener.current = el;
+    run({ type: "ClaimRefundShortfall", refundId }, W.claimShort(amount), (r) => {
+      land({ title: W.SHORT_CLAIMED.title, lines: r.lines, undo: r.undo, deleted: false });
+      router.refresh();
+    });
+  };
+  /** A bill's step: its result in the row's own block, Undo where the engine has one that restores everything. */
+  const runRow = (at: string, command: PayCommand, title: string) => run(command, title, (r) => landRow(at, r.lines, r.undo), undefined, at);
+  const go = () => ask && run(ask.command, ask.title, ask.onDone, ask, ask.at);
+  const reset = () => {
     setAsk(null);
     setError(null);
     setHeld((h) => (h?.deleted ? h : null));
+    setRowHeld(null);
+  };
+  const toggle = (what: Exclude<Open, null>, el: HTMLElement) => {
+    if (busy) return;
+    opener.current = el;
+    reset();
+    setStep(null);
     setOpen((o) => (o === what ? null : what));
+  };
+  /** A bill's More, or one of its steps replacing the list in the same block. */
+  const toggleRow = (at: string, next: Step["step"], el?: HTMLElement) => {
+    if (busy) return;
+    if (el) opener.current = el;
+    reset();
+    setOpen(null);
+    setStep((s) => (next === "more" && s?.at === at ? null : { at, step: next }));
   };
 
   const s = view.status;
   const main = s.main;
+
+  /** The block under a bill row: its result, its "This also happens", a step, or its More list. */
+  const rowBlock = (r: BillRow): ReactNode => {
+    const at = r.key;
+    const err = error?.at === at ? <Err text={error.text} /> : null;
+    if (rowHeld?.at === at)
+      return (
+        <div className="also res" data-res tabIndex={-1} style={{ minHeight: rowHeld.height || undefined }}>
+          <div className="done-l">
+            <G n="ok" c="c-ok" />
+            <p>
+              <Say l={rowHeld.lines.flatMap((l, i) => (i ? [" ", ...l] : [...l]))} />
+            </p>
+          </div>
+          {rowHeld.undo && (
+            <div className="acts">
+              <button type="button" className="tbtn" data-undo aria-disabled={busy || undefined} onClick={() => !busy && undo(rowHeld.undo!, at)}>
+                {HW.UNDO}
+              </button>
+            </div>
+          )}
+          {err}
+        </div>
+      );
+    if (ask?.at === at)
+      return (
+        <div className="ask">
+          <p className="l1 at">{ask.title}</p>
+          <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />
+          {err}
+        </div>
+      );
+    if (step?.at !== at) return err;
+    const refund = r.more.find((m) => m.kind === "refund");
+    const noMore = r.more.find((m) => m.kind === "noMore");
+    if (step.step === "refund" && refund?.kind === "refund")
+      return (
+        <>
+          <RefundComing m={refund} busy={busy} onCancel={close} onGo={(amount, claimAs) => run({ type: "ExpectRefund", billId: at, amount, reason: refund.reason, ...(claimAs && { claimAs }) }, W.BILL_MORE.refund.name, (x) => landRow(at, x.lines, x.undo), undefined, at)} />
+          {err}
+        </>
+      );
+    if (step.step === "noMore" && noMore?.kind === "noMore")
+      return (
+        <>
+          <NoMore m={noMore} busy={busy} onChoose={(choice) => runRow(at, { type: "CloseOrder", billId: at, choice }, W.BILL_MORE.noMore.name)} />
+          {err}
+        </>
+      );
+    return (
+      <div className="also">
+        <ul className="ml">
+          {r.more.map((m) => (
+            <li key={m.kind}>
+              <button
+                type="button"
+                className="tbtn"
+                aria-disabled={busy || undefined}
+                onClick={() => {
+                  if (m.kind === "refund" || m.kind === "noMore") return toggleRow(at, m.kind);
+                  const c: PayCommand = m.kind === "cancel" ? { type: "CancelBill", billId: at } : m.kind === "return" ? { type: "ReturnBill", billId: at } : { type: "DetachBill", billId: at };
+                  runRow(at, c, W.BILL_MORE[m.kind].name);
+                }}
+              >
+                {W.BILL_MORE[m.kind].name}
+              </button>
+              <span className="fine">{W.BILL_MORE[m.kind].line}</span>
+            </li>
+          ))}
+        </ul>
+        {err}
+      </div>
+    );
+  };
+
   return (
     <div className="home pay">
       <Defs />
@@ -191,8 +347,13 @@ export function Payment({ view }: { view: PaymentView }) {
                     <Say l={l} />
                   </p>
                 ))}
-                {(held.undo || held.deleted) && (
+                {(held.undo || held.deleted || held.short) && (
                   <div className="pacts">
+                    {held.short && (
+                      <button type="button" className="btn acc" aria-disabled={busy || undefined} onClick={(e) => !busy && claimShort(held.short!.refundId, held.short!.amount, e.currentTarget)}>
+                        {W.claimShort(held.short.amount)}
+                      </button>
+                    )}
                     {held.undo && (
                       <button type="button" className="tbtn" data-undo aria-pressed={ask ? true : undefined} aria-disabled={busy || undefined} onClick={(e) => { opener.current = e.currentTarget; if (!busy && !ask) undo(held.undo!); }}>
                         {HW.UNDO}
@@ -232,6 +393,11 @@ export function Payment({ view }: { view: PaymentView }) {
                         {W.MAIN.refund}
                       </button>
                     )}
+                    {main?.kind === "short" && (
+                      <button type="button" className="btn acc" aria-disabled={busy || undefined} onClick={(e) => !busy && claimShort(main.refundId, main.amount, e.currentTarget)}>
+                        {W.claimShort(main.amount)}
+                      </button>
+                    )}
                     <button type="button" className="btn out" aria-expanded={open === "more"} aria-controls="slot" onClick={(e) => toggle("more", e.currentTarget)}>
                       {W.MORE}
                     </button>
@@ -239,8 +405,8 @@ export function Payment({ view }: { view: PaymentView }) {
                 )}
               </>
             )}
-            <div className="slot" id="slot">
-              {ask ? (
+            <div className="slot" id="slot" data-at={HEAD}>
+              {ask?.at === HEAD ? (
                 <div className="ask">
                   <p className="l1 at">{ask.title}</p>
                   <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />
@@ -248,6 +414,22 @@ export function Payment({ view }: { view: PaymentView }) {
               ) : open === "more" ? (
                 <div className="also">
                   <ul className="ml">
+                    {view.close && (
+                      <li>
+                        <button
+                          type="button"
+                          className="tbtn"
+                          aria-disabled={busy || undefined}
+                          onClick={(e) => {
+                            if (busy) return;
+                            setClosing(e.currentTarget);
+                          }}
+                        >
+                          {W.CLOSE.name}
+                        </button>
+                        <span className="fine">{W.CLOSE.line}</span>
+                      </li>
+                    )}
                     <li>
                       <button type="button" className="tbtn" aria-disabled={busy || undefined} onClick={doDelete}>
                         {W.DELETE.name}
@@ -259,12 +441,12 @@ export function Payment({ view }: { view: PaymentView }) {
               ) : open === "refund" && main?.kind === "refund" ? (
                 <RefundBlock expected={main.amount} today={view.edit.today} busy={busy} onGo={(on, amount) => received(main.refundId, on, amount)} onCancel={close} />
               ) : null}
-              {error && <Err text={error} />}
+              {error?.at === HEAD && <Err text={error.text} />}
             </div>
           </div>
         </section>
 
-        <section className="region" id="bills" aria-labelledby="bills-h">
+        <section className="region" id="bills" aria-labelledby="bills-h" onPointerLeave={(e) => e.pointerType === "mouse" && settleRow()}>
           <div className="hdr">
             <h2 className="hd" id="bills-h">
               {view.billsTitle}
@@ -273,7 +455,19 @@ export function Payment({ view }: { view: PaymentView }) {
           </div>
           {view.rows.length ? (
             <div className="plate">
-              {view.rows.map((r) => (r.kind === "bill" ? <BillItem key={r.key} r={r} link={controls} /> : <RefundItem key={r.key} r={r} />))}
+              {view.rows.map((r) =>
+                r.kind === "bill" ? (
+                  <BillItem
+                    key={r.key}
+                    r={r}
+                    link={controls}
+                    more={controls && r.more.length ? { open: step?.at === r.key || ask?.at === r.key, onClick: (el) => toggleRow(r.key, "more", el) } : null}
+                    block={controls ? rowBlock(r) : null}
+                  />
+                ) : (
+                  <RefundItem key={r.key} r={r} />
+                ),
+              )}
             </div>
           ) : (
             <p className="empty">{W.NO_BILLS}</p>
@@ -323,6 +517,22 @@ export function Payment({ view }: { view: PaymentView }) {
           }}
         />
       )}
+      {closing && view.close && (
+        <CloseSheet
+          view={view}
+          asks={view.close}
+          opener={closing}
+          onClose={(lines) => {
+            setClosing(null);
+            if (lines) {
+              setOpen(null);
+              setToast({ t: Date.now(), lines });
+              say(HW.plainAll(lines));
+              router.refresh();
+            }
+          }}
+        />
+      )}
       {toast && (
         <Toast t={toast.t} onExpire={() => setToast((t) => (t?.t === toast.t ? null : t))}>
           {toast.lines.map((l, i) => (
@@ -343,9 +553,9 @@ export function Payment({ view }: { view: PaymentView }) {
   );
 }
 
-function BillItem({ r, link }: { r: BillRow; link: boolean }) {
+function BillItem({ r, link, more, block }: { r: BillRow; link: boolean; more: { open: boolean; onClick(el: HTMLElement): void } | null; block: ReactNode }) {
   return (
-    <div className="br">
+    <div className={`br${more ? " hm" : ""}`} data-bill={r.key}>
       <G n={r.glyph} c={r.tone} />
       <h3 className="l1">
         {r.href && link ? (
@@ -358,6 +568,11 @@ function BillItem({ r, link }: { r: BillRow; link: boolean }) {
       </h3>
       <div className="am">{r.amount && <span className="a">{formatRupees(r.amount)}</span>}</div>
       <p className="l2 b2">{r.state}</p>
+      {more && (
+        <button type="button" className="tbtn bm" aria-label={W.moreFor(r.ref)} aria-expanded={more.open} aria-controls={`bs-${r.key}`} onClick={(e) => more.onClick(e.currentTarget)}>
+          {W.MORE}
+        </button>
+      )}
       {r.fine && (
         <p className="bx f">
           <Say l={r.fine} />
@@ -373,6 +588,9 @@ function BillItem({ r, link }: { r: BillRow; link: boolean }) {
           {HW.LIMIT.tag}. {HW.LIMIT.why}
         </p>
       )}
+      <div className="bslot" id={`bs-${r.key}`} data-at={r.key}>
+        {block}
+      </div>
     </div>
   );
 }
@@ -388,7 +606,284 @@ function RefundItem({ r }: { r: RefundRow }) {
   );
 }
 
-/** Refund received: when it came back and how much (the expected amount by default), on its own line under the button. */
+/**
+ * Refund coming: how much is coming back and, on an arrived bill, how it is claimed (#83, #84: the engine's default, net,
+ * chosen first; only the ways it takes are offered). Then Go ahead asks "This also happens" before anything runs.
+ */
+function RefundComing({ m, busy, onGo, onCancel }: { m: Extract<More, { kind: "refund" }>; busy: boolean; onGo(amount: Money, claimAs: "net" | "full" | null): void; onCancel(): void }) {
+  const [amount, setAmount] = useState("");
+  const [claimAs, setClaimAs] = useState<"net" | "full" | null>(m.claimAs[0] ?? null);
+  const [bad, setBad] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => input.current?.focus({ preventScroll: true }), []);
+  const parsed = parseAmount(amount);
+  const back = parsed && parsed.paise > 0 ? parsed : null;
+  const net = back && m.claimable && back.paise < m.claimable.paise ? minus(m.claimable, back) : null;
+  return (
+    <form
+      className="also"
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busy) return;
+        if (!back) {
+          setBad(true);
+          input.current?.focus();
+          return;
+        }
+        onGo(back, claimAs);
+      }}
+    >
+      <label className="lbl" htmlFor={`rc-${m.kind}`}>
+        {W.REFUND_COMING.amount}
+      </label>
+      <div className={`fld${bad ? " bad" : ""}`}>
+        <span className="r" aria-hidden="true">
+          ₹
+        </span>
+        <input ref={input} id={`rc-${m.kind}`} name="coming-back" inputMode="decimal" autoComplete="off" spellCheck={false} aria-invalid={bad || undefined} aria-describedby="rc-m" value={amount} onChange={(e) => { setAmount(e.target.value); setBad(false); }} />
+      </div>
+      <div id="rc-m">{bad && <Err text={W.REFUND_COMING.error} />}</div>
+      {m.claimAs.length > 0 && (
+        <>
+          <div className="lbl" id="rc-as">
+            {W.REFUND_COMING.claimAs}
+          </div>
+          <div className="chips" role="radiogroup" aria-labelledby="rc-as">
+            {m.claimAs.map((c) => (
+              <label className="chip" key={c}>
+                <input type="radio" name="claim-as" value={c} checked={claimAs === c} onChange={() => setClaimAs(c)} />
+                <span className="seat">
+                  <G n="tick" c="g10" />
+                </span>
+                <span>
+                  <Say l={c === "net" ? W.REFUND_COMING.net(net, net && back) : W.REFUND_COMING.full(m.bill ?? { paise: 0, currency: "INR" })} />
+                </span>
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="acts">
+        <button type="submit" className="btn acc sm" aria-disabled={busy || undefined}>
+          {HW.GO_AHEAD}
+        </button>
+        <button type="button" className="btn gh sm" onClick={onCancel}>
+          {HW.CANCEL}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** No more bills coming: what happened to the money with no bill (#72–#77), each choice the engine takes, with its line. */
+function NoMore({ m, busy, onChoose }: { m: Extract<More, { kind: "noMore" }>; busy: boolean; onChoose(c: CloseChoice): void }) {
+  const first = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => first.current?.focus({ preventScroll: true }), []);
+  const small = m.choices.length === 1 && m.choices[0] === "not_claiming";
+  const item = { refund_coming: W.NO_MORE.refund, claim_without_bill: W.NO_MORE.claim, not_claiming: W.NO_MORE.drop } as const;
+  return (
+    <div className="also">
+      <p className="q">
+        <Say l={small ? W.NO_MORE.askSmall(m.left) : W.NO_MORE.ask(m.left)} />
+      </p>
+      <ul className="ml">
+        {m.choices.map((c, i) => (
+          <li key={c}>
+            <button type="button" className="tbtn" ref={i ? undefined : first} aria-disabled={busy || undefined} onClick={() => !busy && onChoose(c)}>
+              {item[c].name}
+            </button>
+            <span className="fine">
+              <Say l={item[c].line(m.left)} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Each bill's choice and each refund's answer, by id: nothing is chosen for the person (D2). */
+type CloseDraft = { reason: "written_off" | "duplicate" | null; bills: Record<string, "keep" | "drop" | "leave">; refunds: Record<string, "expected" | "written_off"> };
+
+/**
+ * Close this payment (CloseExpense): Why, then each bill and each refund still to come, asking only what the engine needs
+ * (closeChoices, never "Move to another payment" here). "This also happens" lists the preview for the choices as they
+ * stand before "Close payment". No Undo: none exists.
+ */
+function CloseSheet({ view, asks, opener, onClose }: { view: PaymentView; asks: NonNullable<PaymentView["close"]>; opener: HTMLElement; onClose(lines?: readonly HW.Line[]): void }) {
+  const [d, setD] = useState<CloseDraft>({ reason: null, bills: {}, refunds: {} });
+  const [pending, setPending] = useState<{ sig: string; lines: readonly HW.Line[]; fingerprint: string } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const draftKey = useRef(key());
+  const sheet = useSheet(opener, () => onClose());
+  const firstRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => firstRef.current?.focus({ preventScroll: true }), []);
+  // the bills and refunds are the same for either reason; only what each bill may take differs
+  const shown: CloseAsk = (d.reason && asks[d.reason]) || asks.written_off || asks.duplicate!;
+  const answered = !!d.reason && shown.bills.every((b) => b.choices.includes(d.bills[b.billId]!)) && shown.refunds.every((r) => !!d.refunds[r.refundId]);
+  const command: PayCommand | null = answered
+    ? { type: "CloseExpense", expenseId: view.id, reason: d.reason!, refunds: d.refunds, ...(shown.bills.length && { bills: Object.fromEntries(shown.bills.map((b) => [b.billId, { choice: d.bills[b.billId]! }])) }) }
+    : null;
+  const sig = JSON.stringify(command);
+
+  useEffect(() => {
+    if (!command) return;
+    let stale = false;
+    (async () => {
+      try {
+        const r = await act(view.ref, command);
+        if (stale) return;
+        if (r.ok && r.state === "preview") setPending({ sig, lines: r.lines, fingerprint: r.fingerprint });
+        else if (!r.ok) setErr(r.said ?? HW.FAILED);
+      } catch {
+        /* said on Close payment */
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+    // sig is the command
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, view.ref]);
+
+  const choose = (next: CloseDraft) => {
+    setErr(null);
+    setD(next);
+  };
+  const setReason = (reason: "written_off" | "duplicate") => {
+    const ask = asks[reason];
+    // a choice this reason doesn't take ("Still claim it" for the same payment) is no longer chosen
+    const bills = Object.fromEntries(Object.entries(d.bills).filter(([id, c]) => ask?.bills.find((b) => b.billId === id)?.choices.includes(c)));
+    choose({ ...d, reason, bills });
+  };
+  const save = async () => {
+    if (busy) return;
+    if (!command) {
+      setErr(W.CLOSE.answerFirst);
+      const first = document.querySelector<HTMLInputElement>(".sheet [role=radiogroup]:not(:has(input:checked)) input");
+      first?.focus();
+      return;
+    }
+    setErr(null);
+    setBusy(true);
+    try {
+      const p = pending?.sig === sig ? pending : null;
+      const r = await send(view.ref, command, p?.fingerprint, draftKey.current);
+      setBusy(false);
+      if (!r.ok) return setErr(r.said ?? HW.FAILED);
+      if (r.state === "preview") return setPending({ sig, lines: r.lines, fingerprint: r.fingerprint });
+      onClose(r.lines);
+    } catch {
+      setBusy(false);
+      setErr(failWords());
+    }
+  };
+  const p = pending?.sig === sig ? pending : null;
+  const also: readonly HW.Line[] | null = !command ? [[W.CLOSE.answerFirst]] : p ? (p.lines.length ? p.lines : [[W.SHEET.nothingElse]]) : null;
+
+  return (
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="cl-t" aria-describedby="cl-d" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+      <i className="pool" />
+      <div className="grab" aria-hidden="true" />
+      <form
+        className="sh-body"
+        id="cl-form"
+        noValidate
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          save();
+        }}
+      >
+        <h2 className="ttl18" id="cl-t">
+          {W.CLOSE.title}
+        </h2>
+        <p className="sub" id="cl-d">
+          {W.CLOSE.intro}
+        </p>
+        <div className="lbl" id="cl-why">
+          {W.CLOSE.why}
+        </div>
+        <div className="chips" role="radiogroup" aria-labelledby="cl-why">
+          {(["written_off", "duplicate"] as const).map((x, i) =>
+            asks[x] ? (
+              <label className="chip" key={x}>
+                <input ref={i ? undefined : firstRef} type="radio" name="why" value={x} checked={d.reason === x} onChange={() => setReason(x)} />
+                <span className="seat">
+                  <G n="tick" c="g10" />
+                </span>
+                {W.CLOSE.reasons[x]}
+              </label>
+            ) : null,
+          )}
+        </div>
+        {shown.bills.map((b) => (
+          <div key={b.billId}>
+            <div className="lbl" id={`cl-${b.billId}`}>
+              <Say l={W.CLOSE.bill(b.ref, b.amount)} />
+            </div>
+            <div className="chips" role="radiogroup" aria-labelledby={`cl-${b.billId}`}>
+              {b.choices.map((c) => (
+                <label className="chip" key={c}>
+                  <input type="radio" name={`b-${b.billId}`} value={c} checked={d.bills[b.billId] === c} onChange={() => choose({ ...d, bills: { ...d.bills, [b.billId]: c } })} />
+                  <span className="seat">
+                    <G n="tick" c="g10" />
+                  </span>
+                  {W.CLOSE.choices[c]}
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+        {shown.refunds.map((r) => (
+          <div key={r.refundId}>
+            <div className="lbl" id={`cl-${r.refundId}`}>
+              <Say l={W.CLOSE.refund(r.amount)} />
+            </div>
+            <div className="chips" role="radiogroup" aria-labelledby={`cl-${r.refundId}`}>
+              {(["expected", "written_off"] as const).map((c) => (
+                <label className="chip" key={c}>
+                  <input type="radio" name={`r-${r.refundId}`} value={c} checked={d.refunds[r.refundId] === c} onChange={() => choose({ ...d, refunds: { ...d.refunds, [r.refundId]: c } })} />
+                  <span className="seat">
+                    <G n="tick" c="g10" />
+                  </span>
+                  {W.CLOSE.refundChoices[c]}
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+      </form>
+      <div className="sh-foot">
+        <div className="sh-also" aria-live="polite">
+          {also && (
+            <>
+              <div className="lbl">{HW.ALSO}</div>
+              <ul>
+                {also.map((l, i) => (
+                  <li key={i}>
+                    <Say l={l} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+        {err && <Err text={err} />}
+        <div className="pin">
+          <button type="button" className="btn gh" style={{ flex: 1 }} onClick={() => onClose()}>
+            {HW.CANCEL}
+          </button>
+          <button type="submit" form="cl-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
+            {W.CLOSE.go}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 function RefundBlock({ expected, today, busy, onGo, onCancel }: { expected: Money; today: string; busy: boolean; onGo(on: string, amount: Money): void; onCancel(): void }) {
   const [on, setOn] = useState(today);
   const [amount, setAmount] = useState(amountText(expected));
@@ -446,6 +941,7 @@ function RefundBlock({ expected, today, busy, onGo, onCancel }: { expected: Mone
     </form>
   );
 }
+
 
 // ---------- the Edit sheet (CorrectExpense): Home's sheet, a third mode ----------
 

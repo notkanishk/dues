@@ -6,6 +6,7 @@ import { db, pool } from "@/src/db/index";
 import { eq } from "drizzle-orm";
 import { bills, claimants } from "@/src/db/schema";
 import * as W from "@/app/_home/words";
+import type { ExpenseRead } from "@/app/_home/view";
 import { pageLines, payAct } from "./act";
 import { readPayment } from "./load";
 
@@ -364,5 +365,236 @@ describe("the page's data", () => {
     expect(v?.status.main).toBeNull();
     expect(W.plain(v!.status.text)).toBe("₹6,400.00 for Solder wire, paid 8 days ago. Add the bill.");
     expect(v?.details.map((d) => d.label)).toEqual(["Paid on", "Claim from"]);
+  });
+});
+
+// ---------- Part 2 (brief 23 Dec, payment 2): a bill's More, Claim the shortfall, Close this payment ----------
+
+/** The payment as Books reads it, to compare before and after (Undo restores exactly). */
+const state = async (actor: Actor, id: string) => {
+  const r = await books.expense(actor, id);
+  if (!r.ok) throw new Error("expected the payment");
+  return r.expense;
+};
+const moreOf = async (actor: Actor, ref: string, billId: string) => {
+  const row = (await read(actor, ref))?.rows.find((r) => r.kind === "bill" && r.key === billId);
+  return row?.kind === "bill" ? row.more.map((m) => m.kind) : null;
+};
+
+describe("a bill's More: only what the engine takes for that bill", () => {
+  it("a bill to come offers Item cancelled, Refund coming (cancelled) and No more bills coming with its three choices; an arrived bill offers Item returned and Refund coming with both ways to claim", async () => {
+    const mickey = await person("Mickey");
+    const order = await paid(mickey, 2770, "online");
+    const toCome = (await state(mickey, order.id)).bills[0]!;
+    const v = await read(mickey, order.ref);
+    const row = v?.rows.find((r) => r.kind === "bill" && r.key === toCome.id);
+    expect(row?.kind === "bill" && row.more).toEqual([
+      { kind: "cancel" },
+      { kind: "refund", reason: "cancelled", claimAs: [], bill: rs(2770), claimable: toCome.claimable },
+      { kind: "noMore", choices: ["refund_coming", "claim_without_bill", "not_claiming"], left: rs(2770) },
+    ]);
+    const shop = await billed(mickey, 900);
+    expect(await moreOf(mickey, shop.ref, shop.billId)).toEqual(["return", "refund"]); // a shop's bill never becomes its own payment (W4.3)
+    const arrived = (await read(mickey, shop.ref))?.rows[0];
+    expect(arrived?.kind === "bill" && arrived.more[1]).toMatchObject({ kind: "refund", reason: "partial", claimAs: ["net", "full"] });
+  });
+
+  it("no More on a cancelled bill, nor anywhere on a closed payment", async () => {
+    const mickey = await person("Mickey");
+    const { ref, id } = await cancelled(mickey);
+    const gone = (await state(mickey, id)).bills[0]!;
+    expect(await moreOf(mickey, ref, gone.id)).toEqual([]);
+    const shut = await billed(mickey);
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: shut.id, reason: "written_off", refunds: {}, bills: { [shut.billId]: { choice: "drop" } } }));
+    expect(await moreOf(mickey, shut.ref, shut.billId)).toEqual([]);
+    expect((await read(mickey, shut.ref))?.close).toBeNull();
+  });
+
+  it("under ₹10.00 left, No more bills coming offers only Don't claim it", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 1005, "online");
+    const toCome = (await state(mickey, id)).bills[0]!;
+    ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome.id, amount: rs(1000), fulfilledOn: "2026-12-16" }));
+    const row = (await read(mickey, ref))?.rows.find((r) => r.kind === "bill" && r.key === toCome.id);
+    expect(row?.kind === "bill" && row.more.find((m) => m.kind === "noMore")).toEqual({ kind: "noMore", choices: ["not_claiming"], left: rs(5) });
+  });
+});
+
+describe("a bill's More: each step asks first, runs once, and says what ran", () => {
+  it("Item cancelled on a bill to come: lists the refund it makes, runs only with Go ahead, says it in the past, no Undo; a retry with its key changes it once", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 1800, "online");
+    const billId = (await state(mickey, id)).bills[0]!.id;
+    const c = { type: "CancelBill", billId };
+    const key = randomUUID();
+    const pre = await act(mickey, ref, c, undefined, key);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual(["The bill to come is cancelled.", "Dues waits for a ₹1,800.00 refund."]);
+    expect((await state(mickey, id)).refunds).toEqual([]); // nothing ran before Go ahead
+    const done = await act(mickey, ref, c, pre.fingerprint, key);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(done)).toEqual(["The bill to come was cancelled. Dues now waits for a ₹1,800.00 refund. ₹1,800.00 is coming back from Sample Tools. Mark it received when it lands."]);
+    expect(await run(mickey, ref, c, key)).toEqual(done);
+    expect((await state(mickey, id)).refunds).toHaveLength(1);
+  });
+
+  it("Item returned on an arrived bill: it is cancelled and its money expected back", async () => {
+    const mickey = await person("Mickey");
+    const p = await billed(mickey, 900);
+    const pre = await act(mickey, p.ref, { type: "ReturnBill", billId: p.billId });
+    expect(said(pre)).toEqual([`${p.billRef} is cancelled.`, "Dues waits for a ₹900.00 refund."]);
+    const done = await run(mickey, p.ref, { type: "ReturnBill", billId: p.billId });
+    expect(said(done)).toEqual([expect.stringMatching(new RegExp(`^${p.billRef} was cancelled\\. Dues now waits for a ₹900\\.00 refund\\.`))]);
+  });
+
+  it("Refund coming on an arrived bill, claimed less the refund: the refund is expected and the bill claims what is left", async () => {
+    const mickey = await person("Mickey");
+    const p = await billed(mickey, 1000);
+    const c = { type: "ExpectRefund", billId: p.billId, amount: rs(200), reason: "partial", claimAs: "net" };
+    expect(said(await act(mickey, p.ref, c))).toEqual(["Dues waits for a ₹200.00 refund."]);
+    await run(mickey, p.ref, c);
+    const e = await state(mickey, p.id);
+    expect(e.bills[0]).toMatchObject({ amount: rs(1000), claimable: rs(800) });
+    expect(e.refunds[0]).toMatchObject({ amount: rs(200), reason: "partial", claimAs: "net", status: "expected" });
+    // more than is left of the bill: refused in plain words
+    expect(await run(mickey, p.ref, { ...c, amount: rs(5000) })).toEqual({ ok: false, said: "That's more than is left of this bill." });
+  });
+
+  it("Refund coming on a bill to come: part of it cancelled, the bill to come waits for the rest", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 1800, "online");
+    const billId = (await state(mickey, id)).bills[0]!.id;
+    const c = { type: "ExpectRefund", billId, amount: rs(300), reason: "cancelled" };
+    const pre = await act(mickey, ref, c);
+    expect(said(pre)).toEqual(["The bill to come changes to ₹1,500.00.", "Dues waits for a ₹300.00 refund."]);
+    await run(mickey, ref, c);
+    const e = await state(mickey, id);
+    expect(e.bills[0]).toMatchObject({ amount: rs(1500), status: "expected" });
+  });
+
+  it("Make it its own payment: an order's arrived bill becomes a payment of its own, named in the result", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 3000, "online");
+    const toCome = (await state(mickey, id)).bills[0]!.id;
+    ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome, amount: rs(1000), fulfilledOn: "2026-12-16" }));
+    const arrived = (await state(mickey, id)).bills.find((b) => b.id !== toCome)!;
+    expect(await moreOf(mickey, ref, arrived.id)).toContain("detach");
+    const pre = await act(mickey, ref, { type: "DetachBill", billId: arrived.id });
+    expect(said(pre)).toEqual(["The bill to come changes to ₹3,000.00.", `${arrived.reference} becomes a payment of its own.`]);
+    const done = await run(mickey, ref, { type: "DetachBill", billId: arrived.id });
+    expect(said(done)).toEqual([expect.stringMatching(new RegExp(`${arrived.reference} became a payment of its own, E-\\d+\\.`))]);
+  });
+});
+
+describe("No more bills coming (CloseOrder): the leftover goes exactly one place, and Undo restores exactly", () => {
+  const cases = [
+    ["refund_coming", "Dues waits for a ₹770.00 refund.", (e: ExpenseRead) => [e.refunds.length, e.bills.filter((b) => b.kind === "no_bill").length]],
+    ["claim_without_bill", "₹770.00 goes on your next claim with no bill.", (e: ExpenseRead) => [e.refunds.length, e.bills.filter((b) => b.kind === "no_bill").length]],
+    ["not_claiming", "₹770.00 of E-", (e: ExpenseRead) => [e.refunds.length, e.bills.filter((b) => b.kind === "no_bill").length]],
+  ] as const;
+  for (const [choice, line, where] of cases)
+    it(`${choice}: one place for the ₹770.00 left, with Undo back to exactly before`, async () => {
+      const mickey = await person("Mickey");
+      const { id, ref } = await paid(mickey, 2770, "online");
+      const toCome = (await state(mickey, id)).bills[0]!.id;
+      ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome, amount: rs(2000), fulfilledOn: "2026-12-16" }));
+      const before = await state(mickey, id);
+      const c = { type: "CloseOrder", billId: toCome, choice };
+      const pre = await act(mickey, ref, c);
+      if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+      expect(said(pre)).toHaveLength(1);
+      expect((said(pre) as string[])[0]).toContain(line);
+      const done = await run(mickey, ref, c);
+      expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoCloseOrder", billId: toCome } });
+      const after = await state(mickey, id);
+      // exactly one place: a refund, a no-bill part, or written off, never two
+      expect(where(after)).toEqual(choice === "refund_coming" ? [1, 0] : choice === "claim_without_bill" ? [0, 1] : [0, 0]);
+      expect(after.openAmount).toEqual(rs(0)); // and nothing left open: the ₹770.00 is counted once
+      expect(await act(mickey, ref, { type: "UndoCloseOrder", billId: toCome })).toMatchObject({ ok: true, state: "preview", lines: [] }); // runs at once
+      const undone = await run(mickey, ref, { type: "UndoCloseOrder", billId: toCome });
+      expect(undone).toMatchObject({ ok: true, state: "done", undo: null });
+      expect((said(undone) as string[])[0]).toMatch(/^Undone\./);
+      const back = await state(mickey, id);
+      expect({ ...back, bills: back.bills.map(({ id: _i, reference: _r, ...b }) => b) }).toEqual({ ...before, bills: before.bills.map(({ id: _i, reference: _r, ...b }) => b) });
+    });
+});
+
+describe("Claim the shortfall (ClaimRefundShortfall): offered while the engine takes it, once", () => {
+  it("a refund back short: the result offers Claim the ₹20.00, the status's main button too; claimed once, with Undo back to before", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref, refundId } = await cancelled(mickey);
+    const got = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) });
+    expect(got).toMatchObject({ ok: true, state: "done", short: { refundId, amount: rs(20) } });
+    expect((await read(mickey, ref))?.status.main).toEqual({ kind: "short", refundId, amount: rs(20) });
+    const before = await state(mickey, id);
+    const claim = await run(mickey, ref, { type: "ClaimRefundShortfall", refundId });
+    expect(claim).toMatchObject({ ok: true, state: "done", undo: { type: "UndoClaimRefundShortfall", refundId } });
+    expect((said(claim) as string[])[0]).toMatch(/^You claim the ₹20\.00 the shop kept, with no bill\./);
+    // never twice: not offered now, and a second one is refused
+    expect((await read(mickey, ref))?.status.main).toBeNull();
+    expect(await run(mickey, ref, { type: "ClaimRefundShortfall", refundId })).toEqual({ ok: false });
+    expect((await state(mickey, id)).bills.filter((b) => b.kind === "no_bill" && b.status !== "cancelled")).toHaveLength(1);
+    expect(await act(mickey, ref, { type: "UndoClaimRefundShortfall", refundId })).toMatchObject({ ok: true, state: "preview", lines: [] });
+    const undone = await run(mickey, ref, { type: "UndoClaimRefundShortfall", refundId });
+    expect((said(undone) as string[])[0]).toMatch(/^Undone\. /);
+    expect(said(undone)).not.toContain("no longer goes"); // the Undo itself, run at once
+    const back = await state(mickey, id);
+    expect(back.openAmount).toEqual(before.openAmount);
+    expect(back.bills.filter((b) => b.status !== "cancelled" && b.kind === "no_bill")).toEqual([]);
+    expect((await read(mickey, ref))?.status.main).toEqual({ kind: "short", refundId, amount: rs(20) });
+  });
+
+  it("a refund back in full offers no claim", async () => {
+    const mickey = await person("Mickey");
+    const { ref, refundId } = await cancelled(mickey);
+    const got = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23" });
+    expect(got.ok && got.state === "done" && got.short).toBeUndefined();
+  });
+});
+
+describe("Close this payment (CloseExpense): every refund and bill answered, the same money once", () => {
+  it("the sheet asks what the engine needs: Still claim it only when not the same as another payment; never Move", async () => {
+    const mickey = await person("Mickey");
+    const p = await billed(mickey, 900);
+    const v = await read(mickey, p.ref);
+    expect(v?.close?.written_off?.bills).toEqual([{ billId: p.billId, ref: p.billRef, amount: rs(900), choices: ["keep", "drop"] }]);
+    expect(v?.close?.duplicate?.bills[0]?.choices).toEqual(["drop"]);
+    expect(await run(mickey, p.ref, { type: "CloseExpense", expenseId: p.id, reason: "duplicate", refunds: {}, bills: { [p.billId]: { choice: "move", toExpenseId: randomUUID() } } })).toEqual({ ok: false });
+  });
+
+  it("a refund and a bill left unanswered are refused in plain words; answered, the preview lists what runs and the result says it, closed", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref, refundId } = await cancelled(mickey);
+    const v = await read(mickey, ref);
+    expect(v?.close?.written_off?.refunds).toEqual([{ refundId, amount: rs(1800) }]);
+    expect(await run(mickey, ref, { type: "CloseExpense", expenseId: id, reason: "written_off", refunds: {} })).toEqual({ ok: false });
+    const c = { type: "CloseExpense", expenseId: id, reason: "written_off", refunds: { [refundId]: "written_off" } };
+    const pre = await act(mickey, ref, c);
+    expect(said(pre)).toEqual(["Dues stops waiting for the ₹1,800.00 refund."]);
+    const done = await run(mickey, ref, c);
+    expect(said(done)).toEqual([`${ref} was closed.`, "Dues stopped waiting for the ₹1,800.00 refund.", "Nothing for you to do."]);
+    expect((await state(mickey, id)).status).toBe("closed");
+    expect(done).toMatchObject({ undo: null });
+  });
+
+  it("own only: a close naming a refund of another payment is refused", async () => {
+    const mickey = await person("Mickey");
+    const a = await cancelled(mickey);
+    const b = await paid(mickey);
+    expect(await run(mickey, b.ref, { type: "CloseExpense", expenseId: b.id, reason: "written_off", refunds: { [a.refundId]: "written_off" } })).toEqual({ ok: false });
+  });
+});
+
+describe("own only, part 2: a bill or refund command must name this payment's own", () => {
+  it("a bill of another payment (another person's, or the person's own other one) is refused", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const theirs = await billed(mickey);
+    const other = await billed(minnie);
+    const mine = await paid(minnie);
+    for (const billId of [theirs.billId, other.billId]) {
+      expect(await run(minnie, mine.ref, { type: "ReturnBill", billId })).toEqual({ ok: false });
+      expect(await run(minnie, mine.ref, { type: "CloseOrder", billId, choice: "not_claiming" })).toEqual({ ok: false });
+    }
+    expect((await state(mickey, theirs.id)).bills[0]!.status).not.toBe("cancelled");
   });
 });

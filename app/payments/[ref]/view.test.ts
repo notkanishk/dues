@@ -99,6 +99,10 @@ describe("Bills", () => {
     expect([v.billsTitle, v.billCount]).toEqual(["Bills", 1]);
   });
 
+  it("part 2: a bill to come closed out with No more bills coming says so, never Item cancelled", () => {
+    expect(bills(expense({ bills: [bill("440", { status: "cancelled", kind: null, closedAs: "claim_without_bill" })] }))[0]!.state).toBe("No more bills coming.");
+  });
+
   it("a bill included in another, or in money moved here, says so with no code words (word sheet rule 3)", () => {
     const states = bills(expense({ bills: [bill("441", { status: "covered_by_another_bill" }), bill("442", { status: "claimed_on_moved_line" })] })).map((b) => b.state);
     expect(states).toEqual(["Included in another bill.", "Included in money you moved here."]);
