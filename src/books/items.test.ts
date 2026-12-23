@@ -158,6 +158,7 @@ describe("home(actor)", () => {
         },
       ],
       filedAwaitingMoney: [],
+      toCheck: [{ billId: ready.billId, expenseId: ready.expenseId }],
     });
   });
 
