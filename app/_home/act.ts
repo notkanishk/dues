@@ -60,6 +60,10 @@ const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
   UndoKeepWhich: ["BillMoveFromDuplicateUndone", "BillMergeAsDuplicateUndone", "ProofMoveFromDuplicateUndone", "DuplicateReopened"],
   LogExpense: ["BillAdded"],
   LogNoBillEntry: ["BillAdded"],
+  // the payment's page's (its result says them)
+  DeleteExpense: ["ExpenseDeleted"],
+  UndoDeleteExpense: ["ExpenseRestored"],
+  MarkRefundReceived: ["RefundReceived"],
   // bill review's (its own screen says them): a value set, confirmed or reopened
   CorrectBill: ["BillCorrected", "FieldsConfirmed", "FieldsUnconfirmed"],
   ConfirmFields: ["FieldsConfirmed"],
@@ -86,7 +90,7 @@ export function changesBeyond(command: AnyCommand, events: Events, refs: W.Refs,
 }
 
 /** References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed), and Purposes. */
-async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Refs> {
+export async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Refs> {
   const ids = events.flatMap((e) => ["expenseId", "toExpenseId", "keptExpenseId", "fromExpenseId", "otherId"].flatMap((k) => (typeof (e as Record<string, unknown>)[k] === "string" ? [(e as Record<string, string>)[k]] : [])));
   const read = await readExpenses(books, actor, ids);
   const bills = new Map([...read.values()].flatMap((e) => e.bills.map((b) => [b.id, b.reference] as const)));
@@ -108,7 +112,7 @@ export const fingerprintOf = (lines: readonly W.Line[]) => createHash("sha256").
 export type Ran =
   | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
   | { readonly state: "done"; readonly events: Events; readonly refs: W.Refs; readonly past: W.Line[] }
-  | { readonly state: "refused"; readonly reason: string; readonly field?: string };
+  | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string };
 
 /**
  * Home's server path, which bill review runs too (round 2, 23 Dec): the commands (one, or a step of several) are previewed
@@ -131,8 +135,8 @@ export async function previewThenExecute(books: Books, actor: Actor, commands: r
   return { state: "done", events, refs, past: wordAll(commands, r.each, refs, "past", name) };
 }
 
-type Refused = { readonly reason: string; readonly field?: string };
-const refusedOf = (r: { reason: string; field?: string }): Refused => ({ reason: r.reason, ...(r.field ? { field: r.field } : {}) });
+type Refused = { readonly reason: string; readonly field?: string; readonly detail?: string };
+const refusedOf = (r: { reason: string; field?: string; detail?: string }): Refused => ({ reason: r.reason, ...(r.field ? { field: r.field } : {}), ...(r.detail ? { detail: r.detail } : {}) });
 /** Each command's changes beyond itself, in order. */
 function wordAll(commands: readonly AnyCommand[], each: readonly { readonly events: Events }[], refs: W.Refs, tense: W.Tense, name: string | null) {
   const amounts = new Map<string, Money | null>();

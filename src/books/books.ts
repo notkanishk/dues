@@ -2650,6 +2650,19 @@ export function createBooks({ db, now, enqueue }: Deps) {
       };
     },
 
+    /**
+     * A payment's page (payment spec, 23 Dec): one of the Actor's OWN Expenses by the Reference shown ("E-213"), never
+     * another Claimant's, an admin's by session included; its id, or not_found. withDeleted: a deleted one too (its Undo).
+     */
+    async ownExpenseId(actor: Actor, reference: string, { withDeleted = false } = {}) {
+      if (!mayEnter(actor)) return forbidden;
+      const [row] = await db
+        .select({ id: expenses.id })
+        .from(expenses)
+        .where(and(eq(expenses.reference, reference), ownExpenses(actor), withDeleted ? undefined : live));
+      return row ? { ok: true as const, id: row.id } : notFound;
+    },
+
     /** One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3). */
     async expense(actor: Actor, id: string) {
       if (!mayEnter(actor)) return forbidden;
