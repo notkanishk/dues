@@ -1,9 +1,10 @@
 "use client";
 
-// One claim's page (claim spec 23 Dec, part 1; comp private/ops/proto-claim-23dec, way=steps): the claim with its total,
-// tube and bills (tick to put a bill on, untick to take it off), then three steps: make the files, send them yourself
-// (up to "Save the files"; part 2 asks "Did you send it?"), the money (part 2). The form, the mail and the files show
-// only once made on this visit; Dues keeps none of them. Home's parts; nothing moves under the hand.
+// One claim's page (claim spec 23 Dec, parts 1 and 2; comp private/ops/proto-claim-23dec, way=steps): the claim with its
+// total, tube and bills (tick to put a bill on, untick to take it off), then three steps: make the files, send them
+// yourself ("Yes, I sent it"), mark the money received. A sent or finished claim is a calm record: no tube, seats or rail.
+// The form, the mail and the files show only once made on this visit; Dues keeps none of them. Home's parts; nothing
+// moves under the hand.
 import { useRouter } from "next/navigation";
 import PizZip from "pizzip";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -11,20 +12,26 @@ import { Defs, Err, failWords, Fig, G, initials, key, Mark, useSheet } from "@/a
 import * as HW from "@/app/_home/words";
 import { Also, Say } from "@/app/_shared/also";
 import { handOff, takeHandOff, Toast } from "@/app/_shared/toast";
-import { claimTotal, formatRupees, type Money } from "@/src/money/money";
+import { amountText } from "@/app/payments/[ref]/view";
+import { claimTotal, formatRupees, type Money, parseAmount } from "@/src/money/money";
 import { act, details, make } from "./actions";
 import type { ClaimCommand, ClaimResult } from "./act";
 import type { Made } from "./files";
 import type { ClaimView, Row } from "./view";
 import * as W from "./words";
 
-/** A preview that changes nothing beyond the command is followed at once with its fingerprint (Home's send). */
-const send = async (id: string, command: ClaimCommand, fingerprint?: string, k?: string): Promise<ClaimResult> => {
-  const r = await act(id, command, fingerprint, k);
-  return r.ok && r.state === "preview" && !r.lines.length ? act(id, command, r.fingerprint, k) : r;
+/**
+ * A tick whose preview changes nothing beyond it is followed at once with its fingerprint (Home's send). Sending, taking
+ * back and the money always ask first. made: the digest of this visit's files ("Yes, I sent it" is refused without them).
+ */
+const send = async (id: string, command: ClaimCommand, fingerprint?: string, k?: string, made?: string | null): Promise<ClaimResult> => {
+  const r = await act(id, command, fingerprint, k, made);
+  const tick = command.type === "AddBill" || command.type === "RemoveBill";
+  return tick && r.ok && r.state === "preview" && !r.lines.length ? act(id, command, r.fingerprint, k, made) : r;
 };
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/** at: "off" (Take all bills off), or `row:<billId>`, the row whose seat opened it. */
+/** at: "off" (Take all bills off), `row:<billId>` (the row whose seat opened it), or a step's: "send", "back", "money". */
 type Ask = { readonly at: string; readonly opener: HTMLElement; readonly command: ClaimCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly k: string };
 /** The files of this visit's build, opened from its zip once, with the form and its first page as addresses for the page. */
 type InHand = Extract<Made, { ok: true }> & { readonly list: readonly File[]; readonly formUrl: string | null; readonly pageUrl: string | null };
@@ -58,6 +65,10 @@ export function Claim({ view }: { view: ClaimView }) {
   const [copied, setCopied] = useState<string | null>(null);
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ t: number; lines: readonly HW.Line[] } | null>(null);
+  /** The fields of the open block: the day ("Sent on", "Received on") and how much came. */
+  const [day, setDay] = useState(view.today);
+  const [amount, setAmount] = useState("");
+  const [bad, setBad] = useState<string | null>(null);
   const live = useRef<HTMLDivElement>(null);
   /** The one key in hand: tied to that exact command, reused only to retry it; any other action starts a fresh one (brief r2). */
   const pending = useRef<{ action: string; k: string } | null>(null);
@@ -136,8 +147,10 @@ export function Claim({ view }: { view: ClaimView }) {
     return () => document.removeEventListener("keydown", k);
   }, [ask, sheet, close]);
   useLayoutEffect(() => {
-    if (ask) document.querySelector<HTMLElement>(`[data-at="${ask.at}"] [data-go]`)?.focus({ preventScroll: true });
-  }, [ask]);
+    if (ask) document.querySelector<HTMLElement>(`[data-at="${ask.at}"] :is(input, [data-go])`)?.focus({ preventScroll: true });
+    // only when a block opens, never as its lines change
+    // biome-ignore lint/correctness/useExhaustiveDependencies: on opening only
+  }, [ask?.at]);
 
   /** The files made before no longer match the bills: cleared, and step 1 asks to make them again. */
   const outOfDate = () => {
@@ -170,10 +183,14 @@ export function Claim({ view }: { view: ClaimView }) {
     setError(null);
     const action = JSON.stringify(command);
     if (pending.current?.action !== action) pending.current = { action, k: key() };
-    const k = go?.k ?? pending.current.k;
+    const k = pending.current.k;
+    const made = madeRef.current?.linesDigest ?? null;
     let r: ClaimResult;
     try {
-      r = await send(view.id, command, go?.fingerprint, k);
+      r = await send(view.id, command, go?.fingerprint, k, made);
+      // Go ahead after a field changed (another day, another amount): the books preview it again; when they list exactly
+      // what the person was shown, it runs; else the block shows the new lines and waits.
+      if (go && r.ok && r.state === "preview" && HW.plainAll(r.lines) === HW.plainAll(go.lines)) r = await send(view.id, command, r.fingerprint, k, made);
     } catch {
       // No answer: the books may have changed all the same, so the made files go and the page reads again (money re-verify r2).
       r = { ok: false };
@@ -189,7 +206,7 @@ export function Claim({ view }: { view: ClaimView }) {
     }
     if (r.state === "preview") {
       setAsk({ at, opener, command, title, lines: r.lines, fingerprint: r.fingerprint, k });
-      say(`${title}. ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
+      say(`${title}${/[.?!]$/.test(title) ? "" : "."} ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
       return;
     }
     pending.current = null;
@@ -211,19 +228,61 @@ export function Claim({ view }: { view: ClaimView }) {
     if (ask?.at === "off") return close();
     run({ type: "DiscardClaim", claimId: view.id }, W.TAKE_ALL_OFF, "off", el, (lines) => gone(lines));
   };
+  /** A step's block: Yes, I sent it, Take back, Money received. Each asks first, always. */
+  const step = (at: "send" | "back" | "money", command: ClaimCommand, title: string, el: HTMLElement) => {
+    if (ask?.at === at) return close();
+    setDay(view.today);
+    setAmount(amountText(view.total));
+    setBad(null);
+    run(command, title, at, el, () => {});
+  };
+  const sendIt = (el: HTMLElement) => step("send", { type: "SubmitClaim", claimId: view.id, submittedOn: view.today }, W.SENT.title, el);
+  const takeBack = (el: HTMLElement) => step("back", { type: "RecallClaim", claimId: view.id }, W.takeBackTitle(view.claimName ?? ""), el);
+  const moneyIn = (el: HTMLElement) => step("money", { type: "MarkReimbursed", claimId: view.id, reimbursedOn: view.today, amount: view.total }, W.MONEY_BLOCK.button, el);
+  /** What came, as typed, or null when it isn't an amount above nothing. */
+  const came = parseAmount(amount);
+  const typed = came && came.paise > 0 ? came : null;
+  /** The block's lines as shown: for the money, the difference for what is typed, then the books' own lines. */
+  const shown = (a: Ask): readonly HW.Line[] => {
+    if (a.command.type !== "MarkReimbursed") return a.lines;
+    const was = a.command.amount && W.moneyDiff(a.command.amount, view.total);
+    const own = was ? a.lines.slice(1) : a.lines;
+    const now = typed && W.moneyDiff(typed, view.total);
+    return now ? [now, ...own] : own;
+  };
   const go = () => {
     if (!ask) return;
+    const field = (id: string, words: string) => {
+      setBad(words);
+      say(words);
+      document.getElementById(id)?.focus();
+    };
+    let command = ask.command;
+    if (command.type === "SubmitClaim" || command.type === "MarkReimbursed") {
+      if (!DATE.test(day) || day > view.today) return field(`${ask.at}-on`, W.LATER_DAY);
+      if (command.type === "MarkReimbursed" && view.sent && day < view.sent.day) return field("money-on", W.beforeSent(view.sent.on));
+      if (command.type === "SubmitClaim") command = { ...command, submittedOn: day };
+      else {
+        if (!typed) return field("money-amt", W.MONEY_BLOCK.first);
+        command = { ...command, reimbursedOn: day, amount: typed };
+      }
+    }
+    const at = ask.at;
     run(
-      ask.command,
+      command,
       ask.title,
-      ask.at,
+      at,
       ask.opener,
       (lines, isGone) => {
         if (isGone) return gone(lines);
-        say([HW.plainAll(lines), ...(outOfDate() ? [W.OUT_OF_DATE] : [])].join(" "));
+        const sent = at === "send" || at === "back" || at === "money";
+        // a sent claim's files are no longer this visit's to send
+        if (at === "send") setMade(null);
+        say([HW.plainAll(lines), ...(!sent && outOfDate() ? [W.OUT_OF_DATE] : [])].join(" "));
         router.refresh();
+        if (sent) requestAnimationFrame(() => document.getElementById(at === "money" ? "s3" : "s2")?.focus({ preventScroll: true }));
       },
-      ask,
+      { ...ask, lines: shown(ask) },
     );
   };
 
@@ -297,8 +356,64 @@ export function Claim({ view }: { view: ClaimView }) {
     setTimeout(() => setCopied((c) => (c === what ? null : c)), 1600);
   };
 
+  const draft = view.status === "draft";
   const named = view.claimName !== null;
-  const next = made ? (saved ? null : W.NEXT.save) : W.NEXT.make;
+  /** Named on an earlier visit (or just taken back), its files not in hand: step 1 is next; "Yes, I sent it" waits for files. */
+  const later = draft && named && !made && !stale;
+  const next = !draft ? (view.status === "sent" ? W.NEXT.money : null) : made ? (saved ? W.NEXT.send : W.NEXT.save) : W.NEXT.make;
+  const short = view.received && view.received.amount.paise < view.total.paise ? { ...view.total, paise: view.total.paise - view.received.amount.paise } : null;
+
+  /** A step's block, on its own line under the control that opened it: the fields, what also happens, Go ahead. */
+  const slot = (at: "send" | "back" | "money") =>
+    (ask?.at === at || error?.at === at) && (
+      <div className="sslot" data-at={at}>
+        {ask?.at === at && (
+          <>
+            <p className="l1 at">{ask.title}</p>
+            {at !== "back" && (
+              <DayField
+                id={`${at}-on`}
+                label={at === "send" ? W.SENT.on : W.MONEY_BLOCK.on}
+                value={day}
+                min={at === "money" ? view.sent?.day : undefined}
+                max={view.today}
+                bad={!!bad && bad !== W.MONEY_BLOCK.first}
+                onChange={(v) => (setDay(v), setBad(null))}
+              />
+            )}
+            {at === "money" && (
+              <>
+                <label className="lbl" htmlFor="money-amt">
+                  {W.MONEY_BLOCK.amount}
+                </label>
+                <div className={`fld${bad === W.MONEY_BLOCK.first ? " bad" : ""}`}>
+                  <span className="r" aria-hidden="true">
+                    ₹
+                  </span>
+                  <input id="money-amt" name="came" inputMode="decimal" autoComplete="off" spellCheck={false} aria-invalid={bad === W.MONEY_BLOCK.first || undefined} aria-describedby="step-err" value={amount} onChange={(e) => (setAmount(e.target.value), setBad(null))} />
+                </div>
+              </>
+            )}
+            <Also lines={shown(ask)} busy={busy} onGo={go} onCancel={close} />
+            {/* a field's error: under Go ahead, after the press, so the pressed button never moves (polish 5) */}
+            <div id="step-err">{bad && <Err text={bad} />}</div>
+          </>
+        )}
+        {error?.at === at && <Refused e={error} />}
+      </div>
+    );
+  /** "Did you send it?" and its button, which turns accent once the files are saved (or on a later visit). */
+  const question = (accent: boolean) => (
+    <>
+      <div className="sent">
+        <div className="lbl">{W.SENT.label}</div>
+        <button type="button" className={`btn ${accent ? "acc" : "out"}`} aria-expanded={ask?.at === "send"} onClick={(e) => sendIt(e.currentTarget)}>
+          {W.SENT.yes}
+        </button>
+      </div>
+      {slot("send")}
+    </>
+  );
   const size = made ? W.size(made.files.reduce((s, f) => s + f.size, 0)) : "";
 
   // ---------- step 1 ----------
@@ -329,6 +444,8 @@ export function Claim({ view }: { view: ClaimView }) {
       </div>
       {fail}
     </Step>
+  ) : !draft ? (
+    <Step id="s1" lead="done" title={W.MAKE.made} />
   ) : (
     <Step id="s1" lead="next" title={stale ? W.MAKE.again : named ? W.MAKE.earlier : W.MAKE.title} text={making ? W.MAKE.making : stale ? W.MAKE.stale : named ? W.MAKE.earlierText : W.MAKE.text(view.billFiles)}>
       {view.naming && (
@@ -346,9 +463,24 @@ export function Claim({ view }: { view: ClaimView }) {
     </Step>
   );
 
-  // ---------- step 2 (part 1 ends at Save the files) ----------
+  // ---------- step 2 ----------
   const way = made ? wayFor(made.list) : "zip";
-  const step2 = made ? (
+  const step2 = !draft ? (
+    <Step id="s2" lead="done" title={W.sentOn(view.sent?.on ?? "")} text={view.status === "sent" ? W.daysAgo(view.sent?.days ?? 0) : undefined}>
+      {view.status === "sent" && (
+        <>
+          <div className="acts">
+            <button type="button" className="tbtn" aria-expanded={ask?.at === "back"} onClick={(e) => takeBack(e.currentTarget)}>
+              {W.TAKE_BACK}
+            </button>
+          </div>
+          {slot("back")}
+        </>
+      )}
+    </Step>
+  ) : later ? (
+    <Step id="s2" lead="later" title={W.SEND.title} text={W.SENT.already} />
+  ) : made ? (
     <Step id="s2" lead="next" title={W.SEND.title} text={<Say l={W.how(way, made.list.length, made.folder)} />}>
       <div className="acts">
         <button type="button" className={`btn ${saved ? "out" : "acc"}`} onClick={saveFiles}>
@@ -369,14 +501,35 @@ export function Claim({ view }: { view: ClaimView }) {
           <p className="fine">{W.holds(made.list.length - 1 - (made.mail ? 1 : 0), !!made.mail)}</p>
         )}
       </div>
-      <div className="sent">
-        <div className="lbl">{W.SENT.label}</div>
-        <p className="fine">{W.SENT.later}</p>
-      </div>
+      {question(!!saved)}
     </Step>
   ) : (
     <Step id="s2" lead="later" title={W.SEND.title} />
   );
+
+  // ---------- step 3 ----------
+  const lateDays = view.sent && view.sent.days > 45 ? view.sent.days : 0;
+  const step3 =
+    view.status === "sent" ? (
+      <Step id="s3" lead={lateDays ? "age" : "next"} title={W.MONEY} text={lateDays ? W.late(lateDays) : W.MONEY_TEXT}>
+        <div className="acts">
+          <button type="button" className="btn acc" aria-expanded={ask?.at === "money"} onClick={(e) => moneyIn(e.currentTarget)}>
+            {W.MONEY_BLOCK.button}
+          </button>
+        </div>
+        {slot("money")}
+      </Step>
+    ) : view.status === "done" && view.received ? (
+      short ? (
+        <Step id="s3" lead="low" title={<Say l={W.receivedOn(view.received.amount, view.received.on)} />} text={<Say l={W.short(view.received.amount, view.total)} />} />
+      ) : view.received.amount.paise > view.total.paise ? (
+        <Step id="s3" lead="done" title={<Say l={W.receivedOn(view.received.amount, view.received.on)} />} text={<Say l={W.more(view.received.amount, view.total)} />} />
+      ) : (
+        <Step id="s3" lead="done" title={W.MONEY_DONE(view.received.on)} text={<Say l={W.whole(view.received.amount)} />} />
+      )
+    ) : (
+      <Step id="s3" lead="later" title={W.MONEY} />
+    );
 
   return (
     <div className="home clm">
@@ -407,7 +560,11 @@ export function Claim({ view }: { view: ClaimView }) {
             {view.fund}
           </h1>
           {view.claimName && <span className="nm m">{view.claimName}</span>}
-          <span className="tag hol">{W.NOT_SENT}</span>
+          {draft ? (
+            <span className="tag hol">{W.NOT_SENT}</span>
+          ) : (
+            <span className="tag">{view.status === "sent" ? W.SENT_TAG : short ? <Say l={W.shortTag(short)} /> : W.RECEIVED_TAG}</span>
+          )}
         </div>
 
         <section className="c1" aria-label={W.TABLE.caption}>
@@ -421,7 +578,7 @@ export function Claim({ view }: { view: ClaimView }) {
                 {next}
               </a>
             )}
-            <Tube on={view.tube.on} all={view.tube.all} />
+            {draft && <Tube on={view.tube.on} all={view.tube.all} />}
           </div>
           <Bills
             view={view}
@@ -448,22 +605,26 @@ export function Claim({ view }: { view: ClaimView }) {
               );
             }}
           />
-          <p className="toff">
-            <button type="button" className="tbtn" aria-expanded={ask?.at === "off"} aria-controls="dslot" onClick={(e) => takeAllOff(e.currentTarget)}>
-              {W.TAKE_ALL_OFF}
-            </button>
-          </p>
-          <div className="fslot" id="dslot" data-at="off">
-            {ask?.at === "off" && <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />}
-            {error?.at === "off" && <Refused e={error} />}
-          </div>
+          {draft && (
+            <>
+              <p className="toff">
+                <button type="button" className="tbtn" aria-expanded={ask?.at === "off"} aria-controls="dslot" onClick={(e) => takeAllOff(e.currentTarget)}>
+                  {W.TAKE_ALL_OFF}
+                </button>
+              </p>
+              <div className="fslot" id="dslot" data-at="off">
+                {ask?.at === "off" && <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />}
+                {error?.at === "off" && <Refused e={error} />}
+              </div>
+            </>
+          )}
         </section>
 
         <div className={`c2${made ? " land" : ""}`}>
           <ol className="plate" id="steps" aria-label={W.STEPS}>
             {step1}
             {step2}
-            <Step id="s3" lead="later" title={W.MONEY} />
+            {step3}
           </ol>
           {made?.mail && <MailPlate mail={made.mail} copied={copied} onCopy={copy} />}
         </div>
@@ -506,13 +667,26 @@ export function Claim({ view }: { view: ClaimView }) {
   );
 }
 
+/** A day, today filled in, never a later one (the picker offers none; Go ahead checks it too). */
+const DayField = ({ id, label, value, min, max, bad, onChange }: { id: string; label: string; value: string; min?: string; max: string; bad: boolean; onChange(v: string): void }) => (
+  <>
+    <label className="lbl" htmlFor={id}>
+      {label}
+    </label>
+    <div className={`fld${bad ? " bad" : ""}`}>
+      <input id={id} name="on" type="date" min={min} max={max} value={value} aria-invalid={bad || undefined} aria-describedby="step-err" onChange={(e) => onChange(e.target.value)} />
+    </div>
+  </>
+);
+
 /** The spinner's place is kept while nothing is being made, so nothing beside it moves. */
 const Spin = ({ on }: { on: boolean }) => (on ? <i className="spin" role="img" aria-label={W.MAKE.working} /> : <i className="spin off" aria-hidden="true" />);
 
-function Step({ id, lead, title, text, children }: { id: string; lead: "done" | "next" | "later"; title: string; text?: ReactNode; children?: ReactNode }) {
+/** A step's lead: done (ok), next (the lit dot), later (a small dot), age (the money is late), low (it came short). */
+function Step({ id, lead, title, text, children }: { id: string; lead: "done" | "next" | "later" | "age" | "low"; title: ReactNode; text?: ReactNode; children?: ReactNode }) {
   return (
     <li className={`stp ${lead}`} id={id} tabIndex={-1}>
-      {lead === "done" ? <G n="ok" c="c-ok" /> : lead === "next" ? <i className="pilot" /> : <i className="dot" />}
+      {lead === "done" ? <G n="ok" c="c-ok" /> : lead === "next" ? <i className="pilot" /> : lead === "later" ? <i className="dot" /> : <G n={lead} c="c-low" />}
       <div>
         <h3 className="l1">{title}</h3>
         {text && <p className="l2">{text}</p>}
@@ -610,6 +784,7 @@ function Bills({ view, busy, onSeat, box, under }: { view: ClaimView; busy: bool
     return () => ro.disconnect();
   }, [measure]);
 
+  const record = view.status !== "draft"; // a sent or finished claim: its bills only, no seats, no rail, no band
   return (
     <div className="tw" ref={box}>
       {bands.length > 0 && (
@@ -619,17 +794,21 @@ function Bills({ view, busy, onSeat, box, under }: { view: ClaimView; busy: bool
           ))}
         </svg>
       )}
-      <table className="ctab" ref={table}>
+      <table className={`ctab${record ? " rec" : ""}`} ref={table}>
         <caption className="sr">{W.TABLE.caption}</caption>
         <thead>
           <tr>
-            <th className="cs" scope="col">
-              <span className="sr">{W.TABLE.seat}</span>
-            </th>
+            {!record && (
+              <th className="cs" scope="col">
+                <span className="sr">{W.TABLE.seat}</span>
+              </th>
+            )}
             <th className="cd" scope="col">
               {W.TABLE.date}
             </th>
-            <th scope="col">{W.TABLE.paidTo}</th>
+            <th className="cp" scope="col">
+              {W.TABLE.paidTo}
+            </th>
             <th className="ca" scope="col">
               {W.TABLE.amount}
             </th>
@@ -637,12 +816,12 @@ function Bills({ view, busy, onSeat, box, under }: { view: ClaimView; busy: bool
         </thead>
         <tbody>
           {view.rows.map((r) => (
-            <BillRow key={r.billId} r={r} busy={busy} onSeat={onSeat} under={under(r.billId)} />
+            <BillRow key={r.billId} r={r} busy={busy} onSeat={onSeat} under={under(r.billId)} record={record} />
           ))}
         </tbody>
         <tfoot>
           <tr>
-            <td className="cs" />
+            {!record && <td className="cs" />}
             <td className="cd" />
             <td className="cp">
               <div className="p1" id="sumline">
@@ -673,19 +852,21 @@ function Bills({ view, busy, onSeat, box, under }: { view: ClaimView; busy: bool
   );
 }
 
-function BillRow({ r, busy, onSeat, under }: { r: Row; busy: boolean; onSeat(r: Row, el: HTMLElement): void; under: ReactNode }) {
+function BillRow({ r, busy, onSeat, under, record }: { r: Row; busy: boolean; onSeat(r: Row, el: HTMLElement): void; under: ReactNode; record: boolean }) {
   return (
     <>
       <tr className={`lr${r.on ? "" : " off"}${r.block ? " b1" : ""}`} data-bill={r.billId}>
-        <td className="cs">
-          {r.block && !r.on ? (
-            <span className="seat na" role="img" aria-label={W.cantYet(r.ref)} />
-          ) : (
-            <button type="button" className={`seat${r.on ? " on" : ""}`} role="checkbox" aria-checked={r.on} aria-label={W.seatName(r.ref, r.whatFor)} aria-disabled={busy || undefined} onClick={(e) => !busy && onSeat(r, e.currentTarget)}>
-              <G n="tick" c="g10" />
-            </button>
-          )}
-        </td>
+        {!record && (
+          <td className="cs">
+            {r.block && !r.on ? (
+              <span className="seat na" role="img" aria-label={W.cantYet(r.ref)} />
+            ) : (
+              <button type="button" className={`seat${r.on ? " on" : ""}`} role="checkbox" aria-checked={r.on} aria-label={W.seatName(r.ref, r.whatFor)} aria-disabled={busy || undefined} onClick={(e) => !busy && onSeat(r, e.currentTarget)}>
+                <G n="tick" c="g10" />
+              </button>
+            )}
+          </td>
+        )}
         <td className="cd">{r.date}</td>
         <td className="cp">
           <div className="p1">

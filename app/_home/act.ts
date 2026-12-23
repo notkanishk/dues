@@ -113,7 +113,7 @@ export const fingerprintOf = (lines: readonly W.Line[], commands: readonly AnyCo
 export type Ran =
   | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
   | { readonly state: "done"; readonly events: Events; readonly refs: W.Refs; readonly past: W.Line[] }
-  | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string };
+  | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string; readonly billIds?: readonly string[] };
 
 /**
  * Home's server path, which bill review runs too (round 2, 23 Dec): the commands (one, or a step of several) are previewed
@@ -136,8 +136,14 @@ export async function previewThenExecute(books: Books, actor: Actor, commands: r
   return { state: "done", events, refs, past: word(commands, r.each, refs, "past", name) };
 }
 
-type Refused = { readonly reason: string; readonly field?: string; readonly detail?: string };
-const refusedOf = (r: { reason: string; field?: string; detail?: string }): Refused => ({ reason: r.reason, ...(r.field ? { field: r.field } : {}), ...(r.detail ? { detail: r.detail } : {}) });
+type Refused = { readonly reason: string; readonly field?: string; readonly detail?: string; readonly billIds?: readonly string[] };
+/** billIds: the bills a refusal names, so a page can say which. */
+const refusedOf = (r: { reason: string; field?: string; detail?: string; billIds?: readonly string[] }): Refused => ({
+  reason: r.reason,
+  ...(r.field ? { field: r.field } : {}),
+  ...(r.detail ? { detail: r.detail } : {}),
+  ...(r.billIds ? { billIds: r.billIds } : {}),
+});
 /** How a caller words a step's events (the payment page words its own payment's changes). */
 export type Word = (commands: readonly AnyCommand[], each: readonly { readonly events: Events }[], refs: W.Refs, tense: W.Tense, name: string | null) => W.Line[];
 /** Each command's changes beyond itself, in order. */

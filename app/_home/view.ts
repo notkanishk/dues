@@ -37,7 +37,8 @@ export type AdvanceView = { readonly fundId: string; readonly fund: string; read
 export type WaitRow = { readonly key: string; readonly href?: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
 /** key: the fund. claimId: its claim being prepared, which "Prepare claim" opens as it is; prepare: without one, whether a claim can be made now. */
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null; readonly claimId: string | null; readonly prepare: boolean };
-export type SentRow = { readonly key: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
+/** href: the claim's own page. */
+export type SentRow = { readonly key: string; readonly href: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
 export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
 export type HomeView = {
   readonly name: string;
@@ -64,7 +65,7 @@ export type Raw = {
   readonly claims: ReadonlyMap<string, ClaimRead>;
 };
 
-const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+export const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 const dayMonth = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 export const shortDate = (d: string) => dayMonth.format(new Date(`${d}T00:00:00Z`));
 const totalOf = (m: readonly (Money | null | undefined)[]) => sum(m.filter((x): x is Money => !!x));
@@ -198,7 +199,7 @@ export function homeView(raw: Raw): HomeView {
         case "invoice_waiting":
           return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days), payHref(i.expenseId), i.days);
         case "claim_unpaid":
-          return row(i.claimId, "late", "age", W.NEED.claimUnpaid(raw.claims.get(i.claimId)?.label ?? i.reference, i.days), {}, i.days);
+          return row(i.claimId, "late", "age", W.NEED.claimUnpaid(raw.claims.get(i.claimId)?.label ?? i.reference, i.days), { href: `/claims/${i.claimId}` }, i.days);
         default:
           return []; // the Everyone view's admin items never reach an "own" read
       }
@@ -261,7 +262,7 @@ export function homeView(raw: Raw): HomeView {
     const claim = raw.claims.get(c.claimId);
     if (!claim) return [];
     const on = claim.submittedOn ?? raw.today;
-    return [{ key: c.claimId, fundId: claim.fundId, label: claim.label, days: days(on, raw.today), line: W.sentFrom(fundName.get(claim.fundId) ?? "", claim.bills), amount: claim.total, exact: claim.exact ?? claim.total, on: shortDate(on) }];
+    return [{ key: c.claimId, href: `/claims/${c.claimId}`, fundId: claim.fundId, label: claim.label, days: days(on, raw.today), line: W.sentFrom(fundName.get(claim.fundId) ?? "", claim.bills), amount: claim.total, exact: claim.exact ?? claim.total, on: shortDate(on) }];
   });
 
   const advances = raw.advances.flatMap((a): AdvanceView[] => {

@@ -239,6 +239,20 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       const purpose = e.purposeId && refs.purpose(e.purposeId);
       return purpose ? [t(tense, `It goes under ${purpose}.`, `It went under ${purpose}.`)] : null;
     }
+    // A claim's own events (claim page part 2): plain words, never draft, submit, recall or line.
+    case "ClaimCreated": return line([t(tense, "Your next claim starts.", "Your next claim started.")]);
+    case "ClaimDiscarded": return line([t(tense, "This claim goes.", "This claim is gone.")]);
+    case "DraftClaimRemoved": return line([t(tense, "Your next claim has no bills left, so it goes.", "Your next claim had no bills left, so it is gone.")]);
+    case "ClaimSubmitted": return line(["Claim ", refPart(e.name), t(tense, " moves to Sent, waiting for money.", " is sent, waiting for money.")]);
+    case "ClaimRecalled": return line([t(tense, "It goes back to not sent, so you can change its bills.", "It went back to not sent, so you can change its bills.")]);
+    case "ClaimReimbursed": return line([amountPart(e.received), t(tense, " comes in, and the claim is finished.", " came in, and the claim is finished.")]);
+    case "BillReimbursed": return line([B(e.billId), t(tense, " is marked Money received.", " was marked Money received.")]);
+    case "PaidMoreSent": return line([B(e.billId), t(tense, " goes at what you paid, ", " went at what you paid, "), amountPart(e.amount), " more than its bill."]);
+    case "CoverSent": return line([B(e.billId), t(tense, " goes ", " went "), amountPart(e.amount), " less: that much is already claimed with no bill."]);
+    case "RefundClaimedNet": return line([E(e.expenseId), t(tense, " is claimed less its refund from now on.", " is now claimed less its refund.")]);
+    case "RefundWrittenOff": return line([t(tense, "Dues stops waiting for the ", "Dues stopped waiting for the "), amountPart(e.amount), " refund."]); // #115
+    case "ExpenseRemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed: its payment is closed."]);
+    case "RemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed."]); // #116
     // the answer's own event, or one the line above already says
     case "PaybackOfferCleared": case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "ExpenseCorrected": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
       return null;

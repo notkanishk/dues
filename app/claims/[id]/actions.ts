@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homeActor, homeBooks } from "@/app/_home/load";
+import { DEFAULT_TIME_ZONE, todayIn } from "@/src/books/core";
 import { claimants } from "@/src/claimants";
 import type { PackageDeps } from "@/src/claim-package/claim-package";
 import { gotenberg } from "@/src/gotenberg/gotenberg";
@@ -13,11 +14,18 @@ import type { TextLayer } from "@/src/reading/pdfium-text-layer";
 import { type ClaimResult, claimAct, type DetailsResult, type Prepared, prepareClaim, saveDetails } from "./act";
 import { type Made, makeFiles } from "./files";
 
-/** The claim page's one way to change its bills: the signed-in person, on their own claim (claimId, the address's). */
-export async function act(claimId: string, command: unknown, fingerprint?: string, key?: string): Promise<ClaimResult> {
+/**
+ * The claim page's one way to change its claim: the signed-in person, on their own claim (claimId, the address's). made:
+ * the digest of the files made on this visit, for "Yes, I sent it"; today is the person's own.
+ */
+export async function act(claimId: string, command: unknown, fingerprint?: string, key?: string, made?: string | null): Promise<ClaimResult> {
   const actor = await homeActor();
   if (typeof claimId !== "string") return { ok: false };
-  return claimAct(homeBooks(), actor, claimId, command, typeof fingerprint === "string" ? fingerprint : undefined, typeof key === "string" ? key : undefined);
+  const today = todayIn((await claimants().profile(actor)).timeZone ?? DEFAULT_TIME_ZONE, new Date());
+  return claimAct(homeBooks(), actor, claimId, command, typeof fingerprint === "string" ? fingerprint : undefined, typeof key === "string" ? key : undefined, {
+    today,
+    made: typeof made === "string" ? made : null,
+  });
 }
 
 /** Home's "Prepare claim" for one fund of the person's own. */

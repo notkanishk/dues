@@ -11,7 +11,10 @@ export const SPOKEN = "Claim from ";
 export const NOT_SENT = "Not sent yet";
 export const CLAIM_TOTAL = "Claim total";
 export const roundedUp = (exact: Money): Line => [amountPart(exact), " rounded up to the rupee"];
-export const NEXT = { make: "Next: make the files", save: "Next: save the files" };
+export const NEXT = { make: "Next: make the files", save: "Next: save the files", send: "Next: say when you sent it", money: "Next: mark the money received" };
+export const SENT_TAG = "Sent, waiting for money";
+export const RECEIVED_TAG = "Money received";
+export const shortTag = (short: Money): Line => ["Money received, ", amountPart(short), " short"];
 
 // ---- The bills ----
 export const TABLE = { caption: "Bills on this claim", seat: "On this claim", date: "Date", paidTo: "Paid to", amount: "Amount" };
@@ -57,8 +60,69 @@ export const naming = (name: string, previous: string | null): Line =>
   previous ? ["This claim's name changes from ", refPart(previous), " to ", refPart(name), "."] : ["This claim gets the name ", refPart(name), "."];
 export const SEND = { title: "Send them yourself", save: "Save the files" };
 export const MONEY = "Mark the money received";
-/** Step 2's question, not yet available in part 1: a quiet line, no button. */
-export const SENT = { label: "Did you send it?", later: "Once you have sent it, you will mark it sent here. Not ready yet." };
+/** Step 2's question (part 2): "Yes, I sent it" asks the day, lists what also happens, then Go ahead. */
+export const SENT = {
+  label: "Did you send it?",
+  yes: "Yes, I sent it",
+  title: "You sent it",
+  on: "Sent on",
+  /** A later visit (claim named, no files made on this one): step 1 is next, and this says why (polish 23 Dec, decided). */
+  already: "Already sent them? Make the files again here, then say so.",
+};
+/** A date field's one error: never a later day. */
+export const LATER_DAY = "Choose today or an earlier day.";
+/** Money received's day: never before the claim was sent. */
+export const beforeSent = (on: string) => `It was sent ${on}. Choose that day or a later one.`;
+// ---- Sent, and the money (part 2) ----
+export const sentOn = (on: string) => `Sent ${on}`;
+export const daysAgo = (days: number) => (days === 0 ? "Today." : `${n(days, "day")} ago.`);
+export const TAKE_BACK = "Take back";
+export const takeBackTitle = (name: string) => `Take claim ${name} back to change it?`; // #82
+export const SEND_AGAIN = "Send it again after you change it.";
+export const MONEY_TEXT = "When it reaches your account.";
+export const late = (days: number) => `No money after ${days} days. Ask Finance, then mark it here.`;
+export const MONEY_BLOCK = { button: "Money received", on: "Received on", amount: "How much came", first: "Type how much came first." };
+/** The difference between what came and the claim, said before Go ahead (warn, never block). */
+export const moneyDiff = (received: Money, total: Money): Line | null => {
+  const d = received.paise - total.paise;
+  if (!d) return null;
+  const by = amountPart({ ...total, paise: Math.abs(d) });
+  return d < 0 ? [by, " less than the ", amountPart(total), " claim. Dues does not keep track of the ", by, "."] : [by, " more than the ", amountPart(total), " claim."];
+};
+export const billsMarked = (count: number, past: boolean): Line => [
+  count === 1 ? `Its bill ${past ? "was" : "is"} marked Money received.` : `Its ${count} bills ${past ? "were" : "are"} marked Money received.`,
+];
+export const CANT_CHANGE = "This can't be changed in Dues afterwards.";
+/** The finished claim's step 3. */
+export const receivedOn = (amount: Money, on: string): Line => [amountPart(amount), ` received ${on}`];
+export const MONEY_DONE = (on: string) => `Money received ${on}`;
+export const whole = (amount: Money): Line => [amountPart(amount), ", the whole claim. Nothing for you to do."];
+export const short = (received: Money, total: Money): Line => {
+  const by = amountPart({ ...total, paise: total.paise - received.paise });
+  return [by, " less than the ", amountPart(total), " you claimed. Dues does not keep track of the ", by, ". Ask Finance about it."];
+};
+export const more = (received: Money, total: Money): Line => [amountPart({ ...total, paise: received.paise - total.paise }), " more than the ", amountPart(total), " you claimed."];
+// ---- Yes, I sent it: also happens, and its refusals ----
+export const billsFixed = (count: number): Line => [`${count === 1 ? "Its bill" : `Its ${count} bills`} can't change until the money comes or you take the claim back.`];
+export const NAME_FIXED = "Its name is fixed from now on.";
+export const UNTIL_MONEY = "Nothing for you to do until it comes.";
+export const keepsName = (past: boolean): Line => [past ? "It kept its name." : "It keeps its name."];
+/** Take back: a next claim of the same fund joins this one, and goes. */
+export const comesOver = (refs: readonly string[], fund: string, past: boolean): Line => [
+  ...(refs.length === 1 ? [refPart(refs[0]!), past ? " came over" : " comes over"] : [`${refs.length} bills ${past ? "came" : "come"} over`]),
+  ` from your next claim from ${fund}, ${past ? "which is gone" : "which then goes"}.`,
+];
+export const offThis = (ref: string, past: boolean): Line => [refPart(ref), past ? " came off this claim." : " comes off this claim."];
+/** A line of this claim whose amount moves (#110 in this claim's terms: never "your next claim" on its own page). */
+export const lineMoves = (ref: string, from: Money, to: Money, past: boolean): Line => [refPart(ref), past ? " on this claim changed from " : " on this claim changes from ", amountPart(from), " to ", amountPart(to), "."];
+export const SEND_REFUSED = {
+  makeFirst: "Make the files first, then send them.",
+  changed: "The bills changed since the files were made. Make the files again, then send them.",
+  toCheck: (refs: readonly string[]) =>
+    refs.length === 1
+      ? `Bill ${refs[0]} isn't checked yet, so the claim can't be sent. Check it, or take it off this claim.`
+      : `Bills ${list(refs)} aren't checked yet, so the claim can't be sent. Check them, or take them off this claim.`,
+};
 export const YOUR_DETAILS = "Your details";
 /** Fine under Save the files: what it saves. */
 export const holds = (files: number, mail: boolean) => `The form, ${n(files, "bill file")}${mail ? " and mail.txt" : ""}.`;

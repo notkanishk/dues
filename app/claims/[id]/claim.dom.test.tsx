@@ -12,7 +12,7 @@ import type { ClaimView, Row } from "./view";
 import * as W from "./words";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const calls: { command: Record<string, unknown>; fingerprint?: string; key?: string }[] = [];
+const calls: { command: Record<string, unknown>; fingerprint?: string; key?: string; made?: string | null }[] = [];
 /** An Error stands for an answer lost on the way back. */
 const answers: (ClaimResult | Error)[] = [];
 let built: Made = { ok: false, said: "x" };
@@ -20,8 +20,8 @@ const pushed: string[] = [];
 let refreshed = 0;
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => void refreshed++, push: (to: string) => pushed.push(to) }) }));
 vi.mock("./actions", () => ({
-  act: async (_id: string, command: Record<string, unknown>, fingerprint?: string, key?: string) => {
-    calls.push({ command, fingerprint, key });
+  act: async (_id: string, command: Record<string, unknown>, fingerprint?: string, key?: string, made?: string | null) => {
+    calls.push({ command, fingerprint, key, made });
     const a = answers.shift() ?? { ok: false };
     if (a instanceof Error) throw a;
     return a;
@@ -36,7 +36,7 @@ const row = (i: number, more: Partial<Row> = {}): Row => ({
   noBill: false, remark: null, amount: rs(100 * i), on: true, over: false, block: null, ...more,
 });
 const view = (rows: Row[] = [row(1), row(2)]): ClaimView => ({
-  id: "c-1", name: "Kim Possible", fund: "Makerspace", claimName: null, naming: null, total: rs(300), exact: rs(300), rows,
+  id: "c-1", status: "draft", today: "2026-12-23", sent: null, received: null, name: "Kim Possible", fund: "Makerspace", claimName: null, naming: null, total: rs(300), exact: rs(300), rows,
   on: rows.filter((r) => r.on).length, off: rows.filter((r) => !r.on).length, notOn: null, tube: { on: 30_000, all: 30_000 }, billFiles: 2,
   profile: { fullName: "Kim Possible", employeeCode: "KP1", designation: "Agent" }, linesDigest: "d1",
 });
@@ -257,13 +257,17 @@ describe("the files", () => {
     await reread(view([row(1), row(2, { block: { reason: "check", words: "Dues read this bill. Check it first.", link: "Check the bill", href: "/bills/review?bill=B-2" } })]));
     expect(host.querySelector("#files-h")).toBeNull();
   });
-  it("step 2 asks Did you send it? only as not yet available: a quiet line, no button", async () => {
+  it("step 2 asks Did you send it? with Yes, I sent it, outline until the files are saved; none once the bills changed", async () => {
     const host = await mount(view());
     await makeFiles(host);
     const s2 = host.querySelector("#s2")!;
     expect(s2.textContent).toContain(W.SENT.label);
-    expect(s2.textContent).toContain(W.SENT.later);
-    expect([...s2.querySelectorAll("button")].map((b) => b.textContent)).toEqual([W.SEND.save]);
+    const yes = button(host, W.SENT.yes)!;
+    expect(yes.className).toContain("out");
+    await click(button(host, W.SEND.save)!);
+    expect(button(host, W.SENT.yes)!.className).toContain("acc");
+    await reread({ ...view(), linesDigest: "d2" });
+    expect(button(host, W.SENT.yes)).toBeUndefined();
   });
   it("a profile refusal says what is missing and opens Your details for the form", async () => {
     const host = await mount(view());
@@ -306,5 +310,166 @@ describe("Save the files: the way is chosen by what the device can do", () => {
     Object.assign(window, { showDirectoryPicker: async () => { throw new Error("AbortError"); } });
     await click(button(host, W.SEND.save)!);
     expect(host.querySelector("#saved")!.textContent).toContain(W.NOT_SAVED);
+  });
+});
+
+const sentLines = [["Claim MS/1 moves to Sent, waiting for money."], ["Its 2 bills can't change until the money comes or you take the claim back."], ["Its name is fixed from now on."]] as HW.Line[];
+const sent = (more: Partial<ClaimView> = {}): ClaimView => ({ ...view(), status: "sent", claimName: "MS/1", sent: { on: "4 Dec", days: 19, day: "2026-12-04" }, ...more });
+const field = (host: HTMLElement, id: string) => host.querySelector<HTMLInputElement>(`#${id}`)!;
+const type = (input: HTMLInputElement, value: string) =>
+  run(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+describe("Yes, I sent it", () => {
+  it("12: asks the day (today, no later day offered), lists what also happens, sends nothing before Go ahead; SubmitClaim carries the chosen day and the made files", async () => {
+    const host = await mount(view());
+    await makeFiles(host);
+    answers.push({ ok: true, state: "preview", lines: sentLines, fingerprint: "fp" });
+    const yes = button(host, W.SENT.yes)!;
+    const box = yes.getBoundingClientRect();
+    await click(yes);
+    expect(calls).toHaveLength(1);
+    const on = field(host, "send-on");
+    expect([on.value, on.max, document.activeElement]).toEqual(["2026-12-23", "2026-12-23", on]);
+    expect(host.querySelector('[data-at="send"]')!.textContent).toContain("Its name is fixed from now on.");
+    expect(button(host, W.SENT.yes)!.getBoundingClientRect()).toEqual(box);
+    await type(on, "2026-12-24");
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(calls).toHaveLength(1); // a later day: nothing sent
+    expect(host.querySelector('[data-at="send"]')!.textContent).toContain(W.LATER_DAY);
+    await type(on, "2026-12-20");
+    // the books preview the new day with the same lines, so it runs
+    answers.push({ ok: true, state: "preview", lines: sentLines, fingerprint: "fp2" }, { ok: true, state: "done", lines: [["Claim MS/1 is sent, waiting for money."]], gone: false });
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(calls.slice(1).map((c) => [c.command, c.fingerprint])).toEqual([
+      [{ type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-12-20" }, "fp"],
+      [{ type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-12-20" }, "fp2"],
+    ]);
+    expect(calls[1].key).toBe(calls[2].key);
+    expect(calls.map((c) => c.made)).toEqual(["d1", "d1", "d1"]); // the made files' digest goes with every press
+    expect(live(host)).toContain("Claim MS/1 is sent, waiting for money.");
+    expect(host.querySelector("#files-h")).toBeNull();
+  });
+  it("a later visit (named, no files made on this one): step 1 is next with the accent Make the files; no Yes, I sent it until the files are made", async () => {
+    const host = await mount({ ...view(), claimName: "MS/1" });
+    const s1 = host.querySelector("#s1")!;
+    expect(s1.className).toContain("next");
+    expect(button(host, W.MAKE.button)!.className).toContain("acc");
+    expect(host.querySelector(".jump")?.textContent ?? "").not.toContain(W.NEXT.send);
+    const s2 = host.querySelector("#s2")!;
+    expect(s2.className).toContain("later");
+    expect(s2.textContent).toContain(W.SENT.already);
+    expect(button(host, W.SENT.yes)).toBeUndefined();
+    await makeFiles(host);
+    expect(button(host, W.SENT.yes)!.className).toContain("out");
+    expect(button(host, W.SEND.save)!.className).toContain("acc");
+  });
+});
+
+describe("a sent claim", () => {
+  it("15: a calm record: no seat, tube, rail or Take all bills off; its day; Take back and Money received", async () => {
+    const host = await mount(sent());
+    expect(host.querySelector(".seat, .tube, .rail, .toff")).toBeNull();
+    expect(host.querySelector(".tag")!.textContent).toBe(W.SENT_TAG);
+    expect(host.querySelector("#s2")!.textContent).toContain("Sent 4 Dec19 days ago.");
+    expect(button(host, W.TAKE_BACK)).toBeDefined();
+    expect(button(host, W.MONEY_BLOCK.button)).toBeDefined();
+    expect(button(host, W.MAKE.button)).toBeUndefined();
+    expect(host.textContent).not.toMatch(/undo/i);
+    // "Paid to" heads the names on their own inset (polish 1)
+    expect([...host.querySelectorAll("thead th")].find((t) => t.textContent === W.TABLE.paidTo)!.className).toBe("cp");
+  });
+  it("more than 45 days: step 3 says the money is late", async () => {
+    const host = await mount(sent({ sent: { on: "1 Nov", days: 52, day: "2026-11-01" } }));
+    expect(host.querySelector("#s3")!.textContent).toContain(W.late(52));
+  });
+  it("13: Take back, titled with the claim's name, lists the preview's lines and runs only with Go ahead; then step 1 is next and no Yes, I sent it shows", async () => {
+    const lines = [["It goes back to not sent, so you can change its bills."], ["It keeps its name."], [W.SEND_AGAIN]] as HW.Line[];
+    answers.push({ ok: true, state: "preview", lines, fingerprint: "fp" });
+    const host = await mount(sent());
+    const tb = button(host, W.TAKE_BACK)!;
+    await click(tb);
+    expect(calls).toHaveLength(1);
+    expect(tb.getAttribute("aria-expanded")).toBe("true");
+    const block = host.querySelector('[data-at="back"]')!;
+    expect(block.querySelector(".at")!.textContent).toBe("Take claim MS/1 back to change it?");
+    expect(block.textContent).toContain(W.SEND_AGAIN);
+    expect(live(host)).toBe(`Take claim MS/1 back to change it? ${HW.ALSO}: It goes back to not sent, so you can change its bills. It keeps its name. Send it again after you change it.`);
+    answers.push({ ok: true, state: "done", lines, gone: false });
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(calls[1]).toMatchObject({ command: { type: "RecallClaim", claimId: "c-1" }, fingerprint: "fp" });
+    await reread({ ...view(), claimName: "MS/1" }); // the page read again: a named claim being prepared, no files in hand
+    expect(host.querySelector("#s1")!.className).toContain("next");
+    expect(button(host, W.SENT.yes)).toBeUndefined();
+    expect(host.querySelector("#s2")!.textContent).toContain(W.SENT.already);
+  });
+  it("14: Money received: the total filled in; under it, the short line live for what is typed; nothing or zero says Type how much came first and sends nothing", async () => {
+    const own = [W.billsMarked(2, false), [W.CANT_CHANGE]] as HW.Line[];
+    answers.push({ ok: true, state: "preview", lines: own, fingerprint: "fp" });
+    const host = await mount(sent());
+    await click(button(host, W.MONEY_BLOCK.button)!);
+    const amt = field(host, "money-amt");
+    expect(amt.value).toBe("300.00");
+    const block = () => host.querySelector('[data-at="money"]')!.textContent!;
+    expect(block()).not.toContain("less than");
+    await type(amt, "250");
+    expect(block()).toContain("₹50.00 less than the ₹300.00 claim. Dues does not keep track of the ₹50.00.");
+    expect(block()).toContain(W.CANT_CHANGE);
+    await type(amt, "");
+    // emptying the field to retype changes nothing but the difference line: no red edge, no sentence
+    expect(block()).not.toContain(W.MONEY_BLOCK.first);
+    expect(amt.closest(".fld")!.className).not.toContain("bad");
+    await type(amt, "0");
+    const go = button(host, HW.GO_AHEAD)!;
+    const box = go.getBoundingClientRect();
+    await click(go);
+    expect(calls).toHaveLength(1);
+    // after the press: the sentence under Go ahead, the field marked and focused, Go ahead where it was
+    const err = host.querySelector("#step-err")!;
+    expect(err.textContent).toBe(W.MONEY_BLOCK.first);
+    expect(go.compareDocumentPosition(err) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect([amt.getAttribute("aria-invalid"), amt.getAttribute("aria-describedby"), document.activeElement]).toEqual(["true", "step-err", amt]);
+    expect(button(host, HW.GO_AHEAD)!.getBoundingClientRect()).toEqual(box);
+    await type(amt, "250");
+    answers.push({ ok: true, state: "preview", lines: [W.moneyDiff(rs(250), rs(300))!, ...own], fingerprint: "fp2" }, { ok: true, state: "done", lines: own, gone: false });
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(calls.at(-1)).toMatchObject({ command: { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-23", amount: rs(250) }, fingerprint: "fp2" });
+  });
+  it("a received day before the sent day: said under Go ahead in plain words; nothing is sent", async () => {
+    answers.push({ ok: true, state: "preview", lines: [[W.CANT_CHANGE]], fingerprint: "fp" });
+    const host = await mount(sent());
+    await click(button(host, W.MONEY_BLOCK.button)!);
+    const on = field(host, "money-on");
+    expect(on.min).toBe("2026-12-04");
+    await type(on, "2026-12-03");
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(calls).toHaveLength(1);
+    expect(host.querySelector("#step-err")!.textContent).toBe("It was sent 4 Dec. Choose that day or a later one.");
+    expect([on.getAttribute("aria-invalid"), document.activeElement]).toEqual(["true", on]);
+  });
+  it("more than the total says so plainly before Go ahead, and Go ahead still works (warn, never block)", async () => {
+    answers.push({ ok: true, state: "preview", lines: [[W.CANT_CHANGE]], fingerprint: "fp" });
+    const host = await mount(sent());
+    await click(button(host, W.MONEY_BLOCK.button)!);
+    await type(field(host, "money-amt"), "310");
+    expect(host.querySelector('[data-at="money"]')!.textContent).toContain("₹10.00 more than the ₹300.00 claim.");
+    expect(button(host, HW.GO_AHEAD)!.getAttribute("aria-disabled")).toBeNull();
+  });
+});
+
+describe("a finished claim", () => {
+  it("15, paid short: the short tag, the low glyph and the short sentence; no button at all", async () => {
+    const host = await mount(sent({ status: "done", received: { on: "23 Dec", amount: rs(250) } }));
+    expect(host.querySelector(".tag")!.textContent).toBe("Money received, ₹50.00 short");
+    expect(host.querySelector("#s3")!.textContent).toBe("₹250.00 received 23 Dec₹50.00 less than the ₹300.00 you claimed. Dues does not keep track of the ₹50.00. Ask Finance about it.");
+    expect(host.querySelector("#s3 .c-low")).not.toBeNull();
+    expect([...host.querySelectorAll(".page button")].filter((b) => !b.closest(".bar"))).toHaveLength(0);
+  });
+  it("the whole claim: Money received, and nothing for you to do", async () => {
+    const host = await mount(sent({ status: "done", received: { on: "23 Dec", amount: rs(300) } }));
+    expect(host.querySelector(".tag")!.textContent).toBe(W.RECEIVED_TAG);
+    expect(host.querySelector("#s3")!.textContent).toBe("Money received 23 Dec₹300.00, the whole claim. Nothing for you to do.");
   });
 });

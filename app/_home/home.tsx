@@ -478,7 +478,9 @@ export function Home({ view }: { view: HomeView }) {
                   <span className="dy">{r.days === 1 ? W.DAY : W.DAYS}</span>
                 </div>
                 <div>
-                  <h3 className="l1">{r.label}</h3>
+                  <h3 className="l1">
+                    <a href={r.href}>{r.label}</a>
+                  </h3>
                   <p className="l2">{r.line}</p>
                 </div>
                 <div className="rt-r">
