@@ -4,6 +4,7 @@
 // here, in the past tense, from what Books says it did.
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { AnyCommand } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
 import type { Books, ExpenseRead, HomeCommand } from "./view";
@@ -53,18 +54,23 @@ type EventType = W.ChangeEvent["type"];
  * payment (UndoAttach, whose cuts come from its notice), the link or the "same payment" taken back, a sheet's new payment.
  * An answer's own events are changeLine's to drop.
  */
-const ITSELF: Partial<Record<HomeCommand["type"], readonly EventType[]>> = {
+const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
   UndoAttach: ["DocumentUnlinked", "BillDocumentDetached", "BillWithdrawn", "ExpectedBillReopened", "ExpectedBillReduced", "ExpectedBillIncreased", "BillCancelled", "OrderRefCleared", "ExpenseLogged", "BillAdded"],
   UndoPaybackLink: ["DocumentReturned", "BillMergeUndone", "PaybackLinkUndone"],
   UndoKeepWhich: ["BillMoveFromDuplicateUndone", "BillMergeAsDuplicateUndone", "ProofMoveFromDuplicateUndone", "DuplicateReopened"],
   LogExpense: ["BillAdded"],
   LogNoBillEntry: ["BillAdded"],
+  // bill review's (its own screen says them): a value set, confirmed or reopened
+  CorrectBill: ["BillCorrected", "FieldsConfirmed", "FieldsUnconfirmed"],
+  ConfirmFields: ["FieldsConfirmed"],
+  UnconfirmFields: ["FieldsUnconfirmed"],
+  MarkNotOnBill: ["BillCorrected", "FieldsConfirmed"],
 };
 
-/** What a command changes beyond itself, one line per event, in the tense asked. */
-export function changesBeyond(command: HomeCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null, every = false): W.Line[] {
+/** What a command changes beyond itself, one line per event, in the tense asked. amounts: each Bill's amount as the events
+ *  move it, from what it was before; a step's commands share one, so the second move of a Bill starts where the first left it. */
+export function changesBeyond(command: AnyCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null, every = false, amounts = new Map<string, Money | null>()): W.Line[] {
   const itself = every ? [] : (ITSELF[command.type] ?? []);
-  const amounts = new Map<string, Money | null>(); // each Bill's amount as the events move it, from what it was before
   return events.flatMap((e) => {
     let was: Money | null = null;
     // A bill that waits again waits from nothing: its next move says how much it now waits for.
@@ -97,7 +103,41 @@ async function nameFor(books: Books, actor: Actor, billId: string) {
   return (item && "paidBackBy" in item ? item.paidBackBy : item && "heldBy" in item ? item.heldBy : null) ?? null;
 }
 
-const fingerprintOf = (lines: readonly W.Line[]) => createHash("sha256").update(JSON.stringify(lines)).digest("base64url");
+export const fingerprintOf = (lines: readonly W.Line[]) => createHash("sha256").update(JSON.stringify(lines)).digest("base64url");
+
+export type Ran =
+  | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
+  | { readonly state: "done"; readonly events: Events; readonly refs: W.Refs; readonly past: W.Line[] }
+  | { readonly state: "refused"; readonly reason: string; readonly field?: string };
+
+/**
+ * Home's server path, which bill review runs too (round 2, 23 Dec): the commands (one, or a step of several) are previewed
+ * in one transaction, the changes beyond them worded and fingerprinted; they execute, all or none in one transaction, only
+ * when the fingerprint brought back matches what the books preview now, and then say the same changes in the past tense.
+ * A preview with no lines has its fingerprint too: nothing runs without one. extra: lines the caller adds to the preview.
+ */
+export async function previewThenExecute(books: Books, actor: Actor, commands: readonly AnyCommand[], fingerprint: string | undefined, key?: string, extra: readonly W.Line[] = [], name: string | null = null): Promise<Ran> {
+  const p = await books.previewAll(actor, commands);
+  if (!p.ok) return { state: "refused", ...refusedOf(p) };
+  const before = await refsFor(books, actor, p.each.flatMap((r) => r.events));
+  const also = [...wordAll(commands, p.each, before, "now", name), ...extra];
+  const now = fingerprintOf(also);
+  if (fingerprint !== now) return { state: "preview", lines: also, fingerprint: now };
+  const r = await books.executeAll(actor, commands, key ? { idempotencyKey: key } : {});
+  if (!r.ok) return { state: "refused", ...refusedOf(r) };
+  const events = r.each.flatMap((x) => x.events);
+  // what each Bill waited for is read before the change, so the past lines say by how much it moved
+  const refs = { ...(await refsFor(books, actor, events)), billAmount: before.billAmount };
+  return { state: "done", events, refs, past: wordAll(commands, r.each, refs, "past", name) };
+}
+
+type Refused = { readonly reason: string; readonly field?: string };
+const refusedOf = (r: { reason: string; field?: string }): Refused => ({ reason: r.reason, ...(r.field ? { field: r.field } : {}) });
+/** Each command's changes beyond itself, in order. */
+function wordAll(commands: readonly AnyCommand[], each: readonly { readonly events: Events }[], refs: W.Refs, tense: W.Tense, name: string | null) {
+  const amounts = new Map<string, Money | null>();
+  return commands.flatMap((c, i) => changesBeyond(c, each[i]!.events, refs, tense, name, false, amounts));
+}
 
 /**
  * Preview, then (only with the fingerprint of the preview the books give now) execute. No fingerprint, or one that no
@@ -145,22 +185,16 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     }
   }
 
-  const p = await books.preview(actor, command);
-  if (!p.ok) return { ok: false };
-  const before = await refsFor(books, actor, p.events);
-  const also = changesBeyond(command, p.events, before, "now", name);
+  let extra: W.Line[] = [];
   if (notice?.notice === "invoice_added" && notice.onUndo.length) {
     const refs = await readExpenses(books, actor, [notice.expenseId]);
-    also.push(...notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null)));
+    extra = notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null));
   }
-  const now = fingerprintOf(also);
-  if (fingerprint !== now) return { ok: true, state: "preview", lines: also, fingerprint: now };
-
-  const r = await books.execute(actor, command, key ? { idempotencyKey: key } : {});
-  if (!r.ok) return { ok: false };
-  // What each Bill waited for is read before the change, so the past lines say by how much it moved.
-  const refs = { ...(await refsFor(books, actor, r.events)), billAmount: before.billAmount };
-  const past = changesBeyond(command, r.events, refs, "past", name);
+  const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name);
+  if (ran.state === "refused") return { ok: false };
+  if (ran.state === "preview") return { ok: true, ...ran };
+  const { events, refs, past } = ran;
+  const r = { events };
   const end: W.Line = [W.NOTHING];
   switch (command.type) {
     case "AnswerPaybackLink":

@@ -1976,6 +1976,79 @@ describe("CorrectBill and ConfirmDiffers", () => {
     expect(run(documented(), confirm).decision).toEqual({ ok: false, reason: "invalid_transition" });
     expect(run(documented(), { ...confirm, billId: "b-9" }).decision).toEqual({ ok: false, reason: "not_found" });
   });
+
+  // Bill review's commands on real bills (23 Dec 2026): seller and GSTIN, set without confirming, Not on the bill, undo a confirm.
+  it("corrects the seller and GSTIN: saved, differing from the document, and confirmed", () => {
+    const { decision, slice } = run(documented(), correct({ vendor: "Duckburg Components Pvt Ltd", gstin: "00AAKCD4821M1ZR" }));
+    expect(decision).toEqual({
+      ok: true,
+      jobs: [],
+      events: [
+        { type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { vendor: { from: null, to: "Duckburg Components Pvt Ltd" }, gstin: { from: null, to: "00AAKCD4821M1ZR" } }, differs: true },
+        { type: "FieldsConfirmed", billId: "b-1", expenseId: "e-1", fields: ["vendor", "gstin"] },
+      ],
+    });
+    expect(bill(slice)).toMatchObject({ vendor: "Duckburg Components Pvt Ltd", gstin: "00AAKCD4821M1ZR", confirmed: ["vendor", "gstin"] });
+  });
+
+  it("refuses a GSTIN not in the form the reader checks, and a blank seller", () => {
+    expect(run(documented(), correct({ gstin: "00AAKCD4821" })).decision).toEqual({ ok: false, reason: "validation", field: "gstin" });
+    expect(run(documented(), correct({ vendor: "  " })).decision).toEqual({ ok: false, reason: "validation", field: "vendor" });
+  });
+
+  it("sets a value without confirming it: saved, and the field still waits", () => {
+    const { decision, slice } = run(documented(), correct({ billDate: "2026-11-14", confirm: false }));
+    expect(decision).toMatchObject({ ok: true, events: [{ type: "BillCorrected", changes: { billDate: { from: null, to: "2026-11-14" } } }] });
+    expect(decision.ok && decision.events).toHaveLength(1);
+    expect(bill(slice)).toMatchObject({ billDate: "2026-11-14" });
+    expect(bill(slice).confirmed ?? []).toEqual([]);
+  });
+
+  it("set without confirming on a confirmed Bill reopens only the edited field; the rest stay confirmed (round 2, 23 Dec)", () => {
+    const all = ["total", "date", "billNo", "vendor", "gstin"] as const;
+    const confirmed = run(documented(), { type: "ConfirmFields", billId: "b-1", fields: all }).slice;
+    const { decision, slice } = run(confirmed, correct({ billDate: "2026-11-14", confirm: false }));
+    expect(decision).toMatchObject({ ok: true, events: [{ type: "BillCorrected" }, { type: "FieldsUnconfirmed", billId: "b-1", expenseId: "e-1", fields: ["date"] }] });
+    expect(bill(slice).confirmed).toEqual(["total", "billNo", "vendor", "gstin"]);
+    // the same value again changes nothing and reopens nothing
+    expect(run(slice, correct({ billDate: "2026-11-14", confirm: false })).decision).toEqual({ ok: true, jobs: [], events: [] });
+  });
+
+  it("Not on the bill: the GSTIN is confirmed with no value; the total, date, seller and an Invoice's number never are", () => {
+    const read = documented();
+    bill(read).gstin = "00AAKCD4821M1ZR";
+    const { decision, slice } = run(read, { type: "MarkNotOnBill", billId: "b-1", field: "gstin" });
+    expect(decision).toEqual({
+      ok: true,
+      jobs: [],
+      events: [
+        { type: "BillCorrected", billId: "b-1", expenseId: "e-1", changes: { gstin: { from: "00AAKCD4821M1ZR", to: null } }, differs: true },
+        { type: "FieldsConfirmed", billId: "b-1", expenseId: "e-1", fields: ["gstin"] },
+      ],
+    });
+    expect(bill(slice)).toMatchObject({ gstin: null, confirmed: ["gstin"] });
+    // nothing read: only the confirm
+    expect(run(documented(), { type: "MarkNotOnBill", billId: "b-1", field: "gstin" }).decision).toEqual({ ok: true, jobs: [], events: [{ type: "FieldsConfirmed", billId: "b-1", expenseId: "e-1", fields: ["gstin"] }] });
+    for (const field of ["total", "date", "vendor", "billNo"] as const)
+      expect(run(documented(), { type: "MarkNotOnBill", billId: "b-1", field }).decision).toEqual({ ok: false, reason: "validation", field: "field" });
+    const informal = documented();
+    bill(informal).kind = "informal";
+    expect(run(informal, { type: "MarkNotOnBill", billId: "b-1", field: "billNo" }).decision).toMatchObject({ ok: true, events: [{ type: "FieldsConfirmed", fields: ["billNo"] }] });
+  });
+
+  it("undoes a confirm: exactly the fields named wait again, the values unchanged; refused on a submitted Claim", () => {
+    const all = ["total", "date", "billNo", "vendor", "gstin"] as const;
+    const confirmed = run(documented(), { type: "ConfirmFields", billId: "b-1", fields: all }).slice;
+    const { decision, slice } = run(confirmed, { type: "UnconfirmFields", billId: "b-1", fields: all });
+    expect(decision).toEqual({ ok: true, jobs: [], events: [{ type: "FieldsUnconfirmed", billId: "b-1", expenseId: "e-1", fields: [...all] }] });
+    expect(bill(slice)).toMatchObject({ amount: rupees(118000), confirmed: [] });
+    // a field not confirmed is left out; none confirmed is nothing to do
+    expect(run(run(documented(), { type: "ConfirmFields", billId: "b-1", fields: ["total"] }).slice, { type: "UnconfirmFields", billId: "b-1", fields: ["total", "date"] }).decision).toMatchObject({ ok: true, events: [{ fields: ["total"] }] });
+    expect(run(documented(), { type: "UnconfirmFields", billId: "b-1", fields: ["total"] }).decision).toEqual({ ok: true, jobs: [], events: [] });
+    bill(confirmed).claim = "submitted";
+    expect(run(confirmed, { type: "UnconfirmFields", billId: "b-1", fields: all }).decision).toEqual({ ok: false, reason: "locked" });
+    expect(run(confirmed, { type: "UnconfirmFields", billId: "b-1", fields: all }, [], { ...mickey, via: "mcp" }).decision).toEqual({ ok: false, reason: "forbidden" });
+  });
 });
 
 // Closing an Expense (expense-tracking; FUNCTIONAL §3.1). Figures from the spec where it gives them.

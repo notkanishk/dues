@@ -6,15 +6,11 @@ import { formatRupees, minus, type Money } from "@/src/money/money";
 import { BILL_LIMIT } from "@/src/review/state";
 import { LIMIT_WORDS } from "../bills/review/words";
 
-/** A sentence as parts: plain words, an amount (Amount style) or a Dues number (Mono). */
-export type Part = string | { readonly a: string } | { readonly m: string };
-export type Line = readonly Part[];
+import type { Line, Part } from "../_shared/words";
+export { ALSO, type Line, type Part, plain, plainAll } from "../_shared/words";
 
 export const amountPart = (m: Money): Part => ({ a: formatRupees(m) });
 export const refPart = (ref: string): Part => ({ m: ref });
-/** The words of a line, as the live region says them. */
-export const plain = (l: Line) => l.map((s) => (typeof s === "string" ? s : "a" in s ? s.a : s.m)).join("");
-export const plainAll = (ls: readonly Line[]) => ls.map(plain).join(" ");
 const cap = (l: Part[]): Part[] => (typeof l[0] === "string" ? [l[0].charAt(0).toUpperCase() + l[0].slice(1), ...l.slice(1)] : l);
 
 export const NOTHING = "Nothing for you to do.";
@@ -76,7 +72,6 @@ export const SHEET = {
 } as const;
 export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from" };
 export const AMOUNT_PLACEHOLDER = "0.00";
-export const ALSO = "This also happens";
 export const AMOUNT_ERROR = "Type what you paid, like 260 or 260.50.";
 export const DATE_ERROR = "Choose the day you paid, today or before.";
 export const CANCEL = "Cancel";
@@ -113,6 +108,11 @@ export const lead = (p: { amount: Money | null; whatFor: string | null; payee: s
 const ago = (days: number) => `${days} ${days === 1 ? "day" : "days"} ago`;
 
 export const NEED = {
+  /** Spec Q3 (pending words): bill review's own row. */
+  checkBills: (n: number) => ({
+    title: `Check ${n} ${n === 1 ? "bill" : "bills"}`,
+    text: [`Dues read ${n} new ${n === 1 ? "bill" : "bills"}. Confirm what it read before ${n === 1 ? "it" : "they"} can be claimed.`] as Line,
+  }),
   paidYouBack: (name: string | null, amount: Money | null, vendor: string | null) => ({
     title: `Did ${name ?? "they"} pay you back?`, // #49
     text: [...(amount ? [amountPart(amount)] : ["What they paid"]), vendor ? ` for ${vendor}.` : "."] as Line,

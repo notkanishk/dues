@@ -4,7 +4,7 @@ import { db } from "@/src/db";
 import { createIntake } from "@/src/intake/intake";
 import { claimantsForPaperlessUser } from "@/src/claimants/claimants";
 import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob, sweepSignedOut } from "@/src/intake/jobs";
-import { paperlessHttp } from "@/src/paperless/http";
+import { paperlessFromEnv } from "@/src/paperless/http";
 import { claudeCli } from "@/src/reading/claude-cli";
 import { defaultPageTextConfig, pageText, type PageText } from "@/src/reading/page-text";
 import { enqueueTo } from "@/src/reactions/paperless";
@@ -20,7 +20,8 @@ export const intakeBooks = (boss: PgBoss, deps: Omit<Deps, "enqueue">) => create
 // The intake worker (tasks 3.7, 3.8; PR #56): one reader per process, one job at a time. Returns the heartbeat's intake
 // health (the reader signed out, so documents wait for dues-claude-login), or null while intake is off.
 export async function startIntake(boss: PgBoss, env = process.env): Promise<(() => { reader: "ok" | "signed_out" }) | null> {
-  if (!env.PAPERLESS_URL || !env.PAPERLESS_TOKEN) {
+  const paperless = paperlessFromEnv(env);
+  if (!paperless) {
     console.warn("worker: intake off; set PAPERLESS_URL and PAPERLESS_TOKEN to read documents");
     return null;
   }
@@ -30,7 +31,7 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
   const intake = createIntake({
     books,
     claimantsFor: (email) => claimantsForPaperlessUser(db, email),
-    paperless: paperlessHttp({ baseUrl: env.PAPERLESS_URL, token: env.PAPERLESS_TOKEN }),
+    paperless,
     reader: billReader,
     readings: createReadings(db),
     pageText: await textLayers(),

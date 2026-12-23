@@ -696,6 +696,49 @@ The system SHALL keep a Bill's amount, Bill number and date editable after its d
 - **WHEN** a Claimant edits the amount of a Bill on a submitted Claim
 - **THEN** the system refuses
 
+### Requirement: Bill review commands on a Bill's document values
+The system SHALL let the Claimant, in bill review, correct a Bill's seller and GSTIN as well as its amount, Bill number and date (a GSTIN only in the form the reader checks); SHALL confirm what the Claimant typed unless the correction says not to, so a value can be set and left for checking; SHALL let the Claimant mark the GSTIN, or the Bill number of a Bill that is not an Invoice, as "Not on the bill", which confirms it with no value, and MUST refuse that for the total, the date, the seller and an Invoice's number; and SHALL let the Claimant undo a confirm of fields, taking back exactly the fields named, only while the Bill is not on a submitted or reimbursed Claim. Each command's changes, its own and any automatic ones, are listed before it is confirmed and in its result, and each is written to the audit log. Spots the Claimant marks on the bill are not stored. One step of bill review (an edit, a confirm, an Undo over several Bills) runs as one transaction: all its commands or none, each deciding on the ones before it. Undo is offered only for a step with a reverse: a total typed where none was read has none, and "Undo confirm" undoes only a confirm made in the same visit. "Not on the bill" for the last open field waits for why the Claimant paid more, as "Confirm bill" does.
+
+#### Scenario: Seller corrected and confirmed
+- **WHEN** the Claimant changes a Bill's seller from "Duckburg Components" to "Duckburg Components Pvt Ltd"
+- **THEN** the seller is saved, marked as differing from the document, and confirmed
+
+#### Scenario: A value set without confirming it
+- **WHEN** the Claimant sets a Bill's date to 14 Nov 2026 and says not to confirm it
+- **THEN** the date is saved and still waits to be checked
+
+#### Scenario: GSTIN not on the bill
+- **WHEN** the Claimant marks the GSTIN of a Bill as not on the bill
+- **THEN** the GSTIN is confirmed with no value
+- **AND** marking the total as not on the bill is refused
+
+#### Scenario: Undo a confirm
+- **WHEN** the Claimant undoes the confirm of a Bill whose five fields were confirmed together
+- **THEN** those five fields wait to be checked again, the values unchanged
+- **AND** on a submitted Claim the undo is refused
+
+#### Scenario: An edit on a confirmed Bill reopens only that field
+- **WHEN** the Claimant changes the date of a confirmed Bill in bill review
+- **THEN** the date is saved and waits to be checked again
+- **AND** the total, Bill number, seller and GSTIN stay confirmed
+
+#### Scenario: A correction that moves other money is listed first
+- **WHEN** the Claimant raises a delivered Bill's total from ₹1,200.00 to ₹1,500.00 on a ₹3,000.00 Order
+- **THEN** bill review lists "waits for ₹300.00 less" for the Order before anything changes
+- **AND** the change runs only on Go ahead, and its result says the same in the past tense
+
+#### Scenario: Bill review and Home count the same Bills
+- **WHEN** a Claimant has two Bills to check, one of them on a Draft Claim
+- **THEN** Home shows "Check 2 bills", its Ready row says "2 to check", and bill review lists those two Bills
+
+#### Scenario: A Bill to check wherever its payment stands
+- **WHEN** a Claimant has a Bill to check on Ready, one held because its payment has no What for, and one whose delivery has not come
+- **THEN** Home shows "Check 3 bills" and bill review lists all three; a Bill on a submitted Claim is not listed
+
+#### Scenario: An undo of several Bills is all or none
+- **WHEN** the Claimant undoes two corrections on two Bills of one Order
+- **THEN** each move of the Order's rest is listed from where the one before left it, and either both Bills go back or neither does
+
 ### Requirement: Settling needs received Refunds
 The system SHALL NOT mark an Expense settled while any Refund is still expected, even when the Open amount is zero. A partial Refund claimed in full is never waited for and does not hold settling back.
 

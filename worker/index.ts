@@ -1,6 +1,6 @@
 import { PgBoss } from "pg-boss";
 import { db } from "../src/db/index";
-import { paperlessHttp } from "../src/paperless/http";
+import { paperlessFromEnv } from "../src/paperless/http";
 import { createWriteBackQueue, startWriteBack, writeBackHealth } from "../src/reactions/paperless";
 import { beat } from "./heartbeat";
 import { startIntake } from "./intake";
@@ -14,9 +14,9 @@ console.log("worker: pg-boss started");
 // Paperless write-back: PAPERLESS_URL (https) and PAPERLESS_TOKEN (the service account's API token). Without them the
 // jobs wait in the queue (kept 60 days) and run once both are set.
 await createWriteBackQueue(boss);
-const { PAPERLESS_URL, PAPERLESS_TOKEN } = process.env;
-if (PAPERLESS_URL && PAPERLESS_TOKEN) {
-  await startWriteBack(boss, { db, paperless: paperlessHttp({ baseUrl: PAPERLESS_URL, token: PAPERLESS_TOKEN }) });
+const paperless = paperlessFromEnv();
+if (paperless) {
+  await startWriteBack(boss, { db, paperless });
   console.log("worker: paperless write-back started");
 } else console.warn("worker: paperless write-back off (PAPERLESS_URL or PAPERLESS_TOKEN unset)");
 // After the write-back queue exists: Intake's LogDocument enqueues to it.

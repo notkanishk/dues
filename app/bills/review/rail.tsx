@@ -3,7 +3,8 @@
 // The fields as the rail (laptop) and the column (phone) draw them: rows, the hero, details, editors, the foot
 // (comp 992-1039, 1069-1077, 1103-1122). Pure views of the store; every action is a data-act the shell delegates.
 import { useLayoutEffect, useRef } from "react";
-import { type FieldKey, REASON_MAX, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
+import { type FieldKey, type Line, REASON_MAX, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
+import { Also } from "../../_shared/also";
 import { formatRupees, type Money, parseAmount, stripCurrency, sum } from "@/src/money/money";
 import { type Ctx, conflict, disp, type Focus, figures, isStop, paidMore, payRel, pendingOf, reasonOnly, sameExpense, totalOpen } from "@/src/review/state";
 import { Glyph, LimitGlyph } from "./marks";
@@ -12,7 +13,7 @@ import { confirmedSecond, evText, fmtD, BILL_LIMIT_TEXT, gapWords, overWords, pa
 import * as W from "./words";
 
 /** `busy`: a command is in flight; the controls that send one are aria-disabled and an open editor is read-only. */
-export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; editError: string; cur: boolean; busy: boolean; hover: FieldKey | null };
+export type UI = { focus: Focus | null; editing: FieldKey | null; locating: FieldKey | null; done: boolean; phone: boolean; status: string; editError: string; cur: boolean; busy: boolean; hover: FieldKey | null; asking?: { readonly field: FieldKey | null; readonly lines: readonly Line[] } | null };
 /** What a field row draws from: the Bill, the batch around it, the screen. */
 type FieldView = { b: ReviewBill; ctx: Ctx; ui: UI };
 
@@ -94,7 +95,7 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
   // a refused value: the reason sits beside the editor and is its description; the status line says it too
   const err = v.ui.editing === k ? v.ui.editError : "";
   const id = `ed-err-${k}`;
-  const common = { ref, readOnly: v.ui.busy, className: c, name: k, onKeyDown: onKey, ...(err ? { "aria-invalid": true, "aria-describedby": id } : {}) };
+  const common = { ref, readOnly: v.ui.busy || !!v.ui.asking, className: c, name: k, onKeyDown: onKey, ...(err ? { "aria-invalid": true, "aria-describedby": id } : {}) };
   const init = k === "total" && f.value !== null ? figures(f.value as Money) : "";
   const input =
     k === "total" ? (
@@ -142,7 +143,14 @@ export function Editor({ v, k, big, commit, cancel }: { v: FieldView; k: FieldKe
 }
 
 /** The editors' three commands: a field's value, cancel, and the S4 reason. */
-export type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void };
+export type Ed = { commit(k: FieldKey, raw: string): void; cancel(): void; reason(raw: string): void; go?(): void; stop?(): void };
+
+/** Round 2: Home's "This also happens" under the action that asked: a field's own, or (k null) the bill's, in the foot. */
+function Asked({ v, k, ed }: { v: FieldView; k: FieldKey | null; ed?: Ed }) {
+  const a = v.ui.asking;
+  if (!a || a.field !== k || !ed?.go || !ed.stop) return null;
+  return <Also lines={a.lines} busy={v.ui.busy} onGo={ed.go} onCancel={ed.stop} />;
+}
 
 function Val({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
   const f = fld(v, k);
@@ -165,6 +173,7 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
   if (reading(v, k) && k !== "total") return <span className="st">{W.READING}</span>;
   const p = pend(v, k);
   const conf = f.confirmed && conflict(b, k, v.ctx.bills);
+  const st = stateText(b, k, v.ctx.bills) + (f.confirmed && k === "total" && conf ? W.J + payText(b, v.ctx.bills) : ""); // empty: no position, no line
   // S4: on a Bill paid more, "Edit total" stays until the Bill is confirmed, the total's own confirm included
   const keepEdit = k === "total" && totalOpen(b, v.ctx);
   const acts: React.ReactNode[] = [];
@@ -190,7 +199,7 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
   }
   return (
     <>
-      {!noState && <span className={`st s-${conf ? "conflict" : ds}`}>{stateText(b, k, v.ctx.bills) + (f.confirmed && k === "total" && conf ? W.J + payText(b, v.ctx.bills) : "")}</span>}
+      {!noState && st && <span className={`st s-${conf ? "conflict" : ds}`}>{st}</span>}
       {f.candidates && !f.confirmed && (
         <>
           {f.hint && <div className="hint">{f.hint}</div>}
@@ -274,6 +283,7 @@ export function Row({ v, k, title, ed }: { v: FieldView; k: FieldKey; title?: bo
           <DetailR v={v} k={k} />
         </div>
       )}
+      <Asked v={v} k={k} ed={ed} />
     </div>
   );
 }
@@ -423,6 +433,7 @@ export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolea
           </div>
         )}
         <Why v={v} save={ed.reason} />
+        <Asked v={v} k="total" ed={ed} />
       </section>
       <Tally v={v} />
       {(["date", "billNo", "gstin"] as const).map((k) => (
@@ -485,14 +496,14 @@ export function Pay({ v, canUndo }: { v: FieldView; canUndo: boolean }) {
     </>
   );
 }
-/** The status line, "Undo confirm" at its right on a confirmed bill, then the primary (comp 1038-1039). */
-export function Foot({ v, locked }: { v: FieldView; locked: boolean }) {
+/** The status line, "Undo confirm" at its right on a bill this visit confirmed (undo: its confirm is a step here), then the primary (comp 1038-1039). */
+export function Foot({ v, undo, ed }: { v: FieldView; undo: boolean; ed?: Ed }) {
   const p = primaryInfo(v.b, v.ctx, { focus: v.ui.focus, locating: v.ui.locating, done: v.ui.done });
   return (
     <>
       <div className="stat">
         <span>{v.ui.status || p.hint || ""}</span>
-        {v.b.confirmed && !v.ui.done && !locked && (
+        {v.b.confirmed && !v.ui.done && undo && (
           <button type="button" className="lnk" data-act="undoconfirm" aria-disabled={v.ui.busy || undefined}>
             {W.UNDO_CONFIRM}
           </button>
@@ -504,6 +515,7 @@ export function Foot({ v, locked }: { v: FieldView; locked: boolean }) {
           {W.KEY.enter}
         </span>
       </button>
+      <Asked v={v} k={null} ed={ed} />
     </>
   );
 }
@@ -570,6 +582,7 @@ function Cell({ v, k, ed }: { v: FieldView; k: FieldKey; ed: Ed }) {
           <DetailR v={v} k={k} />
         </div>
       )}
+      <Asked v={v} k={k} ed={ed} />
     </div>
   );
 }
@@ -593,6 +606,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
         </div>
       )}
       <Why v={v} save={ed.reason} />
+      <Asked v={v} k="total" ed={ed} />
     </section>
   );
   const view = !noText && (
@@ -617,6 +631,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
             <DetailR v={v} k="vendor" />
           </div>
         )}
+        <Asked v={v} k="vendor" ed={ed} />
       </div>
       <Seg v={v} />
       {hero}

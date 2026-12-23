@@ -106,7 +106,21 @@
 .review .btn[disabled], .review .btn.pri[disabled] { background: var(--tint); color: var(--ink-3); border-color: transparent; cursor: not-allowed; }
 .review .btn[disabled] .kh { border-color: var(--line-strong); }
 .review .btn.pri[aria-disabled="true"] { cursor: progress; }
-.review .btn.sm { min-height: 32px; border-radius: 16px; font-size: 13px; padding: 0 14px; }
+.review .btn.sm { min-height: 36px; border-radius: 18px; font-size: 13px; padding: 0 16px; } /* Home's row button: 36 drawn */
+/* "This also happens" (round 2): Home's block (app/_shared/also.tsx), seated under the action that asked. Home's values
+ * (12 above, 10 inside, a hairline, 13/1.45 lines, small buttons 8 apart), on this screen's tokens; 44px targets stay. */
+.review .also { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); text-align: left; }
+.review .row .also { margin-left: 96px; }
+.review .row.title .also { margin-left: 0; }
+.review .also .lbl { font: 600 12.5px/1.4 var(--f-t); color: var(--ink-2); }
+.review .also ul { margin: 0; padding: 0; }
+.review .also li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; list-style: none; }
+.review .also .a { font-weight: 600; color: var(--ink); }
+.review .also .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.review .also .btn { min-height: 36px; border-radius: 18px; font-size: 13px; padding: 0 16px; }
+.review .also .btn.acc { background: var(--accent-dense); color: var(--accent-ink); border-color: transparent; }
+.review .also .btn.acc:hover { background: var(--pill-hov); }
+.review .also .btn.gh { border-color: transparent; color: var(--ink-2); }
 .review .lnk { background: none; border: 0; padding: 0; color: var(--accent-text); font: 600 13px/1.538 var(--f-t); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; min-height: 24px; text-decoration: none; white-space: nowrap; }
 .review .lnk:hover { text-decoration: underline; text-underline-offset: 3px; }
 .review .lnk svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -150,7 +164,8 @@
 .review :is(.ev, .st, .hint) { text-wrap: pretty; }
 
 /* rows */
-.review .row { position: relative; padding: 8px 12px; border-radius: 10px; min-height: 40px; transition: background-color var(--t-tint) var(--e-tint); cursor: default; outline-offset: -2px; }
+/* Home's row grammar (round 2, item 9): 14/20 on a laptop, 14/16 on a phone; a lead glyph 16, 12 to its text */
+.review .row { position: relative; padding: 14px 20px; border-radius: 10px; min-height: 40px; transition: background-color var(--t-tint) var(--e-tint); cursor: default; outline-offset: -2px; }
 .review .row .r1 { display: flex; align-items: center; gap: 12px; min-height: 24px; }
 .review .row .rl { font: 400 12.5px/1.28 var(--f-t); color: var(--ink-3); width: 84px; flex: none; }
 .review .row .rv { flex: 1; min-width: 0; font: 600 15px/1.467 var(--f-t); font-variant-numeric: lining-nums tabular-nums; overflow-wrap: anywhere; }
@@ -170,7 +185,7 @@
 .review :is(.row, .A-hero, .B-cell, .B-hero, .B-ven).f { outline: 2px solid var(--focus); outline-offset: -2px; }
 .review .row.stop.s-check:is(.f, .h) { background: var(--low-soft); }
 .review .row.stop.s-conflict:is(.f, .h) { background: var(--over-soft); }
-@media (max-width: 719px) { .review .row { min-height: 56px; padding: 12px; } }
+@media (max-width: 719px) { .review .row { min-height: 56px; padding: 14px 16px; } .review .pay { padding: 0 16px; } }
 
 /* top bar + marks */
 .review .bar { height: var(--bar-h); flex: none; display: flex; align-items: center; gap: 16px; padding: 0 24px; border-bottom: 1px solid var(--line); background: var(--bg); font: 400 13px/1.45 var(--f-t); color: var(--ink-2); overflow: hidden; white-space: nowrap; }
@@ -203,10 +218,10 @@
 .review .seg button.on { background: var(--accent-soft); border-color: var(--accent-line); }
 .review .tally { font: 600 15px/1.467 var(--f-t); font-variant-numeric: lining-nums tabular-nums; color: var(--ink-2); margin-bottom: 8px; padding: 0 12px; }
 .review .tally small { display: block; font: 400 12.5px/1.4 var(--f-t); color: var(--ink-2); }
-.review .ev { text-wrap: balance; display: flex; align-items: flex-start; gap: 8px; font: 500 13px/1.538 var(--f-t); font-variant-numeric: lining-nums tabular-nums; color: var(--ink-2); margin-top: 8px; }
+.review .ev { text-wrap: balance; display: flex; align-items: flex-start; gap: 12px; font: 500 13px/1.538 var(--f-t); font-variant-numeric: lining-nums tabular-nums; color: var(--ink-2); margin-top: 8px; }
 .review .ev .g { margin-top: 2px; }
 .review .ev .st { font-size: inherit; line-height: inherit; }
-.review .pay { margin-top: 16px; padding: 0 12px; font-variant-numeric: lining-nums tabular-nums; }
+.review .pay { margin-top: 16px; padding: 0 20px; font-variant-numeric: lining-nums tabular-nums; }
 .review .ulk { padding: 0 12px; margin-top: 8px; }
 /* D3 Q1: status left, "Undo confirm" right; the primary below keeps its full width */
 .review .stat { min-height: 24px; font: 400 12.5px/1.28 var(--f-t); color: var(--ink-2); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -296,8 +311,8 @@
 .review .A-rail { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); }
 .review .A-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 24px 24px 16px; scroll-padding-block: 16px; position: relative; isolation: isolate; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .review .A-foot { padding: 12px 24px 16px; border-top: 1px solid var(--line); }
-.review .A-foot .stat { padding: 0 12px; }
-.review .A-hero { padding: 12px; border-radius: 10px; margin: 24px 0 16px; position: relative; transition: background-color var(--t-tint) var(--e-tint); container-type: inline-size; }
+.review .A-foot .stat { padding: 0 20px; }
+.review .A-hero { padding: 14px 20px; border-radius: 10px; margin: 24px 0 16px; position: relative; transition: background-color var(--t-tint) var(--e-tint); container-type: inline-size; }
 .review .A-hero:is(.f, .h) { background: var(--accent-soft); }
 .review .A-hero.stop.s-conflict { background: var(--over-soft); }
 .review .A-hero.stop.s-check { background: var(--low-soft); }
@@ -325,9 +340,9 @@
 @keyframes review-colup { from { opacity: .5; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .review .B-page { max-width: 680px; margin: 0 auto 16px; height: min(46vh, 440px); border-radius: 14px; border: 1px solid var(--line); }
 .review .B-vendor { font: 500 20px/1.3 var(--f-n); letter-spacing: -.01em; margin: 0; text-align: left; }
-.review .B-ven { padding: 8px 12px; border-radius: 10px; text-align: left; margin-bottom: 12px; }
+.review .B-ven { padding: 14px 16px; border-radius: 10px; text-align: left; margin-bottom: 12px; }
 .review .B-ven .vv { display: inline-flex; gap: 10px; align-items: center; justify-content: flex-start; }
-.review .B-hero { padding: 12px; border-radius: 10px; transition: background-color var(--t-tint) var(--e-tint); container-type: inline-size; }
+.review .B-hero { padding: 14px 16px; border-radius: 10px; transition: background-color var(--t-tint) var(--e-tint); container-type: inline-size; }
 /* D1: the read total and its evidence end where the printed box ends, 12px inside the strip */
 .review .B-read { text-align: right; margin-top: 6px; padding-right: 12px; }
 .review .B-ev { justify-content: flex-end; padding-right: 12px; }
@@ -524,7 +539,9 @@
   .review .q { position: relative; }
   .review .q::after { content: ""; position: absolute; inset: -8px; }
   .review :is(.seg button, .pages button, #toast button) { min-height: 44px; }
-  .review .lnk { min-height: 44px; }
+  /* Home's touch rule: the drawn height stays 36; the hit area reaches 44 above and below */
+  .review :is(.lnk, .btn.sm, .also .btn) { min-height: 36px; position: relative; }
+  .review :is(.lnk, .btn.sm, .also .btn)::after { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)) 0; }
   .review .acts { gap: 0 24px; margin-top: 0; }
   .review #end .endu { margin-top: 0; }
 }

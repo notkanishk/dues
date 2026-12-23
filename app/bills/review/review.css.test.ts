@@ -261,3 +261,23 @@ describe("review.css", () => {
     expect(noComments(css)).not.toMatch(/\.review :is\(\.A-hero, \.B-hero\):has\(\.why\) \.detail \.acts/);
   });
 });
+
+describe("one row grammar with Home (round 2, item 9)", () => {
+  const home = noComments(readFileSync(join(__dirname, "../../_home/home.css"), "utf8"));
+  const s = noComments(css);
+  it("rows take Home's insets: 14/20 on a laptop, 14/16 on a phone; the hero, Payment line and status share the 20", () => {
+    expect(home).toMatch(/\.home \.nr \{[^}]*padding: 14px 16px/);
+    expect(home).toMatch(/\.home :is\(\.nr, \.wr, \.rr, \.fr2\) \{ padding: 14px 20px; \}/);
+    expect(s).toMatch(/\.review \.row \{[^}]*padding: 14px 20px/);
+    expect(s).toMatch(/max-width: 719px\) \{ \.review \.row \{[^}]*padding: 14px 16px/);
+    expect(s).toMatch(/\.review \.A-hero \{ padding: 14px 20px/);
+    expect(s).toMatch(/\.review \.pay \{[^}]*padding: 0 20px/);
+    expect(s).toMatch(/\.review \.A-foot \.stat \{ padding: 0 20px; \}/);
+  });
+  it("buttons are 36 high with a 44 hit area on touch; a lead glyph sits 12 from its text", () => {
+    expect(s).toMatch(/\.review \.btn\.sm \{ min-height: 36px/);
+    expect(s).toMatch(/\.review \.also \.btn \{ min-height: 36px/);
+    expect(s).toMatch(/inset: min\(0px, calc\(\(100% - 44px\) \/ 2\)\) 0/);
+    expect(s).toMatch(/\.review \.ev \{[^}]*gap: 12px/);
+  });
+});

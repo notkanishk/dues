@@ -2,7 +2,8 @@
 // commands. Nothing changes a Bill until `act` answers. Its outside world comes in as Deps, so a test drives it whole.
 import { parseDateText, validIso } from "@/src/dates/dates";
 import { formatRupees, type Money, parseAmount } from "@/src/money/money";
-import type { ActResult, FieldKey, HistoryStep, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
+import type { ActResult, FieldKey, HistoryStep, Line, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
+import { ALSO, plainAll } from "../../_shared/words";
 import {
   asGstin,
   blockedReason,
@@ -52,17 +53,25 @@ export type Store = {
   singleKeys: boolean;
   busy: boolean;
   undoDialog: { n: number; back: Focus | null } | null;
+  /** "This also happens" (round 2, Home's block): a command whose preview listed other changes waits here for Go ahead.
+   *  field: the field whose action asked (null: the bill's own, in the foot); back: where Cancel puts focus. */
+  asking: Asking | null;
   reason: string;
   tick: number;
 };
 
+
+type Ok = Extract<ActResult, { ok: true }>;
+type No = Extract<ActResult, { ok: false }>;
+export type Asking = { cmd: ReviewCommand; field: FieldKey | null; lines: readonly Line[]; fingerprint: string; then(r: Ok): void; refused?(r: No): boolean };
 
 export const SINGLE_KEYS_STORAGE = "dues.review.singleKeys"; // Q13: remembered on this device
 export const NAV: FieldKey[] = ["vendor", "total", "date", "billNo", "gstin"];
 
 /** What the controller needs from outside: the two actions, the live region, the layout, the address bar. */
 export type Deps = {
-  act(cmd: ReviewCommand): Promise<ActResult>;
+  /** fingerprint: a preview's, brought back by Go ahead. */
+  act(cmd: ReviewCommand, fingerprint?: string): Promise<ActResult>;
   reload(visit: string): Promise<ReviewBatch>;
   say(t: string): void;
   phone(): boolean;
@@ -101,7 +110,7 @@ export function initial(batch: ReviewBatch, start: string | null): Store {
   const s: Store = {
     bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
     status: "", editError: "", statusN: 0, limitCrossed: "", limitCrossedN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
-    busy: false, undoDialog: null, reason: "bill", tick: 0,
+    busy: false, undoDialog: null, asking: null, reason: "bill", tick: 0,
   };
   const b = bills[i];
   s.focus = defaultStart(b, ctx);
@@ -157,7 +166,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     }
     h.showBill(b.ref);
     return {
-      ...base, idx: n, pending, focus, editing, locating: null, zoom: "field", status: "", viewOpen: false, openedByLoc: false,
+      ...base, idx: n, pending, focus, editing, locating: null, zoom: "field", status: "", viewOpen: false, openedByLoc: false, asking: null,
       toast: s.toast?.ref === b.ref ? null : s.toast, // R5-5: one Undo per bill
       arrive: arrival(b, c),
     };
@@ -165,12 +174,14 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
   const openBill = (i: number, extra: Partial<Store> = {}) => emit({ ...opened(i), ...extra, done: false }, "bill");
 
   /** Sends one command; on `ok` the Bills are merged and `then` runs; a refusal shows what is recorded and says why. */
-  async function send(cmd: ReviewCommand, then: (r: Extract<ActResult, { ok: true }>) => void, refused?: (r: Extract<ActResult, { ok: false }>) => boolean) {
-    if (get().busy) return;
+  async function send(cmd: ReviewCommand, then: (r: Ok) => void, refused?: (r: No) => boolean, fingerprint?: string) {
+    if (get().busy || get().asking) return; // an open "This also happens" is answered first: Go ahead or Cancel
     emit({ busy: true }, "none");
     let r: ActResult;
     try {
-      r = await h.act(cmd);
+      r = await h.act(cmd, fingerprint);
+      // As Home sends (home.tsx send): a preview with nothing else in it runs at once with its fingerprint.
+      if (r.ok && r.preview && !r.preview.lines.length) r = await h.act(cmd, r.preview.fingerprint);
     } catch {
       try {
         const batch = await h.reload(get().visit);
@@ -189,9 +200,18 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     const nowOver = new Set(crossed.filter((b) => !overLimit(b)).map((b) => b.ref));
     const arriveBefore = get().arrive;
     emit({ busy: false, bills: merge(r.bills) }, "none");
+    if (r.ok && r.preview) {
+      // round 2: it also changes other money; nothing ran. Home's block opens under the action, Go ahead focused.
+      const field = "field" in cmd ? cmd.field : null;
+      emit({ asking: { cmd, field, lines: r.preview.lines, fingerprint: r.preview.fingerprint, then, refused }, undoDialog: null }, "ask");
+      h.say(`${ALSO}: ${plainAll(r.preview.lines)}`);
+      return;
+    }
     if (r.ok) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
       then(r);
+      // what else it changed, in the past tense, after what the step itself says
+      if (r.lines?.length) emit({ status: [get().status.replace(/[^.]$/, "$&."), plainAll(r.lines)].filter(Boolean).join(" ") });
     } else if (!refused?.(r)) emit({ status: refusalText(r.refusal), editing: get().editing, ...(r.refusal.why === "stops" || r.refusal.why === "reason" ? { focus: stops(cur(), ctx())[0] ?? "total", zoom: "field" as const } : {}) });
     let said = "";
     if (crossed.length > 1) {
@@ -313,7 +333,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       emit({ editing: k, focus: k, zoom: "field", status: "" }, "edit");
     },
     cancelEdit() {
-      emit({ editing: null, status: "" });
+      emit({ editing: null, status: "", asking: null });
     },
     /** Every input path runs the same validators (comp 812-821). */
     commitEdit(k: FieldKey, raw: string) {
@@ -442,6 +462,19 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
           return true;
         },
       );
+    },
+    /** Go ahead: the same command again with its preview's fingerprint; it runs only if the books still preview the same. */
+    goAhead() {
+      const a = get().asking;
+      if (!a || get().busy) return;
+      emit({ asking: null }, "none");
+      send(a.cmd, a.then, a.refused, a.fingerprint);
+    },
+    /** Cancel or Esc: nothing runs; focus goes back to the field (or the primary) that asked. */
+    cancelAsk() {
+      const a = get().asking;
+      if (!a) return;
+      emit({ asking: null, status: "", focus: a.field ?? get().focus ?? "confirm" }, "ask-back");
     },
     say: h.say,
   };

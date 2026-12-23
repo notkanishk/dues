@@ -290,7 +290,8 @@ describe("The advance foots (round 3, A1)", () => {
     expect([solder.amount?.paise, solder.part && W.plain(solder.part)]).toEqual([277_000, "₹2,100.00 of ₹4,870.00 has its bill."]);
     const late = view.needs.filter((r) => r.title === "Not arrived yet").map((r) => W.plain(r.text));
     expect(late).toContain("₹2,770.00 for Solder, paid 10 days ago. Add its bill when it arrives, or mark the item cancelled.");
-    // Ready: the full figure, and the row says which bills wait for an answer.
-    expect(view.ready).toEqual([expect.objectContaining({ fund: "Makerspace", amount: rs(459_000), line: "4 bills: 1\u00a0to check, 2\u00a0need your answer." })]);
+    // Ready: the full figure, and the row says which bills wait for an answer. To check (decided 23 Dec): the Solder bill
+    // and Daisy's held bill, each read from a file and not yet confirmed.
+    expect(view.ready).toEqual([expect.objectContaining({ fund: "Makerspace", amount: rs(459_000), line: "4 bills: 2\u00a0to check, 2\u00a0need your answer." })]);
   });
 });

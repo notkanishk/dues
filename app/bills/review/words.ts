@@ -24,7 +24,6 @@ export const NOTE = {
   absent: "not on the bill",
   equals: "equals Payment",
   onPage: "on the page",
-  notFound: "not found on page",
   nothingRead: "nothing read",
   part: "part of Payment",
 } as const;
@@ -32,7 +31,8 @@ export const daysFrom = (n: number) => `${n} days from Payment`;
 export const notPayment = (payment: string) => `≠ Payment ${payment}`;
 export const gap = (diff: string, less: boolean) => `${diff} ${less ? "less" : "more"}`;
 export const differsBy = (payment: string, gapText: string) => `${notPayment(payment)}${J}${gapText}`;
-export const equalsPayment = (day: string, method: string) => `equals Payment ${day}, ${method}`;
+/** A Payment with no method recorded (a real one may have none) says only its day. */
+export const equalsPayment = (day: string, method: string) => `equals Payment ${day}${method ? `, ${method}` : ""}`;
 
 export const READING = "Reading the bill…";
 export const READING_SPOKEN = "reading the bill"; // mid-sentence, in a name or the live line: no capital, no ellipsis
@@ -147,7 +147,7 @@ export const invoiceChip = (i: number, n: number, pages: string) => `Invoice ${i
 export const TALLY_MISSING = "one total missing";
 export const TALLY = { plus: " + ", equals: (sum: string) => ` = ${sum} ` };
 
-export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].join(J);
+export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].filter(Boolean).join(J);
 
 // Pointing captions
 export const caption = {
@@ -167,9 +167,8 @@ export const USE_PAGE = "Use the page value";
 export const KEEP_READER = "Keep the reader’s value";
 
 // Slots
-export const PREVIEW_UNAVAILABLE = "Preview unavailable";
-export const OPEN_PAPERLESS = "Open in paperless";
-export const NOT_FOUND_SLOT = "Not found on the page";
+export const FILE_NOT_SHOWN = "Dues couldn’t show the bill’s file"; // brief 23 Dec: plain words for a file it can’t fetch
+export const OPEN_PAPERLESS = "Open in Paperless";
 
 // Toast
 /** With `claim` when what is claimed is not the figure on screen (S4: paid more): said again in the result. */

@@ -99,6 +99,15 @@ export type Tx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
 export type Result =
   | { readonly ok: true; readonly events: readonly (Event | FundEvent | PurposeEvent | PaymentMethodEvent | DuplicateEvent | LedgerImported | ClaimNamed | DifferentBillSaid)[]; readonly jobs: readonly Job[] }
   | Rejected;
+type Ok = Extract<Result, { ok: true }>;
+/** A list's result (executeAll, previewAll): each command's, in order; or the first refusal, and then nothing changed. */
+export type ListResult = { readonly ok: true; readonly each: readonly Ok[] } | Rejected;
+/** Ends a list's transaction without keeping it: a preview, or a command refused after others wrote. */
+class Rollback extends Error {
+  constructor(readonly result: ListResult) {
+    super("rollback");
+  }
+}
 export type Deps = {
   readonly db: NodePgDatabase;
   readonly now: () => Date;
@@ -329,6 +338,8 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "CorrectBill":
     case "ConfirmDiffers":
     case "ConfirmFields":
+    case "UnconfirmFields":
+    case "MarkNotOnBill":
     case "ReviseExtraction":
     case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
@@ -1219,6 +1230,7 @@ function entityOf(event: Event): [Entity, string] {
     case "BillCorrected":
     case "DiffersConfirmed":
     case "FieldsConfirmed":
+    case "FieldsUnconfirmed":
     case "CheckRaised":
     case "CheckCleared":
     case "ExpectedBillClosedOut":
@@ -1698,6 +1710,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       // event.fields are review fields only, none confirmed yet (decide)
       await tx.update(bills).set({ confirmedFields: sql`${bills.confirmedFields} || ${`{${event.fields.join(",")}}`}::text[]` }).where(eq(bills.id, event.billId));
       return;
+    case "FieldsUnconfirmed":
+      await tx.update(bills).set({ confirmedFields: sql`array(select f from unnest(${bills.confirmedFields}) f where f <> all(${`{${event.fields.join(",")}}`}::text[]))` }).where(eq(bills.id, event.billId));
+      return;
     case "CheckRaised":
       await tx.update(bills).set({ couldAlsoBe: [...event.couldAlsoBe] }).where(eq(bills.id, event.billId));
       return;
@@ -2046,7 +2061,7 @@ async function stageSayDifferentBill(tx: Tx, actor: Actor, command: SayDifferent
   };
 }
 
-type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines | NameClaim | SayDifferentBill;
+export type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines | NameClaim | SayDifferentBill;
 const ownersFor = async (tx: Tx, actor: Actor, command: AnyCommand) =>
   isSayDifferentBill(command)
     ? [await problemOwner(tx, command.paperlessId)].filter((id): id is string => id !== null)
@@ -2109,9 +2124,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
     };
   };
 
-  const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date) =>
+  const stage = (tx: Tx, actor: Actor, command: AnyCommand, owners: string[], at: Date, queue: Deps["enqueue"]) =>
     isSayDifferentBill(command)
-      ? stageSayDifferentBill(tx, actor, command, enqueue)
+      ? stageSayDifferentBill(tx, actor, command, queue)
       : isLedgerImportCommand(command)
       ? stageLedgerImport(tx, actor, command, at)
       : isNameClaim(command)
@@ -2124,7 +2139,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           ? stagePurpose(tx, actor, command, at)
           : isPaymentMethodCommand(command)
             ? stagePaymentMethod(tx, actor, command, at)
-            : stageExpense(tx, actor, command, owners, at, enqueue);
+            : stageExpense(tx, actor, command, owners, at, queue);
   /** The owners' locks, taken in order (design D5): what is read under them is what a write would decide on. */
   const lockOwners = async (tx: Tx, actor: Actor, command: AnyCommand) => {
     const owners = await ownersFor(tx, actor, command);
@@ -2132,45 +2147,61 @@ export function createBooks({ db, now, enqueue }: Deps) {
     return owners;
   };
 
-  async function attempt(actor: Actor, command: AnyCommand, key: string | undefined): Promise<Result> {
-    return db.transaction(async (tx) => {
-      const owners = await lockOwners(tx, actor, command);
+  /**
+   * One step: the commands in order, in one transaction, each deciding on what the ones before it wrote. Kept only when
+   * `keep` and every one passes; a preview, or a refusal anywhere, rolls the whole of it back. A key is for a list of one.
+   */
+  async function attempt(actor: Actor, commands: readonly AnyCommand[], keep: boolean, key: string | undefined): Promise<ListResult> {
+    try {
+      return await db.transaction(async (tx) => {
+        const each: Ok[] = [];
+        for (const [i, command] of commands.entries()) {
+          const owners = await lockOwners(tx, actor, command);
 
-      // A key is the requester's (the Actor's), not the owner's: the same key from anyone else is a conflict.
-      if (key !== undefined) {
-        const [seen] = await tx.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, key));
-        if (seen) {
-          const same = seen.claimantId === actor.claimantId && isDeepStrictEqual(seen.command, JSON.parse(JSON.stringify(command)));
-          const stored = seen.result as Extract<Result, { ok: true }>; // only an Ok result is stored
-          return same ? { ...stored, jobs: stored.jobs ?? [] } : conflict; // one stored before results named their jobs named none
+          // A key is the requester's (the Actor's), not the owner's: the same key from anyone else is a conflict.
+          if (key !== undefined) {
+            const [seen] = await tx.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, key));
+            if (seen) {
+              const same = seen.claimantId === actor.claimantId && isDeepStrictEqual(seen.command, JSON.parse(JSON.stringify(command)));
+              const stored = seen.result as Ok; // only an Ok result is stored
+              return same ? { ok: true, each: [{ ...stored, jobs: stored.jobs ?? [] }] } : conflict; // one stored before results named their jobs named none
+            }
+          }
+
+          const at = now();
+          const staged = await stage(tx, actor, command, owners, at, keep ? enqueue : async () => {});
+          if (!staged.ok) throw new Rollback(staged); // a rejected command changes nothing, nor do the ones before it
+
+          if (keep) {
+            // Audit rows first (design D2). The audit log holds a key once (schema), so the command's first entry carries it.
+            const entries = staged.entries.map((e, n) => ({ ...e, at, actorId: actor.claimantId, command: command.type, idempotencyKey: n === 0 ? (key ?? null) : null }));
+            if (entries.length) await tx.insert(auditLog).values(entries); // a command that changes nothing writes nothing
+          }
+          // The next command decides on this one's writes; a preview's last has no next.
+          if (keep || i < commands.length - 1) await staged.commit();
+          const result: Ok = { ok: true, events: staged.events, jobs: staged.jobs };
+          if (keep && key !== undefined) await tx.insert(idempotencyKeys).values({ key, claimantId: actor.claimantId, command, result, at });
+          each.push(result);
         }
-      }
-
-      const at = now();
-      const staged = await stage(tx, actor, command, owners, at);
-      if (!staged.ok) return staged; // a rejected command changes nothing
-
-      // Audit rows first (design D2). The audit log holds a key once (schema), so the command's first entry carries it.
-      const entries = staged.entries.map((e, i) => ({ ...e, at, actorId: actor.claimantId, command: command.type, idempotencyKey: i === 0 ? (key ?? null) : null }));
-      if (entries.length) await tx.insert(auditLog).values(entries); // a command that changes nothing writes nothing
-      await staged.commit();
-
-      const result: Result = { ok: true, events: staged.events, jobs: staged.jobs };
-      if (key !== undefined) await tx.insert(idempotencyKeys).values({ key, claimantId: actor.claimantId, command, result, at });
-      return result;
-    });
+        if (!keep) throw new Rollback({ ok: true, each });
+        return { ok: true, each };
+      });
+    } catch (e) {
+      if (e instanceof Rollback) return e.result;
+      throw e;
+    }
   }
-
 
   /**
    * Every write. Typed rejections; throws when the database fails, or with OwnersMoved when owners still moved under it
    * after 3 tries, and then nothing is written.
    */
-  async function execute(actor: Actor, command: AnyCommand, opts: { idempotencyKey?: string } = {}): Promise<Result> {
+  async function executeAll(actor: Actor, commands: readonly AnyCommand[], opts: { idempotencyKey?: string } = {}): Promise<ListResult> {
     if (!mayEnter(actor)) return forbidden;
+    if (opts.idempotencyKey !== undefined && commands.length !== 1) return { ok: false, reason: "validation", field: "idempotencyKey" };
     for (let tries = 1; ; tries++) {
       try {
-        return await attempt(actor, command, opts.idempotencyKey);
+        return await attempt(actor, commands, true, opts.idempotencyKey);
       } catch (e) {
         // Two Actors raced on one new key, a Bill changed owner before the lock, or Postgres chose this transaction as a
         // deadlock's or a serialization failure's victim: it rolled back whole; rerun it, deciding afresh (idempotent).
@@ -2180,9 +2211,23 @@ export function createBooks({ db, now, enqueue }: Deps) {
       }
     }
   }
+  /** What a list of commands would do, in order (each sees the ones before it): the same decide as executeAll, then rolled back. */
+  async function previewAll(actor: Actor, commands: readonly AnyCommand[]): Promise<ListResult> {
+    if (!mayEnter(actor)) return forbidden;
+    return attempt(actor, commands, false, undefined);
+  }
+  const one = (r: ListResult): Result => (r.ok ? r.each[0]! : r);
+  /** One command: a list of one (executeAll). */
+  const execute = async (actor: Actor, command: AnyCommand, opts: { idempotencyKey?: string } = {}) => one(await executeAll(actor, [command], opts));
 
   return {
     execute,
+    /**
+     * One step of several commands (Bill review's undo, a restore): all or none, in one transaction (executeAll), and
+     * its preview (previewAll). Each result is the matching command's; a refusal is the first command refused.
+     */
+    executeAll,
+    previewAll,
 
     /**
      * What the Actor's own idempotency key already saved: the command and its result, or null (unknown, or another's key).
@@ -2200,11 +2245,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
      * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.
      */
     async preview(actor: Actor, command: AnyCommand): Promise<Result> {
-      if (!mayEnter(actor)) return forbidden;
-      return db.transaction(async (tx) => {
-        const staged = await stage(tx, actor, command, await lockOwners(tx, actor, command), now());
-        return staged.ok ? { ok: true, events: staged.events, jobs: staged.jobs } : staged;
-      });
+      return one(await previewAll(actor, [command]));
     },
 
     /** Settings → Funds: every Fund the Actor can use (an admin's: every Fund), in their order, with the team version, theirs and what is in effect. */
@@ -2605,6 +2646,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           })),
         ),
         filedAwaitingMoney: lists.flatMap((l) => l.filedAwaitingMoney.map((c) => ({ ...c, claimantId: l.claimantId, label: referenceOf(c.claimId) }))),
+        toCheck: lists.flatMap((l) => l.toCheck),
       };
     },
 

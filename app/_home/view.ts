@@ -3,6 +3,7 @@
 import type { createBooks } from "@/src/books/books";
 import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
 import { claimTotal, minus, type Money, sum } from "@/src/money/money";
+import { toCheckBills, toCheckIn } from "@/src/books/reminders";
 import type { Parts } from "./tube";
 import * as W from "./words";
 
@@ -23,13 +24,13 @@ export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch |
 export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "UndoPaybackLink", "UndoKeepWhich", "UndoDeleteExpense", "UndoAttach"] as const;
 
 export type Answer = { readonly label: string; readonly command: HomeCommand };
-export type Glyph = "check" | "low" | "age";
+export type Glyph = "check" | "low" | "age" | "file";
 /** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
 export type Group = "question" | "fix" | "late" | "waiting";
 const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
-/** A Needs-you row. No row opens a page yet (owner question 4: those pages do not exist), so none carries a link. */
-export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
+/** A Needs-you row. href: the page it opens; only Check N bills has one (bill review), the other pages do not exist yet (owner question 4). */
+export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
@@ -123,6 +124,7 @@ export function homeView(raw: Raw): HomeView {
   };
   const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
 
+  const toCheck = toCheckBills(raw.home).length;
   const needs = raw.items
     .flatMap((i): (NeedRow & { days: number })[] => {
       const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: W.Line }, more: Partial<NeedRow> = {}, d = 0) => [{ key: `${i.rule}:${key}`, group, days: d, glyph, title: w.title, text: w.text, answers: [], ...more }];
@@ -198,6 +200,8 @@ export function homeView(raw: Raw): HomeView {
           return []; // the Everyone view's admin items never reach an "own" read
       }
     })
+    // Check N bills (spec Q3): bill review's list, every bill to check (one definition); each Ready row's "to check" is among them.
+    .concat(toCheck ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(toCheck), answers: [], href: "/bills/review" }] : [])
     .map((r, n) => ({ r, n }))
     .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
     .map(({ r: { days: _d, ...r } }) => r);
@@ -241,7 +245,7 @@ export function homeView(raw: Raw): HomeView {
   const ready = raw.home.readyToFile.flatMap((f) => {
     const n = f.bills.length + (f.draft?.billIds.length ?? 0);
     if (!n) return [];
-    const toCheck = f.bills.filter((b) => b.estimated && !b.block).length;
+    const toCheck = toCheckIn(f).length;
     const answer = f.bills.filter((b) => b.block).length;
     // The Bills' full figure, rounded up as a claim's, blocked ones included, else (only a draft claim) the draft's; never the two summed (owner FL3).
     const own = f.bills.flatMap((b) => b.amount ?? []);

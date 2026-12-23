@@ -270,8 +270,8 @@ describe("Filing by Fund", () => {
       fundId: MAKERSPACE_ID,
       claimantId: mickey.claimantId,
       bills: [
-        { billId: clean, block: null, amount: rupees(25000), estimated: false, reference: expect.stringMatching(/^B-\d+$/) },
-        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, amount: rupees(61000), estimated: true, reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: clean, block: null, amount: rupees(25000), estimated: false, toCheck: false, expenseId: expect.any(String), reference: expect.stringMatching(/^B-\d+$/) },
+        { billId: blocked.billId, block: { reason: "blocked_duplicate", blocker: "ledger" }, amount: rupees(61000), estimated: true, toCheck: true, expenseId: expect.any(String), reference: expect.stringMatching(/^B-\d+$/) },
       ],
       billIds: [clean],
       total: rupees(25000),

@@ -129,7 +129,7 @@ export function Crop({ bill, bills, k, o, right, act }: { bill: ReviewBill; bill
   );
 }
 
-/** A slot for a value with no place: "Not found on the page · Point to it", "Nothing read", "Preview unavailable" (Q22). */
+/** A slot for a value with no place: "Total · Point to it" (Dues has no position for it, so it claims none), "Nothing read", "Dues couldn’t show the bill’s file" (Q22). */
 export function Slot({ bill, k, h, words, point }: { bill: ReviewBill; k: FieldKey; h: number; words: "missing" | "notFound" | "preview"; point?: boolean }) {
   const first = bill.pages?.find((p) => p.src);
   const thumb = first && (
@@ -138,7 +138,7 @@ export function Slot({ bill, k, h, words, point }: { bill: ReviewBill; k: FieldK
       <img src={first.src!} alt="" style={{ height: Math.min(44, h - 8), width: (Math.min(44, h - 8) * first.width) / first.height }} />
     </div>
   );
-  const head = words === "missing" ? W.NOTHING_READ : words === "preview" ? W.PREVIEW_UNAVAILABLE : W.NOT_FOUND_SLOT;
+  const head = words === "missing" ? W.NOTHING_READ : words === "preview" ? W.FILE_NOT_SHOWN : W.NAMES[k];
   if (!point)
     return (
       <div className="crop slot" style={{ height: h }}>

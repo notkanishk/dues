@@ -33,7 +33,8 @@ export function valueText(b: ReviewBill, k: FieldKey): string | null {
 export function stateText(b: ReviewBill, k: FieldKey, bills: readonly ReviewBill[]): string {
   const f = b.fields[k];
   const ds = disp(b, k, bills);
-  if (ds === "unlocated" && f.marked) return W.MARKED;
+  // Dues has no position for an unlocated value: no location words at all (round 2, item 8), unless the Claimant marked one.
+  if (ds === "unlocated") return f.marked ? W.MARKED : "";
   if (ds === "confirmed") {
     const p: string[] = [W.STATE.confirmed];
     if (f.marked) p.push(W.NOTE.marked);
@@ -44,7 +45,7 @@ export function stateText(b: ReviewBill, k: FieldKey, bills: readonly ReviewBill
     if (k === "date" && f.value !== null && dayDiff(f.value as string, b.payment.date) > 10) p.push(W.daysFrom(Math.round(dayDiff(f.value as string, b.payment.date))));
     return p.join(W.J);
   }
-  if (ds === "conflict") return `${W.STATE.conflict}${W.J}${f.marked ? W.NOTE.marked : f.state === "unlocated" ? W.NOTE.notFound : f.state === "missing" ? W.NOTE.nothingRead : W.NOTE.onPage}`;
+  if (ds === "conflict") return [W.STATE.conflict, f.marked ? W.NOTE.marked : f.state === "unlocated" ? "" : f.state === "missing" ? W.NOTE.nothingRead : W.NOTE.onPage].filter(Boolean).join(W.J);
   return W.STATE[ds];
 }
 
@@ -55,9 +56,10 @@ export function evText(b: ReviewBill, bills: readonly ReviewBill[], phone = fals
   if (b.reading === "failed" && !f.confirmed) return phone ? W.FAILED_PHONE : W.FAILED;
   if (b.reading === "reading" && !f.confirmed) return W.READING;
   if (ds === "confirmed") return stateText(b, "total", bills);
-  if (ds === "conflict") return [payText(b, bills), f.marked ? W.NOTE.marked : f.state === "unlocated" ? W.NOTE.notFound : W.NOTE.onPage].join(W.J);
+  if (ds === "conflict") return [payText(b, bills), f.marked ? W.NOTE.marked : f.state === "unlocated" ? "" : W.NOTE.onPage].filter(Boolean).join(W.J);
   if (ds === "missing") return W.NOTHING_READ;
-  return [W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : gapWords(b, bills)].filter(Boolean).join(W.J);
+  const line = [ds === "unlocated" ? (f.marked ? W.MARKED : "") : W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : gapWords(b, bills)].filter(Boolean).join(W.J);
+  return line.charAt(0).toUpperCase() + line.slice(1); // with no location words, the Payment words lead
 }
 
 /** S4: how the total of a Bill that is its Payment's only Bill stands to it, when they differ; "" otherwise.

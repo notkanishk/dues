@@ -33,12 +33,12 @@ describe("the undo history's rows", () => {
     expect(d.lines).toEqual([]); // fields the bill confirm ticked are not lines of their own
   });
 
-  it("a mark only changes the state words: Marked by you, back to Not found on page", async () => {
+  it("a mark only changes the state words: Marked by you, back to no location words (a dash)", async () => {
     const { actor, visit, bills } = await start();
     const b = bills[2]; // B-433, its total not found on the page
     const r = await fixtureReview.act(actor, { type: "mark", ref: b.ref, field: "total", at: { page: 1, rect: [60, 70, 20, 4] }, version: b.version, visit });
     if (!r.ok || !r.step) throw new Error("refused");
-    expect(diffSnap(r.step.bills[0].before, r.step.bills[0].after, bills).lines).toEqual([{ k: "total", from: "Marked by you", to: "Not found on page" }]);
+    expect(diffSnap(r.step.bills[0].before, r.step.bills[0].after, bills).lines).toEqual([{ k: "total", from: "Marked by you", to: "—" }]);
   });
 });
 
@@ -74,7 +74,7 @@ describe("the glossary in code", () => {
   it("names the undo history for what it is: a Ledger is the record of submitted Claim lines", async () => {
     const { readdirSync, readFileSync } = await import("node:fs");
     const dirs = [new URL(".", import.meta.url), new URL("../../../src/review/", import.meta.url)];
-    const src = (d: URL) => readdirSync(d).filter((f) => !f.includes(".test."));
+    const src = (d: URL) => readdirSync(d, { withFileTypes: true }).filter((f) => f.isFile() && !f.name.includes(".test.")).map((f) => f.name);
     const hits = dirs.flatMap((d) => src(d).filter((f) => /ledger/i.test(f) || /ledger/i.test(readFileSync(new URL(f, d), "utf8"))));
     expect(hits).toEqual([]);
   });

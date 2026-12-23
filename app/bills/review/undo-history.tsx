@@ -17,7 +17,8 @@ function fText(f: ReviewField, k: FieldKey) {
   if (f.value === null) return f.confirmed && f.absent ? W.NOT_ON_BILL : f.state === "missing" ? W.NOTHING_READ : W.DASH;
   return shown(k, f.value);
 }
-const fState = (f: ReviewField) => (f.confirmed ? W.STATE.confirmed : f.marked && f.state === "unlocated" ? W.MARKED : W.STATE[f.state]);
+/** No position, no location words (item 8): an unmarked unlocated value's state is a dash. */
+const fState = (f: ReviewField) => (f.confirmed ? W.STATE.confirmed : f.state === "unlocated" ? (f.marked ? W.MARKED : W.DASH) : W.STATE[f.state]);
 type Line = { k: FieldKey; from: string; to: string; fromId?: true; toId?: true };
 type BillLine = { ref: string; from: string; to: string; fk: MarkKind; tk: MarkKind };
 type MarkKind = "confirmed" | "review" | "stops";

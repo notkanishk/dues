@@ -355,7 +355,7 @@ export class Viewer {
           wl.append(e);
         }
         s.append(wl);
-      } else s.insertAdjacentHTML("beforeend", `<span>${escHtml(W.PREVIEW_UNAVAILABLE)}</span>`);
+      } else s.insertAdjacentHTML("beforeend", `<span>${escHtml(W.FILE_NOT_SHOWN)}</span>`);
       const ov = document.createElement("div");
       ov.className = "ov";
       s.append(ov);
@@ -716,7 +716,7 @@ export class Viewer {
     this.ph.hidden = !noP;
     this.cam.style.visibility = noP ? "hidden" : "";
     if (noP) {
-      const html = `<b>${escHtml(W.PREVIEW_UNAVAILABLE)}</b>${b.sourceUrl ? `<a href="${escHtml(b.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(W.OPEN_PAPERLESS)}</a>` : ""}`;
+      const html = `<b>${escHtml(W.FILE_NOT_SHOWN)}</b>${b.sourceUrl ? `<a href="${escHtml(b.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(W.OPEN_PAPERLESS)}</a>` : ""}`;
       if (this.ph.innerHTML !== html) this.ph.innerHTML = html;
     }
     const chipOn = !noP && !hasText(b);
