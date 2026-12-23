@@ -95,6 +95,9 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
   // the field ring follows the store, unless an editor, pointing, a dialog or the whole-bill layer holds the keys
   useLayoutEffect(() => {
     if (s.reason === "hover" || s.reason === "zoom" || s.reason === "none") return;
+    // round 2: "This also happens" opened: Go ahead takes focus; Cancel gives it back to the editor or the field that asked
+    if (s.reason === "ask") return root.current?.querySelector<HTMLElement>("[data-go]")?.focus({ preventScroll: true });
+    if (s.reason === "ask-back" && s.editing) return root.current?.querySelector<HTMLInputElement>(`input[name="${s.editing}"]`)?.focus();
     // S4: Enter on "Say why you paid more" puts the caret in the reason's field
     if (s.reason === "why") return root.current?.querySelector<HTMLInputElement>("#why-in")?.focus();
     // a closed dialog gave focus back to what opened it (the undo history does): it stays there
@@ -215,7 +218,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
 
   const b = s.bills[s.idx];
   const ctx = { bills: s.bills, pending: s.pending };
-  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, editError: s.editError, cur: true, busy: s.busy, hover: s.hover };
+  const ui: UI = { focus: s.focus, editing: s.editing, locating: s.locating, done: s.done, phone, status: s.status, editError: s.editError, cur: true, busy: s.busy, hover: s.hover, asking: s.asking };
   const hooks: ViewHooks = {
     onBox: (k) => c.setFocus(k),
     onHover: (k) => c.setHover(k),
@@ -231,7 +234,7 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     say,
     viaPointer: () => viaPtr.current,
   };
-  const ed = { commit: c.commitEdit, cancel: c.cancelEdit, reason: c.saveReason };
+  const ed = { commit: c.commitEdit, cancel: c.cancelEdit, reason: c.saveReason, go: c.goAhead, stop: c.cancelAsk };
   const segs = benchModel(s.bills, ctx, s.idx, s.done);
   const tube = useRef<HTMLDivElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -285,6 +288,14 @@ function keys(e: KeyboardEvent, c: Controller, s: Store, vw: Viewer | null, phon
   const t = e.target as HTMLElement;
   if (t.closest?.("input,textarea,select,[contenteditable='true']")) return;
   if (s.undoDialog) return; // the undo history is a modal dialog with its own keys
+  if (s.asking) {
+    // an open "This also happens" blocks every one-key step: only Go ahead, Cancel or Esc answer it
+    if (e.key === "Escape") {
+      e.preventDefault();
+      c.cancelAsk();
+    }
+    return;
+  }
   if (s.help) {
     if (e.key === "?") c.emit({ help: false }, "focus-back");
     return;
@@ -447,7 +458,7 @@ function Laptop({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
             <Rail v={{ b, ctx, ui }} ed={ed} canUndo={canUndo(s)} />
           </div>
           <footer className="A-foot">
-            <Foot v={{ b, ctx, ui }} locked={false} />
+            <Foot v={{ b, ctx, ui }} locked={false} ed={ed} />
           </footer>
         </section>
       </main>
@@ -499,7 +510,7 @@ function Phone({ s, b, ctx, ui, hooks, ed, vwRef }: LayoutProps) {
         </div>
       </main>
       <div className="B-pin" inert={s.viewOpen}>
-        <Foot v={p} locked={false} />
+        <Foot v={p} locked={false} ed={ed} />
       </div>
       <div className="B-ovl" role="dialog" aria-modal="true" aria-label={W.PHONE.layer} hidden={!s.viewOpen}>
         <div className="B-ovl-top">

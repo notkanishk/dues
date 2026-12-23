@@ -18,6 +18,12 @@ vi.mock("@/src/claimants", () => ({
   claimants: () => ({ authenticate: async () => state.actor }),
 }));
 vi.mock("./review", () => ({ Review: () => null }));
+// The live seam reads Postgres and Paperless; here the fixture stands in for it, so these tests are the route's own.
+vi.mock("./live", async () => {
+  const { fixtureReview } = await import("@/src/review/fixture");
+  const files: unknown[][] = [];
+  return { files, billReview: () => ({ ...fixtureReview, async file(...a: unknown[]) { files.push(a); return a[1] === "B-431" ? { bytes: new Uint8Array([1, 2]), mime: "image/jpeg" } : null; } }) };
+});
 
 let n = 0;
 beforeEach(() => {
@@ -32,10 +38,10 @@ describe("/bills/review", () => {
     await expect(page()).rejects.toThrow("redirect:/login");
   });
 
-  it("with the gate off (OIDC, no demo sign-in): 404, before anything else", async () => {
+  it("real sign-in (OIDC) serves the real route for the signed-in person (decided 23 Dec, item 3)", async () => {
     state.oidc = { issuer: "https://auth.example.edu" };
-    state.actor = "unauthenticated";
-    await expect(page()).rejects.toThrow("notFound");
+    const el = (await page()) as { props: { batch: { bills: unknown[] } } };
+    expect(el.props.batch.bills.length).toBeGreaterThan(0);
   });
 
   it("signed in on a dev deployment: the batch for the screen", async () => {
@@ -53,7 +59,7 @@ describe("/bills/review", () => {
 
   it("the action returns a refusal untouched, and sends the signed-out to the login", async () => {
     const { act } = await import("./actions");
-    const { billReview } = await import("@/src/review/bill-review");
+    const { billReview } = await import("./live");
     const { visit, bills } = await billReview().load(state.actor as Actor);
     const r = await act({ type: "confirm-bill", ref: "B-432", version: bills[1].version, visit });
     expect(r).toEqual({ ok: false, refusal: { why: "stops", count: 1 }, bills: [bills[1]] });
@@ -61,21 +67,25 @@ describe("/bills/review", () => {
     await expect(act({ type: "undo-last", visit, steps: 1 })).rejects.toThrow("redirect:/login");
   });
 
-  it("the actions keep the route's gate: 404 with the gate off, the refused to the login's refusal", async () => {
+  it("the actions and the file keep the route's gate: the refused to the login's refusal; a file only of one's own bill", async () => {
     const { act, reload } = await import("./actions");
     const cmd = { type: "undo-last", visit: "v", steps: 1 } as const;
-    state.oidc = { issuer: "https://auth.example.edu" };
-    await expect(act(cmd)).rejects.toThrow("notFound");
-    await expect(reload("v")).rejects.toThrow("notFound");
-    state.oidc = null;
+    const file = (ref: string, n: string) => import("./file/[ref]/[page]/route").then((m) => m.GET(new Request("http://x/"), { params: Promise.resolve({ ref, page: n }) }));
+    const res = await file("B-431", "1");
+    expect([res.status, res.headers.get("content-type"), res.headers.get("cache-control")]).toEqual([200, "image/jpeg", "private, max-age=86400"]);
+    expect((await file("B-999", "1")).status).toBe(404);
+    const { files } = (await import("./live")) as unknown as { files: unknown[][] };
+    expect(files.at(-1)).toEqual([state.actor, "B-999", 1]); // asked as the signed-in person
     state.actor = "forbidden";
     await expect(act(cmd)).rejects.toThrow("redirect:/login?refused=1");
     await expect(reload("v")).rejects.toThrow("redirect:/login?refused=1");
+    await expect(file("B-431", "1")).rejects.toThrow("redirect:/login?refused=1");
   });
 
-  it("reaches the fixture only through the seam, so slice B swaps billReview() alone", () => {
+  it("the live route never reaches the fixture: it is for tests and the bench only (brief item 4)", () => {
     const here = new URL(".", import.meta.url);
     const src = readdirSync(here).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f));
     expect(src.filter((f) => readFileSync(new URL(f, here), "utf8").includes("review/fixture"))).toEqual([]);
+    expect(readFileSync(new URL("../../../src/review/bill-review.ts", import.meta.url), "utf8")).not.toMatch(/fixture"/);
   });
 });

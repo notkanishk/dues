@@ -1,0 +1,93 @@
+// A Bill's file as page images for bill review (round 2, 23 Dec, item 4): read through Dues' own Paperless account, read
+// only, and rendered on our server with poppler (pdftoppm); an image file is shown as it is. Cached on disk per file
+// checksum, so a file is fetched and rendered once.
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pageJpeg } from "@/src/images/jpeg";
+import type { Paperless } from "@/src/paperless/paperless";
+
+/** Bill review only ever reads: a download, never annotate or upload. */
+export type ReadPaperless = Pick<Paperless, "download">;
+export type PageSize = { readonly width: number; readonly height: number };
+export type Rendered = { readonly mime: string; readonly pages: readonly PageSize[] };
+
+/** ponytail: a long file shows its first 20 pages; a bill is one to three. Raise if a real bill runs longer. */
+export const MAX_PAGES = 20;
+const DPI = 150;
+const SHOWN = /^image\/(png|jpeg|webp|gif)$/;
+
+const sizeOf = async (bytes: Uint8Array): Promise<PageSize | null> => {
+  try {
+    const m = await new Bun.Image(bytes).metadata();
+    return { width: m.width, height: m.height };
+  } catch {
+    return null;
+  }
+};
+
+export function pageImages(paperless: ReadPaperless | null, dir = join(tmpdir(), "dues-pages")) {
+  const inFlight = new Map<string, Promise<Rendered | null>>();
+  const at = (checksum: string) => join(dir, checksum);
+
+  async function render(paperlessId: number, checksum: string): Promise<Rendered | null> {
+    if (!paperless) return null;
+    // The root's own file, so the picture is the one its checksum names (a newer file is its own question, P13).
+    const got = await paperless.download(paperlessId, "original", paperlessId);
+    if (got.status !== "ok") return null;
+    const bytes = got.value;
+    const files: { bytes: Uint8Array; size: PageSize }[] = [];
+    let mime = "image/jpeg";
+    const isPdf = new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-";
+    if (isPdf) {
+      for (let n = 1; n <= MAX_PAGES; n++) {
+        const page = await pageJpeg(bytes, n, DPI);
+        const size = page && (await sizeOf(page));
+        if (!page || !size) break;
+        files.push({ bytes: page, size });
+      }
+    } else {
+      const size = await sizeOf(bytes);
+      const m = size && (await new Bun.Image(bytes).metadata()).format;
+      if (!size || !m || !SHOWN.test(`image/${m}`)) return null;
+      mime = `image/${m}`;
+      files.push({ bytes, size });
+    }
+    if (!files.length) return null;
+    const out = at(checksum);
+    const tmp = `${out}.${process.pid}.${Date.now()}`;
+    await mkdir(tmp, { recursive: true });
+    await Promise.all(files.map((f, i) => writeFile(join(tmp, String(i + 1)), f.bytes)));
+    const rendered: Rendered = { mime, pages: files.map((f) => f.size) };
+    await writeFile(join(tmp, "meta.json"), JSON.stringify(rendered));
+    await rename(tmp, out).catch(() => {}); // another render won the race: its copy is the same file
+    return rendered;
+  }
+
+  return {
+    /** The file's pages, rendered once per checksum; null when it cannot be fetched or shown. */
+    async pages(paperlessId: number, checksum: string | null): Promise<Rendered | null> {
+      if (!checksum || !/^[0-9a-f]{64}$/.test(checksum)) return null;
+      try {
+        return JSON.parse(await readFile(join(at(checksum), "meta.json"), "utf8")) as Rendered;
+      } catch {}
+      let p = inFlight.get(checksum);
+      if (!p) {
+        p = render(paperlessId, checksum).catch(() => null).finally(() => inFlight.delete(checksum));
+        inFlight.set(checksum, p);
+      }
+      return p;
+    },
+    /** One rendered page's bytes and type, from the cache only; null when it was never rendered. */
+    async page(checksum: string, n: number): Promise<{ bytes: Uint8Array; mime: string } | null> {
+      if (!/^[0-9a-f]{64}$/.test(checksum) || !Number.isSafeInteger(n) || n < 1 || n > MAX_PAGES) return null;
+      try {
+        const meta = JSON.parse(await readFile(join(at(checksum), "meta.json"), "utf8")) as Rendered;
+        return { bytes: new Uint8Array(await readFile(join(at(checksum), String(n)))), mime: meta.mime };
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+export type PageImages = ReturnType<typeof pageImages>;

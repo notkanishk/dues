@@ -1,8 +1,7 @@
-// Bill review's seam (build spec "The seam: BillReview"). The screen talks only to this; slice A answers it with an
-// in-memory fixture, slice B with the readings store and the audit log, behind the same interface.
+// Bill review's seam (build spec "The seam: BillReview"). The screen talks only to this; the tests and the fixture
+// answer it in memory (src/review/fixture.ts), the live route with the real bills through Books (app/bills/review/store.ts).
 import type { Actor } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
-import { fixtureReview } from "./fixture";
 
 export type FieldKey = "total" | "date" | "billNo" | "vendor" | "gstin";
 export const FIELD_KEYS: readonly FieldKey[] = ["total", "date", "billNo", "vendor", "gstin"];
@@ -108,8 +107,14 @@ export type Refusal =
   | { readonly why: "nothing-to-undo" }
   | { readonly why: "gone" };
 
+/** One sentence, as Home words it: text, amounts ({ a }) and Dues numbers ({ m }). */
+export type Line = readonly (string | { readonly a: string } | { readonly m: string })[];
 export type ActResult =
-  | { readonly ok: true; readonly bills: readonly ReviewBill[]; readonly step?: HistoryStep; readonly undone?: readonly UndoEntry[] }
+  /**
+   * lines: what else the command changed, in the past tense (round 2: as Home's result lists them). preview: nothing ran;
+   * the command also changes these (present tense), and sent again with this fingerprint it runs (Home's path).
+   */
+  | { readonly ok: true; readonly bills: readonly ReviewBill[]; readonly step?: HistoryStep; readonly undone?: readonly UndoEntry[]; readonly lines?: readonly Line[]; readonly preview?: { readonly lines: readonly Line[]; readonly fingerprint: string } }
   | { readonly ok: false; readonly refusal: Refusal; readonly bills: readonly ReviewBill[] };
 
 const KINDS = ["set", "pick", "mark", "absent", "confirm-field", "confirm-bill", "undo-confirm", "undo-last", "reason"] as const;
@@ -190,12 +195,10 @@ export const malformed: ActResult = { ok: false, refusal: { why: "malformed" }, 
 export interface BillReview {
   /** The Claimant's batch. With `visit`, the same visit continues (the re-ask after a failed command keeps its steps). */
   load(actor: Actor, visit?: string): Promise<ReviewBatch>;
-  act(actor: Actor, command: ReviewCommand): Promise<ActResult>;
+  /** fingerprint: the preview's, brought back to run a command whose preview listed other changes. */
+  act(actor: Actor, command: ReviewCommand, fingerprint?: string): Promise<ActResult>;
   /** Demo only: what the address asks for (?batch=pages, ?sim=…, ?reset=1), set before `load`. The store has none.
    *  It stays on this seam, optional, so the page has one call site and needs no knowledge of which adapter answers:
    *  under the store adapter `address?.()` is a no-op, and no command reaches it from the client. */
   address?(actor: Actor, q: { batch?: string; sim?: string; reset?: boolean; bill?: string }): void;
 }
-
-/** Slice A: the fixture. Slice B returns the store adapter here. */
-export const billReview = (): BillReview => fixtureReview;

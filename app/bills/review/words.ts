@@ -167,7 +167,7 @@ export const USE_PAGE = "Use the page value";
 export const KEEP_READER = "Keep the reader’s value";
 
 // Slots
-export const PREVIEW_UNAVAILABLE = "Preview unavailable";
+export const PREVIEW_UNAVAILABLE = "Dues couldn’t show the bill’s file"; // brief 23 Dec: plain words for a file it can’t fetch
 export const OPEN_PAPERLESS = "Open in paperless";
 export const NOT_FOUND_SLOT = "Not found on the page";
 

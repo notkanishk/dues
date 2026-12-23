@@ -2004,6 +2004,16 @@ describe("CorrectBill and ConfirmDiffers", () => {
     expect(bill(slice).confirmed ?? []).toEqual([]);
   });
 
+  it("set without confirming on a confirmed Bill reopens only the edited field; the rest stay confirmed (round 2, 23 Dec)", () => {
+    const all = ["total", "date", "billNo", "vendor", "gstin"] as const;
+    const confirmed = run(documented(), { type: "ConfirmFields", billId: "b-1", fields: all }).slice;
+    const { decision, slice } = run(confirmed, correct({ billDate: "2026-11-14", confirm: false }));
+    expect(decision).toMatchObject({ ok: true, events: [{ type: "BillCorrected" }, { type: "FieldsUnconfirmed", billId: "b-1", expenseId: "e-1", fields: ["date"] }] });
+    expect(bill(slice).confirmed).toEqual(["total", "billNo", "vendor", "gstin"]);
+    // the same value again changes nothing and reopens nothing
+    expect(run(slice, correct({ billDate: "2026-11-14", confirm: false })).decision).toEqual({ ok: true, jobs: [], events: [] });
+  });
+
   it("Not on the bill: the GSTIN is confirmed with no value; the total, date, seller and an Invoice's number never are", () => {
     const read = documented();
     bill(read).gstin = "00AAKCD4821M1ZR";

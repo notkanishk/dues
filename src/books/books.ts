@@ -2052,7 +2052,7 @@ async function stageSayDifferentBill(tx: Tx, actor: Actor, command: SayDifferent
   };
 }
 
-type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines | NameClaim | SayDifferentBill;
+export type AnyCommand = Command | FundCommand | PurposeCommand | PaymentMethodCommand | ResolveDuplicate | ImportLedgerLines | NameClaim | SayDifferentBill;
 const ownersFor = async (tx: Tx, actor: Actor, command: AnyCommand) =>
   isSayDifferentBill(command)
     ? [await problemOwner(tx, command.paperlessId)].filter((id): id is string => id !== null)

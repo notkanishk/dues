@@ -1,0 +1,43 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { pageImages, type ReadPaperless } from "./pages";
+
+// Round 2, item 4: a bill's file as pages, read only, rendered with pdftoppm and cached per checksum. Fictional bill.
+const pdf = new Uint8Array(await readFile(join(import.meta.dirname, "../../test/fixtures/evals/gold/courage-hardware/document.pdf")));
+const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+const counting = (bytes: Uint8Array | null) => {
+  const calls: unknown[][] = [];
+  const p: ReadPaperless = {
+    async download(...a) {
+      calls.push(a);
+      return bytes ? { status: "ok", value: bytes } : { status: "unavailable", reason: "network" };
+    },
+  };
+  return { p, calls };
+};
+
+describe("bill review's page images", () => {
+  it("renders a PDF's pages once per checksum, from the root's own file", async () => {
+    const { p, calls } = counting(pdf);
+    const imgs = pageImages(p, await mkdtemp(join(tmpdir(), "pages-")));
+    const first = await imgs.pages(41, sha(pdf));
+    expect(first?.pages.length).toBeGreaterThan(0);
+    expect(first!.pages[0].width).toBeGreaterThan(first!.pages[0].height / 3);
+    expect(await imgs.pages(41, sha(pdf))).toEqual(first);
+    expect(calls).toEqual([[41, "original", 41]]); // fetched once, read only
+    const page = await imgs.page(sha(pdf), 1);
+    expect(page?.mime).toBe("image/jpeg");
+    expect(page?.bytes.length).toBeGreaterThan(1000);
+    expect(await imgs.page(sha(pdf), first!.pages.length + 1)).toBeNull();
+  });
+  it("a file it can't fetch is no pages (the screen says it couldn't show it); a path-like checksum is refused", async () => {
+    const { p } = counting(null);
+    const imgs = pageImages(p, await mkdtemp(join(tmpdir(), "pages-")));
+    expect(await imgs.pages(42, "a".repeat(64))).toBeNull();
+    expect(await imgs.page("../etc", 1)).toBeNull();
+    expect(await pageImages(null).pages(42, "b".repeat(64))).toBeNull();
+  });
+});

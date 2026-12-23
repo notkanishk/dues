@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatRupees, type Money, parseAmount } from "@/src/money/money";
 import { BILL_LIMIT } from "@/src/review/state";
+import { Also, Say } from "../_shared/also";
 import { Toast } from "../_shared/toast";
 import { act } from "./actions";
 import type { ActResult } from "./act";
@@ -17,7 +18,7 @@ import * as W from "./words";
 
 // ---------- small parts ----------
 
-type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus";
+type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file";
 const Defs = () => (
   <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
     <defs>
@@ -28,6 +29,7 @@ const Defs = () => (
       <symbol id="g-age" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M8 4.6V8l2.2 1.5" /></symbol>
       <symbol id="g-tick" viewBox="0 0 16 16"><path d="M3.4 8.5l3 3 6.2-6.8" strokeWidth="2.2" /></symbol>
       <symbol id="g-chev" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5" /></symbol>
+      <symbol id="g-file" viewBox="0 0 16 16"><path d="M4 1.9h5.2L12.4 5v9.1H4z" /><path d="M9 1.9v3.3h3.4M6.2 8.4h4M6.2 11h4" /></symbol>
       <symbol id="g-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" strokeWidth="1.8" /></symbol>
     </defs>
   </svg>
@@ -42,12 +44,6 @@ const Mark = () => (
     <path className="s" d="M6.6 16.4v-5a4.4 4.4 0 0 1 8.8 0v5" />
     <path className="l" d="M6.6 16.4v-5a4.4 4.4 0 0 1 8.8 0v5" />
   </svg>
-);
-/** A sentence: amounts in the Amount style, Dues numbers in Mono. */
-const Say = ({ l }: { l: W.Line }) => (
-  <>
-    {l.map((s, i) => (typeof s === "string" ? <Fragment key={i}>{s}</Fragment> : "a" in s ? <span key={i} className="a">{s.a}</span> : <span key={i} className="m">{s.m}</span>))}
-  </>
 );
 const Fig = ({ m }: { m: Money }) => {
   const [r, p] = formatRupees(m).split(".");
@@ -508,29 +504,6 @@ function List({ id, title, n, empty, children }: { id: string; title: string; n:
   );
 }
 
-function Also({ lines, busy, onGo, onCancel }: { lines: readonly W.Line[]; busy: boolean; onGo(): void; onCancel(): void }) {
-  return (
-    <div className="also">
-      <div className="lbl">{W.ALSO}</div>
-      <ul>
-        {lines.map((l, i) => (
-          <li key={i}>
-            <Say l={l} />
-          </li>
-        ))}
-      </ul>
-      <div className="acts">
-        <button type="button" className="btn acc sm" data-go aria-disabled={busy || undefined} onClick={() => !busy && onGo()}>
-          {W.GO_AHEAD}
-        </button>
-        <button type="button" className="btn gh sm" onClick={onCancel}>
-          {W.CANCEL}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /** A held result: ok glyph, the past-tense lines, Undo only where one of the six exists. */
 function Result({ k, held, busy, onUndo, asking, onGo, onCancel, error }: { k: string; held: Held; busy: boolean; onUndo(u: HomeCommand): void; asking?: Asking | null; onGo?(): void; onCancel?(): void; error?: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -573,12 +546,13 @@ function NeedItem(p: {
 }) {
   const { row } = p;
   if (p.held) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={p.onUndo} asking={p.asking} onGo={p.onGo} onCancel={p.onCancel} error={p.error} />;
-  const glyph = row.glyph === "check" ? "check" : row.glyph === "age" ? "age" : "low";
+  const glyph = row.glyph;
   return (
-    <div className="nr" data-row={p.k}>
+    <div className={row.href ? "nr go" : "nr"} data-row={p.k}>
       <G n={glyph} c="c-low" />
       <div className="nb">
-        <h3 className="l1">{row.title}</h3>
+        {/* a row that opens a page: the title is the link, stretched over the row (spec, row grammar) */}
+        <h3 className="l1">{row.href ? <a href={row.href}>{row.title}</a> : row.title}</h3>
         <p className="l2">
           <Say l={row.text} />
         </p>
@@ -607,6 +581,7 @@ function NeedItem(p: {
         {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} />}
         {p.error && <Err text={p.error} />}
       </div>
+      {row.href && <G n="chev" />}
     </div>
   );
 }

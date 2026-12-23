@@ -717,6 +717,20 @@ The system SHALL let the Claimant, in bill review, correct a Bill's seller and G
 - **THEN** those five fields wait to be checked again, the values unchanged
 - **AND** on a submitted Claim the undo is refused
 
+#### Scenario: An edit on a confirmed Bill reopens only that field
+- **WHEN** the Claimant changes the date of a confirmed Bill in bill review
+- **THEN** the date is saved and waits to be checked again
+- **AND** the total, Bill number, seller and GSTIN stay confirmed
+
+#### Scenario: A correction that moves other money is listed first
+- **WHEN** the Claimant raises a delivered Bill's total from ₹1,200.00 to ₹1,500.00 on a ₹3,000.00 Order
+- **THEN** bill review lists "waits for ₹300.00 less" for the Order before anything changes
+- **AND** the change runs only on Go ahead, and its result says the same in the past tense
+
+#### Scenario: Bill review and Home count the same Bills
+- **WHEN** a Claimant has two Bills to check, one of them on a Draft Claim
+- **THEN** Home shows "Check 2 bills", its Ready row says "2 to check", and bill review lists those two Bills
+
 ### Requirement: Settling needs received Refunds
 The system SHALL NOT mark an Expense settled while any Refund is still expected, even when the Open amount is zero. A partial Refund claimed in full is never waited for and does not hold settling back.
 

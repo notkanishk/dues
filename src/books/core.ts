@@ -2258,7 +2258,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const moved = by < 0 ? takeOff(expense, pastPayment(expense, -by), { splitFrom, grown: bill.id }) : moveExpected(expense, by, splitFrom);
       // What the Claimant typed is theirs: a later Reading never overwrites it (document-intake "Late Reading never overwrites").
       const typed = bill.paperlessId === null || command.confirm === false ? [] : FIELD_OF.filter(([k, f]) => k in read && !bill.confirmed?.includes(f)).map(([, f]) => f);
-      const confirms: Event[] = typed.length ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }] : [];
+      // Set, not confirmed (Bill review's edit): an edited field that was confirmed waits to be checked again; the rest stay.
+      const reopened = bill.paperlessId !== null && command.confirm === false ? FIELD_OF.filter(([k, f]) => k in read && bill.confirmed?.includes(f)).map(([, f]) => f) : [];
+      const confirms: Event[] = typed.length
+        ? [{ type: "FieldsConfirmed", billId: bill.id, expenseId: expense.id, fields: typed }]
+        : reopened.length
+          ? [{ type: "FieldsUnconfirmed", billId: bill.id, expenseId: expense.id, fields: reopened }]
+          : [];
       // The amount a person gives an entry's own line, or an Order's line Claimed without a bill, is theirs: whatever moves
       // later, it is never raised past it, and a lowered line comes back up to it (claimedWithoutBillBack).
       const theirs = (ownNoBill(bill) || isLeftover(bill)) && to ? { personAmount: to } : {};

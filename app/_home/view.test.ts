@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bounds, segments } from "./tube";
-import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, toCheckIds, UNDO_COMMANDS } from "./view";
+import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, UNDO_COMMANDS } from "./view";
+import { toCheckBills } from "@/src/books/reminders";
 import * as W from "./words";
 
 // Home spec tests 1, 2, 6, 7 (at three and four), 8, 9 and 15, on Home as data. Fictional people, shops and money.
@@ -80,13 +81,13 @@ describe("Needs you", () => {
     expect(check.answers.map((a) => a.label)).toEqual(["Yes, E-1", "Move to E-3"]);
   });
 
-  it("9: no row carries a link or a page to open (those pages do not exist yet)", () => {
+  it("9: no row carries a link to a page that does not exist: only Check N bills links, to bill review", () => {
     const view = homeView(raw([payback, mismatch, late("e-2", 16)]));
-    for (const r of view.needs) expect(Object.keys(r)).not.toEqual(expect.arrayContaining(["href"]));
-    expect(JSON.stringify(view)).not.toMatch(/href|\/expenses\/|\/claims\//);
+    for (const r of view.needs) expect(r.href ?? "/bills/review").toBe("/bills/review");
+    expect(JSON.stringify(view)).not.toMatch(/\/expenses\/|\/claims\//);
   });
 
-  it("8: never a Check N bills row while bill review reads sample bills", () => {
+  it("8: no Check N bills row when nothing is to check (bill review now reads real bills)", () => {
     expect(JSON.stringify(homeView(raw([payback, mismatch])))).not.toMatch(/Check \d+ bills?/);
   });
 });
@@ -157,12 +158,24 @@ describe("Advance and lists", () => {
     expect([W.readyLine(3, 0), W.readyLine(3, 1), W.readyLine(5, 1, 2), W.readyLine(2, 0, 1)]).toEqual(["3 bills.", "3 bills: 1\u00a0to check.", "5 bills: 1\u00a0to check, 2\u00a0need your answer.", "2 bills: 1\u00a0needs your answer."]);
   });
   it("To check is one definition: every unconfirmed bill with a document, held or on a draft claim too; the Ready rows' counts add up to the bills to check", () => {
-    const a = file({ bills: [{ billId: "b-1", block: null, amount: p(10_000), estimated: false, toCheck: true }, { billId: "b-2", block: { reason: "check" }, amount: p(5_000), estimated: true, toCheck: true }, { billId: "b-3", block: null, amount: p(1_000), estimated: true, toCheck: false }], draft: { claimId: "c-1", billIds: ["b-4", "b-5"], toCheck: ["b-5"], total: p(2_000), notEstimated: p(2_000), estimated: p(0) } });
+    const a = file({ bills: [{ billId: "b-1", block: null, amount: p(10_000), estimated: false, toCheck: true }, { billId: "b-2", block: { reason: "check" }, amount: p(5_000), estimated: true, toCheck: true }, { billId: "b-3", block: null, amount: p(1_000), estimated: true, toCheck: false }], draft: { claimId: "c-1", billIds: ["b-4", "b-5"], toCheck: [{ billId: "b-5", expenseId: "e-5" }], total: p(2_000), notEstimated: p(2_000), estimated: p(0) } });
     const b = file({ fundId: "f-2", bills: [{ billId: "b-6", block: null, amount: p(3_000), estimated: false, toCheck: true }] });
     const home = { waitingForInvoice: [], readyToFile: [a, b], filedAwaitingMoney: [] } as never;
     const v = homeView(raw([], { home }));
     expect(v.ready.map((r) => r.line)).toEqual(["5 bills: 3\u00a0to check, 1\u00a0needs your answer.", "1 bill: 1\u00a0to check."]);
-    expect(toCheckIds(home)).toEqual(["b-1", "b-2", "b-5", "b-6"]);
+    expect(toCheckBills(home).map((b) => b.billId)).toEqual(["b-1", "b-2", "b-5", "b-6"]);
+  });
+  it("Check N bills: one row linking bill review, its N the Ready rows' to-check count; none at 0", () => {
+    const a = file({ bills: [{ billId: "b-1", expenseId: "e-1", block: null, amount: p(10_000), estimated: false, toCheck: true }, { billId: "b-2", expenseId: "e-2", block: { reason: "check" }, amount: p(5_000), estimated: true, toCheck: true }], draft: { claimId: "c-1", billIds: ["b-5"], toCheck: [{ billId: "b-5", expenseId: "e-5" }], total: p(2_000), notEstimated: p(2_000), estimated: p(0) } });
+    const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [a], filedAwaitingMoney: [] } as never }));
+    const row = v.needs.find((r) => r.href === "/bills/review");
+    expect(row && { title: row.title, text: W.plain(row.text), glyph: row.glyph }).toEqual({ title: "Check 3 bills", text: "Dues read 3 new bills. Confirm what it read before they can be claimed.", glyph: "file" });
+    expect(v.ready[0].line).toBe("3 bills: 3\u00a0to check, 1\u00a0needs your answer.");
+    const one = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [file({ bills: [{ billId: "b-1", expenseId: "e-1", block: null, amount: p(10_000), estimated: false, toCheck: true }] })], filedAwaitingMoney: [] } as never }));
+    expect(one.needs.find((r) => r.href)?.title).toBe("Check 1 bill");
+    expect(W.plain(one.needs.find((r) => r.href)!.text)).toBe("Dues read 1 new bill. Confirm what it read before it can be claimed.");
+    const none = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [file({ bills: [{ billId: "b-1", expenseId: "e-1", block: null, amount: p(10_000), estimated: false, toCheck: false }] })], filedAwaitingMoney: [] } as never }));
+    expect(none.needs.some((r) => r.href)).toBe(false);
   });
   it("R4: a Waiting row holds only what still waits for a bill, and says how much has its bill", () => {
     const order = expense("e-1", "E-1", { amount: p(487_000), payee: "Sample Tools", whatFor: "Solder" });

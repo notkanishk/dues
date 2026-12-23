@@ -113,6 +113,11 @@ export const lead = (p: { amount: Money | null; whatFor: string | null; payee: s
 const ago = (days: number) => `${days} ${days === 1 ? "day" : "days"} ago`;
 
 export const NEED = {
+  /** Spec Q3 (pending words): bill review's own row. */
+  checkBills: (n: number) => ({
+    title: `Check ${n} ${n === 1 ? "bill" : "bills"}`,
+    text: [`Dues read ${n} new ${n === 1 ? "bill" : "bills"}. Confirm what it read before ${n === 1 ? "it" : "they"} can be claimed.`] as Line,
+  }),
   paidYouBack: (name: string | null, amount: Money | null, vendor: string | null) => ({
     title: `Did ${name ?? "they"} pay you back?`, // #49
     text: [...(amount ? [amountPart(amount)] : ["What they paid"]), vendor ? ` for ${vendor}.` : "."] as Line,

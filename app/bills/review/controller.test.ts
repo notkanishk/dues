@@ -484,3 +484,49 @@ describe("S4: paid more than the bill", () => {
     expect(t.get().focus).toBe("total");
   });
 });
+
+// Round 2 (23 Dec): Home's preview path on the review screen. A command whose preview lists other changes waits under
+// its action for Go ahead; Cancel and Esc run nothing; the result lists the same changes in the past tense.
+describe("This also happens", () => {
+  const also = [["E-1 waits for ", { a: "₹300.00" }, " less."]] as const;
+  async function asking() {
+    const actor: Actor = { claimantId: `ask-${n++}`, roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    let st: Store = initial(await fixtureReview.load(actor), null);
+    const calls: [ReviewCommand, string | undefined][] = [];
+    const said: string[] = [];
+    const act = async (cmd: ReviewCommand, fp?: string): Promise<ActResult> => {
+      calls.push([cmd, fp]);
+      if (fp !== "fp-1") return { ok: true, preview: { lines: also, fingerprint: "fp-1" }, bills: [] };
+      const r = await fixtureReview.act(actor, cmd);
+      return r.ok ? { ...r, lines: [["E-1 now waits for ", { a: "₹300.00" }, " less."]] } : r;
+    };
+    const c = controller(() => st, (s) => (st = s), { act, reload: (v) => fixtureReview.load(actor, v), say: (t) => said.push(t), phone: () => false, showBill: () => {} });
+    c.startEdit("total");
+    c.commitEdit("total", "15,000.00");
+    await new Promise((r) => setTimeout(r, 0));
+    return { c, get: () => st, calls, said };
+  }
+  it("opens under the field that asked, runs nothing, and blocks every other command until answered", async () => {
+    const t = await asking();
+    expect(t.get().asking).toMatchObject({ field: "total", lines: also, fingerprint: "fp-1" });
+    expect(t.get().editing).toBe("total"); // the editor stays, read-only, under the block
+    expect(t.said.at(-1)).toBe("This also happens: E-1 waits for ₹300.00 less.");
+    t.c.confirmBill();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.calls).toHaveLength(1);
+  });
+  it("Go ahead sends the same command with the preview's fingerprint; the status then says what else changed", async () => {
+    const t = await asking();
+    t.c.goAhead();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.calls.map(([c, fp]) => [c.type, fp])).toEqual([["set", undefined], ["set", "fp-1"]]);
+    expect(t.get().asking).toBeNull();
+    expect(t.get().status).toMatch(/E-1 now waits for ₹300\.00 less\.$/);
+  });
+  it("Cancel runs nothing and gives focus back to the editor that asked", async () => {
+    const t = await asking();
+    t.c.cancelAsk();
+    expect([t.get().asking, t.get().reason, t.get().editing, t.calls.length]).toEqual([null, "ask-back", "total", 1]);
+  });
+});

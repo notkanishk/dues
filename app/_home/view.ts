@@ -3,6 +3,7 @@
 import type { createBooks } from "@/src/books/books";
 import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
 import { claimTotal, minus, type Money, sum } from "@/src/money/money";
+import { toCheckBills, toCheckIn } from "@/src/books/reminders";
 import type { Parts } from "./tube";
 import * as W from "./words";
 
@@ -23,13 +24,13 @@ export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch |
 export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "UndoPaybackLink", "UndoKeepWhich", "UndoDeleteExpense", "UndoAttach"] as const;
 
 export type Answer = { readonly label: string; readonly command: HomeCommand };
-export type Glyph = "check" | "low" | "age";
+export type Glyph = "check" | "low" | "age" | "file";
 /** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
 export type Group = "question" | "fix" | "late" | "waiting";
 const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
 /** A Needs-you row. No row opens a page yet (owner question 4: those pages do not exist), so none carries a link. */
-export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string };
+export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
@@ -70,11 +71,6 @@ const totalOf = (m: readonly (Money | null | undefined)[]) => sum(m.filter((x): 
 /** What the status line counts: rows the person can act on. Rows waiting on someone else stay listed but never count. */
 export const needsCount = (rows: readonly Pick<NeedRow, "group">[]) => rows.filter((r) => r.group !== "waiting").length;
 
-
-/** One Ready file's bills to check (Books' toCheck), its draft claim's too: the Ready row counts these. */
-const toCheckIn = (f: HomeRead["readyToFile"][number]) => [...f.bills.filter((b) => b.toCheck).map((b) => b.billId), ...(f.draft?.toCheck ?? [])];
-/** Every bill to check, in Ready's order: what "Check N bills" counts and bill review lists, so they and the rows always agree. */
-export const toCheckIds = (home: HomeRead) => home.readyToFile.flatMap(toCheckIn);
 
 /** The expense ids Home needs read to word its rows (the server reads each with books.expense). */
 export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRead[], home: HomeRead): string[] {
@@ -203,6 +199,8 @@ export function homeView(raw: Raw): HomeView {
           return []; // the Everyone view's admin items never reach an "own" read
       }
     })
+    // Check N bills (spec Q3): bill review's list, so its N is the Ready rows' "to check" summed (one definition).
+    .concat(((n) => (n ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(n), answers: [], href: "/bills/review" }] : []))(toCheckBills(raw.home).length))
     .map((r, n) => ({ r, n }))
     .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
     .map(({ r: { days: _d, ...r } }) => r);
