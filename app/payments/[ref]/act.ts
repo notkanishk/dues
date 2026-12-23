@@ -3,11 +3,13 @@
 // previewed, an admin's included. Then Home's path: preview, fingerprint, execute (previewThenExecute), worded here.
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { changesBeyond, previewThenExecute, refsFor } from "@/app/_home/act";
-import type { Books } from "@/app/_home/view";
+import { changesBeyond, previewThenExecute, refsFor, type Word } from "@/app/_home/act";
+import type { Books, ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
+import type { AnyCommand } from "@/src/books/books";
 import type { Actor, CorrectExpense, DeleteExpense, MarkRefundReceived, UndoDeleteExpense } from "@/src/books/core";
 import { minus, type Money } from "@/src/money/money";
+import { readPayment } from "./load";
 import * as W from "./words";
 
 export type PayCommand = CorrectExpense | MarkRefundReceived | DeleteExpense | UndoDeleteExpense;
@@ -45,55 +47,96 @@ export const parsePayCommand = (c: unknown): PayCommand | null => {
 const said = (command: PayCommand, ref: string, r: { reason: string; detail?: string }): PayResult => {
   if (command.type === "UndoDeleteExpense" && r.detail === "claimed") return { ok: false, said: W.REFUSED.undoClaimed(ref) };
   if (command.type === "UndoDeleteExpense" && r.detail === "bill_gone") return { ok: false, said: W.REFUSED.undoGone(ref) };
+  if (command.type === "UndoDeleteExpense" && r.detail === "money_back") return { ok: false, said: W.REFUSED.undoMoneyBack(ref) };
   if (r.reason === "locked") return { ok: false, said: W.REFUSED.locked };
   return { ok: false };
 };
 
+type Events = readonly HW.ChangeEvent[];
+/** This page's words for what a command does: what you paid and its bill to come said on this payment, the rest as Home says it. */
+export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, tense: HW.Tense): HW.Line[] {
+  const past = tense === "past";
+  return events.flatMap((e): HW.Line[] => {
+    if (e.type === "ExpenseCorrected") return e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : [];
+    if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") return [W.billToCome(e.amount, past)];
+    if (e.type === "DraftClaimRemoved") return [W.draftGone(past)];
+    return changesBeyond(command, [e], refs, tense);
+  });
+}
+/** Worded with the payment's own bills named even once it is deleted (Books' refs leave a deleted payment out). */
+const wordOn =
+  (mine: ExpenseRead): Word =>
+  (commands, each, refs, tense) => {
+    const named: HW.Refs = { ...refs, bill: (b) => refs.bill(b) ?? mine.bills.find((x) => x.id === b)?.reference ?? null, expense: (x) => refs.expense(x) ?? (x === mine.id ? mine.reference : null) };
+    return commands.flatMap((c, i) => pageLines(c, each[i]!.events, named, tense));
+  };
+
+/** The command a key already ran is this one's, on the same payment or refund (its fields may differ: typed since). */
+const sameAction = (was: AnyCommand, now: PayCommand) =>
+  was.type === now.type && ("refundId" in now ? "refundId" in was && was.refundId === now.refundId : "expenseId" in was && was.expenseId === now.expenseId);
+
+export type PayCtx = { readonly profile: { readonly name: string; readonly timeZone: string }; readonly now: Date };
+
 /**
  * Preview, then (only with the fingerprint of the preview the books give now) execute. ref: the payment in the address,
- * which must be the person's own and the one the command names. key makes a repeated execute harmless; a key that
- * already ran (its answer lost) says what it did instead of trying again.
+ * which must be the person's own, open (only Undo on a deleted one) and the one the command names. key: one per action,
+ * reused until it succeeds; a key that already ran (its answer lost) says what it did, from what ran, instead of trying again.
  */
-export async function payAct(books: Books, actor: Actor, ref: string, raw: unknown, fingerprint?: string, key?: string): Promise<PayResult> {
+export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: string, raw: unknown, fingerprint?: string, key?: string): Promise<PayResult> {
   const command = parsePayCommand(raw);
   if (!command) return { ok: false };
-  const deleting = command.type === "DeleteExpense" || command.type === "UndoDeleteExpense";
-  const own = await books.ownExpenseId(actor, ref, { withDeleted: deleting });
+  const own = await books.ownExpenseId(actor, ref, { withDeleted: command.type === "DeleteExpense" || command.type === "UndoDeleteExpense" });
   if (!own.ok) return { ok: false };
-  let expected: Money | null = null;
-  if (command.type === "MarkRefundReceived") {
-    const e = await books.expense(actor, own.id);
-    const refund = e.ok ? e.expense.refunds.find((r) => r.id === command.refundId) : undefined;
-    if (!refund) return { ok: false };
-    expected = refund.amount;
-  } else if (command.expenseId !== own.id) return { ok: false };
+  if ("expenseId" in command && command.expenseId !== own.id) return { ok: false };
+  const read = await books.expense(actor, own.id, { withDeleted: true });
+  if (!read.ok) return { ok: false };
+  const e = read.expense;
+  const word = wordOn(e);
+  const refund = command.type === "MarkRefundReceived" ? e.refunds.find((r) => r.id === command.refundId) : undefined;
+  if (command.type === "MarkRefundReceived" && !refund) return { ok: false };
+  const after: Finish = { ref, expected: refund?.amount ?? null, status: async () => (await readPayment(books, actor, ref, ctx.profile, ctx.now))?.status.text ?? [HW.NOTHING] };
 
   const seen = key ? await books.keyed(actor, key) : null;
-  if (seen && isDeepStrictEqual(seen.command, JSON.parse(JSON.stringify(command)))) {
+  if (seen && sameAction(seen.command, command)) {
+    const was = seen.command as PayCommand;
     const events = seen.result.events;
-    const refs = await refsFor(books, actor, events);
-    return done(command, ref, expected, changesBeyond(command, events, refs, "past"));
+    const past = word([was], [{ events }], await refsFor(books, actor, events), "past", null);
+    // a field typed since the save that went through was not saved: say which, and the next change goes with a new key
+    const differs = was.type === "CorrectExpense" && command.type === "CorrectExpense" ? (Object.keys(W.FIELD_NAMES) as (keyof typeof W.FIELD_NAMES)[]).filter((k) => !isDeepStrictEqual(was[k], command[k])) : [];
+    return done(was, events, past, after, differs.length ? HW.notSaved(differs.map((k) => W.FIELD_NAMES[k])) : null);
   }
-  const ran = await previewThenExecute(books, actor, [command], fingerprint, key);
+  // Closed, settled and deleted payments are a record: nothing runs on them but the Undo of a Delete.
+  if (command.type === "UndoDeleteExpense" ? e.status !== "deleted" : e.status === "deleted" || e.status === "closed" || e.status === "settled") return { ok: false };
+
+  const less = refund && command.type === "MarkRefundReceived" && command.amount && command.amount.paise < refund.amount.paise ? minus(refund.amount, command.amount) : null;
+  const extra = less ? [W.keptBack(less, e.vendor ?? e.payee, ref)] : [];
+  const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
   if (ran.state === "refused") return said(command, ref, ran);
   if (ran.state === "preview") return { ok: true, ...ran };
-  return done(command, ref, expected, ran.past);
+  return done(command, ran.events, ran.past, after, null);
 }
 
-/** The result in the past tense, ending with the next step; Undo only for Delete (one of the six). */
-function done(command: PayCommand, ref: string, expected: Money | null, past: readonly HW.Line[]): PayResult {
+type Finish = { readonly ref: string; readonly expected: Money | null; readonly status: () => Promise<HW.Line> };
+/**
+ * The result in the past tense, ending with the next step. Undo only for a Delete it restores exactly: one that did
+ * nothing but delete (a bill off the next claim, a next claim gone, are not brought back).
+ */
+async function done(command: PayCommand, events: Events, past: readonly HW.Line[], f: Finish, notSaved: HW.Line | null): Promise<PayResult> {
   const run = (...l: HW.Line[]): HW.Line => l.flatMap((x, i) => (i ? [" ", ...x] : [...x]));
   switch (command.type) {
-    case "DeleteExpense":
-      return { ok: true, state: "done", lines: [run(W.deleted(ref), ...past, [HW.NOTHING])], undo: { type: "UndoDeleteExpense", expenseId: command.expenseId } };
+    case "DeleteExpense": {
+      const exact = events.every((e) => e.type === "ExpenseDeleted");
+      return { ok: true, state: "done", lines: [run(W.deleted(f.ref), ...past, [HW.NOTHING])], undo: exact ? { type: "UndoDeleteExpense", expenseId: command.expenseId } : null };
+    }
     case "UndoDeleteExpense":
-      return { ok: true, state: "done", lines: [run(W.restored(ref), ...past)], undo: null };
+      return { ok: true, state: "done", lines: [run(W.restored(f.ref), ...past)], undo: null };
     case "MarkRefundReceived": {
-      const got = command.amount ?? expected!;
-      const less = expected && got.paise < expected.paise ? minus(expected, got) : null;
-      return { ok: true, state: "done", lines: [run(W.cameBack(got, command.refundedOn, less), ...past, ...(less ? [] : [[HW.NOTHING]]))], undo: null };
+      const got = command.amount ?? f.expected!;
+      const less = f.expected && got.paise < f.expected.paise ? minus(f.expected, got) : null;
+      // ends with the payment's status as the engine now gives it: a shortfall is never followed by "Nothing for you to do."
+      return { ok: true, state: "done", lines: [run(W.cameBack(got, command.refundedOn, less), ...past, await f.status())], undo: null };
     }
     case "CorrectExpense":
-      return { ok: true, state: "done", lines: [[W.SHEET.changed], ...past, [HW.NOTHING]], undo: null };
+      return { ok: true, state: "done", lines: [[W.SHEET.changed], ...past, notSaved ?? [HW.NOTHING]], undo: null };
   }
 }

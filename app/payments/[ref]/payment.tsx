@@ -23,7 +23,7 @@ const send = async (ref: string, command: PayCommand, fingerprint?: string, k?: 
 };
 
 type Done = (r: Extract<PayResult, { state: "done" }>) => void;
-type Ask = { readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly key: string; readonly onDone: Done };
+type Ask = { readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly onDone: Done };
 type Held = { readonly title: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean };
 type Open = "more" | "refund" | null;
 
@@ -39,6 +39,8 @@ export function Payment({ view }: { view: PaymentView }) {
   const live = useRef<HTMLDivElement>(null);
   const stat = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  /** One idempotency key per action on this payment (Delete, its Undo, a refund's Refund received), kept until it succeeds. */
+  const keys = useRef<Record<string, string>>({});
   const deleted = !!held?.deleted;
   const controls = view.open && !deleted;
 
@@ -94,7 +96,8 @@ export function Payment({ view }: { view: PaymentView }) {
     if (busy) return;
     setBusy(true);
     setError(null);
-    const k = go?.key ?? key();
+    const action = "refundId" in command ? `${command.type}:${command.refundId}` : command.type;
+    const k = (keys.current[action] ??= key());
     let r: PayResult;
     try {
       r = await send(view.ref, command, go?.fingerprint, k);
@@ -109,10 +112,11 @@ export function Payment({ view }: { view: PaymentView }) {
       return;
     }
     if (r.state === "preview") {
-      setAsk({ command, title, lines: r.lines, fingerprint: r.fingerprint, key: k, onDone });
+      setAsk({ command, title, lines: r.lines, fingerprint: r.fingerprint, onDone });
       say(`${title}. ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
       return;
     }
+    delete keys.current[action];
     onDone(r);
   };
 

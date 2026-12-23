@@ -56,14 +56,15 @@ export const NO_BILL = "No bill";
 export const billTitle = (ref: string): Line => ["Bill ", refPart(ref)];
 export const BILL_STATE = {
   notArrived: "Not arrived yet.",
-  arrived: (on: string) => `Arrived ${short(on)}. Needs a bill.`,
+  arrived: (on: string) => `Arrived ${short(on)}.`,
   toCheck: "Not confirmed yet.",
   ready: "Ready to claim.",
   claimed: "On a claim.",
   reimbursed: "Money received.",
   cancelled: "Item cancelled.",
-  covered: "Covered by another bill.", // FUNCTIONAL W2.9 (N9)
-  movedLine: "Claimed on the moved line.", // FUNCTIONAL W2.9 (N13)
+  // FUNCTIONAL W2.9 (N9, N13); word sheet #22, #23 name the bill or the money when the read gives them: it does not yet.
+  covered: "Included in another bill.",
+  movedLine: "Included in money you moved here.",
 };
 export const billFine = (no: string | null, date: string | null): Line => [...(no ? ["No. ", refPart(no)] : []), ...(no && date ? [", "] : []), ...(date ? [short(date)] : [])];
 export const youClaim = (claimable: Money, less: Money | null): Line => ["You claim ", amountPart(claimable), ...(less ? [", less the ", amountPart(less), " refund."] : ["."])];
@@ -99,10 +100,23 @@ export const cameBack = (amount: Money, on: string, short_: Money | null): Line 
 
 // ---- The Edit sheet ----
 export const SHEET = { title: "Edit payment", save: "Save changes", changeFirst: "Change something first.", amountFirst: "Type what you paid first.", nothingElse: "Nothing else changes.", changed: "Payment changed.", takeOff: (name: string) => `Take ${name} off this payment` };
+/** The fields a retried save names as not saved ("Your later change to paid to was not saved."). */
+export const FIELD_NAMES = { amount: "what you paid", payee: "paid to", paidOn: "paid on", whatFor: "what for", fundId: "claim from", purposeId: "trip or event", paymentMethodId: "paid with" } as const;
+
+// ---- What a change does on this page, present before and past after (word sheet B9) ----
+/** The payment's own change, said whenever what you paid changes, so "Nothing else changes." never follows it. */
+export const paidChange = (from: Money | null, to: Money): Line => ["What you paid: ", ...(from ? [amountPart(from), " to "] : []), amountPart(to), "."];
+export const billToCome = (to: Money, past: boolean): Line => [past ? "The bill to come changed to " : "The bill to come changes to ", amountPart(to), "."];
+/** Pending the owner's yes: the next claim left empty goes with its last bill. */
+export const draftGone = (past: boolean): Line => [past ? "Your next claim went: nothing else was on it." : "Your next claim goes: nothing else is on it."];
+/** Pending the owner's yes: a refund back for less leaves the difference open ("still to sort out", word sheet (a)). */
+export const keptBack = (amount: Money, by: string | null, ref: string): Line => ["The ", amountPart(amount), ` ${by ?? "the shop"} kept is still to sort out on `, refPart(ref), "."];
 
 // ---- Refusals (word sheet B7 #98, B8 #105–#107) ----
 export const REFUSED = {
   locked: "It's on a claim you've sent. Take that claim back first.",
   undoClaimed: (ref: string) => `Can't bring ${ref} back: its bill is on a claim you've sent. Take that claim back first.`,
   undoGone: (ref: string) => `Can't bring ${ref} back: its bill was cancelled. ${NOTHING}`,
+  // #107; the read does not say which order holds the bill now.
+  undoMoneyBack: (ref: string) => `Can't bring ${ref} back: a refund on its bill keeps it with the order it moved to. ${NOTHING}`,
 };

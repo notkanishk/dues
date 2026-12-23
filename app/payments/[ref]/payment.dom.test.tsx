@@ -108,9 +108,9 @@ describe("Delete, under More", () => {
   it("7: Go ahead deletes: the head says Deleted with Undo and Home, and the plates keep no control", async () => {
     const host = await mount(<Payment view={view()} />);
     await click(button(host, "More"));
-    queue.push({ ok: true, state: "preview", lines: [["B-431 comes off your next claim."]], fingerprint: "fp" });
+    queue.push({ ok: true, state: "preview", lines: [["Its proof of payment moves to E-12."]], fingerprint: "fp" });
     await click(button(host, "Delete"));
-    queue.push({ ok: true, state: "done", lines: [["E-213 was deleted. B-431 came off your next claim. Nothing for you to do."]], undo: { type: "UndoDeleteExpense", expenseId: "e-1" } });
+    queue.push({ ok: true, state: "done", lines: [["E-213 was deleted. Nothing for you to do."]], undo: { type: "UndoDeleteExpense", expenseId: "e-1" } });
     await click(button(host, "Go ahead"));
     expect(calls.at(-1)).toMatchObject({ fingerprint: "fp", command: { type: "DeleteExpense", expenseId: "e-1" } });
     expect(host.querySelector("#stat h2")!.textContent).toBe("Deleted");
@@ -119,6 +119,20 @@ describe("Delete, under More", () => {
     expect(button(host, "Edit")).toBeUndefined();
     expect(button(host, "More")).toBeUndefined();
     expect(host.querySelector(".sr[role=status]")!.textContent).toContain("E-213 was deleted.");
+  });
+
+  it("money 3: a second press after a lost answer sends the same key; once it went through, the next action has its own", async () => {
+    const host = await mount(<Payment view={view()} />);
+    await click(button(host, "More"));
+    await click(button(host, "Delete")); // the answer is lost
+    await click(button(host, "Delete"));
+    expect(calls.map((c) => c.key)).toEqual([calls[0]!.key, calls[0]!.key]);
+    queue.push({ ok: true, state: "preview", lines: [], fingerprint: "fp" }, { ok: true, state: "done", lines: [["E-213 was deleted. Nothing for you to do."]], undo: { type: "UndoDeleteExpense", expenseId: "e-1" } });
+    await click(button(host, "Delete"));
+    expect(calls.at(-1)?.key).toBe(calls[0]!.key);
+    await click(button(host, "Undo"));
+    expect(calls.at(-1)).toMatchObject({ command: { type: "UndoDeleteExpense" } });
+    expect(calls.at(-1)?.key).not.toBe(calls[0]!.key);
   });
 
   it("a refusal shows its words under the buttons and changes nothing", async () => {

@@ -91,12 +91,18 @@ describe("Bills", () => {
     expect(bills(expense())[0]!.claim).toBeNull();
   });
 
-  it("a bill to come: Not arrived yet. until its goods come, then Arrived 8 Dec. Needs a bill. (no number); not counted", () => {
+  it("a bill to come: Not arrived yet. until its goods come, then Arrived 8 Dec. (no number, no repeat of the head); not counted", () => {
     const toCome = (fulfilledOn: string | null) => bill("440", { status: "expected", fulfilledOn, billNo: null, billDate: null, confirmed: false });
     const v = paymentView(raw(expense({ bills: [bill("431"), toCome(null)] })));
     expect(v.rows.map((r) => r.kind === "bill" && [HW.plain(r.title), r.state])).toEqual([["Bill B-431", "Ready to claim."], ["Bill to come", "Not arrived yet."]]);
-    expect(bills(expense({ bills: [toCome("2026-12-08")] }))[0]!.state).toBe("Arrived 8 Dec. Needs a bill.");
+    expect(bills(expense({ bills: [toCome("2026-12-08")] }))[0]!.state).toBe("Arrived 8 Dec.");
     expect([v.billsTitle, v.billCount]).toEqual(["Bills", 1]);
+  });
+
+  it("a bill included in another, or in money moved here, says so with no code words (word sheet rule 3)", () => {
+    const states = bills(expense({ bills: [bill("441", { status: "covered_by_another_bill" }), bill("442", { status: "claimed_on_moved_line" })] })).map((b) => b.state);
+    expect(states).toEqual(["Included in another bill.", "Included in money you moved here."]);
+    for (const s of states) expect(s).not.toMatch(/line|covered/i);
   });
 
   it("refunds sit under their bill, and the heading becomes Bills and refunds with no count", () => {

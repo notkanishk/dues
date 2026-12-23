@@ -13,11 +13,15 @@
 .pay .hero .fig { font-size: 44px; margin-top: 8px; }
 .pay .stat { margin-top: 24px; }
 .pay .stat .hdr { margin-bottom: 6px; }
-.pay .sen { font: 400 14px/1.5 var(--f-t); color: var(--ink); max-width: 440px; text-wrap: pretty; }
+.pay .sen { font: 400 14px/1.5 var(--f-t); color: var(--ink); max-width: 440px; text-wrap: balance; }
 .pay .sen + .sen { margin-top: 2px; }
 .pay .pacts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .pay .pacts .btn { height: 44px; }
 .pay .pacts .tbtn { height: 44px; padding: 0 6px; }
+.pay .pacts > .tbtn:first-child { margin-left: -6px; } /* its text on the outer edge, with the sentence */
+/* a lone More is not the main button: secondary size, the same 44 to touch (Home polish 6) */
+.pay .pacts > .btn.out[aria-controls="slot"]:only-child { height: 36px; position: relative; }
+.pay .pacts > .btn.out[aria-controls="slot"]:only-child::after { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)) 0; }
 .pay .btn.out[aria-expanded="true"], .pay .btn.acc[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
 .pay .slot { max-width: 440px; }
 .pay .slot:empty { display: none; }
@@ -49,12 +53,13 @@
 
 /* details: label left, value right, both on the plate's inner edges */
 .pay .dr { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 13px 16px; font: 400 14px/1.5 var(--f-t); color: var(--ink-2); }
+.pay .dr > :first-child { flex: none; } /* a label never wraps; a long value wraps on the inner edge */
 .pay .dr .v { font-weight: 500; color: var(--ink); text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: lining-nums tabular-nums; }
 .pay .dr.wrap { flex-direction: column; gap: 2px; }
 .pay .dr.wrap .v { text-align: left; font-weight: 400; }
 .pay .hdr .tbtn { margin: -12px 0 -12px auto; padding: 12px 0 12px 12px; }
 
-.pay .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 32px 20px 0; }
+.pay .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 20px 20px 0; } /* "Home" one step (32) under Details */
 .pay .foot .tbtn { padding: 12px 0; white-space: nowrap; }
 
 /* the sheet: 480 wide from 720 (spec layout); the duo row too */
@@ -73,10 +78,12 @@
   .pay .hero .fig { font-size: 64px; margin-top: 10px; }
   .pay .stat { margin-top: 28px; }
   .pay #bills { grid-column: 2; grid-row: 2 / span 2; padding-top: 36px; }
-  .pay #details { grid-column: 1; grid-row: 3; margin-top: 36px; } /* the head's full width (brief 23 Dec) */
-  .pay .foot { grid-column: 1 / -1; grid-row: 4; padding: 36px 0 0; }
+  .pay #details { grid-column: 1; grid-row: 3; margin-top: 36px; max-width: 440px; } /* the head's measure (polish 1) */
+  .pay .ptl { max-width: 440px; line-height: 18px; } /* whole pixels under it, Home's label */
+  .pay .foot { grid-column: 1 / -1; grid-row: 4; padding: 24px 0 0; } /* "Home" one step (36) under Details */
   .pay :is(.br, .dr) { padding-inline: 20px; }
   .pay .br :is(.l1, .am) { font-size: 14px; }
   .pay .br > .g { margin-top: 1.5px; } /* 14/1.35 */
   .pay .pacts :is(.btn, .tbtn) { height: 36px; }
+  .pay .pacts > .btn.out[aria-controls="slot"]:only-child { height: 30px; padding: 0 14px; }
 }

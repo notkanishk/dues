@@ -133,6 +133,10 @@ The system SHALL keep an Expense's amount, payee, date and Payment method editab
 - **WHEN** a Claimant corrects a Payment amount while no Bill is on a submitted Claim
 - **THEN** the amount changes and an audit entry is written
 
+#### Scenario: A bill to come follows the corrected Payment
+- **WHEN** a ₹2,770.00 payment, a shop's or an order's, whose bill to come has no document and waits for ₹2,770.00 is corrected to ₹2,000.00 (or raised)
+- **THEN** the bill to come changes to the new amount, listed before confirming and in the result (owner, 23 Dec 2026); a Bill with its document, or one waiting for another amount, is left as it is and any difference shows as a Mismatch
+
 #### Scenario: Edit blocked after submission
 - **WHEN** a Claimant edits the payee or date of an Expense with a Bill on a submitted Claim
 - **THEN** the system refuses

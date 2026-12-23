@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { claimants } from "@/src/db/schema";
+import { eq } from "drizzle-orm";
+import { bills, claimants } from "@/src/db/schema";
 import * as W from "@/app/_home/words";
 import { payAct } from "./act";
 import { readPayment } from "./load";
@@ -32,11 +33,23 @@ const paid = async (actor: Actor, rupees = 2770, kind: "shop" | "online" = "shop
 };
 const profile = { name: "Kim Possible", timeZone: "Asia/Kolkata" };
 const read = (actor: Actor, ref: string) => readPayment(books, actor, ref, profile, NOW);
+const ctx = { profile, now: NOW };
+const act = (actor: Actor, ref: string, command: unknown, fingerprint?: string, key?: string) => payAct(books, actor, ctx, ref, command, fingerprint, key);
 /** Preview, then (with the preview's fingerprint) execute, as the page does. */
 const run = async (actor: Actor, ref: string, command: unknown, key = randomUUID()) => {
-  const p = await payAct(books, actor, ref, command, undefined, key);
+  const p = await act(actor, ref, command, undefined, key);
   if (!p.ok || p.state !== "preview") return p;
-  return payAct(books, actor, ref, command, p.fingerprint, key);
+  return act(actor, ref, command, p.fingerprint, key);
+};
+const said = (r: Awaited<ReturnType<typeof act>>) => (r.ok ? r.lines.map(W.plain) : r);
+/** A shop payment whose bill has its document (an invoice, ready to claim): its id, number and bill. */
+const billed = async (actor: Actor, rupees = 900) => {
+  const p = await paid(actor, rupees);
+  const r = await books.expense(actor, p.id);
+  if (!r.ok) throw new Error("expected the payment");
+  const bill = r.expense.bills[0]!;
+  await db.update(bills).set({ kind: "invoice", billNo: `ST-${randomUUID().slice(0, 8)}`, paperlessId: Math.floor(Math.random() * 1e9), fulfilledOn: "2026-12-15" }).where(eq(bills.id, bill.id));
+  return { ...p, billId: bill.id, billRef: bill.reference };
 };
 
 beforeAll(() => {
@@ -82,6 +95,7 @@ describe("Delete and its Undo", () => {
     expect(await read(mickey, ref)).toBeNull();
     const back = await run(mickey, ref, { type: "UndoDeleteExpense", expenseId: id });
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(back)).toEqual([`${ref} is back as it was.`]);
     expect(await books.expense(mickey, id)).toEqual(before);
   });
 
@@ -89,9 +103,31 @@ describe("Delete and its Undo", () => {
     const mickey = await person("Mickey");
     const { id, ref } = await paid(mickey);
     const key = randomUUID();
-    await run(mickey, ref, { type: "DeleteExpense", expenseId: id }, key);
+    const first = await run(mickey, ref, { type: "DeleteExpense", expenseId: id }, key);
     const again = await run(mickey, ref, { type: "DeleteExpense", expenseId: id }, key);
     expect(again).toMatchObject({ ok: true, state: "done", undo: { type: "UndoDeleteExpense", expenseId: id } });
+    expect(again).toEqual(first);
+  });
+
+  it("money 1: Delete that takes a bill off the next claim lists it first, says it in the past, and offers no Undo", async () => {
+    const mickey = await person("Mickey");
+    const p = await billed(mickey);
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [p.billId] }));
+    const del = { type: "DeleteExpense", expenseId: p.id };
+    const key = randomUUID();
+    const pre = await act(mickey, p.ref, del, undefined, key);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual([`${p.billRef} comes off your next claim.`, "Your next claim goes: nothing else is on it."]);
+    const done = await act(mickey, p.ref, del, pre.fingerprint, key);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(done)).toEqual([`${p.ref} was deleted. ${p.billRef} came off your next claim. Your next claim went: nothing else was on it. Nothing for you to do.`]);
+    // a second press after a lost answer: the same words, from what ran, and still no Undo
+    expect(await run(mickey, p.ref, del, key)).toEqual(done);
+  });
+
+  it("money 6: Undo of a Delete refused because a refund keeps its bill on the order says so in plain words", async () => {
+    const { REFUSED } = await import("./words");
+    expect(REFUSED.undoMoneyBack("E-31")).toBe("Can't bring E-31 back: a refund on its bill keeps it with the order it moved to. Nothing for you to do.");
   });
 
   it("Undo is offered only for Delete: Edit and Refund received have none", async () => {
@@ -107,39 +143,143 @@ describe("Edit (CorrectExpense)", () => {
     const { id, ref } = await paid(mickey, 2770, "online"); // an order: its bill still to come waits for the difference
     const edit = { type: "CorrectExpense", expenseId: id, amount: rs(3000), payee: "Sample Tools Pvt" };
     const key = randomUUID();
-    const p = await payAct(books, mickey, ref, edit, undefined, key);
+    const p = await act(mickey, ref, edit, undefined, key);
     if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
-    expect(p.lines.map(W.plain)).toEqual([`${ref} waits for ₹230.00 more.`]);
-    const done = await payAct(books, mickey, ref, edit, p.fingerprint, key);
-    expect(done.ok && done.state === "done" && done.lines.map(W.plain)).toEqual(["Payment changed.", `${ref} now waits for ₹230.00 more.`, "Nothing for you to do."]);
+    expect(p.lines.map(W.plain)).toEqual(["What you paid: ₹2,770.00 to ₹3,000.00.", "The bill to come changes to ₹3,000.00."]);
+    const done = await act(mickey, ref, edit, p.fingerprint, key);
+    expect(done.ok && done.state === "done" && done.lines.map(W.plain)).toEqual(["Payment changed.", "What you paid: ₹2,770.00 to ₹3,000.00.", "The bill to come changed to ₹3,000.00.", "Nothing for you to do."]);
     expect((await read(mickey, ref))?.amount).toEqual(rs(3000));
     const again = await run(mickey, ref, edit, key);
-    expect(again).toMatchObject({ ok: true, state: "done" });
+    expect(again).toEqual(done); // the words of what ran, never recomputed ("now waits for ₹0.00 more")
     expect((await read(mickey, ref))?.amount).toEqual(rs(3000));
   });
 });
 
-describe("Refund received (MarkRefundReceived)", () => {
-  /** An order whose item was cancelled before it came: the whole amount is a refund to come. */
-  const cancelled = async (actor: Actor) => {
-    const p = await paid(actor, 1800, "online");
-    const r = await books.expense(actor, p.id);
-    if (!r.ok) throw new Error("expected the payment");
-    ok(await books.execute(actor, { type: "CancelBill", billId: r.expense.bills[0]!.id }));
-    const after = await books.expense(actor, p.id);
-    if (!after.ok) throw new Error("expected the payment");
-    return { ...p, refundId: after.expense.refunds[0]!.id };
-  };
+describe("money 2: what you paid, edited, takes its bill to come along", () => {
+  for (const kind of ["shop", "online"] as const)
+    for (const to of [2000, 3000])
+      it(`${kind}, ₹2,770.00 to ₹${to}: the preview and the result say what you paid and the bill to come, which follows`, async () => {
+        const mickey = await person("Mickey");
+        const { id, ref } = await paid(mickey, 2770, kind);
+        const edit = { type: "CorrectExpense", expenseId: id, amount: rs(to) };
+        const shown = to.toLocaleString("en-IN");
+        const p = await act(mickey, ref, edit);
+        if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+        expect(said(p)).toEqual([`What you paid: ₹2,770.00 to ₹${shown}.00.`, `The bill to come changes to ₹${shown}.00.`]);
+        const done = await act(mickey, ref, edit, p.fingerprint, randomUUID());
+        expect(said(done)).toEqual(["Payment changed.", `What you paid: ₹2,770.00 to ₹${shown}.00.`, `The bill to come changed to ₹${shown}.00.`, "Nothing for you to do."]);
+        const v = await read(mickey, ref);
+        expect(v?.rows[0]).toMatchObject({ title: ["Bill to come"], amount: rs(to) });
+        expect(v?.status.title).not.toMatch(/add up/);
+      });
 
+  it("a bill with its document stays as it is; the payment then doesn't add up, as the engine says", async () => {
+    const mickey = await person("Mickey");
+    const p = await billed(mickey, 900);
+    const edit = { type: "CorrectExpense", expenseId: p.id, amount: rs(1000) };
+    const pre = await act(mickey, p.ref, edit);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual(["What you paid: ₹900.00 to ₹1,000.00."]);
+    await act(mickey, p.ref, edit, pre.fingerprint, randomUUID());
+    const v = await read(mickey, p.ref);
+    expect(v?.rows[0]).toMatchObject({ amount: rs(900) });
+    // its bill is still to check, so the page leads with that; the engine already says it doesn't add up
+    const e = await books.expense(mickey, p.id);
+    expect(e.ok && e.expense.reason).toEqual({ code: "mismatch", amount: rs(100) });
+  });
+});
+
+describe("money 3: retry-safe", () => {
+  it("Edit: a lost answer, then a changed field sent with the same key, reports the first save and what was not saved; a fresh key saves the rest", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 2770);
+    const key = randomUUID();
+    await run(mickey, ref, { type: "CorrectExpense", expenseId: id, amount: rs(2000) }, key);
+    const later = { type: "CorrectExpense", expenseId: id, amount: rs(2000), payee: "Sample Tools Pvt" };
+    expect(said(await run(mickey, ref, later, key))).toEqual([
+      "Payment changed.",
+      "What you paid: ₹2,770.00 to ₹2,000.00.",
+      "The bill to come changed to ₹2,000.00.",
+      "Your later change to paid to was not saved.",
+    ]);
+    expect(await run(mickey, ref, { type: "CorrectExpense", expenseId: id, payee: "Sample Tools Pvt" })).toMatchObject({ ok: true, state: "done" });
+    expect((await read(mickey, ref))?.payee).toBe("Sample Tools Pvt");
+  });
+
+  it("Refund received: a second press after a lost answer, even with another amount, gets the first result", async () => {
+    const mickey = await person("Mickey");
+    const { ref, refundId } = await cancelled(mickey);
+    const key = randomUUID();
+    const first = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) }, key);
+    expect(first).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) }, key)).toEqual(first);
+    expect(await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1800) }, key)).toEqual(first);
+  });
+});
+
+describe("money 5: the page refuses commands on a closed, settled or deleted payment", () => {
+  it("a hand-made Delete or Refund received on a closed payment is refused; on a deleted one only its Undo runs", async () => {
+    const mickey = await person("Mickey");
+    const closed = await paid(mickey);
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: closed.id, reason: "written_off", refunds: {} }));
+    expect(await run(mickey, closed.ref, { type: "DeleteExpense", expenseId: closed.id })).toEqual({ ok: false });
+    expect(await run(mickey, closed.ref, { type: "CorrectExpense", expenseId: closed.id, whatFor: "Mine now" })).toEqual({ ok: false });
+    const gone = await paid(mickey);
+    ok(await books.execute(mickey, { type: "DeleteExpense", expenseId: gone.id }));
+    expect(await run(mickey, gone.ref, { type: "DeleteExpense", expenseId: gone.id })).toEqual({ ok: false });
+    expect(await run(mickey, gone.ref, { type: "CorrectExpense", expenseId: gone.id, whatFor: "Mine now" })).toEqual({ ok: false });
+    expect(await run(mickey, gone.ref, { type: "UndoDeleteExpense", expenseId: gone.id })).toMatchObject({ ok: true, state: "done" });
+  });
+
+  it("money 6: a command with a smuggled extra field is refused", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    expect(await run(mickey, ref, { type: "DeleteExpense", expenseId: id, claimantId: randomUUID() })).toEqual({ ok: false });
+    expect(await run(mickey, ref, { type: "CorrectExpense", expenseId: id, whatFor: "x", status: "settled" })).toEqual({ ok: false });
+    expect(await read(mickey, ref)).not.toBeNull();
+  });
+});
+
+/** An order whose item was cancelled before it came: the whole amount is a refund to come. */
+const cancelled = async (actor: Actor) => {
+  const p = await paid(actor, 1800, "online");
+  const r = await books.expense(actor, p.id);
+  if (!r.ok) throw new Error("expected the payment");
+  ok(await books.execute(actor, { type: "CancelBill", billId: r.expense.bills[0]!.id }));
+  const after = await books.expense(actor, p.id);
+  if (!after.ok) throw new Error("expected the payment");
+  return { ...p, refundId: after.expense.refunds[0]!.id };
+};
+
+describe("Refund received (MarkRefundReceived)", () => {
   it("the status is Refund to come with its main button; received short, the result says by how much, then the page re-reads", async () => {
     const mickey = await person("Mickey");
     const { ref, refundId } = await cancelled(mickey);
     const v = await read(mickey, ref);
     expect(v?.status).toMatchObject({ title: "Refund to come", main: { kind: "refund", refundId, amount: rs(1800) } });
     expect(W.plain(v!.status.text)).toBe("₹1,800.00 is coming back from Sample Tools. Mark it received when it lands.");
-    const r = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) });
-    expect(r.ok && r.state === "done" && r.lines.map(W.plain)).toEqual(["₹1,780.00 came back on 23 Dec, ₹20.00 less than expected."]);
+    const short = { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) };
+    // money 4: less than expected asks first, with what it leaves open
+    const pre = await act(mickey, ref, short);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual([`The ₹20.00 Sample Tools kept is still to sort out on ${ref}.`]);
+    const r = await act(mickey, ref, short, pre.fingerprint, randomUUID());
+    expect(r).toMatchObject({ ok: true, state: "done", undo: null });
+    const now = await read(mickey, ref);
+    // the result ends with the payment's status sentence as the engine now gives it, never "Nothing for you to do." while money is open
+    expect(said(r)).toEqual([`₹1,780.00 came back on 23 Dec, ₹20.00 less than expected. ${W.plain(now!.status.text)}`]);
+    expect(W.plain(now!.status.text)).not.toContain(W.NOTHING);
     expect((await read(mickey, ref))?.rows.find((x) => x.kind === "refund")).toMatchObject({ title: "Refund received", amount: rs(1780), state: "Came back 23 Dec." });
+  });
+
+  it("money 4: all of it back lists nothing else, so it runs at once; the result ends with the status sentence", async () => {
+    const mickey = await person("Mickey");
+    const { ref, refundId } = await cancelled(mickey);
+    const all = { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1800) };
+    const pre = await act(mickey, ref, all);
+    expect(pre).toMatchObject({ ok: true, state: "preview", lines: [] });
+    const r = await run(mickey, ref, all);
+    expect(said(r)).toEqual([`₹1,800.00 came back on 23 Dec. ${W.plain((await read(mickey, ref))!.status.text)}`]);
   });
 
   it("own only: a refund that is not on the payment in the address is refused", async () => {

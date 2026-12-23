@@ -2663,10 +2663,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return row ? { ok: true as const, id: row.id } : notFound;
     },
 
-    /** One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3). */
-    async expense(actor: Actor, id: string) {
+    /**
+     * One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3).
+     * withDeleted: a deleted one too (status "deleted"), so a page can name what its Delete did.
+     */
+    async expense(actor: Actor, id: string, { withDeleted = false } = {}) {
       if (!mayEnter(actor)) return forbidden;
-      const [found] = await loadExpenses(db, actor, [id]);
+      const [found] = await loadExpenses(db, actor, [id], { withDeleted });
       if (!found) return notFound;
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);

@@ -2184,12 +2184,17 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (entry && to && !leaves(to, refundedOf(expense, entry.id))) return rejectField("amount");
       // An entry's No bill carries its Payment's amount and date (Fulfilled on the day paid).
       const carried = { ...(changes.amount && { amount: changes.amount }), ...(changes.paidOn && { fulfilledOn: changes.paidOn }) };
+      // A bill to come with no document that waits for exactly what was paid follows the Payment, an Order's or a shop's,
+      // arrived or not (owner, 23 Dec 2026): never left at the old amount. Any other Bill is left alone.
+      const follows = from && to ? expense.bills.find((b) => deriveBill(b) === "expected" && b.paperlessId === null && b.amount?.paise === from.paise) : undefined;
       const moved: Event[] = entry
         ? Object.keys(carried).length
           ? [{ type: "BillCorrected", billId: entry.id, expenseId: expense.id, changes: carried, differs: entry.differs }]
           : []
         : ownLineOf(expense)
           ? [] // lines moved onto a cash entry keep their money; its own line is derived afresh (ownLinesDerived, P6)
+          : follows
+          ? [{ type: to!.paise < from!.paise ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId: follows.id, expenseId: expense.id, amount: to! }]
           : from && to
           ? moveExpected(expense, to.paise - from.paise)
           : to

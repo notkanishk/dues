@@ -1660,11 +1660,14 @@ describe("CorrectExpense", () => {
     expect(decision).toEqual({
       ok: true,
       jobs: [],
-      events: [{ type: "ExpenseCorrected", expenseId: "e-1", changes: { amount: { from: rupees(100000), to: rupees(110000) } } }],
+      events: [
+        { type: "ExpenseCorrected", expenseId: "e-1", changes: { amount: { from: rupees(100000), to: rupees(110000) } } },
+        // its bill to come has no document and waits for the whole Payment: it follows (owner, 23 Dec 2026)
+        { type: "ExpectedBillIncreased", billId: "b-1", expenseId: "e-1", amount: rupees(110000) },
+      ],
     });
     expect(slice.expenses["e-1"]!.amount).toEqual(rupees(110000));
-    // The Bill keeps its ₹1,000.00, so the ₹100.00 now shows as the Open amount.
-    expect(derived(slice).openAmount).toEqual(rupees(10000));
+    expect(derived(slice).openAmount).toEqual(rupees(0));
   });
 
   // Money gaps item 4 (owner money rule: never block): below what is Fulfilled is a Mismatch, never a refusal.

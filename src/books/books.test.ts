@@ -773,10 +773,11 @@ describe("Expense corrections", () => {
       amount: rupees(110000),
       payee: "Courage Hardware",
       paidOn: "2026-11-18",
-      openAmount: rupees(10000),
-      bills: [{ amount: rupees(100000) }],
+      // its bill to come (no document yet) waited for the whole Payment, so it follows it (owner, 23 Dec 2026)
+      openAmount: rupees(0),
+      bills: [{ amount: rupees(110000) }],
     });
-    const last = (await auditRowsOf(mickey)).at(-1)!;
+    const last = (await auditRowsOf(mickey)).filter((r) => r.event === "ExpenseCorrected").at(-1)!;
     expect(last).toMatchObject({ command: "CorrectExpense", event: "ExpenseCorrected", entity: "expense", entityId: expenseId, fromState: "open", toState: "open" });
     expect(last.payload).toEqual({
       type: "ExpenseCorrected",
@@ -840,8 +841,9 @@ describe("Expense corrections", () => {
   });
 
   // Owner money rule (never block): to exactly what is Fulfilled, nothing is expected any more, so the expected Bill is used
-  // up; below that the rest is a Mismatch, never refused (money gaps item 4).
-  it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,200.00 uses the expected Bill up; to ₹1,000.00 leaves a ₹200.00 Mismatch", async () => {
+  // up. The arrived ₹1,200.00 then waits for the whole Payment with no document, so it follows a lower one (owner, 23 Dec
+  // 2026); a Bill with its document would stay and leave a Mismatch (money gaps item 4; payment page act test, money 2).
+  it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,200.00 uses the expected Bill up; to ₹1,000.00 the arrived bill to come follows", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }));
@@ -849,7 +851,7 @@ describe("Expense corrections", () => {
     expect(events).toContainEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "used_up" });
     expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(120000), openAmount: rupees(0) });
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(100000) }));
-    expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(100000), openAmount: rupees(-20000) });
+    expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(100000), openAmount: rupees(0), bills: [{ status: "covered_by_another_bill" }, { amount: rupees(100000), status: "expected" }] });
   });
 });
 
