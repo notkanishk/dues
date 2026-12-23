@@ -9,7 +9,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import * as HW from "@/app/_home/words";
 import { Also, Say } from "@/app/_shared/also";
 import { Toast } from "@/app/_shared/toast";
-import { Defs, Err, Fig, failWords, G, hoverable, initials, key, Mark, useSheet } from "@/app/_home/home";
+import { Defs, Err, Fig, failWords, Foot, G, hoverable, initials, key, Mark, useSheet } from "@/app/_home/home";
 import type { CloseChoice } from "@/src/books/core";
 import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
 import { act } from "./actions";
@@ -500,20 +500,7 @@ export function Payment({ view }: { view: PaymentView }) {
           </div>
         </section>
 
-        <footer className="foot">
-          <a className="tbtn" href="/">
-            {W.HOME}
-          </a>
-          <span className="fine">{W.HOME_FINE}</span>
-          {!view.open && (
-            <>
-              <a className="tbtn" href="/finished">
-                {HW.FINISHED}
-              </a>
-              <span className="fine">{HW.FINISHED_FINE}</span>
-            </>
-          )}
-        </footer>
+        <Foot home finished={!view.open} />
       </div>
 
       {sheet && (

@@ -14,7 +14,7 @@ export type Raw = {
   readonly funds: readonly { readonly id: string; readonly name: string }[];
 };
 
-type Seat = { readonly day: string; readonly mon: string; readonly spoken: string } | null;
+type Seat = { readonly day: string; readonly mon: string; readonly monthName: string; readonly spoken: string } | null;
 type SearchBill = { readonly ref: string; readonly no: string | null; readonly texts: readonly string[]; readonly amount: string | null };
 export type PayItem = {
   readonly kind: "payment";
@@ -22,14 +22,18 @@ export type PayItem = {
   readonly ref: string;
   readonly href: string;
   readonly title: string;
+  /** Who you paid, when the title is the shop and they differ: searched, named in a match line. */
+  readonly paidTo: string | null;
   readonly whatFor: string | null;
   readonly amount: string | null;
   readonly state: string;
   readonly seat: Seat;
   readonly group: string;
   readonly date: string | null;
-  /** What the row shows, and its dates said in full: searched, never named in a match line. */
+  /** What the row and its month heading show: searched, never named in a match line. */
   readonly seen: readonly string[];
+  /** Every amount the row shows, matched by its digits. */
+  readonly amounts: readonly string[];
   readonly fund: string;
   readonly bills: readonly SearchBill[];
 };
@@ -46,51 +50,57 @@ export type ClaimItem = {
   readonly year: string;
   readonly date: string;
   readonly seen: readonly string[];
+  readonly amounts: readonly string[];
   readonly bills: readonly string[];
 };
 export type FinishedView = { readonly name: string; readonly claims: readonly ClaimItem[]; readonly payments: readonly PayItem[]; readonly years: boolean };
 
 const seat = (iso: string, say: (long: string) => string) => {
   const d = W.dateParts(iso);
-  return { day: d.day, mon: d.mon, spoken: say(d.long) };
+  return { day: d.day, mon: d.mon, monthName: d.monthName, spoken: say(d.long) };
 };
-const datesSeen = (iso: string | null) => {
-  if (!iso) return [];
-  const d = W.dateParts(iso);
-  return [d.long, `${d.day} ${d.month}`];
-};
+/** A date as the seat shows it (day, month), searched as such; a year only where a heading shows it. */
+const seatSeen = (s: Seat) => (s ? [s.day, s.mon, s.monthName] : []);
 const num = (ref: string) => Number(ref.replace(/\D/g, "")) || 0;
 
 export function finishedView(raw: Raw): FinishedView {
   const fund = (id: string) => raw.funds.find((f) => f.id === id)?.name ?? "";
   const payments = raw.read.payments
     .map((p): PayItem => {
-      const state = p.status === "closed" ? W.STATE[p.closedReason ?? "written_off"] : universityPaid(p.bills) ? W.STATE.received : W.STATE.nothingLeft;
+      const state = p.status === "closed" ? W.STATE[p.closedReason] : universityPaid(p.bills) ? W.STATE.received : W.STATE.nothingLeft;
       const title = p.vendor ?? p.payee ?? p.reference;
       const amount = p.amount ? formatRupees(p.amount) : null;
+      const at = p.paidOn ? seat(p.paidOn, W.paidOn) : null;
+      const group = p.paidOn ? W.dateParts(p.paidOn).month : W.NO_DATE;
       return {
         kind: "payment",
         key: p.id,
         ref: p.reference,
         href: `/payments/${p.reference}`,
         title,
+        paidTo: p.payee && p.payee !== title ? p.payee : null,
         whatFor: p.whatFor,
         amount,
         state,
-        seat: p.paidOn ? seat(p.paidOn, W.paidOn) : null,
-        group: p.paidOn ? W.dateParts(p.paidOn).month : W.NO_DATE,
+        seat: at,
+        group,
         date: p.paidOn,
-        seen: [title, p.whatFor ?? "", p.reference, state, ...datesSeen(p.paidOn)],
+        seen: [title, p.whatFor ?? "", p.reference, state, ...seatSeen(at), group],
+        amounts: amount ? [amount] : [],
         fund: fund(p.fundId),
         bills: p.bills.map((b) => ({ ref: b.reference, no: b.billNo, texts: [b.vendor, b.description].filter((t): t is string => !!t), amount: b.amount ? formatRupees(b.amount) : null })),
       };
     })
     .sort((a, b) => (a.date === b.date ? num(b.ref) - num(a.ref) : !a.date ? 1 : !b.date ? -1 : b.date.localeCompare(a.date)));
+  const years = new Set(raw.read.claims.map((c) => W.dateParts(c.reimbursedOn).year)).size > 1;
   const claims = raw.read.claims
     .map((c): ClaimItem => {
       const f = fund(c.fundId);
       const line = W.sentFrom(f, c.bills.length);
       const d = c.received.paise - c.total.paise;
+      const mark = d < 0 ? { glyph: "low" as const, line: W.less(c.received, c.total) } : d > 0 ? { glyph: null, line: W.more(c.received, c.total) } : null;
+      const at = seat(c.reimbursedOn, W.receivedOn);
+      const year = W.dateParts(c.reimbursedOn).year;
       return {
         kind: "claim",
         key: c.id,
@@ -99,16 +109,17 @@ export function finishedView(raw: Raw): FinishedView {
         line,
         received: formatRupees(c.received),
         total: formatRupees(c.total),
-        mark: d < 0 ? { glyph: "low", line: W.less(c.received, c.total) } : d > 0 ? { glyph: null, line: W.more(c.received, c.total) } : null,
-        seat: seat(c.reimbursedOn, W.receivedOn),
-        year: W.dateParts(c.reimbursedOn).year,
+        mark,
+        seat: at,
+        year,
         date: c.reimbursedOn,
-        seen: [c.name, line, ...datesSeen(c.reimbursedOn)],
+        seen: [c.name, line, ...seatSeen(at), ...(years ? [year] : [])],
+        amounts: [formatRupees(c.received), ...(mark?.line ?? []).flatMap((s) => (typeof s === "object" && "a" in s ? [s.a] : []))],
         bills: c.bills,
       };
     })
     .sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
-  return { name: raw.name, payments, claims, years: new Set(claims.map((c) => c.year)).size > 1 };
+  return { name: raw.name, payments, claims, years };
 }
 
 // ---------- search ----------
@@ -138,11 +149,12 @@ const billWhy = (b: SearchBill, w: string): Line | null =>
 export function matchOf(item: PayItem | ClaimItem, words: readonly string[]): Line[] | null {
   const reasons: Line[] = [];
   for (const w of words) {
-    const amounts = item.kind === "payment" ? (item.amount ? [item.amount] : []) : [item.received, item.total];
-    if (item.seen.some((s) => has(s, w)) || amounts.some((a) => amountHit(a, w))) continue;
+    if (item.seen.some((s) => has(s, w)) || item.amounts.some((a) => amountHit(a, w))) continue;
     const r =
       item.kind === "payment"
-        ? has(item.fund, w)
+        ? item.paidTo && has(item.paidTo, w)
+          ? W.why.paidTo(item.paidTo)
+          : has(item.fund, w)
           ? W.why.fund(item.fund)
           : item.bills.reduce<Line | null>((found, b) => found ?? billWhy(b, w), null)
         : ((ref) => (ref ? W.why.onClaim(ref) : null))(item.bills.find((b) => has(b, w)));
@@ -155,6 +167,7 @@ export function matchOf(item: PayItem | ClaimItem, words: readonly string[]): Li
 /** A text with each typed word wrapped where it was found (overlaps joined): the lit letters. */
 export function lit(text: string, words: readonly string[]): (string | { mark: string })[] {
   const low = text.toLowerCase();
+  if (low.length !== text.length) return [text]; // a letter whose lower case is longer ("İ") would shift every range
   const spans: [number, number][] = [];
   for (const w of words) for (let i = low.indexOf(w); i > -1; i = low.indexOf(w, i + w.length)) spans.push([i, i + w.length]);
   if (!spans.length) return [text];
@@ -175,6 +188,12 @@ export function lit(text: string, words: readonly string[]): (string | { mark: s
   if (at < text.length) out.push(text.slice(at));
   return out;
 }
+
+/** The seat's month: lit where typed, or whole when the typed word is in its full name ("december" lights "Dec"). */
+export const litMonth = (mon: string, name: string, words: readonly string[]) => {
+  const l = lit(mon, words);
+  return l.every((x) => typeof x === "string") && words.some((w) => has(name, w)) ? [{ mark: mon }] : l;
+};
 
 export type Row<T> = { readonly item: T; readonly why: readonly Line[] };
 export type Group<T> = { readonly key: string; readonly label: string | null; readonly rows: readonly Row<T>[] };

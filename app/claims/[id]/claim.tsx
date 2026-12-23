@@ -8,7 +8,7 @@
 import { useRouter } from "next/navigation";
 import PizZip from "pizzip";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Defs, Err, failWords, Fig, G, initials, key, Mark, useSheet } from "@/app/_home/home";
+import { Defs, Err, failWords, Fig, Foot, G, initials, key, Mark, useSheet } from "@/app/_home/home";
 import * as HW from "@/app/_home/words";
 import { Also, Say } from "@/app/_shared/also";
 import { handOff, takeHandOff, Toast } from "@/app/_shared/toast";
@@ -630,20 +630,7 @@ export function Claim({ view }: { view: ClaimView }) {
         </div>
         <div className={`c3${made ? " land" : ""}`}>{made && <Made made={made} total={view.total} view={view} />}</div>
 
-        <footer className="foot">
-          <a className="tbtn" href="/">
-            {W.HOME}
-          </a>
-          <span className="fine">{W.HOME_FINE}</span>
-          {view.status === "done" && (
-            <>
-              <a className="tbtn" href="/finished">
-                {HW.FINISHED}
-              </a>
-              <span className="fine">{HW.FINISHED_FINE}</span>
-            </>
-          )}
-        </footer>
+        <Foot home finished={view.status === "done"} />
       </div>
 
       {sheet && (

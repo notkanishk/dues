@@ -4,7 +4,7 @@ import { amountPart, type Line, NOTHING, refPart } from "../_home/words";
 import type { Money } from "@/src/money/money";
 
 export { DUES, ACCOUNT, SIGN_OUT, FINISHED, FINISHED_FINE, sentFrom } from "../_home/words";
-export { BACK_HOME, HOME, HOME_FINE } from "../payments/[ref]/words";
+export { BACK_HOME } from "../payments/[ref]/words";
 export { more } from "../claims/[id]/words";
 
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -52,7 +52,8 @@ export const STATE = {
 // ---- Read aloud (rows 30, 31) ----
 export const paidOn = (long: string) => `Paid ${long}`;
 export const receivedOn = (long: string) => `Money received ${long}`;
-export const PAYMENT_SPOKEN = (ref: string) => `Payment ${ref}, `;
+/** "Payment E-213, " before its name; "Payment " alone when the title is the number. */
+export const PAYMENT_SPOKEN = (ref: string | null) => (ref ? `Payment ${ref}, ` : "Payment ");
 export const CLAIM_SPOKEN = "Claim ";
 
 // ---- Why a row matched (row 32) ----
@@ -66,4 +67,5 @@ export const why = {
   billText: (ref: string, text: string): Line => ["bill ", refPart(ref), `: ${text}`],
   billAmount: (ref: string, amount: string): Line => ["bill ", refPart(ref), ", ", { a: amount }],
   fund: (name: string): Line => [`Claim from: ${name}`],
+  paidTo: (name: string): Line => [`Paid to: ${name}`],
 };

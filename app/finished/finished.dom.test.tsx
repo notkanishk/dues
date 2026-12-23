@@ -15,7 +15,7 @@ type Pay = Raw["read"]["payments"][number];
 const pay = (ref: string, more: Partial<Pay> = {}): Pay => ({
   id: `id-${ref}`, reference: ref, kind: "shop", status: "settled", closedReason: null, amount: rs(4870), paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-mk",
   bills: [{ reference: "B-431", status: "reimbursed", billNo: "ACM/3391", vendor: null, description: null, amount: rs(4870) }], ...more,
-});
+}) as Pay; // the fields of one Pay or the other, one at a time
 const view = (payments = [pay("E-213"), pay("E-204", { payee: "Sample Tools", whatFor: "Solder wire", amount: rs(1180), bills: [] })]) =>
   finishedView({ name: "Daisy Duck", read: { payments, claims: [{ id: "c-1", name: "2026/December1", fundId: "f-mk", total: rs(4870), received: rs(4870), reimbursedOn: "2026-12-21", bills: ["B-431"] }] }, funds: [{ id: "f-mk", name: "Makerspace" }] });
 
@@ -64,6 +64,35 @@ describe("the Finished page", () => {
     const host = await mount("3391");
     expect(host.querySelector(".wr .w4")!.textContent).toBe("Matches bill B-431, No. ACM/3391.");
     expect(host.querySelector(".wr .w4 mark")!.textContent).toBe("3391");
+  });
+
+  it("a date hit is seen: every row listed for December or 9 Dec 2026 has a lit letter", async () => {
+    const v = finishedView({ name: "Daisy Duck", read: { payments: [pay("E-213")], claims: [{ id: "c-2", name: "2026/November2", fundId: "f-mk", total: rs(4870), received: rs(4870), reimbursedOn: "2026-12-21", bills: [] }] }, funds: [{ id: "f-mk", name: "Makerspace" }] });
+    for (const [q, n] of [["december", 2], ["9 dec 2026", 1]] as const) {
+      const rows = [...(await mount(q, v)).querySelectorAll(":is(.wr, .fr2)")];
+      expect(rows).toHaveLength(n);
+      for (const r of rows) expect(r.querySelector("mark")).not.toBeNull();
+    }
+  });
+
+  it("a hit on the payee when the row shows the shop says so: Matches Paid to: Amazon.", async () => {
+    const host = await mount("amazon", view([pay("E-7", { payee: "Amazon", vendor: "Robu" }), pay("E-8")]));
+    expect(refs(host)).toEqual(["E-7"]);
+    expect(host.querySelector(".wr .w4")!.textContent).toBe("Matches Paid to: Amazon.");
+  });
+
+  it("a claim's difference is lit when its amount is typed", async () => {
+    const v = finishedView({ name: "Daisy Duck", read: { payments: [], claims: [{ id: "c-3", name: "2026/December3", fundId: "f-mk", total: rs(4870), received: rs(4570), reimbursedOn: "2026-12-21", bills: [] }] }, funds: [{ id: "f-mk", name: "Makerspace" }] });
+    expect((await mount("300", v)).querySelector(".fr2 .mline mark")!.textContent).toBe("₹300.00");
+  });
+
+  it("polish 3: a payment with no payee shows its number once, as its title, and is read as Payment E-263", async () => {
+    const host = await mount("", view([pay("E-263", { payee: null, whatFor: null })]));
+    const row = host.querySelector(".wr")!;
+    expect(row.querySelector(".w2")).toBeNull();
+    expect(row.querySelector(".l1 a")!.textContent).toBe("Payment E-263");
+    const named = await mount("", view([pay("E-264", { payee: null })]));
+    expect(named.querySelector(".wr .w2")!.textContent).toBe("Stepper drivers");
   });
 
   it("11: Esc clears and keeps focus; Clear search clears and focuses the field; the clear button only while there is text", async () => {

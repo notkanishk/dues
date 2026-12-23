@@ -64,4 +64,26 @@ describe("home.css", () => {
     expect(block(css, css.indexOf("@media (prefers-reduced-motion: reduce)"))).toMatch(/animation: none !important/);
     for (const k of css.matchAll(/@keyframes [\w-]+ \{([^{}]*\{[^{}]*\})*\s*\}/g)) expect(k[0]).not.toMatch(/\bto\b|100%/);
   });
+
+  it("finished polish 2: the foot holds each link with its words, two links 24 apart, a pair's parts 10 apart", () => {
+    expect(rule(".home .foot")).toMatch(/gap: 0 24px;/);
+    expect(rule(".home .foot p")).toMatch(/display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px;/);
+  });
+});
+
+// Finished polish (POLISH-finished-23dec items 1, 4 to 7): finished.css on Home's rows.
+describe("finished.css", () => {
+  const fin = readFileSync(join(__dirname, "../finished/finished.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (s: string, sel: string) => block(s, s.indexOf(`${sel} {`));
+  const lap = block(fin, fin.indexOf("@media (min-width: 1180px)"));
+  it("1: a claim's short line sits 8 under its text: no row gap on the claim row", () => expect(rule(fin, ".fin .fr2")).toMatch(/row-gap: 0;/));
+  it("4: the lit letters widen sideways only, never taller than their line", () => expect(rule(fin, ".fin mark")).toMatch(/box-shadow: -2px 0 0 var\(--accent-soft\), 2px 0 0 var\(--accent-soft\);/));
+  it("5: the field runs to the plates' edges below a laptop; 440 only on a laptop", () => {
+    expect(fin).toMatch(/\.fin :is\(\.sen, \.sub\) \{ max-width: 440px; \}/);
+    expect(rule(lap, ".fin .srch")).toMatch(/max-width: 440px;/);
+  });
+  it("6, 7: the lines under the sentence break evenly; a long typed word wraps inside the sentence", () => {
+    expect(rule(fin, ".fin .sub")).toMatch(/text-wrap: balance;/);
+    expect(rule(fin, ".fin .sen")).toMatch(/overflow-wrap: anywhere;/);
+  });
 });

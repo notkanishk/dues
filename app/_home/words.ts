@@ -20,6 +20,8 @@ export const SIGN_OUT = "Sign out";
 /** Home's foot, and a finished payment's or claim's foot (finished spec, word sheet 34). */
 export const FINISHED = "Finished";
 export const FINISHED_FINE = "Payments and claims that are done";
+export const HOME = "Home";
+export const HOME_FINE = "Everything that needs you";
 
 // ---- Status line (spec, pending) ----
 export const NEEDS_YOU = "Needs you";

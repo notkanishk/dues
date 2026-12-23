@@ -2346,14 +2346,21 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const loaded = await loadExpenses(db, actor, ids.map((r) => r.id));
       const payments = loaded.flatMap(({ row, bills: billStates, state }) => {
         const status = deriveExpense(state).status;
-        if (status !== "closed" && status !== "settled") return [];
+        // Closed only with its reason (deriveExpense says closed only when one is set): the type carries it, so a reader
+        // never has to invent one.
+        const how =
+          status === "closed" && state.closedReason
+            ? { status: "closed" as const, closedReason: state.closedReason }
+            : status === "settled"
+              ? { status: "settled" as const, closedReason: null }
+              : null;
+        if (!how) return [];
         return [
           {
             id: row.id,
             reference: row.reference,
             kind: row.kind,
-            status,
-            closedReason: state.closedReason,
+            ...how,
             amount: state.amount,
             paidOn: row.paidOn,
             payee: row.payee,

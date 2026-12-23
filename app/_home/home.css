@@ -253,7 +253,8 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .padds .btn { height: 44px; }
 .home .padds .grow { flex: 1; }
 /* the foot link: its text line 32 under what is above it on a phone, 36 on a laptop (finished spec section 6) */
-.home .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 20px 20px 0; }
+.home .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 24px; padding: 20px 20px 0; }
+.home .foot p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; min-width: 0; } /* a link and its words, never torn apart */
 .home .foot .tbtn { padding: 12px 0; white-space: nowrap; }
 
 /* ---------- laptop: 1180 and wider ---------- */

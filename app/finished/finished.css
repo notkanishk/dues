@@ -6,7 +6,7 @@
 
 /* the head: the page's name, the search field, one sentence */
 .fin .hero { padding: 0 20px; margin-top: 12px; }
-.fin :is(.srch, .sen, .sub) { max-width: 440px; }
+.fin :is(.sen, .sub) { max-width: 440px; }
 .fin .srch { margin-bottom: 10px; }
 .fin .hero.nofld .hdr { margin-bottom: 6px; } /* nothing finished yet: the payment page's status step */
 .fin .fld { padding: 0 12px 0 16px; }
@@ -18,8 +18,8 @@
 .fin .fld .x:hover { background: var(--tint); }
 .fin .fld .x.off { visibility: hidden; } /* its seat is always kept, so the typed text's box never changes width */
 .fin .fld .x .g { stroke-width: 1.8; }
-.fin .sen { font: 400 14px/1.5 var(--f-t); color: var(--ink); text-wrap: balance; }
-.fin .sub { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 6px; }
+.fin .sen { font: 400 14px/1.5 var(--f-t); color: var(--ink); text-wrap: balance; overflow-wrap: anywhere; } /* a long pasted word wraps */
+.fin .sub { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 6px; text-wrap: balance; }
 .fin .sub + .sub { margin-top: 2px; }
 .fin .pacts { display: flex; margin-top: 10px; }
 .fin .pacts .tbtn { position: relative; height: 36px; padding: 0 6px; margin-left: -6px; } /* its text on the outer edge */
@@ -36,14 +36,14 @@
 .fin .wr .w2 > .m { color: var(--ink-3); white-space: nowrap; flex: none; }
 .fin .w4 { grid-column: 2 / -1; margin: 4px 0 0; font: 400 12.5px/1.4 var(--f-t); color: var(--ink-2); text-wrap: balance; }
 .fin .w4 .a { font-weight: 500; color: inherit; }
-.fin .fr2 { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.fin .fr2 { grid-template-columns: 44px minmax(0, 1fr) auto; row-gap: 0; } /* the short line's own 8, not Home's 14 on top */
 .fin .fr2 .mline { grid-column: 1 / -1; display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 14px; margin-top: 8px; align-items: start; font: 500 13px/1.45 var(--f-t); color: var(--low-text); text-wrap: balance; }
 .fin .fr2 .mline .g { color: var(--low); justify-self: center; margin-top: 1.5px; }
 .fin .fr2 .mline .a { color: inherit; }
 .fin .fr2 .mline.more { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); }
 
 /* the letters you typed, where they were found: the system's own "chosen" fill; the ring widens it without moving a letter */
-.fin mark { background: var(--accent-soft); color: inherit; border-radius: 3px; box-shadow: 0 0 0 2px var(--accent-soft); }
+.fin mark { background: var(--accent-soft); color: inherit; border-radius: 3px; box-shadow: -2px 0 0 var(--accent-soft), 2px 0 0 var(--accent-soft); } /* wider, never taller */
 
 
 /* ---------- laptop: Home's page and columns; Payments where Home has Needs you ---------- */
@@ -51,6 +51,7 @@
   .fin .page { grid-template-rows: auto auto 1fr auto; }
   .fin .hero { grid-column: 1; grid-row: 2; padding: 36px 0 0; margin: 0; }
   .fin .fld { padding: 0 16px 0 20px; } /* its glyph and its x on the plates' inner edges */
+  .fin .srch { max-width: 440px; } /* the laptop measure; below it the field runs to the plates' edges */
   .fin #claims { grid-column: 1; grid-row: 3; margin-top: 36px; max-width: 440px; }
   .fin #pays { grid-column: 2; grid-row: 2 / span 2; padding-top: 36px; }
   .fin .foot { grid-row: 4; }

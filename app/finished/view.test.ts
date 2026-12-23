@@ -21,7 +21,7 @@ const pay = (ref: string, more: Partial<Pay> = {}): Pay => ({
   fundId: "f-mk",
   bills: [bill("B-431", { billNo: "ACM/26-27/3391", vendor: "Acme Online Retail", amount: rs(2100), description: "Stepper driver boards" })],
   ...more,
-});
+}) as Pay; // the fields of one Pay or the other, one at a time
 const claim = (id: string, more: Partial<Claim> = {}): Claim => ({ id, name: "2026/December1", fundId: "f-mk", total: rs(11530), received: rs(11530), reimbursedOn: "2026-12-21", bills: ["B-431", "B-433"], ...more });
 const raw = (payments: Pay[], claims: Claim[] = []): Raw => ({ name: "Daisy Duck", read: { payments, claims }, funds: [{ id: "f-mk", name: "Makerspace" }, { id: "f-tg", name: "Travel grant" }] });
 
@@ -59,6 +59,12 @@ describe("rows", () => {
     expect(state(pay("E-1", { status: "closed", closedReason: "paid_back" }))).toBe("Closed, you were paid back");
     expect(state(pay("E-1", { status: "closed", closedReason: "duplicate" }))).toBe("Closed, same as another payment");
     expect(state(pay("E-1", { status: "closed", closedReason: "written_off" }))).toBe("Closed, the rest not claimed");
+  });
+
+  it("a closed payment always carries its reason: one with none cannot be built, so no reason is ever invented", () => {
+    // @ts-expect-error books.finished's type: closed only with its close reason (deriveExpense says closed only then)
+    const p: Pay = { ...pay("E-1"), status: "closed", closedReason: null };
+    expect(p.closedReason).toBeNull();
   });
 
   it("5: a claim paid short says what came and how much less; paid over, how much more; paid whole, nothing", () => {
@@ -109,10 +115,29 @@ describe("search", () => {
     expect(matchOf(p, ["money", "received"])).toEqual([]);
   });
 
+  it("a payee the row does not show (it shows the shop) is still searched, and named: Matches Paid to", () => {
+    const amazon = finishedView(raw([pay("E-7", { payee: "Amazon", vendor: "Robu" }), pay("E-8")]));
+    const s = shown(amazon, "amazon");
+    expect(s.payments!.flatMap((g) => g.rows.map((r) => [r.item.ref, r.why.map(plain)]))).toEqual([["E-7", ["Paid to: Amazon"]]]);
+  });
+
+  it("a claim's shown difference (₹300.00 less than…) is matched like any amount", () => {
+    const short = finishedView(raw([], [claim("c-9", { total: rs(4870), received: rs(4570) })]));
+    expect(matchOf(short.claims[0]!, ["300"])).toEqual([]);
+  });
+
+  it("a date is matched only in what the row or its heading shows: the seat's day and month, the month heading", () => {
+    expect(matchOf(p, ["dec"])).toEqual([]);
+    expect(matchOf(p, ["december"])).toEqual([]);
+    expect(matchOf(p, ["9", "dec", "2026"])).toEqual([]);
+  });
+
   it("8: lights each typed word where it was found, and nothing else", () => {
     expect(lit("Stepper drivers", ["step", "rs"])).toEqual([{ mark: "Step" }, "per drive", { mark: "rs" }]);
     expect(lit("Solder", [])).toEqual(["Solder"]);
     expect(lit("aaa", ["aa"])).toEqual([{ mark: "aa" }, "a"]);
+    // a letter whose lower case is longer ("İ" is two) would shift the range: light nothing rather than wrong letters
+    expect(lit("İnox Tools", ["tools"])).toEqual(["İnox Tools"]);
   });
 
   it("the sentence counts what is shown; one empty list keeps its heading; nothing matching drops both lists and offers Clear search", () => {

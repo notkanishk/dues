@@ -88,6 +88,15 @@ describe("finished(actor)", () => {
     expect(r.claims[0]).toMatchObject({ id: paidClaim.claimId, name: paidClaim.name, total: rs(2100), received: rs(2097), reimbursedOn: "2026-12-21", bills: [bill[0]!.reference] });
   });
 
+  it("a payment still to be confirmed is never listed, even one already closed", async () => {
+    const pluto = claimant();
+    const shut = await cancelledOrder(pluto, 650);
+    ok(await books.execute(pluto, { type: "CloseExpense", expenseId: shut.id, reason: "written_off", refunds: { [shut.refundId]: "written_off" } }));
+    expect((await read(pluto)).payments.map((p) => p.id)).toEqual([shut.id]);
+    await db.update(expenses).set({ draft: true }).where(eq(expenses.id, shut.id));
+    expect((await read(pluto)).payments).toEqual([]);
+  });
+
   it("an admin gets only their own, never another person's; another person gets none of the admin's", async () => {
     const boss = admin();
     const minnie = claimant();

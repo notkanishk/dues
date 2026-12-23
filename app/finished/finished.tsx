@@ -5,15 +5,16 @@
 // button on a row, no form that posts, no motion. The field sits above the sentence, so typing never moves it.
 import { useRouter } from "next/navigation";
 import { type FormEvent, Fragment, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Defs, G, initials, Mark } from "../_home/home";
+import { Defs, Foot, G, initials, Mark } from "../_home/home";
 import type { Line } from "../_home/words";
-import { amountHit, type ClaimItem, type FinishedView, type Group, lit, type PayItem, type Row, shown } from "./view";
+import { amountHit, type ClaimItem, type FinishedView, type Group, lit, litMonth, type PayItem, type Row, shown } from "./view";
 import * as W from "./words";
 
 /** A text with the typed words lit where they were found. */
-const Hl = ({ t, w }: { t: string; w: readonly string[] }) => (
+const Hl = ({ t, w }: { t: string; w: readonly string[] }) => <Lit parts={lit(t, w)} />;
+const Lit = ({ parts }: { parts: ReturnType<typeof lit> }) => (
   <>
-    {lit(t, w).map((s, i) => (typeof s === "string" ? <Fragment key={i}>{s}</Fragment> : <mark key={i}>{s.mark}</mark>))}
+    {parts.map((s, i) => (typeof s === "string" ? <Fragment key={i}>{s}</Fragment> : <mark key={i}>{s.mark}</mark>))}
   </>
 );
 /** An amount; lit whole when a typed number matched it. */
@@ -47,15 +48,16 @@ const Why = ({ why, w }: { why: readonly Line[]; w: readonly string[] }) =>
       .
     </p>
   ) : null;
-const Seat = ({ s }: { s: PayItem["seat"] }) => (
+/** The day, lit where a typed word hit it ("december" lights "Dec"), so no row is listed for a date it hides. */
+const Seat = ({ s, w }: { s: PayItem["seat"]; w: readonly string[] }) => (
   <div className="seatd">
     {s && (
       <>
         <span className="num" aria-hidden="true">
-          {s.day}
+          <Hl t={s.day} w={w} />
         </span>
         <span className="dy" aria-hidden="true">
-          {s.mon}
+          <Lit parts={litMonth(s.mon, s.monthName, w)} />
         </span>
         <span className="sr">{s.spoken}</span>
       </>
@@ -63,22 +65,28 @@ const Seat = ({ s }: { s: PayItem["seat"] }) => (
   </div>
 );
 
-const PayRow = ({ r: { item: p, why }, w }: { r: Row<PayItem>; w: readonly string[] }) => (
+const PayRow = ({ r: { item: p, why }, w }: { r: Row<PayItem>; w: readonly string[] }) => {
+  const named = p.title !== p.ref; // no payee: the title is the number, shown once
+  return (
   <li className="wr">
-    <Seat s={p.seat} />
+    <Seat s={p.seat} w={w} />
     <p className="l1">
       <a href={p.href}>
-        <span className="sr">{W.PAYMENT_SPOKEN(p.ref)}</span>
+        <span className="sr">{W.PAYMENT_SPOKEN(named ? p.ref : null)}</span>
         <Hl t={p.title} w={w} />
       </a>
     </p>
     <div className="am">{p.amount && <Amt a={p.amount} w={w} />}</div>
-    <div className="w2">
-      <span>{p.whatFor && <Hl t={p.whatFor} w={w} />}</span>
-      <span className="m">
-        <Hl t={p.ref} w={w} />
-      </span>
-    </div>
+    {(p.whatFor || named) && (
+      <div className="w2">
+        <span>{p.whatFor && <Hl t={p.whatFor} w={w} />}</span>
+        {named && (
+          <span className="m">
+            <Hl t={p.ref} w={w} />
+          </span>
+        )}
+      </div>
+    )}
     <div className="w3">
       <span>
         <Hl t={p.state} w={w} />
@@ -86,10 +94,11 @@ const PayRow = ({ r: { item: p, why }, w }: { r: Row<PayItem>; w: readonly strin
     </div>
     <Why why={why} w={w} />
   </li>
-);
+  );
+};
 const ClaimRow = ({ r: { item: c, why }, w }: { r: Row<ClaimItem>; w: readonly string[] }) => (
   <li className="fr2">
-    <Seat s={c.seat} />
+    <Seat s={c.seat} w={w} />
     <div>
       <p className="l1">
         <a href={c.href}>
@@ -116,7 +125,7 @@ const ClaimRow = ({ r: { item: c, why }, w }: { r: Row<ClaimItem>; w: readonly s
   </li>
 );
 
-function List<T>({ id, title, sort, groups, empty, row }: { id: string; title: string; sort: string; groups: readonly Group<T>[]; empty: string; row: (r: Row<T>) => React.ReactNode }) {
+function List<T>({ id, title, sort, groups, empty, w, row }: { id: string; title: string; sort: string; groups: readonly Group<T>[]; empty: string; w: readonly string[]; row: (r: Row<T>) => React.ReactNode }) {
   const n = groups.reduce((s, g) => s + g.rows.length, 0);
   return (
     <section className="region" id={id} aria-labelledby={`${id}-h`}>
@@ -134,7 +143,11 @@ function List<T>({ id, title, sort, groups, empty, row }: { id: string; title: s
       {n ? (
         groups.map((g) => (
           <div className="grp" key={g.key}>
-            {g.label && <h3 className="gl">{g.label}</h3>}
+            {g.label && (
+              <h3 className="gl">
+                <Hl t={g.label} w={w} />
+              </h3>
+            )}
             <ul className="plate">{g.rows.map(row)}</ul>
           </div>
         ))
@@ -253,18 +266,13 @@ export function Finished({ view, q: initial }: { view: FinishedView; q: string }
         </section>
 
         {s.claims && (
-          <List id="claims" title={W.CLAIMS} sort={W.CLAIMS_SORT} groups={s.claims} empty={w.length ? W.CLAIMS_NONE : W.CLAIMS_EMPTY} row={(r) => <ClaimRow key={r.item.key} r={r} w={w} />} />
+          <List id="claims" title={W.CLAIMS} sort={W.CLAIMS_SORT} groups={s.claims} empty={w.length ? W.CLAIMS_NONE : W.CLAIMS_EMPTY} w={w} row={(r) => <ClaimRow key={r.item.key} r={r} w={w} />} />
         )}
         {s.payments && (
-          <List id="pays" title={W.PAYMENTS} sort={W.PAYMENTS_SORT} groups={s.payments} empty={w.length ? W.PAYMENTS_NONE : W.PAYMENTS_EMPTY} row={(r) => <PayRow key={r.item.key} r={r} w={w} />} />
+          <List id="pays" title={W.PAYMENTS} sort={W.PAYMENTS_SORT} groups={s.payments} empty={w.length ? W.PAYMENTS_NONE : W.PAYMENTS_EMPTY} w={w} row={(r) => <PayRow key={r.item.key} r={r} w={w} />} />
         )}
 
-        <footer className="foot">
-          <a className="tbtn" href="/">
-            {W.HOME}
-          </a>
-          <span className="fine">{W.HOME_FINE}</span>
-        </footer>
+        <Foot home />
       </div>
     </div>
   );

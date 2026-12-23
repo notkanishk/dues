@@ -7,6 +7,7 @@ import type { ActResult } from "./act";
 import { Home, PaymentSheet } from "./home";
 import { homeView, type Item, type NoticeRead, type Raw } from "./view";
 import * as W from "./words";
+import { footLinks } from "@/test/foot";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 type Call = { command: Record<string, unknown>; fingerprint?: string; key?: string };
@@ -76,9 +77,7 @@ describe("the status line", () => {
 describe("Home's foot (finished spec, test 14)", () => {
   it("links to Finished for everyone, with its fine line", async () => {
     const host = await mount(<Home view={homeView(raw([]))} />);
-    const foot = host.querySelector("footer.foot")!;
-    expect(foot.querySelector("a")!.getAttribute("href")).toBe("/finished");
-    expect(foot.textContent).toBe("FinishedPayments and claims that are done");
+    expect(footLinks(host)).toEqual([["Finished", "/finished", "Payments and claims that are done"]]);
   });
 });
 

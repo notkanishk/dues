@@ -495,12 +495,7 @@ export function Home({ view }: { view: HomeView }) {
 
         <div className="padds">{addButtons(true)}</div>
 
-        <footer className="foot">
-          <a className="tbtn" href="/finished">
-            {W.FINISHED}
-          </a>
-          <span className="fine">{W.FINISHED_FINE}</span>
-        </footer>
+        <Foot finished />
       </div>
 
       {sheet && (sheet.mode === "whatfor" ? (
@@ -1170,3 +1165,26 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
     </dialog>
   );
 }
+
+/** A page's foot (Home, Finished, the payment and claim pages): each link with its Fine line in one item, so a phone
+ * never tears a link from its words (POLISH-finished-23dec item 2). */
+export const Foot = ({ home = false, finished = false }: { home?: boolean; finished?: boolean }) => (
+  <footer className="foot">
+    {home && (
+      <p>
+        <a className="tbtn" href="/">
+          {W.HOME}
+        </a>
+        <span className="fine">{W.HOME_FINE}</span>
+      </p>
+    )}
+    {finished && (
+      <p>
+        <a className="tbtn" href="/finished">
+          {W.FINISHED}
+        </a>
+        <span className="fine">{W.FINISHED_FINE}</span>
+      </p>
+    )}
+  </footer>
+);

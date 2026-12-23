@@ -87,9 +87,7 @@ export const EDIT = "Edit";
 export const EDIT_LABEL = "Edit this payment";
 export const DETAIL = { paidOn: "Paid on", paidWith: "Paid with", upi: "UPI reference", fund: "Claim from", purpose: "Trip or event", order: "Order number", note: "Note" };
 
-// ---- Foot ----
-export const HOME = "Home";
-export const HOME_FINE = "Everything that needs you";
+export { HOME } from "../../_home/words";
 
 // ---- The payment's More (part 1: Delete only) ----
 export const DELETE = { name: "Delete", line: "It was added by mistake.", title: "Delete this payment" };
