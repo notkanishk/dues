@@ -3,12 +3,14 @@
 // claim being prepared (the one in the address) and their own bills, an admin's included. Then Home's path: preview,
 // fingerprint, execute (previewThenExecute), worded here.
 import { z } from "zod";
-import { changesBeyond, previewThenExecute, refsFor, type Word } from "@/app/_home/act";
+import { changesBeyond, previewThenExecute, readExpenses, refsFor, type Word } from "@/app/_home/act";
 import type { Books } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
 import type { Actor, AddBill, DiscardClaim, RemoveBill } from "@/src/books/core";
+import { fileNow } from "@/src/books/reminders";
 import { ownDraft } from "./load";
+import { checkHref } from "./view";
 import * as W from "./words";
 
 export type ClaimCommand = AddBill | RemoveBill | DiscardClaim;
@@ -16,7 +18,7 @@ export type ClaimCommand = AddBill | RemoveBill | DiscardClaim;
 export type ClaimResult =
   | { readonly ok: true; readonly state: "preview"; readonly lines: readonly HW.Line[]; readonly fingerprint: string }
   | { readonly ok: true; readonly state: "done"; readonly lines: readonly HW.Line[]; readonly gone: boolean }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly said?: string; readonly href?: string; readonly link?: string };
 
 const id = z.string().min(1).max(64);
 /** The client's commands are a hope, not a check: only these shapes, and only on the person's own claim, reach Books. */
@@ -60,7 +62,8 @@ const done = (command: ClaimCommand, events: Events, past: readonly HW.Line[]): 
   const gone = command.type === "DiscardClaim" || events.some((e) => e.type === "DraftClaimRemoved");
   return { ok: true, state: "done", lines: command.type === "DiscardClaim" ? [...past, [W.AGAIN_FROM_HOME]] : past, gone };
 };
-const target = (c: AnyCommand) => ("billId" in c ? c.billId : "claimId" in c ? c.claimId : null);
+/** The same command, every field (brief r2: a key replays only the exact command it ran). */
+const same = (a: AnyCommand, b: ClaimCommand) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
 /**
  * Preview, then (only with the fingerprint of the preview the books give now) execute. claimId: the claim in the address,
@@ -73,7 +76,7 @@ export async function claimAct(books: Books, actor: Actor, claimId: string, raw:
   if (!command) return { ok: false };
   const funds = await fundsBy(books, actor);
   const seen = key ? await books.keyed(actor, key) : null;
-  if (seen && seen.command.type === command.type && target(seen.command) === target(command)) {
+  if (seen && same(seen.command, command)) {
     const events = seen.result.events;
     const refs = await refsFor(books, actor, events);
     return done(command, events, wordOn(funds, null)([command], [{ events }], refs, "past", null));
@@ -85,10 +88,21 @@ export async function claimAct(books: Books, actor: Actor, claimId: string, raw:
   const mine =
     command.type === "AddBill" ? command.claimId === claimId && ready.has(command.billId) : command.type === "RemoveBill" ? onIt.has(command.billId) : command.claimId === claimId;
   if (!mine) return { ok: false };
+  const adding = command.type === "AddBill" ? file.bills.find((b) => b.billId === command.billId) : undefined;
+  if (adding?.toCheck) {
+    const r = adding.reference ?? "";
+    return { ok: false, said: W.notChecked(r), href: checkHref(r), link: W.BLOCK.check.link };
+  }
   const read = command.type === "DiscardClaim" ? await books.claim(actor, claimId) : null;
   const name = read?.ok ? (read.claim.name ?? null) : null;
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, [], null, wordOn(funds, name));
-  if (ran.state === "refused") return { ok: false };
+  if (ran.state === "refused") {
+    // A bill that could go on when the page was read but can't now: said in plain words with where it is put right.
+    const why = (ran.detail ?? ran.reason) as keyof typeof W.TICK_REFUSED;
+    if (!adding || !(why in W.TICK_REFUSED)) return { ok: false };
+    const pay = (await readExpenses(books, actor, [adding.expenseId])).get(adding.expenseId)?.reference;
+    return { ok: false, said: W.TICK_REFUSED[why](adding.reference ?? ""), ...(pay ? { href: `/payments/${pay}`, link: W.BLOCK.over_payment.link } : {}) };
+  }
   if (ran.state === "preview") return { ok: true, ...ran };
   return done(command, ran.events, ran.past);
 }
@@ -112,8 +126,9 @@ export async function prepareClaim(books: Books, actor: Actor, fundId: string, k
   const file = home.ok ? home.readyToFile.find((f) => f.fundId === fundId) : undefined;
   if (!file) return { ok: false };
   if (file.draft) return { ok: true, claimId: file.draft.claimId, said: null };
-  if (!file.canFile) return { ok: false };
-  const command = { type: "CreateClaim" as const, billIds: [...file.billIds] };
+  const billIds = fileNow(file); // never a bill to check
+  if (!billIds.length) return { ok: false };
+  const command = { type: "CreateClaim" as const, billIds };
   const r = await books.execute(actor, command, { idempotencyKey: key });
   return r.ok ? madeBy(command, r.events) : { ok: false };
 }

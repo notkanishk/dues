@@ -24,7 +24,8 @@ const send = async (id: string, command: ClaimCommand, fingerprint?: string, k?:
   return r.ok && r.state === "preview" && !r.lines.length ? act(id, command, r.fingerprint, k) : r;
 };
 
-type Ask = { readonly at: "foot" | "off"; readonly opener: HTMLElement; readonly command: ClaimCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly k: string };
+/** at: "off" (Take all bills off), or `row:<billId>`, the row whose seat opened it. */
+type Ask = { readonly at: string; readonly opener: HTMLElement; readonly command: ClaimCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly k: string };
 /** The files of this visit's build, opened from its zip once, with the form and its first page as addresses for the page. */
 type InHand = Extract<Made, { ok: true }> & { readonly list: readonly File[]; readonly formUrl: string | null; readonly pageUrl: string | null };
 
@@ -47,7 +48,7 @@ export function Claim({ view }: { view: ClaimView }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
-  const [error, setError] = useState<{ at: string; text: string } | null>(null);
+  const [error, setError] = useState<{ at: string; text: string; href?: string; link?: string } | null>(null);
   const [made, setMade] = useState<InHand | null>(null);
   const [stale, setStale] = useState(false);
   const [making, setMaking] = useState(false);
@@ -58,7 +59,8 @@ export function Claim({ view }: { view: ClaimView }) {
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ t: number; lines: readonly HW.Line[] } | null>(null);
   const live = useRef<HTMLDivElement>(null);
-  const keys = useRef<Record<string, string>>({});
+  /** The one key in hand: tied to that exact command, reused only to retry it; any other action starts a fresh one (brief r2). */
+  const pending = useRef<{ action: string; k: string } | null>(null);
   const madeRef = useRef<InHand | null>(null);
   madeRef.current = made;
 
@@ -75,14 +77,40 @@ export function Claim({ view }: { view: ClaimView }) {
       say(HW.plainAll(lines));
     }
   }, [say]);
-  // Read the page again when the window regains focus, unless something is open, being made, or a sheet is up.
+  // Read the page again when the window regains focus, unless something is open, being made, or a sheet is up. Rows change
+  // only while the pointer is outside the table (spec, Stale): a read due while it is inside waits until it leaves.
+  const inTable = useRef(false);
+  const owed = useRef(false);
+  const table = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const f = () => {
-      if (!ask && !making && !sheet && !busy) router.refresh();
+      if (ask || making || sheet || busy) return;
+      if (inTable.current) owed.current = true;
+      else router.refresh();
     };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
   }, [ask, making, sheet, busy, router]);
+  useEffect(() => {
+    const t = table.current;
+    if (!t) return;
+    const enter = () => {
+      inTable.current = true;
+    };
+    const leave = () => {
+      inTable.current = false;
+      if (owed.current) {
+        owed.current = false;
+        router.refresh();
+      }
+    };
+    t.addEventListener("pointerenter", enter);
+    t.addEventListener("pointerleave", leave);
+    return () => {
+      t.removeEventListener("pointerenter", enter);
+      t.removeEventListener("pointerleave", leave);
+    };
+  }, [router]);
   // the made files' addresses go with them
   useEffect(
     () => () => {
@@ -120,6 +148,13 @@ export function Claim({ view }: { view: ClaimView }) {
     setStale(true);
     return true;
   };
+  // Read again (a focus, a refresh) with other lines than the made files came from: they are out of date. Only on a new read,
+  // never on a new build (a build reads the lines fresh, so it may be newer than the page's read).
+  useEffect(() => {
+    const m = madeRef.current;
+    if (m && m.linesDigest !== view.linesDigest && outOfDate()) say(W.OUT_OF_DATE);
+    // biome-ignore lint/correctness/useExhaustiveDependencies: on a new read only
+  }, [view.linesDigest]);
   /** The claim went (its last bill, or every bill): Home says what happened. */
   const gone = (lines: readonly HW.Line[]) => {
     handOff(lines);
@@ -131,8 +166,9 @@ export function Claim({ view }: { view: ClaimView }) {
     if (busy) return;
     setBusy(true);
     setError(null);
-    const action = `${command.type}:${"billId" in command ? command.billId : command.claimId}`;
-    const k = go?.k ?? (keys.current[action] ??= key());
+    const action = JSON.stringify(command);
+    if (pending.current?.action !== action) pending.current = { action, k: key() };
+    const k = go?.k ?? pending.current.k;
     let r: ClaimResult;
     try {
       r = await send(view.id, command, go?.fingerprint, k);
@@ -141,25 +177,24 @@ export function Claim({ view }: { view: ClaimView }) {
     }
     setBusy(false);
     if (!r.ok) {
-      const words = failWords();
-      setError({ at, text: words });
+      const words = r.said ?? failWords();
+      setError({ at, text: words, href: r.href, link: r.link });
       say(words);
       return;
     }
     if (r.state === "preview") {
-      const box = at === "off" ? "off" : "foot";
-      setAsk({ at: box, opener, command, title, lines: r.lines, fingerprint: r.fingerprint, k });
+      setAsk({ at, opener, command, title, lines: r.lines, fingerprint: r.fingerprint, k });
       say(`${title}. ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
       return;
     }
-    delete keys.current[action];
+    pending.current = null;
     setAsk(null);
     onDone(r.lines, r.gone);
   };
 
   const toggle = (row: Row, el: HTMLElement) => {
     const command: ClaimCommand = row.on ? { type: "RemoveBill", billId: row.billId } : { type: "AddBill", claimId: view.id, billId: row.billId };
-    run(command, W.TAKE_OFF(row.ref), `row:${row.billId}`, el, (lines, isGone) => {
+    run(command, row.on ? W.TAKE_OFF(row.ref) : W.PUT_ON(row.ref), `row:${row.billId}`, el, (lines, isGone) => {
       if (isGone) return gone(lines);
       const now = view.rows.filter((r) => (r.billId === row.billId ? !row.on : r.on)).flatMap((r) => r.amount ?? []);
       const total = now.length ? claimTotal(now) : { paise: 0, currency: "INR" as const };
@@ -173,7 +208,18 @@ export function Claim({ view }: { view: ClaimView }) {
   };
   const go = () => {
     if (!ask) return;
-    run(ask.command, ask.title, ask.at, ask.opener, (lines, isGone) => (isGone ? gone(lines) : (router.refresh(), say(HW.plainAll(lines)))), ask);
+    run(
+      ask.command,
+      ask.title,
+      ask.at,
+      ask.opener,
+      (lines, isGone) => {
+        if (isGone) return gone(lines);
+        say([HW.plainAll(lines), ...(outOfDate() ? [W.OUT_OF_DATE] : [])].join(" "));
+        router.refresh();
+      },
+      ask,
+    );
   };
 
   const makeFiles = async () => {
@@ -318,6 +364,10 @@ export function Claim({ view }: { view: ClaimView }) {
           <p className="fine">{W.holds(made.list.length - 1 - (made.mail ? 1 : 0), !!made.mail)}</p>
         )}
       </div>
+      <div className="sent">
+        <div className="lbl">{W.SENT.label}</div>
+        <p className="fine">{W.SENT.later}</p>
+      </div>
     </Step>
   ) : (
     <Step id="s2" lead="later" title={W.SEND.title} />
@@ -368,16 +418,31 @@ export function Claim({ view }: { view: ClaimView }) {
             )}
             <Tube on={view.tube.on} all={view.tube.all} />
           </div>
-          <Bills view={view} busy={busy} onSeat={toggle} />
-          <div className="fslot" data-at="foot">
-            {ask?.at === "foot" && (
-              <>
-                <p className="l1 at">{ask.title}</p>
-                <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />
-              </>
-            )}
-            {error && error.at.startsWith("row:") && <Err text={error.text} />}
-          </div>
+          <Bills
+            view={view}
+            busy={busy}
+            onSeat={toggle}
+            box={table}
+            under={(billId) => {
+              const at = `row:${billId}`;
+              if (ask?.at !== at && error?.at !== at) return null;
+              return (
+                <tr className="ask" data-at={at}>
+                  <td className="cs" />
+                  <td className="cd" />
+                  <td colSpan={2}>
+                    {ask?.at === at && (
+                      <>
+                        <p className="l1 at">{ask.title}</p>
+                        <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />
+                      </>
+                    )}
+                    {error?.at === at && <Refused e={error} />}
+                  </td>
+                </tr>
+              );
+            }}
+          />
           <p className="toff">
             <button type="button" className="tbtn" aria-expanded={ask?.at === "off"} aria-controls="dslot" onClick={(e) => takeAllOff(e.currentTarget)}>
               {W.TAKE_ALL_OFF}
@@ -385,7 +450,7 @@ export function Claim({ view }: { view: ClaimView }) {
           </p>
           <div className="fslot" id="dslot" data-at="off">
             {ask?.at === "off" && <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />}
-            {error?.at === "off" && <Err text={error.text} />}
+            {error?.at === "off" && <Refused e={error} />}
           </div>
         </section>
 
@@ -488,14 +553,25 @@ function Tube({ on, all }: { on: number; all: number }) {
 }
 
 /** The bills (board 5.9): a real table with round seats, the foot row, and the violet rail measured from the rows. */
-function Bills({ view, busy, onSeat }: { view: ClaimView; busy: boolean; onSeat(r: Row, el: HTMLElement): void }) {
+function Bills({ view, busy, onSeat, box, under }: { view: ClaimView; busy: boolean; onSeat(r: Row, el: HTMLElement): void; box: React.Ref<HTMLDivElement>; under(billId: string): ReactNode }) {
   const table = useRef<HTMLTableElement>(null);
   const [rail, setRail] = useState<{ x: number; runs: { y0: number; y1: number; dash: boolean }[]; dot: number; h: number } | null>(null);
+  /** The amber bands of bills that can't go on yet: one shape per bill over its two rows, never a tint per cell (no seams). */
+  const [bands, setBands] = useState<{ x: number; y: number; w: number; h: number }[]>([]);
   const measure = useCallback(() => {
     const t = table.current;
     if (!t) return;
     // measured from the rail's own box (the table sits inset in it on a phone)
     const box = t.parentElement!.getBoundingClientRect();
+    const tr = t.getBoundingClientRect();
+    setBands(
+      [...t.querySelectorAll<HTMLElement>("tbody tr.b1")].flatMap((b1) => {
+        const b2 = b1.nextElementSibling;
+        if (!b2?.classList.contains("b2")) return [];
+        const top = b1.getBoundingClientRect().top + 8 - box.top;
+        return [{ x: tr.left - box.left, y: top, w: tr.width, h: b2.getBoundingClientRect().bottom - 8 - box.top - top }];
+      }),
+    );
     const seats = [...t.querySelectorAll<HTMLElement>("tbody .seat")];
     const sum = t.querySelector<HTMLElement>("#sumline");
     if (!seats.length || !sum) return setRail(null);
@@ -504,7 +580,9 @@ function Bills({ view, busy, onSeat }: { view: ClaimView; busy: boolean; onSeat(
       return { x: r.left + r.width / 2 - box.left, y: r.top + r.height / 2 - box.top };
     };
     const x = Math.round(c(seats[0]).x) + 0.5;
-    let prev = t.tHead!.getBoundingClientRect().bottom - box.top + 3;
+    // laptop: the rail leaves the tube, 4 under its slot (board 5.9); phone: under the head row
+    const tube = window.matchMedia("(min-width: 1180px)").matches ? document.querySelector(".clm .tube") : null;
+    let prev = tube ? tube.getBoundingClientRect().bottom - box.top + 4 : t.tHead!.getBoundingClientRect().bottom - box.top + 3;
     const runs: { y0: number; y1: number; dash: boolean }[] = [];
     seats.forEach((s, i) => {
       const { y } = c(s);
@@ -528,7 +606,14 @@ function Bills({ view, busy, onSeat }: { view: ClaimView; busy: boolean; onSeat(
   }, [measure]);
 
   return (
-    <div className="tw">
+    <div className="tw" ref={box}>
+      {bands.length > 0 && (
+        <svg className="bands" width="100%" height="100%" aria-hidden="true">
+          {bands.map((b, i) => (
+            <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} rx="10" />
+          ))}
+        </svg>
+      )}
       <table className="ctab" ref={table}>
         <caption className="sr">{W.TABLE.caption}</caption>
         <thead>
@@ -547,7 +632,7 @@ function Bills({ view, busy, onSeat }: { view: ClaimView; busy: boolean; onSeat(
         </thead>
         <tbody>
           {view.rows.map((r) => (
-            <BillRow key={r.billId} r={r} busy={busy} onSeat={onSeat} />
+            <BillRow key={r.billId} r={r} busy={busy} onSeat={onSeat} under={under(r.billId)} />
           ))}
         </tbody>
         <tfoot>
@@ -583,12 +668,12 @@ function Bills({ view, busy, onSeat }: { view: ClaimView; busy: boolean; onSeat(
   );
 }
 
-function BillRow({ r, busy, onSeat }: { r: Row; busy: boolean; onSeat(r: Row, el: HTMLElement): void }) {
+function BillRow({ r, busy, onSeat, under }: { r: Row; busy: boolean; onSeat(r: Row, el: HTMLElement): void; under: ReactNode }) {
   return (
     <>
       <tr className={`lr${r.on ? "" : " off"}${r.block ? " b1" : ""}`} data-bill={r.billId}>
         <td className="cs">
-          {r.block ? (
+          {r.block && !r.on ? (
             <span className="seat na" role="img" aria-label={W.cantYet(r.ref)} />
           ) : (
             <button type="button" className={`seat${r.on ? " on" : ""}`} role="checkbox" aria-checked={r.on} aria-label={W.seatName(r.ref, r.whatFor)} aria-disabled={busy || undefined} onClick={(e) => !busy && onSeat(r, e.currentTarget)}>
@@ -602,8 +687,13 @@ function BillRow({ r, busy, onSeat }: { r: Row; busy: boolean; onSeat(r: Row, el
             <a href={r.href}>{r.payee}</a>
           </div>
           <div className="p2">
-            {r.date && <span className="pd">{r.date}, </span>}
-            {r.whatFor}
+            {r.date && (
+              <span className="pd">
+                {r.date}
+                {r.whatFor ? ", " : ""}
+              </span>
+            )}
+            {r.whatFor && <span className="wf">{r.whatFor}</span>}
             <span className="m">{r.ref}</span>
             {r.purpose && <span className="tag">{r.purpose}</span>}
             {r.noBill && <span className="tag hol">{W.NO_BILL}</span>}
@@ -637,9 +727,22 @@ function BillRow({ r, busy, onSeat }: { r: Row; busy: boolean; onSeat(r: Row, el
           </td>
         </tr>
       )}
+      {under}
     </>
   );
 }
+
+/** A refusal in plain words, with the link to where it is put right when it has one. */
+const Refused = ({ e }: { e: { text: string; href?: string; link?: string } }) => (
+  <>
+    <Err text={e.text} />
+    {e.href && e.link && (
+      <a className="tbtn fix" href={e.href}>
+        {e.link}
+      </a>
+    )}
+  </>
+);
 
 function MailPlate({ mail, copied, onCopy }: { mail: NonNullable<Extract<Made, { ok: true }>["mail"]>; copied: string | null; onCopy(what: string, text: string): void }) {
   const cp = (what: keyof typeof W.COPY_WHAT, text: string, cls = "") => (
@@ -710,7 +813,6 @@ function Made({ made, total, view }: { made: InHand; total: Money; view: ClaimVi
               {W.FORM.open}
             </a>
           )}
-          <span className="fine">{made.form}</span>
         </p>
       </section>
       <section className="plate" aria-labelledby="files-h">

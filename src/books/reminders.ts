@@ -316,6 +316,11 @@ export type ToCheck = { readonly billId: string; readonly expenseId: string };
 type ReadyFile = { readonly bills: readonly (ToCheck & { readonly toCheck: boolean })[]; readonly draft: { readonly toCheck: readonly ToCheck[] } | null };
 /** A Ready File's Bills to check, its draft Claim's too: Home's "N to check" on that File's row. */
 export const toCheckIn = (f: ReadyFile): ToCheck[] => [...f.bills.filter((b) => b.toCheck).map(({ billId, expenseId }) => ({ billId, expenseId })), ...(f.draft?.toCheck ?? [])];
+/** What a Ready File's claim may take now: its fileable Bills less those to check (a bill not yet checked never goes on a claim). */
+export const fileNow = (f: { readonly billIds: readonly string[]; readonly bills: readonly { readonly billId: string; readonly toCheck: boolean }[] }) => {
+  const held = new Set(f.bills.filter((b) => b.toCheck).map((b) => b.billId));
+  return f.billIds.filter((id) => !held.has(id));
+};
 /** To check (GLOSSARY): every own Bill with a document not confirmed, wherever its payment stands (a draft payment, a
  *  delivery not yet come, held, on a Draft Claim); a sent one can't change, so it is not. "Check N bills" counts these and
  *  bill review lists exactly these; each Ready File's "N to check" is among them. */

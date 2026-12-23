@@ -2367,6 +2367,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           ...claim,
           lines: lines.map(({ line, expense, bill }) => ({
             ...line,
+            reference: bill.reference,
             description: bill.description ?? null,
             billNo: bill.billNo,
             billDate: bill.billDate,

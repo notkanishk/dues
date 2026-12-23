@@ -12,15 +12,19 @@ import type { ClaimView, Row } from "./view";
 import * as W from "./words";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const calls: { command: Record<string, unknown>; fingerprint?: string }[] = [];
-const answers: ClaimResult[] = [];
+const calls: { command: Record<string, unknown>; fingerprint?: string; key?: string }[] = [];
+/** An Error stands for an answer lost on the way back. */
+const answers: (ClaimResult | Error)[] = [];
 let built: Made = { ok: false, said: "x" };
 const pushed: string[] = [];
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {}, push: (to: string) => pushed.push(to) }) }));
+let refreshed = 0;
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => void refreshed++, push: (to: string) => pushed.push(to) }) }));
 vi.mock("./actions", () => ({
-  act: async (_id: string, command: Record<string, unknown>, fingerprint?: string) => {
-    calls.push({ command, fingerprint });
-    return answers.shift() ?? { ok: false };
+  act: async (_id: string, command: Record<string, unknown>, fingerprint?: string, key?: string) => {
+    calls.push({ command, fingerprint, key });
+    const a = answers.shift() ?? { ok: false };
+    if (a instanceof Error) throw a;
+    return a;
   },
   make: async () => built,
   details: async () => ({ ok: true }),
@@ -34,7 +38,7 @@ const row = (i: number, more: Partial<Row> = {}): Row => ({
 const view = (rows: Row[] = [row(1), row(2)]): ClaimView => ({
   id: "c-1", name: "Kim Possible", fund: "Makerspace", claimName: null, naming: null, total: rs(300), exact: rs(300), rows,
   on: rows.filter((r) => r.on).length, off: rows.filter((r) => !r.on).length, notOn: null, tube: { on: 30_000, all: 30_000 }, billFiles: 2,
-  profile: { fullName: "Kim Possible", employeeCode: "KP1", designation: "Agent" },
+  profile: { fullName: "Kim Possible", employeeCode: "KP1", designation: "Agent" }, linesDigest: "d1",
 });
 const zip = () => {
   const z = new PizZip();
@@ -49,12 +53,18 @@ const madeOk = (): Made => ({
   files: [{ name: "Form.pdf", size: 9, was: null }, { name: "E-1.pdf", size: 8, was: null }, { name: "mail.txt", size: 5, was: null }],
 });
 
+let root: ReturnType<typeof createRoot> | undefined;
 async function mount(v: ClaimView) {
+  if (root) await run(async () => root!.unmount());
   document.body.replaceChildren();
   const host = document.body.appendChild(document.createElement("div"));
-  await run(async () => createRoot(host).render(<Claim view={v} />));
+  const r = createRoot(host);
+  root = r;
+  await run(async () => r.render(<Claim view={v} />));
   return host;
 }
+/** The page read again (router.refresh): the same page, a new view. */
+const reread = (v: ClaimView) => run(async () => root!.render(<Claim view={v} />));
 const button = (host: HTMLElement, text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
 const seat = (host: HTMLElement, i: number) => host.querySelector<HTMLButtonElement>(`tr[data-bill="b-${i}"] button.seat`)!;
 const click = (el: HTMLElement) => run(async () => void el.click());
@@ -100,7 +110,7 @@ describe("the bills", () => {
     const host = await mount(view([row(1)]));
     await click(seat(host, 1));
     expect(calls).toHaveLength(1);
-    expect(host.querySelector('[data-at="foot"]')!.textContent).toContain("This claim is removed.");
+    expect(host.querySelector('[data-at="row:b-1"]')!.textContent).toContain("This claim is removed.");
     expect(pushed).toEqual([]);
     await click(button(host, HW.GO_AHEAD)!);
     expect(calls[1].fingerprint).toBe("fp");
@@ -113,6 +123,69 @@ describe("the bills", () => {
     expect(host.querySelector('tr[data-bill="b-2"] [role="img"]')?.getAttribute("aria-label")).toBe(W.cantYet("E-2"));
     const a = [...host.querySelectorAll("a")].find((x) => x.textContent === "Check it");
     expect(a?.getAttribute("href")).toBe("/bills/review");
+  });
+  it("retry key: a tick whose answer was lost, an untick, then a tick again sends that tick with a fresh key", async () => {
+    const pre = { ok: true, state: "preview", lines: [], fingerprint: "fp" } as const;
+    const done = { ok: true, state: "done", lines: [], gone: false } as const;
+    answers.push(pre, new Error("lost"));
+    const host = await mount(view([row(1), row(2, { on: false })]));
+    await click(seat(host, 2)); // tick: it ran, its answer was lost
+    const tick = calls[0].key;
+    await reread(view([row(1), row(2)])); // the page read again: the bill is on
+    answers.push(pre, done);
+    await click(seat(host, 2)); // untick
+    const untick = calls.at(-1)!.key;
+    await reread(view([row(1), row(2, { on: false })]));
+    answers.push(pre, done);
+    await click(seat(host, 2)); // tick again
+    expect(calls.at(-1)!.command).toEqual({ type: "AddBill", claimId: "c-1", billId: "b-2" });
+    expect(new Set([tick, untick, calls.at(-1)!.key]).size).toBe(3);
+  });
+  it("retry key: the same tick again after a lost answer keeps its key", async () => {
+    answers.push({ ok: true, state: "preview", lines: [], fingerprint: "fp" }, new Error("lost"));
+    const host = await mount(view([row(1), row(2, { on: false })]));
+    await click(seat(host, 2));
+    answers.push({ ok: true, state: "preview", lines: [], fingerprint: "fp" }, { ok: true, state: "done", lines: [], gone: false });
+    await click(seat(host, 2));
+    expect(calls[2].key).toBe(calls[0].key);
+  });
+  it("This also happens opens on its own row right under the row whose seat opened it; a tick that asks first is titled for adding", async () => {
+    answers.push({ ok: true, state: "preview", lines: [["Something else changes."]], fingerprint: "fp" });
+    const host = await mount(view([row(1), row(2, { on: false }), row(3)]));
+    await click(seat(host, 2));
+    const under = host.querySelector('tr[data-bill="b-2"]')!.nextElementSibling!;
+    expect(under.getAttribute("data-at")).toBe("row:b-2");
+    expect(under.textContent).toContain(W.PUT_ON("E-2"));
+    expect(under.textContent).not.toContain("Take E-2 off");
+    expect(document.activeElement?.textContent).toBe(HW.GO_AHEAD);
+  });
+  it("a tick the books refuse says why in plain words under that row, with the link to put it right", async () => {
+    answers.push({ ok: false, said: "Bill E-2 would claim more than you paid. Correct its payment first.", href: "/payments/E-2", link: "Open the payment" });
+    const host = await mount(view([row(1), row(2, { on: false })]));
+    await click(seat(host, 2));
+    const under = host.querySelector('tr[data-bill="b-2"]')!.nextElementSibling!;
+    expect(under.textContent).toContain("Bill E-2 would claim more than you paid.");
+    expect(under.querySelector("a")?.getAttribute("href")).toBe("/payments/E-2");
+    expect(live(host)).toContain("Bill E-2 would claim more than you paid.");
+  });
+  it("a bill on the claim that became to check keeps its seat (it can come off) and says to check it", async () => {
+    const block = { reason: "check", words: W.BLOCK.check.words, link: W.BLOCK.check.link, href: "/bills/review?bill=E-2" } as Row["block"];
+    const host = await mount(view([row(1), row(2, { block })]));
+    expect(seat(host, 2).getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain(W.BLOCK.check.words);
+    expect([...host.querySelectorAll("a")].find((a) => a.textContent === W.BLOCK.check.link)?.getAttribute("href")).toBe("/bills/review?bill=E-2");
+  });
+  it("rows change only while the pointer is outside the table: a focus read waits until it leaves", async () => {
+    const host = await mount(view());
+    refreshed = 0;
+    const tw = host.querySelector(".tw")!;
+    await run(async () => void tw.dispatchEvent(new PointerEvent("pointerenter", { bubbles: false })));
+    await run(async () => void window.dispatchEvent(new Event("focus")));
+    expect(refreshed).toBe(0);
+    await run(async () => void tw.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false })));
+    expect(refreshed).toBe(1);
+    await run(async () => void window.dispatchEvent(new Event("focus")));
+    expect(refreshed).toBe(2);
   });
   it("offers no Undo", async () => {
     const host = await mount(view());
@@ -147,6 +220,35 @@ describe("the files", () => {
     expect(button(host, W.SEND.save)).toBeUndefined();
     expect(host.querySelector("#s1")!.textContent).toContain(W.MAKE.again);
     expect(live(host)).toContain(W.OUT_OF_DATE);
+  });
+  it("stale files, Go ahead path: a step that asked first and went ahead clears the made files", async () => {
+    const lines = [["E-9 goes back to Ready to claim."]] as HW.Line[];
+    answers.push({ ok: true, state: "preview", lines, fingerprint: "fp" }, { ok: true, state: "done", lines, gone: false });
+    const host = await mount(view());
+    await makeFiles(host);
+    await click(seat(host, 2));
+    expect(host.querySelector("#files-h")).not.toBeNull(); // nothing ran yet
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(host.querySelector("#files-h")).toBeNull();
+    expect(host.querySelector("#s1")!.textContent).toContain(W.MAKE.again);
+    expect(live(host)).toContain(W.OUT_OF_DATE);
+  });
+  it("stale files, reload path: the page read again with other lines than the files were made from clears them; the same lines keep them", async () => {
+    const host = await mount(view());
+    await makeFiles(host);
+    await reread({ ...view(), claimName: "MS/1" });
+    expect(host.querySelector("#files-h")).not.toBeNull();
+    await reread({ ...view(), linesDigest: "d2" });
+    expect(host.querySelector("#files-h")).toBeNull();
+    expect(host.querySelector("#s1")!.textContent).toContain(W.MAKE.again);
+  });
+  it("step 2 asks Did you send it? only as not yet available: a quiet line, no button", async () => {
+    const host = await mount(view());
+    await makeFiles(host);
+    const s2 = host.querySelector("#s2")!;
+    expect(s2.textContent).toContain(W.SENT.label);
+    expect(s2.textContent).toContain(W.SENT.later);
+    expect([...s2.querySelectorAll("button")].map((b) => b.textContent)).toEqual([W.SEND.save]);
   });
   it("a profile refusal says what is missing and opens Your details for the form", async () => {
     const host = await mount(view());

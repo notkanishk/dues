@@ -3,11 +3,12 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as HW from "@/app/_home/words";
 import { createBooks, type Result } from "@/src/books/books";
-import type { Actor } from "@/src/books/core";
+import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, claims } from "@/src/db/schema";
 import { claimAct, prepareClaim, saveDetails } from "./act";
 import { readClaimPage } from "./load";
+import * as W from "./words";
 
 // One claim's page against a real Postgres (claim spec 23 Dec, part 1; the money checklist: own only, same money once,
 // preview = result for Take all bills off and the last bill's removal, retry-safe Prepare). Fresh people in every test.
@@ -23,14 +24,14 @@ const ok = (r: Result) => {
   return r;
 };
 const ps = (paise: number) => ({ paise, currency: "INR" as const });
-/** A shop payment of the person's whose one bill has its document: ready to claim. */
-const billed = async (actor: Actor, paise = 90_000, whatFor = "Solder wire", payee = "Sample Tools") => {
+/** A shop payment of the person's whose one bill has its document, checked: ready to claim. toCheck: its reading not yet confirmed. */
+const billed = async (actor: Actor, paise = 90_000, whatFor = "Solder wire", payee = "Sample Tools", toCheck = false) => {
   const e = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: ps(paise), paidOn: "2026-12-15", payee, whatFor })).events[0];
   if (e?.type !== "ExpenseLogged") throw new Error("expected a payment");
   const r = await books.expense(actor, e.expenseId);
   if (!r.ok) throw new Error("expected the payment");
   const bill = r.expense.bills[0]!;
-  await db.update(bills).set({ kind: "invoice", billNo: `ST-${randomUUID().slice(0, 8)}`, paperlessId: Math.floor(Math.random() * 1e9), fulfilledOn: "2026-12-15" }).where(eq(bills.id, bill.id));
+  await db.update(bills).set({ kind: "invoice", billNo: `ST-${randomUUID().slice(0, 8)}`, paperlessId: Math.floor(Math.random() * 1e9), fulfilledOn: "2026-12-15", confirmedFields: toCheck ? [] : [...BILL_FIELDS] }).where(eq(bills.id, bill.id));
   return { expenseId: e.expenseId, ref: r.expense.reference, billId: bill.id, billRef: bill.reference };
 };
 const draft = async (actor: Actor, ...billIds: string[]) => {
@@ -157,6 +158,31 @@ describe("the page's action", () => {
   });
 });
 
+describe("retry key", () => {
+  it("tick (answer lost), untick, tick again with the fresh key really adds; a key replays only its exact command", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const id = await draft(mickey, a.billId);
+    const tick = { type: "AddBill", claimId: id, billId: b.billId };
+    const k1 = randomUUID();
+    await run(mickey, id, tick, k1); // ran; its answer lost
+    expect(await run(mickey, id, tick, k1)).toMatchObject({ ok: true, state: "done" }); // the retry replays, adds nothing twice
+    await run(mickey, id, { type: "RemoveBill", billId: b.billId });
+    expect((await read(mickey, id))!.rows.find((r) => r.billId === b.billId)!.on).toBe(false);
+    await run(mickey, id, tick);
+    expect((await read(mickey, id))!.rows.find((r) => r.billId === b.billId)!.on).toBe(true);
+    // the first tick's key with another command on the same bill (another claim's address) is not that tick's replay
+    const f = ok(await books.execute(mickey, { type: "CreateFund", name: `Toontown grant ${randomUUID().slice(0, 6)}`, mail: null })).events[0];
+    if (f?.type !== "FundCreated") throw new Error("expected a fund");
+    const e = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: ps(10_000), paidOn: "2026-12-15", payee: "Sample Tools", whatFor: "Glue", fundId: f.fundId })).events[0];
+    if (e?.type !== "ExpenseLogged") throw new Error("expected a payment");
+    const c = ((await books.expense(mickey, e.expenseId)) as { expense: { bills: { id: string }[] } }).expense.bills[0]!.id;
+    await db.update(bills).set({ kind: "invoice", billNo: "ST-X", paperlessId: Math.floor(Math.random() * 1e9), fulfilledOn: "2026-12-15", confirmedFields: [...BILL_FIELDS] }).where(eq(bills.id, c));
+    const other = await draft(mickey, c);
+    expect(await act(mickey, other, { type: "AddBill", claimId: other, billId: b.billId }, undefined, k1)).toEqual({ ok: false });
+  });
+});
+
 describe("Prepare claim (Home's Ready row)", () => {
   it("puts every claimable ready bill of the fund on a new claim; a double press with one key makes one claim", async () => {
     const mickey = await person("Mickey");
@@ -184,6 +210,58 @@ describe("Prepare claim (Home's Ready row)", () => {
     // another's fund, or a fund with nothing to claim: nothing made
     const minnie = await person("Minnie", true);
     expect(await prepareClaim(books, minnie, fundId, randomUUID())).toEqual({ ok: false });
+  });
+});
+
+describe("a bill not yet checked never goes on a claim", () => {
+  it("Prepare leaves it out; its row is unticked and blocked, linking to its own check; AddBill for it is refused in plain words", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const b = await billed(mickey, 50_000, "Glue sticks", "Sample Tools", true);
+    const fundId = ((await books.expense(mickey, a.expenseId)) as { expense: { fundId: string } }).expense.fundId;
+    const p = await prepareClaim(books, mickey, fundId, randomUUID());
+    if (!p.ok) throw new Error("expected a claim");
+    const v = (await read(mickey, p.claimId))!;
+    expect(v.rows.find((r) => r.billId === a.billId)!.on).toBe(true);
+    expect(v.rows.find((r) => r.billId === b.billId)).toMatchObject({ on: false, block: { reason: "check", words: "Dues read this bill. Check it first.", link: "Check the bill", href: `/bills/review?bill=${b.billRef}` } });
+    expect(v.notOn).toBe("1 bill not on this claim, 1\u00a0to check.");
+    expect(await run(mickey, p.claimId, { type: "AddBill", claimId: p.claimId, billId: b.billId })).toEqual({ ok: false, said: W.notChecked(b.billRef), href: `/bills/review?bill=${b.billRef}`, link: "Check the bill" });
+    expect((await read(mickey, p.claimId))!.on).toBe(1);
+  });
+
+  it("only bills to check: Prepare makes no claim", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey, 50_000, "Glue sticks", "Sample Tools", true);
+    const fundId = ((await books.expense(mickey, a.expenseId)) as { expense: { fundId: string } }).expense.fundId;
+    expect(await prepareClaim(books, mickey, fundId, randomUUID())).toEqual({ ok: false });
+    expect(await claimsOf(mickey)).toBe(0);
+  });
+
+  it("one already on the claim that becomes to check: its row stays ticked and says so", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const id = await draft(mickey, a.billId, b.billId);
+    await db.update(bills).set({ confirmedFields: ["date"] }).where(eq(bills.id, b.billId));
+    const row = (await read(mickey, id))!.rows.find((r) => r.billId === b.billId)!;
+    expect(row).toMatchObject({ on: true, block: { reason: "check", href: `/bills/review?bill=${b.billRef}` } });
+  });
+});
+
+describe("a tick the books refuse since the page was read", () => {
+  it("over_payment, bills_exceed_payment and blocked_duplicate are said in plain words naming the bill, with its payment's link", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const id = await draft(mickey, a.billId);
+    for (const [refusal, words] of [
+      [{ reason: "invalid_transition", detail: "over_payment" }, W.TICK_REFUSED.over_payment(b.billRef)],
+      [{ reason: "invalid_transition", detail: "bills_exceed_payment" }, W.TICK_REFUSED.bills_exceed_payment(b.billRef)],
+      [{ reason: "blocked_duplicate", blocker: "ledger" }, W.TICK_REFUSED.blocked_duplicate(b.billRef)],
+    ] as const) {
+      // the books refuse as they would had the bill's payment changed after the page was read
+      const moved = { ...books, previewAll: async () => ({ ok: false, ...refusal }) } as unknown as typeof books;
+      expect(await claimAct(moved, mickey, id, { type: "AddBill", claimId: id, billId: b.billId })).toEqual({ ok: false, said: words, href: `/payments/${b.ref}`, link: "Open the payment" });
+    }
+    expect(W.TICK_REFUSED.over_payment("B-440")).toBe("Bill B-440 would claim more than you paid. Correct its payment first.");
   });
 });
 

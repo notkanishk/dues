@@ -1,4 +1,5 @@
 import { readExpenses } from "@/app/_home/act";
+import { linesDigest, packageLines } from "@/src/claim-package/claim-package";
 import type { Books } from "@/app/_home/view";
 import type { Actor } from "@/src/books/core";
 import { type ClaimView, claimView, type ProfileFields } from "./view";
@@ -22,7 +23,7 @@ export async function ownDraft(books: Pick<Books, "home">, actor: Actor, id: str
 export async function readClaimPage(books: Books, actor: Actor, id: string, profile: { readonly name: string } & Partial<ProfileFields>): Promise<ClaimView | null> {
   const file = await ownDraft(books, actor, id);
   if (!file) return null;
-  const read = await books.claim(actor, id);
+  const read = await books.claimForPackage(actor, id);
   if (!read.ok || read.claim.claimantId !== actor.claimantId || read.claim.status !== "draft") return null;
   const c = read.claim;
   const [expenses, funds, purposes, naming] = await Promise.all([
@@ -31,6 +32,11 @@ export async function readClaimPage(books: Books, actor: Actor, id: string, prof
     books.purposes(actor).then((r) => must(r).purposes),
     books.preview(actor, { type: "NameClaim", claimId: id }),
   ]);
+  const purposeName = new Map(purposes.map((p) => [p.id, p.name]));
+  let digest: string | null = null;
+  try {
+    digest = linesDigest(packageLines(c, purposeName));
+  } catch {} // a line the build would refuse: no digest, so made files never pass as current
   const named = naming.ok ? naming.events.find((e) => e.type === "ClaimNamed") : undefined;
   return claimView({
     name: profile.name,
@@ -38,7 +44,8 @@ export async function readClaimPage(books: Books, actor: Actor, id: string, prof
     claim: { id: c.id, name: c.name ?? null, total: c.total, lines: c.lines },
     file,
     expenses,
-    purposes: new Map(purposes.map((p) => [p.id, p.name])),
+    purposes: purposeName,
+    linesDigest: digest,
     naming: named?.type === "ClaimNamed" ? { name: named.name, previous: named.previous } : null,
     profile: { fullName: profile.fullName ?? "", employeeCode: profile.employeeCode ?? "", designation: profile.designation ?? "" },
   });

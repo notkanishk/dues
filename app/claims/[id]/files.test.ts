@@ -7,11 +7,12 @@ import { eq } from "drizzle-orm";
 import PizZip from "pizzip";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
-import type { Actor } from "@/src/books/core";
+import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { sha256Of } from "@/src/books/funds";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, claims, documents } from "@/src/db/schema";
 import { type FilesDeps, makeFiles } from "./files";
+import { readClaimPage } from "./load";
 import * as W from "./words";
 
 const books = createBooks({ db, now: () => new Date("2026-12-23T06:30:00.000Z"), enqueue: async () => {} });
@@ -37,7 +38,7 @@ const billed = async (actor: Actor, fundId: string, paise: number, whatFor: stri
   const doc = 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
   const [logged, added] = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-12-12", payee: "Gizmo Parts Bazaar", whatFor, fundId })).events;
   if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected a payment");
-  await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-12-12", paperlessId: doc, fulfilledOn: "2026-12-12" }).where(eq(bills.id, added.billId));
+  await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-12-12", paperlessId: doc, fulfilledOn: "2026-12-12", confirmedFields: [...BILL_FIELDS] }).where(eq(bills.id, added.billId));
   await db.insert(documents).values({ paperlessId: doc, claimantId: actor.claimantId, billId: added.billId, checksum: sha256Of(fileOf(doc)) });
   const [b] = await db.select({ reference: bills.reference }).from(bills).where(eq(bills.id, added.billId));
   return { billId: added.billId, ref: b!.reference };
@@ -100,6 +101,19 @@ describe("Make the files", () => {
     expect(again.ok && again.name).toBe("2026/December1");
   });
 
+  it("stale files: the page's read carries the claim's lines digest, computed as the build's; a change to the bills changes it", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const [a, b] = [await billed(kim, f, 10_000, "Solder wire"), await billed(kim, f, 20_000, "Glue sticks")];
+    const id = await draft(kim, a.billId, b.billId);
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    const page = async () => (await readClaimPage(books, kim, id, { name: "Kim" }))!.linesDigest;
+    expect(await page()).toBe(made.linesDigest);
+    ok(await books.execute(kim, { type: "RemoveBill", billId: b.billId }));
+    expect(await page()).not.toBe(made.linesDigest);
+  });
+
   it("a fund with no mail: no mail.txt and no mail", async () => {
     const kim = await person("Kim");
     const f = await fund(kim, null);
@@ -115,6 +129,18 @@ describe("Make the files", () => {
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     expect(await makeFiles(deps(), minnie, id)).toEqual({ ok: false, said: W.REFUSED.gone });
     expect(await nameOf(id)).toBeNull();
+  });
+
+  it("a bill on the claim that is not checked: refused, naming it, until it is checked or taken off; nothing is named", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const [a, b] = [await billed(kim, f, 10_000, "Solder wire"), await billed(kim, f, 20_000, "Glue sticks")];
+    const id = await draft(kim, a.billId, b.billId);
+    await db.update(bills).set({ confirmedFields: [] }).where(eq(bills.id, b.billId));
+    expect(await makeFiles(deps(), kim, id)).toEqual({ ok: false, said: W.REFUSED.toCheck([b.ref]) });
+    expect(await nameOf(id)).toBeNull();
+    ok(await books.execute(kim, { type: "RemoveBill", billId: b.billId }));
+    expect((await makeFiles(deps(), kim, id)).ok).toBe(true);
   });
 
   it("7: each refusal is said in plain words, naming the bill; nothing is named", async () => {

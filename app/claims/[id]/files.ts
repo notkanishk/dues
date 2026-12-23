@@ -41,6 +41,9 @@ export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string):
   const read = await deps.books.claim(actor, claimId);
   if (!read.ok || read.claim.claimantId !== actor.claimantId) return { ok: false, said: W.REFUSED.gone };
   const refOf = new Map(read.claim.lines.map((l) => [l.billId, l.reference]));
+  // A bill not yet checked never goes on a claim (brief r2): one that became to check on it holds the build until it is checked or off.
+  const toCheck = file.draft?.toCheck ?? [];
+  if (toCheck.length) return { ok: false, said: W.REFUSED.toCheck(toCheck.map((b) => refOf.get(b.billId) ?? "")) };
   const built = await buildClaimPackage(deps, actor, claimId);
   if (!built.ok) {
     const funds = await deps.books.funds(actor);

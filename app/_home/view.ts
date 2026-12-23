@@ -3,7 +3,7 @@
 import type { createBooks } from "@/src/books/books";
 import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
 import { claimTotal, minus, type Money, sum } from "@/src/money/money";
-import { toCheckBills, toCheckIn } from "@/src/books/reminders";
+import { fileNow, toCheckBills, toCheckIn } from "@/src/books/reminders";
 import type { Parts } from "./tube";
 import * as W from "./words";
 
@@ -255,7 +255,7 @@ export function homeView(raw: Raw): HomeView {
     const amount = own.length ? claimTotal(own) : (f.draft?.total ?? null);
     // The tube's part is exact paise, every Bill and the draft together: the row's total is rounded up, the advance is not.
     const exact = sum([...own, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
-    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact, claimId: f.draft?.claimId ?? null, prepare: !f.draft && f.canFile }];
+    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact, claimId: f.draft?.claimId ?? null, prepare: !f.draft && fileNow(f).length > 0 }];
   });
   const sent = raw.home.filedAwaitingMoney.flatMap((c) => {
     const claim = raw.claims.get(c.claimId);

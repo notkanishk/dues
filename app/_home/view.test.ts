@@ -167,6 +167,11 @@ describe("Advance and lists", () => {
     const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [ready, prepared], filedAwaitingMoney: [], toCheck: [] } as never }));
     expect(v.ready.map((r) => [r.key, r.claimId, r.prepare])).toEqual([["f-1", null, true], ["f-2", "c-9", false]]);
   });
+  it("brief r2: a fund whose claimable bills are all still to check offers no Prepare claim (a bill not checked never goes on a claim)", () => {
+    const unchecked = file({ bills: [{ billId: "b-1", block: null, amount: p(10_000), estimated: true, toCheck: true }], billIds: ["b-1"], canFile: true });
+    const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [unchecked], filedAwaitingMoney: [], toCheck: [] } as never }));
+    expect(v.ready.map((r) => r.prepare)).toEqual([false]);
+  });
   it("R4: the Ready line counts bills to check and bills that need an answer apart", () => {
     expect([W.readyLine(3, 0), W.readyLine(3, 1), W.readyLine(5, 1, 2), W.readyLine(2, 0, 1)]).toEqual(["3 bills.", "3 bills: 1\u00a0to check.", "5 bills: 1\u00a0to check, 2\u00a0need your answer.", "2 bills: 1\u00a0needs your answer."]);
   });

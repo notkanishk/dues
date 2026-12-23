@@ -57,6 +57,8 @@ export const naming = (name: string, previous: string | null): Line =>
   previous ? ["This claim's name changes from ", refPart(previous), " to ", refPart(name), "."] : ["This claim gets the name ", refPart(name), "."];
 export const SEND = { title: "Send them yourself", save: "Save the files" };
 export const MONEY = "Mark the money received";
+/** Step 2's question, not yet available in part 1: a quiet line, no button. */
+export const SENT = { label: "Did you send it?", later: "You can say so here in a later version of Dues." };
 export const YOUR_DETAILS = "Your details";
 /** Fine under Save the files: what it saves. */
 export const holds = (files: number, mail: boolean) => `The form, ${n(files, "bill file")}${mail ? " and mail.txt" : ""}.`;
@@ -97,8 +99,17 @@ export const madeSaid = (files: number, name: string) => `Files made: the form a
 export const MAKING = "Making the files.";
 export const COPIED = "Copied.";
 
+// ---- When a tick is refused (brief r2: plain words naming the bill, with the link to where it is put right) ----
+export const notChecked = (ref: string) => `Bill ${ref} isn't checked yet, so it can't go on a claim. Check it first.`;
+export const TICK_REFUSED = {
+  over_payment: (ref: string) => `Bill ${ref} would claim more than you paid. Correct its payment first.`,
+  bills_exceed_payment: (ref: string) => `Bill ${ref}'s payment has bills for more than you paid. Correct that first.`,
+  blocked_duplicate: (ref: string) => `Bill ${ref} looks like one already claimed. Settle that on its payment first.`,
+};
+
 // ---- Asks first (This also happens) ----
 export const TAKE_OFF = (ref: string) => `Take ${ref} off`;
+export const PUT_ON = (ref: string) => `Put ${ref} on this claim`;
 export const backToReady = (refs: readonly string[], past: boolean): Line =>
   refs.length === 1 ? [refPart(refs[0]), past ? " went back to Ready to claim." : " goes back to Ready to claim."] : [`${refs.length} bills ${past ? "went" : "go"} back to Ready to claim.`];
 export const draftGoes = (fund: string, past: boolean): Line => [past ? `Your next claim from ${fund} had no bills left, so it is gone.` : `Your next claim from ${fund} has no bills left, so it goes.`];
@@ -128,6 +139,10 @@ export const REFUSED = {
   fileTooBig: (ref: string) => `The file for bill ${ref} is too big for Dues to fetch. Take ${ref} off this claim, or ask an admin.`,
   tooBig: (ref: string) => `The files are still too big for one mail after Dues made them smaller. The largest is bill ${ref}'s: take ${ref} off this claim, or replace its file.`,
   nameMoved: "Another of your claims took this name while Dues was making the files. Nothing changed. Make the files again.",
+  toCheck: (refs: readonly string[]) =>
+    refs.length === 1
+      ? `Bill ${refs[0]} isn't checked yet, so Dues won't make the files. Check it, or take it off this claim.`
+      : `Bills ${list(refs)} aren't checked yet, so Dues won't make the files. Check them, or take them off this claim.`,
   clash: (refs: readonly string[]) => `Two files would get the same name, for bills ${list(refs)}. Take one of them off this claim, or ask an admin.`,
 };
 

@@ -51,6 +51,8 @@ export type ClaimView = {
   /** Bill files the package will hold: a bill with no paper has none. */
   readonly billFiles: number;
   readonly profile: ProfileFields;
+  /** The claim's lines now, digested as a build digests them: made files from other lines are out of date. */
+  readonly linesDigest: string | null;
 };
 
 type ClaimLine = { readonly billId: string; readonly expenseId: string; readonly amount: Money; readonly remark: string | null; readonly kind: string | null; readonly whatFor: string | null; readonly purposeId: string | null; readonly reference: string };
@@ -64,13 +66,15 @@ export type Raw = {
   readonly purposes: ReadonlyMap<string, string>;
   readonly naming: { readonly name: string; readonly previous: string | null } | null;
   readonly profile: ProfileFields;
+  readonly linesDigest: string | null;
 };
 
 const ZERO: Money = { paise: 0, currency: "INR" };
-const blockOf = (reason: string, paymentHref: string): Block | null => {
-  if (!(reason in W.BLOCK)) return null;
-  const r = reason as BlockReason;
-  const href = r === "check" || r === "newer_file" ? "/bills/review" : r === "needs_description" ? "/" : paymentHref;
+/** Bill checking, opened on this bill. */
+export const checkHref = (ref: string) => `/bills/review?bill=${encodeURIComponent(ref)}`;
+const blockOf = (reason: string, paymentHref: string, ref: string): Block => {
+  const r: BlockReason = reason in W.BLOCK ? (reason as BlockReason) : "check";
+  const href = r === "check" || r === "newer_file" ? checkHref(ref) : r === "needs_description" ? "/" : paymentHref;
   return { reason: r, ...W.BLOCK[r], href };
 };
 
@@ -80,7 +84,7 @@ export function claimView(raw: Raw): ClaimView {
     const b = e?.bills.find((x) => x.id === billId);
     if (!e || !b) return [];
     const href = `/payments/${e.reference}`;
-    const block = blockReason ? (blockOf(blockReason, href) ?? { reason: "check" as const, ...W.BLOCK.check, href: "/bills/review" }) : null;
+    const block = blockReason ? blockOf(blockReason, href, b.reference) : null;
     return [{
       paidOn: e.paidOn ?? "",
       billId,
@@ -98,8 +102,10 @@ export function claimView(raw: Raw): ClaimView {
       block,
     }];
   };
-  const on = raw.claim.lines.flatMap((l) => row(l.billId, l.expenseId, true, l.amount, l, null));
-  const off = raw.file.bills.flatMap((b) => row(b.billId, b.expenseId, false, b.amount, null, b.block ? b.block.reason : null));
+  // A bill not yet checked never goes on a claim (brief r2): off, it can't be ticked; on (it became to check), it says so.
+  const onToCheck = new Set(raw.file.draft?.toCheck.map((b) => b.billId));
+  const on = raw.claim.lines.flatMap((l) => row(l.billId, l.expenseId, true, l.amount, l, onToCheck.has(l.billId) ? "check" : null));
+  const off = raw.file.bills.flatMap((b) => row(b.billId, b.expenseId, false, b.amount, null, b.toCheck ? "check" : b.block ? b.block.reason : null));
   // Every row by the day it was paid, then its number: a tick never moves a row.
   const rows = [...on, ...off].sort((a, b) => a.paidOn.localeCompare(b.paidOn) || a.ref.localeCompare(b.ref, "en", { numeric: true })).map(({ paidOn: _p, ...r }) => r);
   const exact = sum(on.flatMap((r) => r.amount ?? []));
@@ -120,5 +126,6 @@ export function claimView(raw: Raw): ClaimView {
     tube: { on: exact.paise, all: sum([...on, ...off].flatMap((r) => r.amount ?? [])).paise },
     billFiles: on.filter((r) => !r.noBill).length,
     profile: raw.profile,
+    linesDigest: raw.linesDigest,
   };
 }
