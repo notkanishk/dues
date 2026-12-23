@@ -29,12 +29,12 @@ export type Glyph = "check" | "low" | "age" | "file";
 export type Group = "question" | "fix" | "late" | "waiting";
 const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
-/** A Needs-you row. href: the page it opens; only Check N bills has one (bill review), the other pages do not exist yet (owner question 4). */
+/** A Needs-you row. href: the page it opens: bill review (Check N bills), or the payment's page for the rows it answers (payment spec, "Home rows that open this page"). */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
-export type WaitRow = { readonly key: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
+export type WaitRow = { readonly key: string; readonly href?: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
 export type SentRow = { readonly key: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
 export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
@@ -106,6 +106,8 @@ const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.
 export function homeView(raw: Raw): HomeView {
   const ex = (id: string) => raw.expenses.get(id) ?? null;
   const ref = (id: string) => ex(id)?.reference ?? null;
+  /** The payment's own page, by the Dues number shown. */
+  const payHref = (id: string) => (ref(id) ? { href: `/payments/${ref(id)}` } : {});
   const pay = (id: string) => {
     const e = ex(id);
     return e && { amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee };
@@ -170,7 +172,7 @@ export function homeView(raw: Raw): HomeView {
           });
         }
         case "mismatch":
-          return row(i.expenseId, "fix", "low", W.NEED.mismatch(i.amount, pay(i.expenseId)?.payee ?? null));
+          return row(i.expenseId, "fix", "low", W.NEED.mismatch(i.amount, pay(i.expenseId)?.payee ?? null), payHref(i.expenseId));
         case "couldnt_read": {
           const e = ex(i.expenseId);
           return row(i.expenseId, "fix", "low", W.NEED.couldntRead(e && (e.vendor ?? e.payee) ? [`${e.vendor ?? e.payee}${e.paidOn ? `, paid ${shortDate(e.paidOn)}` : ""}`] : []));
@@ -189,11 +191,11 @@ export function homeView(raw: Raw): HomeView {
         case "shared_returned":
           return row(i.billId, "fix", "low", { title: i.title, text: [i.text] });
         case "goods_late":
-          return row(`${i.expenseId}:${i.billId}`, "late", "age", W.NEED.goodsLate(W.lead(billPay(i.expenseId, i.billId)), i.days), {}, i.days);
+          return row(`${i.expenseId}:${i.billId}`, "late", "age", W.NEED.goodsLate(W.lead(billPay(i.expenseId, i.billId)), i.days), payHref(i.expenseId), i.days);
         case "refund_owed":
-          return row(i.refundId, "late", "age", W.NEED.refundOwed(i.days), {}, i.days);
+          return row(i.refundId, "late", "age", W.NEED.refundOwed(i.days), payHref(i.expenseId), i.days);
         case "invoice_waiting":
-          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days), {}, i.days);
+          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days), payHref(i.expenseId), i.days);
         case "claim_unpaid":
           return row(i.claimId, "late", "age", W.NEED.claimUnpaid(raw.claims.get(i.claimId)?.label ?? i.reference, i.days), {}, i.days);
         default:
@@ -239,7 +241,7 @@ export function homeView(raw: Raw): HomeView {
     if (!e) return [];
     const amount = w.amount.paise ? w.amount : e.amount;
     const part = e.amount && amount && amount.paise < e.amount.paise ? W.hasItsBill(minus(e.amount, amount), e.amount) : null;
-    return [{ key: w.expenseId, fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount, part, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
+    return [{ key: w.expenseId, ...payHref(w.expenseId), fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount, part, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
   });
   // Round 4 (decided): a Bill that waits for the person's answer (blocked) counts in Ready, and the row says how many.
   const ready = raw.home.readyToFile.flatMap((f) => {

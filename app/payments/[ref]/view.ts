@@ -1,0 +1,222 @@
+// One payment's page as data (payment spec 23 Dec): Books' reads in, the head, the rows and the sheet out. Pure, so the
+// status table, which controls exist and every word are tested without a database. No totals: every amount is one Books
+// recorded.
+import type { Books, ExpenseRead, HomeRead } from "@/app/_home/view";
+import * as HW from "@/app/_home/words";
+import { formatRupees, type Money } from "@/src/money/money";
+import { BILL_LIMIT } from "@/src/review/state";
+import * as W from "./words";
+
+type Ok<T> = Extract<Awaited<T>, { ok: true }>;
+type FundRead = Ok<ReturnType<Books["funds"]>>["funds"][number];
+type PurposeRead = Ok<ReturnType<Books["purposes"]>>["purposes"][number];
+type MethodRead = Ok<ReturnType<Books["paymentMethods"]>>["paymentMethods"][number];
+type PromptRead = Omit<Ok<ReturnType<Books["prompt"]>>, "ok">;
+
+export type Raw = {
+  readonly name: string;
+  readonly today: string;
+  readonly expense: ExpenseRead;
+  /** The person's own lists ("own"): the bills to check, and what each payment still waits for. */
+  readonly home: HomeRead;
+  readonly funds: readonly FundRead[];
+  readonly prompt: PromptRead;
+  readonly purposes: readonly PurposeRead[];
+  readonly methods: readonly MethodRead[];
+};
+
+export type Glyph = "ok" | "low" | "over" | "age" | "file";
+export type Tone = "c-ok" | "c-low" | "c-i3";
+/** The one main button: a link to bill checking, Edit with the amount, or the Refund received step. */
+export type Main = { readonly kind: "check"; readonly href: string } | { readonly kind: "correct" } | { readonly kind: "refund"; readonly refundId: string; readonly amount: Money } | null;
+export type Status = { readonly glyph: Glyph; readonly tone: Tone; readonly title: string; readonly text: HW.Line; readonly main: Main };
+export type BillRow = {
+  readonly kind: "bill";
+  readonly key: string;
+  readonly ref: string | null;
+  readonly glyph: Glyph;
+  readonly tone: Tone;
+  readonly title: HW.Line;
+  readonly href: string | null;
+  readonly amount: Money | null;
+  readonly state: string;
+  readonly fine: HW.Line | null;
+  readonly claim: HW.Line | null;
+  readonly limit: boolean;
+};
+export type RefundRow = { readonly kind: "refund"; readonly key: string; readonly glyph: Glyph; readonly tone: Tone; readonly title: string; readonly amount: Money | null; readonly state: string };
+export type Detail = { readonly label: string; readonly value: string; readonly mono?: boolean; readonly wrap?: boolean };
+export type Choice = { readonly id: string; readonly name: string };
+export type EditView = {
+  readonly amount: Money | null;
+  readonly payee: string;
+  readonly paidOn: string;
+  readonly whatFor: string;
+  readonly methods: readonly Choice[];
+  readonly methodId: string | null;
+  readonly funds: readonly Choice[];
+  readonly fundId: string;
+  readonly purpose: Choice | null;
+  readonly today: string;
+};
+export type PaymentView = {
+  readonly name: string;
+  readonly id: string;
+  readonly ref: string;
+  readonly online: boolean;
+  readonly payee: string | null;
+  readonly whatFor: string | null;
+  readonly amount: Money | null;
+  /** Open: the page has controls (Edit, More, a bill's More). Closed and settled are a record. */
+  readonly open: boolean;
+  readonly status: Status;
+  readonly rows: readonly (BillRow | RefundRow)[];
+  readonly billsTitle: string;
+  readonly billCount: number | null;
+  readonly details: readonly Detail[];
+  readonly edit: EditView;
+};
+
+const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+type Bill = ExpenseRead["bills"][number];
+type Refund = ExpenseRead["refunds"][number];
+
+export function paymentView(raw: Raw): PaymentView {
+  const e = raw.expense;
+  const name = e.vendor ?? e.payee;
+  const toCheck = new Set(raw.home.toCheck.map((t) => t.billId));
+  const checkHref = (b: Bill) => (toCheck.has(b.id) ? `/bills/review?bill=${encodeURIComponent(b.reference)}` : null);
+  const waited = e.paidOn ? days(e.paidOn, raw.today) : 0;
+  const late = waited > 14;
+  const open = e.status === "open" || e.status === "draft";
+
+  // ---- the status: the first true row of the spec's table ----
+  const status = ((): Status => {
+    const done = (w: { title: string; text: HW.Line }): Status => ({ glyph: "ok", tone: "c-ok", ...w, main: null });
+    if (e.status === "closed") return done(e.paidBackBy ? W.STATUS.closedPaidBack(e.paidBackBy) : e.closedReason === "duplicate" ? W.STATUS.closedDuplicate() : W.STATUS.closedWrittenOff());
+    if (e.status === "settled") return done(W.STATUS.settled());
+    const checking = e.bills.filter((b) => toCheck.has(b.id));
+    if (checking.length) {
+      const one = checking.length === 1 ? { amount: checking[0]!.amount, ref: checking[0]!.reference } : null;
+      return { glyph: "file", tone: "c-low", ...W.STATUS.check(checking.length, one), main: { kind: "check", href: checkHref(checking[0]!)! } };
+    }
+    const reason = e.reason?.code ?? null;
+    if (e.reason?.code === "mismatch") return { glyph: "low", tone: "c-low", ...W.STATUS.mismatch(e.reason.amount), main: e.reason.amount.paise < 0 ? { kind: "correct" } : null };
+    if (reason === "refund_owed") {
+      const r = e.refunds.find((x) => x.status === "expected");
+      if (r) return { glyph: "age", tone: "c-low", ...W.STATUS.refund(r.amount, name), main: { kind: "refund", refundId: r.id, amount: r.amount } };
+    }
+    if (reason === "awaiting_goods" || reason === "bill_missing") {
+      // Until "Add the bill" is built (owner question 5): Home's own words, and no main button.
+      const waits = raw.home.waitingForInvoice.find((w) => w.expenseId === e.id)?.amount;
+      const lead = HW.lead({ amount: waits?.paise ? waits : e.amount, whatFor: e.whatFor, payee: name });
+      return { glyph: "age", tone: late ? "c-low" : "c-i3", title: reason === "bill_missing" ? W.STATUS.needsBill : W.STATUS.notArrived, text: HW.NEED.invoiceWaiting(lead, waited).text, main: null };
+    }
+    if (reason === "ready_to_file") return done(W.STATUS.ready());
+    if (reason === "in_claim") return done(W.STATUS.onClaim());
+    if (!e.amount) return { glyph: "low", tone: "c-low", ...HW.NEED.couldntRead([]), main: null };
+    return done(W.STATUS.nothing());
+  })();
+
+  // ---- Bills, each refund under its bill ----
+  const refundRow = (r: Refund): RefundRow => {
+    const got = r.status === "received";
+    if (r.status === "written_off") return { kind: "refund", key: r.id, glyph: "over", tone: "c-i3", title: W.REFUND.stopped, amount: r.amount, state: W.REFUND.stoppedLine };
+    return { kind: "refund", key: r.id, glyph: got ? "ok" : "age", tone: got ? "c-ok" : "c-low", title: got ? W.REFUND.received : W.REFUND.toCome, amount: got ? r.receivedAmount : r.amount, state: got && r.refundedOn ? W.REFUND.cameBack(r.refundedOn) : W.REFUND.notBack };
+  };
+  const billRow = (b: Bill): BillRow => {
+    const toCome = b.status === "expected";
+    const noBill = b.kind === "no_bill";
+    const checking = toCheck.has(b.id);
+    const gone = b.status === "cancelled" || b.status === "covered_by_another_bill" || b.status === "claimed_on_moved_line";
+    const over = !gone && !!b.amount && b.amount.paise > BILL_LIMIT.paise;
+    const [glyph, tone]: [Glyph, Tone] = over
+      ? ["low", "c-low"]
+      : checking
+        ? ["file", "c-low"]
+        : toCome
+          ? ["age", late ? "c-low" : "c-i3"]
+          : b.status === "reimbursed"
+            ? ["ok", "c-ok"]
+            : gone
+              ? ["over", "c-i3"]
+              : ["file", "c-i3"];
+    const state = toCome
+      ? b.fulfilledOn
+        ? W.BILL_STATE.arrived(b.fulfilledOn)
+        : W.BILL_STATE.notArrived
+      : checking
+        ? W.BILL_STATE.toCheck
+        : ({ ready: W.BILL_STATE.ready, claimed: W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
+    // "You claim ₹9,700.00, less the ₹1,800.00 refund.": only when the claim differs from the bill; the refund named when one is.
+    const net = e.refunds.filter((r) => r.billId === b.id && r.reason === "partial" && r.claimAs !== "full");
+    const differs = !toCome && !gone && b.claimable && b.amount && b.claimable.paise !== b.amount.paise;
+    const fine = toCome || noBill ? null : W.billFine(b.billNo, b.billDate);
+    return {
+      kind: "bill",
+      key: b.id,
+      ref: toCome ? null : b.reference,
+      glyph,
+      tone,
+      title: toCome ? [W.BILL_TO_COME] : noBill ? [W.NO_BILL] : W.billTitle(b.reference),
+      href: open ? checkHref(b) : null,
+      amount: b.amount,
+      state,
+      fine: fine?.length ? fine : null,
+      claim: differs ? W.youClaim(b.claimable!, net.length === 1 ? net[0]!.amount : null) : null,
+      limit: over,
+    };
+  };
+  const rows = [...e.bills.flatMap((b) => [billRow(b), ...e.refunds.filter((r) => r.billId === b.id).map(refundRow)]), ...e.refunds.filter((r) => !e.bills.some((b) => b.id === r.billId)).map(refundRow)];
+  const real = e.bills.filter((b) => b.status !== "expected" && b.kind !== "no_bill").length;
+
+  // ---- Details: names from the person's own lists ----
+  const fundName = raw.funds.find((f) => f.id === e.fundId)?.name ?? null;
+  const purpose = raw.purposes.find((p) => p.id === e.purposeId) ?? null;
+  const method = raw.methods.find((m) => m.id === e.paymentMethodId) ?? null;
+  const details: Detail[] = [
+    ...(e.paidOn ? [{ label: W.DETAIL.paidOn, value: W.long(e.paidOn) }] : []),
+    ...(method ? [{ label: W.DETAIL.paidWith, value: method.label }] : []),
+    ...(e.upiRef ? [{ label: W.DETAIL.upi, value: e.upiRef, mono: true }] : []),
+    ...(fundName ? [{ label: W.DETAIL.fund, value: fundName }] : []),
+    ...(purpose ? [{ label: W.DETAIL.purpose, value: purpose.name }] : []),
+    ...(e.orderRef ? [{ label: W.DETAIL.order, value: e.orderRef, mono: true }] : []),
+    ...(e.notes ? [{ label: W.DETAIL.note, value: e.notes, wrap: true }] : []),
+  ];
+
+  // ---- the Edit sheet's chips: the person's own, live ones, and whatever the payment holds now ----
+  const funds = raw.prompt.funds.map((f) => ({ id: f.id, name: f.chip }));
+  if (fundName && !funds.some((f) => f.id === e.fundId)) funds.push({ id: e.fundId, name: fundName });
+  const methods = raw.methods.filter((m) => !m.archived || m.id === e.paymentMethodId).map((m) => ({ id: m.id, name: m.label }));
+
+  return {
+    name: raw.name,
+    id: e.id,
+    ref: e.reference,
+    online: e.kind === "online",
+    payee: name,
+    whatFor: e.whatFor,
+    amount: e.amount,
+    open,
+    status,
+    rows,
+    billsTitle: e.refunds.length ? W.BILLS_AND_REFUNDS : W.BILLS,
+    billCount: e.refunds.length || !real ? null : real,
+    details,
+    edit: {
+      amount: e.amount,
+      payee: e.payee ?? "",
+      paidOn: e.paidOn ?? raw.today,
+      whatFor: e.whatFor ?? "",
+      methods,
+      methodId: e.paymentMethodId,
+      funds,
+      fundId: e.fundId,
+      purpose: purpose && { id: purpose.id, name: purpose.name },
+      today: raw.today,
+    },
+  };
+}
+
+/** The amount as the Edit sheet's field shows it: "4,870.00". */
+export const amountText = (m: Money | null) => (m ? formatRupees(m).replace("₹", "") : "");

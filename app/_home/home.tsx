@@ -18,8 +18,8 @@ import * as W from "./words";
 
 // ---------- small parts ----------
 
-type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file";
-const Defs = () => (
+export type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file" | "x";
+export const Defs = () => (
   <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
     <defs>
       <symbol id="g-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M5.3 8.3l1.9 1.9 3.6-4.1" /></symbol>
@@ -31,21 +31,22 @@ const Defs = () => (
       <symbol id="g-chev" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5" /></symbol>
       <symbol id="g-file" viewBox="0 0 16 16"><path d="M4 1.9h5.2L12.4 5v9.1H4z" /><path d="M9 1.9v3.3h3.4M6.2 8.4h4M6.2 11h4" /></symbol>
       <symbol id="g-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" strokeWidth="1.8" /></symbol>
+      <symbol id="g-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" strokeWidth="1.8" /></symbol>
     </defs>
   </svg>
 );
-const G = ({ n, c = "" }: { n: GlyphName; c?: string }) => (
+export const G = ({ n, c = "" }: { n: GlyphName; c?: string }) => (
   <svg className={`g ${c}`} aria-hidden="true">
     <use href={`#g-${n}`} />
   </svg>
 );
-const Mark = () => (
+export const Mark = () => (
   <svg className="mark-l" viewBox="0 0 22 22" aria-hidden="true">
     <path className="s" d="M6.6 16.4v-5a4.4 4.4 0 0 1 8.8 0v5" />
     <path className="l" d="M6.6 16.4v-5a4.4 4.4 0 0 1 8.8 0v5" />
   </svg>
 );
-const Fig = ({ m }: { m: Money }) => {
+export const Fig = ({ m }: { m: Money }) => {
   const [r, p] = formatRupees(m).split(".");
   const neg = r.startsWith("-");
   return (
@@ -57,7 +58,7 @@ const Fig = ({ m }: { m: Money }) => {
     </span>
   );
 };
-const initials = (name: string) =>
+export const initials = (name: string) =>
   name
     .split(/\s+/)
     .filter(Boolean)
@@ -65,9 +66,9 @@ const initials = (name: string) =>
     .map((w) => w[0]!.toUpperCase())
     .join("");
 const reduced = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-const hoverable = () => typeof matchMedia !== "undefined" && matchMedia("(hover: hover)").matches;
-const key = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
-const failWords = () => (typeof navigator !== "undefined" && navigator.onLine === false ? W.OFFLINE : W.FAILED);
+export const hoverable = () => typeof matchMedia !== "undefined" && matchMedia("(hover: hover)").matches;
+export const key = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+export const failWords = () => (typeof navigator !== "undefined" && navigator.onLine === false ? W.OFFLINE : W.FAILED);
 /**
  * Every command is previewed on the server first. A preview that changes nothing beyond the command is followed at once
  * with its fingerprint; one that does comes back for "This also happens".
@@ -390,7 +391,7 @@ export function Home({ view }: { view: HomeView }) {
                   <span className={`num${r.days > 14 ? " o" : ""}`}>{r.days}</span>
                   <span className="dy">{r.days === 1 ? W.DAY : W.DAYS}</span>
                 </div>
-                <h3 className="l1">{r.payee}</h3>
+                <h3 className="l1">{r.href ? <a href={r.href}>{r.payee}</a> : r.payee}</h3>
                 <div className="am">{r.amount && <span className="a">{formatRupees(r.amount)}</span>}</div>
                 <div className="w2">
                   <span>{r.whatFor}</span>
@@ -483,7 +484,7 @@ export function Home({ view }: { view: HomeView }) {
   );
 }
 
-const Err = ({ text }: { text: string }) => (
+export const Err = ({ text }: { text: string }) => (
   <div className="mk over err">
     <G n="over" />
     <span>{text}</span>
@@ -785,7 +786,7 @@ function Advance({ a }: { a: AdvanceView }) {
 // ---------- sheets ----------
 
 /** A modal sheet: the system's dialog (focus kept inside, Esc closes), focus back to what opened it. */
-function useSheet(opener: HTMLElement | null, onCancel: () => void) {
+export function useSheet(opener: HTMLElement | null, onCancel: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const d = ref.current!;

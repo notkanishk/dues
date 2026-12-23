@@ -81,9 +81,16 @@ describe("Needs you", () => {
     expect(check.answers.map((a) => a.label)).toEqual(["Yes, E-1", "Move to E-3"]);
   });
 
-  it("9: no row carries a link to a page that does not exist: only Check N bills links, to bill review", () => {
-    const view = homeView(raw([payback, mismatch, late("e-2", 16)]));
-    for (const r of view.needs) expect(r.href ?? "/bills/review").toBe("/bills/review");
+  it("9: the rows the payment's page answers open it (payment spec, Home rows); two-way questions and drafts stay on Home", () => {
+    const goods = it_({ rule: "goods_late", title: "Goods late", expenseId: "e-3", billId: "b-3", days: 8 });
+    const refund = it_({ rule: "refund_owed", title: "Refund owed", expenseId: "e-1", refundId: "r-1", days: 11 });
+    const draft = it_({ rule: "draft_waiting", title: "Draft", expenseId: "e-2", reference: "E-2" });
+    const cant = it_({ rule: "couldnt_read", title: "Couldn't read", expenseId: "e-2" });
+    const view = homeView(raw([payback, mismatch, late("e-2", 16), goods, refund, draft, cant], { home: { waitingForInvoice: [{ expenseId: "e-3", amount: rs(6400) }], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never }));
+    const href = (rule: string) => view.needs.find((r) => r.key.startsWith(`${rule}:`))?.href;
+    expect([href("mismatch"), href("invoice_waiting"), href("goods_late"), href("refund_owed")]).toEqual(["/payments/E-1", "/payments/E-2", "/payments/E-3", "/payments/E-1"]);
+    expect([href("paid_you_back"), href("draft_waiting"), href("couldnt_read")]).toEqual([undefined, undefined, undefined]);
+    expect(view.waiting.map((w) => w.href)).toEqual(["/payments/E-3"]);
     expect(JSON.stringify(view)).not.toMatch(/\/expenses\/|\/claims\//);
   });
 

@@ -2240,6 +2240,21 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
+     * What the Actor's own last keyed DeleteExpense of this Expense did (its events), or null when none is on record: so
+     * the payment page's Undo runs only when that Delete was Undo-able, decided here, never on the client's word (round 3).
+     */
+    async keyedDelete(actor: Actor, expenseId: string): Promise<Extract<Result, { ok: true }>["events"] | null> {
+      if (!mayEnter(actor)) return null;
+      const [seen] = await db
+        .select({ result: idempotencyKeys.result })
+        .from(idempotencyKeys)
+        .where(and(eq(idempotencyKeys.claimantId, actor.claimantId), sql`${idempotencyKeys.command}->>'type' = 'DeleteExpense'`, sql`${idempotencyKeys.command}->>'expenseId' = ${expenseId}`))
+        .orderBy(desc(idempotencyKeys.at))
+        .limit(1);
+      return seen ? (seen.result as Extract<Result, { ok: true }>).events : null;
+    },
+
+    /**
      * What a command would do, before the Claimant confirms (platform-foundations "Automatic changes are shown", D1): the
      * same decide over the same slice as execute, returning its events and jobs or its refusal. Writes nothing and audits nothing;
      * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.
@@ -2650,10 +2665,26 @@ export function createBooks({ db, now, enqueue }: Deps) {
       };
     },
 
-    /** One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3). */
-    async expense(actor: Actor, id: string) {
+    /**
+     * A payment's page (payment spec, 23 Dec): one of the Actor's OWN Expenses by the Reference shown ("E-213"), never
+     * another Claimant's, an admin's by session included; its id, or not_found. withDeleted: a deleted one too (its Undo).
+     */
+    async ownExpenseId(actor: Actor, reference: string, { withDeleted = false } = {}) {
       if (!mayEnter(actor)) return forbidden;
-      const [found] = await loadExpenses(db, actor, [id]);
+      const [row] = await db
+        .select({ id: expenses.id })
+        .from(expenses)
+        .where(and(eq(expenses.reference, reference), ownExpenses(actor), withDeleted ? undefined : live));
+      return row ? { ok: true as const, id: row.id } : notFound;
+    },
+
+    /**
+     * One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3).
+     * withDeleted: a deleted one too (status "deleted"), so a page can name what its Delete did.
+     */
+    async expense(actor: Actor, id: string, { withDeleted = false } = {}) {
+      if (!mayEnter(actor)) return forbidden;
+      const [found] = await loadExpenses(db, actor, [id], { withDeleted });
       if (!found) return notFound;
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);

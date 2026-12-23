@@ -206,6 +206,9 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .nr.go .l1 a:focus-visible { outline: 0; }
 .home .nr.go:has(.l1 a:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
 .home .nr.go > .g:last-child { color: var(--ink-3); }
+.home .wr .l1 a::after { content: ""; position: absolute; inset: 0; } /* a Waiting row opens its payment (payment spec) */
+.home .wr .l1 a:focus-visible { outline: 0; }
+.home .wr:has(.l1 a:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
 .home .nr > .g { margin-top: 2px; } /* polish 9: centred on the first line box, 15/1.35 */
 .home .nb { min-width: 0; }
 .home .nb :is(.l1, .l2) { text-wrap: balance; } /* polish 10 */

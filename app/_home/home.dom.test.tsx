@@ -68,6 +68,16 @@ describe("the status line", () => {
   });
 });
 
+describe("rows that open a payment's page", () => {
+  it("a Waiting row's title links to the payment, stretched over the row; a Needs-you row's too, with its chevron", async () => {
+    const e = { id: "e-7", reference: "E-7", amount: { paise: 640000, currency: "INR" }, payee: "Sample Electronics", vendor: null, whatFor: "Soldering stations", fundId: "f-1", paidOn: "2026-12-06", bills: [] } as never;
+    const mismatch = { claimantId: "c-1", rule: "mismatch", title: "Mismatch", expenseId: "e-7", amount: { paise: 10000, currency: "INR" } } as unknown as Item;
+    const host = await mount(<Home view={homeView({ ...raw([mismatch]), expenses: new Map([["e-7", e]]), home: { waitingForInvoice: [{ expenseId: "e-7", amount: { paise: 640000, currency: "INR" } }], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never })} />);
+    expect(host.querySelector(".wr h3 a")?.getAttribute("href")).toBe("/payments/E-7");
+    expect(host.querySelector(".nr.go h3 a")?.getAttribute("href")).toBe("/payments/E-7");
+  });
+});
+
 describe("Done for you", () => {
   it("7: OK to all shows over three messages, not at three", async () => {
     expect(button(await mount(<Home view={homeView(raw([], [1, 2, 3].map(notice)))} />), W.OK_ALL)).toBeUndefined();

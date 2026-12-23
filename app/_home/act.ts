@@ -60,6 +60,10 @@ const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
   UndoKeepWhich: ["BillMoveFromDuplicateUndone", "BillMergeAsDuplicateUndone", "ProofMoveFromDuplicateUndone", "DuplicateReopened"],
   LogExpense: ["BillAdded"],
   LogNoBillEntry: ["BillAdded"],
+  // the payment's page's (its result says them)
+  DeleteExpense: ["ExpenseDeleted"],
+  UndoDeleteExpense: ["ExpenseRestored"],
+  MarkRefundReceived: ["RefundReceived"],
   // bill review's (its own screen says them): a value set, confirmed or reopened
   CorrectBill: ["BillCorrected", "FieldsConfirmed", "FieldsUnconfirmed"],
   ConfirmFields: ["FieldsConfirmed"],
@@ -86,7 +90,7 @@ export function changesBeyond(command: AnyCommand, events: Events, refs: W.Refs,
 }
 
 /** References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed), and Purposes. */
-async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Refs> {
+export async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Refs> {
   const ids = events.flatMap((e) => ["expenseId", "toExpenseId", "keptExpenseId", "fromExpenseId", "otherId"].flatMap((k) => (typeof (e as Record<string, unknown>)[k] === "string" ? [(e as Record<string, string>)[k]] : [])));
   const read = await readExpenses(books, actor, ids);
   const bills = new Map([...read.values()].flatMap((e) => e.bills.map((b) => [b.id, b.reference] as const)));
@@ -108,7 +112,7 @@ export const fingerprintOf = (lines: readonly W.Line[]) => createHash("sha256").
 export type Ran =
   | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
   | { readonly state: "done"; readonly events: Events; readonly refs: W.Refs; readonly past: W.Line[] }
-  | { readonly state: "refused"; readonly reason: string; readonly field?: string };
+  | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string };
 
 /**
  * Home's server path, which bill review runs too (round 2, 23 Dec): the commands (one, or a step of several) are previewed
@@ -116,11 +120,11 @@ export type Ran =
  * when the fingerprint brought back matches what the books preview now, and then say the same changes in the past tense.
  * A preview with no lines has its fingerprint too: nothing runs without one. extra: lines the caller adds to the preview.
  */
-export async function previewThenExecute(books: Books, actor: Actor, commands: readonly AnyCommand[], fingerprint: string | undefined, key?: string, extra: readonly W.Line[] = [], name: string | null = null): Promise<Ran> {
+export async function previewThenExecute(books: Books, actor: Actor, commands: readonly AnyCommand[], fingerprint: string | undefined, key?: string, extra: readonly W.Line[] = [], name: string | null = null, word: Word = wordAll): Promise<Ran> {
   const p = await books.previewAll(actor, commands);
   if (!p.ok) return { state: "refused", ...refusedOf(p) };
   const before = await refsFor(books, actor, p.each.flatMap((r) => r.events));
-  const also = [...wordAll(commands, p.each, before, "now", name), ...extra];
+  const also = [...word(commands, p.each, before, "now", name), ...extra];
   const now = fingerprintOf(also);
   if (fingerprint !== now) return { state: "preview", lines: also, fingerprint: now };
   const r = await books.executeAll(actor, commands, key ? { idempotencyKey: key } : {});
@@ -128,11 +132,13 @@ export async function previewThenExecute(books: Books, actor: Actor, commands: r
   const events = r.each.flatMap((x) => x.events);
   // what each Bill waited for is read before the change, so the past lines say by how much it moved
   const refs = { ...(await refsFor(books, actor, events)), billAmount: before.billAmount };
-  return { state: "done", events, refs, past: wordAll(commands, r.each, refs, "past", name) };
+  return { state: "done", events, refs, past: word(commands, r.each, refs, "past", name) };
 }
 
-type Refused = { readonly reason: string; readonly field?: string };
-const refusedOf = (r: { reason: string; field?: string }): Refused => ({ reason: r.reason, ...(r.field ? { field: r.field } : {}) });
+type Refused = { readonly reason: string; readonly field?: string; readonly detail?: string };
+const refusedOf = (r: { reason: string; field?: string; detail?: string }): Refused => ({ reason: r.reason, ...(r.field ? { field: r.field } : {}), ...(r.detail ? { detail: r.detail } : {}) });
+/** How a caller words a step's events (the payment page words its own payment's changes). */
+export type Word = (commands: readonly AnyCommand[], each: readonly { readonly events: Events }[], refs: W.Refs, tense: W.Tense, name: string | null) => W.Line[];
 /** Each command's changes beyond itself, in order. */
 function wordAll(commands: readonly AnyCommand[], each: readonly { readonly events: Events }[], refs: W.Refs, tense: W.Tense, name: string | null) {
   const amounts = new Map<string, Money | null>();

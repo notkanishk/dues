@@ -773,10 +773,11 @@ describe("Expense corrections", () => {
       amount: rupees(110000),
       payee: "Courage Hardware",
       paidOn: "2026-11-18",
-      openAmount: rupees(10000),
-      bills: [{ amount: rupees(100000) }],
+      // its bill to come (no document yet) waited for the whole Payment, so it follows it (owner, 23 Dec 2026)
+      openAmount: rupees(0),
+      bills: [{ amount: rupees(110000) }],
     });
-    const last = (await auditRowsOf(mickey)).at(-1)!;
+    const last = (await auditRowsOf(mickey)).filter((r) => r.event === "ExpenseCorrected").at(-1)!;
     expect(last).toMatchObject({ command: "CorrectExpense", event: "ExpenseCorrected", entity: "expense", entityId: expenseId, fromState: "open", toState: "open" });
     expect(last.payload).toEqual({
       type: "ExpenseCorrected",
@@ -840,7 +841,8 @@ describe("Expense corrections", () => {
   });
 
   // Owner money rule (never block): to exactly what is Fulfilled, nothing is expected any more, so the expected Bill is used
-  // up; below that the rest is a Mismatch, never refused (money gaps item 4).
+  // up; below that the rest is a Mismatch, never refused (money gaps item 4). The arrived bill doesn't follow: the used-up
+  // one can still come back (payment round 3).
   it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,200.00 uses the expected Bill up; to ₹1,000.00 leaves a ₹200.00 Mismatch", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 300000);
