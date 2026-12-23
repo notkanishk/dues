@@ -86,6 +86,18 @@ describe("ReviseExtraction", () => {
     expect(await t.bill()).toMatchObject({ amount: rupees(118000), billNo: null, vendor: null, confirmed: true });
   });
 
+  it("Undo confirm takes back exactly the fields named; Not on the bill and the seller and GSTIN are kept", async () => {
+    const t = await billWithDocument();
+    ok(await books.execute(t.mickey, { type: "CorrectBill", billId: t.billId, vendor: "Duckburg Components", gstin: "00AAKCD4821M1ZR" }));
+    ok(await books.execute(t.mickey, { type: "MarkNotOnBill", billId: t.billId, field: "gstin" }));
+    expect(await t.bill()).toMatchObject({ vendor: "Duckburg Components", gstin: null, confirmed: false });
+    ok(await books.execute(t.mickey, { type: "ConfirmFields", billId: t.billId, fields: ["total", "date", "billNo"] }));
+    expect(await t.bill()).toMatchObject({ confirmed: true });
+    ok(await books.execute(t.mickey, { type: "UnconfirmFields", billId: t.billId, fields: ["total", "date", "billNo"] }));
+    const [row] = await db.select({ f: bills.confirmedFields }).from(bills).where(eq(bills.id, t.billId));
+    expect(row?.f).toEqual(["vendor", "gstin"]);
+  });
+
   it("only Intake revises; a Bill on a submitted Claim is locked", async () => {
     const t = await billWithDocument();
     expect(await books.execute(t.mickey, { type: "ReviseExtraction", billId: t.billId, ...revised })).toEqual({ ok: false, reason: "forbidden" });

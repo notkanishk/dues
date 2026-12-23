@@ -147,7 +147,7 @@ describe("home(actor)", () => {
       readyToFile: [
         {
           fundId: MAKERSPACE,
-          bills: [{ billId: ready.billId, block: null, amount: rupees(25000), estimated: true, reference: expect.stringMatching(/^B-\d+$/) }],
+          bills: [{ billId: ready.billId, block: null, amount: rupees(25000), estimated: true, toCheck: true, reference: expect.stringMatching(/^B-\d+$/) }],
           billIds: [ready.billId],
           total: rupees(25000),
           notEstimated: rupees(0),

@@ -71,6 +71,11 @@ const totalOf = (m: readonly (Money | null | undefined)[]) => sum(m.filter((x): 
 export const needsCount = (rows: readonly Pick<NeedRow, "group">[]) => rows.filter((r) => r.group !== "waiting").length;
 
 
+/** One Ready file's bills to check (Books' toCheck), its draft claim's too: the Ready row counts these. */
+const toCheckIn = (f: HomeRead["readyToFile"][number]) => [...f.bills.filter((b) => b.toCheck).map((b) => b.billId), ...(f.draft?.toCheck ?? [])];
+/** Every bill to check, in Ready's order: what "Check N bills" counts and bill review lists, so they and the rows always agree. */
+export const toCheckIds = (home: HomeRead) => home.readyToFile.flatMap(toCheckIn);
+
 /** The expense ids Home needs read to word its rows (the server reads each with books.expense). */
 export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRead[], home: HomeRead): string[] {
   const ids = new Set<string>(home.waitingForInvoice.map((w) => w.expenseId));
@@ -241,7 +246,7 @@ export function homeView(raw: Raw): HomeView {
   const ready = raw.home.readyToFile.flatMap((f) => {
     const n = f.bills.length + (f.draft?.billIds.length ?? 0);
     if (!n) return [];
-    const toCheck = f.bills.filter((b) => b.estimated && !b.block).length;
+    const toCheck = toCheckIn(f).length;
     const answer = f.bills.filter((b) => b.block).length;
     // The Bills' full figure, rounded up as a claim's, blocked ones included, else (only a draft claim) the draft's; never the two summed (owner FL3).
     const own = f.bills.flatMap((b) => b.amount ?? []);

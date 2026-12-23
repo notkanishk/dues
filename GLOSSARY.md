@@ -119,6 +119,14 @@ _Avoid_: OCR result, parse, extraction
 A Bill with a document whose values the Claimant has confirmed in bill review, field by field or all at once with "Confirm bill"; a single value can be confirmed too. A value the Claimant typed counts as confirmed. A later Reading never changes a confirmed value. A Bill with no document is never confirmed: there is nothing to confirm against.
 _Avoid_: Verified, approved, reviewed
 
+**To check** (of a Bill):
+A Bill with a document that is not yet confirmed: some of its values still wait for the Claimant. It stays to check while held or on a Draft Claim; checking never takes it off either.
+_Avoid_: Estimated (that is about the total only), unreviewed, pending
+
+**Not on the bill**:
+What the Claimant says of a value the bill does not print (a GSTIN, a number on an informal bill): confirmed as absent, so it no longer waits. The total, the date and the seller are always on the bill, and so is an Invoice's number.
+_Avoid_: Missing, blank, N/A
+
 **Estimated**:
 A Bill's amount as read from its document whose total the Claimant has not yet confirmed (unverified); its other values don't matter. Ready to file shows how much of a File is estimated and how much is not. Not estimated covers a confirmed total and a Bill with no document, which carries the Claimant's own amount and is neither estimated nor confirmed.
 _Avoid_: Unverified total, guess, provisional

@@ -329,6 +329,8 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "CorrectBill":
     case "ConfirmDiffers":
     case "ConfirmFields":
+    case "UnconfirmFields":
+    case "MarkNotOnBill":
     case "ReviseExtraction":
     case "ConfirmMatch":
       return [0, await expenseOf(tx, bills, command.billId)];
@@ -1219,6 +1221,7 @@ function entityOf(event: Event): [Entity, string] {
     case "BillCorrected":
     case "DiffersConfirmed":
     case "FieldsConfirmed":
+    case "FieldsUnconfirmed":
     case "CheckRaised":
     case "CheckCleared":
     case "ExpectedBillClosedOut":
@@ -1697,6 +1700,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "FieldsConfirmed":
       // event.fields are review fields only, none confirmed yet (decide)
       await tx.update(bills).set({ confirmedFields: sql`${bills.confirmedFields} || ${`{${event.fields.join(",")}}`}::text[]` }).where(eq(bills.id, event.billId));
+      return;
+    case "FieldsUnconfirmed":
+      await tx.update(bills).set({ confirmedFields: sql`array(select f from unnest(${bills.confirmedFields}) f where f <> all(${`{${event.fields.join(",")}}`}::text[]))` }).where(eq(bills.id, event.billId));
       return;
     case "CheckRaised":
       await tx.update(bills).set({ couldAlsoBe: [...event.couldAlsoBe] }).where(eq(bills.id, event.billId));

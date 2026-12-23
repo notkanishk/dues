@@ -696,6 +696,27 @@ The system SHALL keep a Bill's amount, Bill number and date editable after its d
 - **WHEN** a Claimant edits the amount of a Bill on a submitted Claim
 - **THEN** the system refuses
 
+### Requirement: Bill review commands on a Bill's document values
+The system SHALL let the Claimant, in bill review, correct a Bill's seller and GSTIN as well as its amount, Bill number and date (a GSTIN only in the form the reader checks); SHALL confirm what the Claimant typed unless the correction says not to, so a value can be set and left for checking; SHALL let the Claimant mark the GSTIN, or the Bill number of a Bill that is not an Invoice, as "Not on the bill", which confirms it with no value, and MUST refuse that for the total, the date, the seller and an Invoice's number; and SHALL let the Claimant undo a confirm of fields, taking back exactly the fields named, only while the Bill is not on a submitted or reimbursed Claim. Each command's changes, its own and any automatic ones, are listed before it is confirmed and in its result, and each is written to the audit log. Spots the Claimant marks on the bill are not stored.
+
+#### Scenario: Seller corrected and confirmed
+- **WHEN** the Claimant changes a Bill's seller from "Duckburg Components" to "Duckburg Components Pvt Ltd"
+- **THEN** the seller is saved, marked as differing from the document, and confirmed
+
+#### Scenario: A value set without confirming it
+- **WHEN** the Claimant sets a Bill's date to 14 Nov 2026 and says not to confirm it
+- **THEN** the date is saved and still waits to be checked
+
+#### Scenario: GSTIN not on the bill
+- **WHEN** the Claimant marks the GSTIN of a Bill as not on the bill
+- **THEN** the GSTIN is confirmed with no value
+- **AND** marking the total as not on the bill is refused
+
+#### Scenario: Undo a confirm
+- **WHEN** the Claimant undoes the confirm of a Bill whose five fields were confirmed together
+- **THEN** those five fields wait to be checked again, the values unchanged
+- **AND** on a submitted Claim the undo is refused
+
 ### Requirement: Settling needs received Refunds
 The system SHALL NOT mark an Expense settled while any Refund is still expected, even when the Open amount is zero. A partial Refund claimed in full is never waited for and does not hold settling back.
 

@@ -1267,6 +1267,8 @@ describe("Authorization at the Actor Seam", () => {
     CorrectBill: { type: "CorrectBill", billId: t.fulfilledBillId, remarks: "Edited" },
     ConfirmDiffers: { type: "ConfirmDiffers", billId: t.fulfilledBillId },
     ConfirmFields: { type: "ConfirmFields", billId: t.fulfilledBillId, fields: ["total"] },
+    UnconfirmFields: { type: "UnconfirmFields", billId: t.fulfilledBillId, fields: ["total"] },
+    MarkNotOnBill: { type: "MarkNotOnBill", billId: t.fulfilledBillId, field: "gstin" },
     ReviseExtraction: { type: "ReviseExtraction", billId: t.fulfilledBillId, total: rupees(110000) },
     CloseExpense: { type: "CloseExpense", expenseId: t.expenseId, reason: "written_off", refunds: { [t.refundId]: "expected" } },
     CloseOrder: { type: "CloseOrder", billId: t.expectedBillId, choice: "not_claiming" },
@@ -1359,7 +1361,7 @@ describe("Authorization at the Actor Seam", () => {
       for (const command of Object.values(touching)) {
         // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's. ConfirmFields
         // is a session's only, refused before any lookup either way.
-        const refused = ((command.type === "RaiseCheck" || command.type === "ReviseExtraction" || command.type === "FindNewerFile" || command.type === "ReadNewerFile") && via === "mcp") || command.type === "ConfirmFields" ? "forbidden" : "not_found";
+        const refused = ((command.type === "RaiseCheck" || command.type === "ReviseExtraction" || command.type === "FindNewerFile" || command.type === "ReadNewerFile") && via === "mcp") || command.type === "ConfirmFields" || command.type === "UnconfirmFields" || command.type === "MarkNotOnBill" ? "forbidden" : "not_found";
         expect(await books.execute(minnie, command), `${command.type} via ${via}`).toEqual({ ok: false, reason: refused });
       }
       expect(await books.expense(minnie, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
@@ -1699,7 +1701,7 @@ describe("Authorization at the Actor Seam", () => {
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and SetBillShare and PickWhoClaims,
     // which need two and three Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
     // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41

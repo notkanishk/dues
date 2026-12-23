@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { bounds, segments } from "./tube";
-import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, UNDO_COMMANDS } from "./view";
+import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, toCheckIds, UNDO_COMMANDS } from "./view";
 import * as W from "./words";
 
 // Home spec tests 1, 2, 6, 7 (at three and four), 8, 9 and 15, on Home as data. Fictional people, shops and money.
@@ -155,6 +155,14 @@ describe("Advance and lists", () => {
   });
   it("R4: the Ready line counts bills to check and bills that need an answer apart", () => {
     expect([W.readyLine(3, 0), W.readyLine(3, 1), W.readyLine(5, 1, 2), W.readyLine(2, 0, 1)]).toEqual(["3 bills.", "3 bills: 1\u00a0to check.", "5 bills: 1\u00a0to check, 2\u00a0need your answer.", "2 bills: 1\u00a0needs your answer."]);
+  });
+  it("To check is one definition: every unconfirmed bill with a document, held or on a draft claim too; the Ready rows' counts add up to the bills to check", () => {
+    const a = file({ bills: [{ billId: "b-1", block: null, amount: p(10_000), estimated: false, toCheck: true }, { billId: "b-2", block: { reason: "check" }, amount: p(5_000), estimated: true, toCheck: true }, { billId: "b-3", block: null, amount: p(1_000), estimated: true, toCheck: false }], draft: { claimId: "c-1", billIds: ["b-4", "b-5"], toCheck: ["b-5"], total: p(2_000), notEstimated: p(2_000), estimated: p(0) } });
+    const b = file({ fundId: "f-2", bills: [{ billId: "b-6", block: null, amount: p(3_000), estimated: false, toCheck: true }] });
+    const home = { waitingForInvoice: [], readyToFile: [a, b], filedAwaitingMoney: [] } as never;
+    const v = homeView(raw([], { home }));
+    expect(v.ready.map((r) => r.line)).toEqual(["5 bills: 3\u00a0to check, 1\u00a0needs your answer.", "1 bill: 1\u00a0to check."]);
+    expect(toCheckIds(home)).toEqual(["b-1", "b-2", "b-5", "b-6"]);
   });
   it("R4: a Waiting row holds only what still waits for a bill, and says how much has its bill", () => {
     const order = expense("e-1", "E-1", { amount: p(487_000), payee: "Sample Tools", whatFor: "Solder" });
