@@ -26,7 +26,7 @@ describe("the status", () => {
   it("1: picks the first true row: closed, settled, a bill to check, mismatch, refund, waiting, ready, on a claim", () => {
     const toCheck = [bill("436", { confirmed: false })];
     expect(status(expense({ status: "closed", closedReason: "written_off", reason: null, bills: toCheck }), ["436"]).title).toBe("Closed");
-    expect(status(expense({ status: "settled", reason: null })).title).toBe("Money received");
+    expect(status(expense({ status: "settled", reason: null, bills: [bill("431", { status: "reimbursed" })] })).title).toBe("Money received");
     expect(status(expense({ bills: toCheck, reason: { code: "mismatch", amount: rs(100) } }), ["436"]).title).toBe("Check 1 bill");
     expect(status(expense({ reason: { code: "mismatch", amount: rs(100) } })).title).toBe("Doesn't add up by ₹100.00");
     const refund = { id: "r-1", amount: rs(1800), status: "expected", billId: "431", reason: "partial", claimAs: "net" };
@@ -35,6 +35,14 @@ describe("the status", () => {
     expect(status(expense({ reason: { code: "awaiting_goods" } })).title).toBe("Not arrived yet");
     expect(status(expense()).title).toBe("Ready to claim");
     expect(status(expense({ reason: { code: "in_claim" } })).title).toBe("On a claim");
+  });
+
+  it("settled with every bill cancelled and the refund back: the university paid nothing, so it never says it did (brief 23 Dec)", () => {
+    const refund = { id: "r-1", amount: rs(4870), receivedAmount: rs(4870), status: "received", billId: "431", reason: "cancelled", claimAs: null, refundedOn: "2026-12-20" };
+    const s = status(expense({ status: "settled", reason: null, bills: [bill("431", { status: "cancelled" })], refunds: [refund] }));
+    expect(s.title).toBe("Nothing left to claim");
+    expect(HW.plain(s.text)).toBe("Its bills were cancelled and no money is still to come back. Nothing for you to do.");
+    expect(s.main).toBeNull();
   });
 
   it("each closed payment says why, and none has a main button", () => {

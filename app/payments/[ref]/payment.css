@@ -89,8 +89,6 @@
 .pay .dr.wrap .v { text-align: left; font-weight: 400; }
 .pay .hdr .tbtn { margin: -12px 0 -12px auto; padding: 12px 0 12px 12px; }
 
-.pay .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 20px 20px 0; } /* "Home" one step (32) under Details */
-.pay .foot .tbtn { padding: 12px 0; white-space: nowrap; }
 
 /* the sheet: 480 wide from 720 (spec layout); the duo row too */
 @media (min-width: 720px) {
@@ -112,7 +110,7 @@
   .pay #bills { grid-column: 2; grid-row: 2 / span 2; padding-top: 36px; }
   .pay #details { grid-column: 1; grid-row: 3; margin-top: 36px; max-width: 440px; } /* the head's measure (polish 1) */
   .pay .ptl { max-width: 440px; line-height: 18px; } /* whole pixels under it, Home's label */
-  .pay .foot { grid-column: 1 / -1; grid-row: 4; padding: 24px 0 0; } /* "Home" one step (36) under Details */
+  .pay .foot { grid-row: 4; } /* Home's foot (home.css): "Home" one step (36) under Details */
   .pay :is(.br, .dr) { padding-inline: 20px; }
   .pay .br :is(.l1, .am) { font-size: 14px; }
   .pay .br > .g { margin-top: 1.5px; } /* 14/1.35 */

@@ -10,6 +10,7 @@ import { Claim } from "./claim";
 import type { Made } from "./files";
 import type { ClaimView, Row } from "./view";
 import * as W from "./words";
+import { footLinks } from "@/test/foot";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const calls: { command: Record<string, unknown>; fingerprint?: string; key?: string; made?: string | null }[] = [];
@@ -471,5 +472,9 @@ describe("a finished claim", () => {
     const host = await mount(sent({ status: "done", received: { on: "23 Dec", amount: rs(300) } }));
     expect(host.querySelector(".tag")!.textContent).toBe(W.RECEIVED_TAG);
     expect(host.querySelector("#s3")!.textContent).toBe("Money received 23 Dec₹300.00, the whole claim. Nothing for you to do.");
+  });
+  it("its foot links to Finished beside Home (finished spec Q12); a sent claim's only to Home", async () => {
+    expect(footLinks(await mount(sent({ status: "done", received: { on: "23 Dec", amount: rs(300) } })))).toEqual([["Home", "/", "Everything that needs you"], ["Finished", "/finished", "Payments and claims that are done"]]);
+    expect(footLinks(await mount(sent()))).toEqual([["Home", "/", "Everything that needs you"]]);
   });
 });

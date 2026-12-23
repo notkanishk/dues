@@ -222,6 +222,3 @@ export const DETAILS = {
   tooLong: "Keep each one under 120 letters.",
 };
 
-// ---- Foot ----
-export const HOME = "Home";
-export const HOME_FINE = "Everything that needs you";

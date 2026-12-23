@@ -1,0 +1,65 @@
+/* Finished (finished spec 23 Dec; comp private/ops/proto-finished-23dec, way=two, field=glyph). Home's tokens, parts and
+ * rows (app/_home/home.css, loaded with it); here only what this page adds, every selector under .fin. No light, no
+ * motion, no tube: finished work recedes. Edges and steps are Home's (POLISH-home-23dec). */
+
+.fin .bar .brand { display: flex; align-items: center; gap: 8px; min-height: 36px; border-radius: 8px; }
+
+/* the head: the page's name, the search field, one sentence */
+.fin .hero { padding: 0 20px; margin-top: 12px; }
+.fin :is(.sen, .sub) { max-width: 440px; }
+.fin .srch { margin-bottom: 10px; }
+.fin .hero.nofld .hdr { margin-bottom: 6px; } /* nothing finished yet: the payment page's status step */
+.fin .fld { padding: 0 12px 0 16px; }
+.fin .fld > .g { color: var(--ink-3); margin-right: 12px; }
+.fin .fld input { appearance: none; -webkit-appearance: none; }
+.fin .fld input::-webkit-search-cancel-button, .fin .fld input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+.fin .fld .x { position: relative; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); flex: none; }
+.fin .fld .x::after { content: ""; position: absolute; inset: -10px; } /* a 44px hit area */
+.fin .fld .x:hover { background: var(--tint); }
+.fin .fld .x.off { visibility: hidden; } /* its seat is always kept, so the typed text's box never changes width */
+.fin .fld .x .g { stroke-width: 1.8; }
+.fin .sen { font: 400 14px/1.5 var(--f-t); color: var(--ink); text-wrap: balance; overflow-wrap: anywhere; } /* a long pasted word wraps */
+.fin .sub { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 6px; text-wrap: balance; }
+.fin .sub + .sub { margin-top: 2px; }
+.fin .pacts { display: flex; margin-top: 10px; }
+.fin .pacts .tbtn { position: relative; height: 36px; padding: 0 6px; margin-left: -6px; } /* its text on the outer edge */
+.fin .pacts .tbtn::after { content: ""; position: absolute; inset: -4px 0; } /* 44 to touch */
+
+/* lists: a heading with its count and what the dates are; groups of rows on plates */
+.fin .srt { margin-left: auto; padding-left: 12px; text-align: right; }
+.fin .grp + .grp { margin-top: 24px; }
+.fin .gl { display: block; font: 600 12.5px/18px var(--f-t); color: var(--ink-2); margin-bottom: 8px; }
+
+/* rows: Home's Waiting and Sent rows; the seat holds the day, in ink-2, never an age */
+.fin .seatd .num { color: var(--ink-2); }
+.fin .wr :is(.w2, .w3) > span { overflow: visible; white-space: normal; text-overflow: clip; } /* what-for wraps */
+.fin .wr .w2 > .m { color: var(--ink-3); white-space: nowrap; flex: none; }
+.fin .w4 { grid-column: 2 / -1; margin: 4px 0 0; font: 400 12.5px/1.4 var(--f-t); color: var(--ink-2); text-wrap: balance; }
+.fin .w4 .a { font-weight: 500; color: inherit; }
+.fin .fr2 { grid-template-columns: 44px minmax(0, 1fr) auto; row-gap: 0; } /* the short line's own 8, not Home's 14 on top */
+.fin .fr2 .mline { grid-column: 1 / -1; display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 14px; margin-top: 8px; align-items: start; font: 500 13px/1.45 var(--f-t); color: var(--low-text); text-wrap: balance; }
+.fin .fr2 .mline .g { color: var(--low); justify-self: center; margin-top: 1.5px; }
+.fin .fr2 .mline .a { color: inherit; }
+.fin .fr2 .mline.more { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); }
+
+/* the letters you typed, where they were found: the system's own "chosen" fill; the ring widens it without moving a letter */
+.fin mark { background: var(--accent-soft); color: inherit; border-radius: 3px; box-shadow: -2px 0 0 var(--accent-soft), 2px 0 0 var(--accent-soft); } /* wider, never taller */
+
+
+/* ---------- laptop: Home's page and columns; Payments where Home has Needs you ---------- */
+@media (min-width: 1180px) {
+  .fin .page { grid-template-rows: auto auto 1fr auto; }
+  .fin .hero { grid-column: 1; grid-row: 2; padding: 36px 0 0; margin: 0; }
+  .fin .fld { padding: 0 16px 0 20px; } /* its glyph and its x on the plates' inner edges */
+  .fin .srch { max-width: 440px; } /* the laptop measure; below it the field runs to the plates' edges */
+  .fin #claims { grid-column: 1; grid-row: 3; margin-top: 36px; max-width: 440px; }
+  .fin #pays { grid-column: 2; grid-row: 2 / span 2; padding-top: 36px; }
+  .fin .foot { grid-row: 4; }
+  .fin .l1 { font-size: 14px; }
+  .fin .pacts .tbtn { height: 30px; }
+  .fin .pacts .tbtn::after { inset: -7px 0; }
+}
+
+@media (forced-colors: active) {
+  .fin mark { background: Mark; color: MarkText; box-shadow: none; }
+}

@@ -7,6 +7,7 @@ import type { ExpenseRead } from "@/app/_home/view";
 import type { PayResult } from "./act";
 import { Payment } from "./payment";
 import { type Offers, paymentView, type Raw } from "./view";
+import { footLinks } from "@/test/foot";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const calls: { command: Record<string, unknown>; fingerprint?: string; key?: string }[] = [];
@@ -72,6 +73,14 @@ describe("a finished payment", () => {
       expect(button(host, "Edit")).toBeUndefined();
       expect(host.querySelector("#stat .pacts")).toBeNull();
     }
+  });
+});
+
+describe("the foot (finished spec Q12)", () => {
+  it("a finished payment's foot links to Finished beside Home; an open one's only to Home", async () => {
+    for (const e of [expense({ status: "closed", closedReason: "written_off", reason: null }), expense({ status: "settled", reason: null })])
+      expect(footLinks(await mount(<Payment view={view(e)} />))).toEqual([["Home", "/", "Everything that needs you"], ["Finished", "/finished", "Payments and claims that are done"]]);
+    expect(footLinks(await mount(<Payment view={view()} />))).toEqual([["Home", "/", "Everything that needs you"]]);
   });
 });
 

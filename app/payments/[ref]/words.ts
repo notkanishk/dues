@@ -22,6 +22,8 @@ export const STATUS = {
   closedDuplicate: () => ({ title: "Closed", text: [`It is the same payment as another one, which stays. ${NOTHING}`] as Line }),
   closedWrittenOff: () => ({ title: "Closed", text: [`You closed it without claiming the rest. ${NOTHING}`] as Line }),
   settled: () => ({ title: "Money received", text: [`The university paid the claim this payment was on. ${NOTHING}`] as Line }),
+  /** Settled with no bill paid by the university: its bills cancelled, no money still to come back (brief 23 Dec, new words). */
+  nothingLeft: () => ({ title: "Nothing left to claim", text: [`Its bills were cancelled and no money is still to come back. ${NOTHING}`] as Line }),
   check: (n: number, one: { amount: Money | null; ref: string } | null) => ({
     title: `Check ${n} ${n === 1 ? "bill" : "bills"}`,
     text: (one
@@ -85,9 +87,7 @@ export const EDIT = "Edit";
 export const EDIT_LABEL = "Edit this payment";
 export const DETAIL = { paidOn: "Paid on", paidWith: "Paid with", upi: "UPI reference", fund: "Claim from", purpose: "Trip or event", order: "Order number", note: "Note" };
 
-// ---- Foot ----
-export const HOME = "Home";
-export const HOME_FINE = "Everything that needs you";
+export { HOME } from "../../_home/words";
 
 // ---- The payment's More (part 1: Delete only) ----
 export const DELETE = { name: "Delete", line: "It was added by mistake.", title: "Delete this payment" };
