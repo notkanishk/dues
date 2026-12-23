@@ -389,6 +389,14 @@ describe("Home lists", () => {
   });
 });
 
+describe("To check (review re-verify)", () => {
+  it("a bill on a closed payment is never to check: no review command can reach it, so Check N would never reach 0", () => {
+    const open = expense({ id: "e-1", bills: [bill({ id: "b-1", paperlessId: 7, amount: rupees(20000) })] });
+    const kept = expense({ id: "e-2", closedReason: "written_off", bills: [bill({ id: "b-2", paperlessId: 8, amount: rupees(30000) })] });
+    expect(homeLists(snapshot({ expenses: [open, kept] })).toCheck).toEqual([{ billId: "b-1", expenseId: "e-1" }]);
+  });
+});
+
 describe("Ageing in the Claimant's zone", () => {
   it("Zone-based ageing: paid-on 8 calendar days ago in Asia/Kolkata raises Goods late though fewer than 8 UTC days have passed", () => {
     // 9 Dec 00:30 in Kolkata is still 8 Dec in UTC: 7 UTC days after 1 Dec, 8 Kolkata days.

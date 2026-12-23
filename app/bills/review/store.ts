@@ -153,11 +153,11 @@ export function storeReview({ db, books, images }: StoreDeps): BillReview & { fi
   /**
    * The Books commands that take a Bill from what it holds now back to `to` (an undo), run as one step: each changed value
    * set by one CorrectBill carrying the confirmed state it goes back to (and the reason, last, so the paid-more check sees
-   * it), then the confirms of values that did not change. null: no reverse (a total typed where none was read).
+   * it), then the confirms of values that did not change. null: no reverse (a total typed where none was read; a bill date typed where none was read, which also set the delivery).
    */
   function restore(billId: string, now: Held, to: Held): AnyCommand[] | null {
     const changed = FIELD_KEYS.filter((k) => !same(now.values[k], to.values[k]));
-    if (changed.includes("total") && to.values.total === null) return null;
+    if (changed.some((k) => (k === "total" || k === "date") && to.values[k] === null)) return null;
     const out: AnyCommand[] = [false, true].flatMap((confirm) => {
       const keys = changed.filter((k) => to.confirmed.includes(k) === confirm);
       return keys.length ? [{ type: "CorrectBill" as const, billId, ...Object.fromEntries(keys.map((k) => [KEY[k], to.values[k]])), confirm }] : [];

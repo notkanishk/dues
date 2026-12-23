@@ -376,6 +376,6 @@ export function homeLists(snapshot: AttentionSnapshot) {
       };
     }),
     filedAwaitingMoney: snapshot.claims.filter((c) => c.status === "submitted").map((c) => ({ claimId: c.id })),
-    toCheck: snapshot.expenses.flatMap((e) => e.bills.filter((b) => !b.cancelled && !locked(b) && toCheck(b)).map((b) => ({ billId: b.id, expenseId: e.id }))),
+    toCheck: snapshot.expenses.filter((e) => !e.closedReason && !e.draft).flatMap((e) => e.bills.filter((b) => !b.cancelled && !locked(b) && toCheck(b)).map((b) => ({ billId: b.id, expenseId: e.id }))),
   };
 }

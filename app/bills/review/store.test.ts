@@ -197,6 +197,16 @@ describe("bill review on real bills", () => {
     expect(await review.act(louie, { type: "undo-last", visit, steps: 1 })).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
   });
 
+  it("a bill date typed where none was read has no Undo: it also set the delivery, which an undo can't take back", async () => {
+    const huey = await named("Huey");
+    const { billId } = await read(huey, 30_000);
+    await db.update(bills).set({ billDate: null }).where(eq(bills.id, billId));
+    const { visit, bills: [b] } = await review.load(huey);
+    const r = okAct(await send(huey, { type: "set", field: "date", value: "2026-12-01", from: "typed", ...on(b, visit) }));
+    expect(r.step).toBeUndefined();
+    expect(await review.act(huey, { type: "undo-last", visit, steps: 1 })).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
+  });
+
   it("Undo confirm with no confirm from this visit is refused, and nothing reopens", async () => {
     const scrooge = await named("Scrooge");
     await read(scrooge, 25_000);

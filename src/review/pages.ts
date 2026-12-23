@@ -26,9 +26,9 @@ const sizeOf = async (bytes: Uint8Array): Promise<PageSize | null> => {
   }
 };
 
-export function pageImages(paperless: ReadPaperless | null, dir = join(tmpdir(), "dues-pages")) {
+export function pageImages(paperless: ReadPaperless | null, dir = join(/* turbopackIgnore: true */ tmpdir(), "dues-pages")) {
   const inFlight = new Map<string, Promise<Rendered | null>>();
-  const at = (checksum: string) => join(dir, checksum);
+  const at = (checksum: string) => join(/* turbopackIgnore: true */ dir, checksum);
 
   async function render(paperlessId: number, checksum: string): Promise<Rendered | null> {
     if (!paperless) return null;
@@ -59,8 +59,8 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(tmpdir(),
     const rendered: Rendered = { mime, pages: files.map((f) => f.size) };
     try {
       await mkdir(tmp, { recursive: true });
-      await Promise.all(files.map((f, i) => writeFile(join(tmp, String(i + 1)), f.bytes)));
-      await writeFile(join(tmp, "meta.json"), JSON.stringify(rendered));
+      await Promise.all(files.map((f, i) => writeFile(join(/* turbopackIgnore: true */ tmp, String(i + 1)), f.bytes)));
+      await writeFile(join(/* turbopackIgnore: true */ tmp, "meta.json"), JSON.stringify(rendered));
       await rename(tmp, out).catch(() => {}); // another render won the race: its copy is the same file
     } finally {
       await rm(tmp, { recursive: true, force: true }); // gone once renamed; left behind by a lost race or a failed write
@@ -73,7 +73,7 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(tmpdir(),
     async pages(paperlessId: number, checksum: string | null): Promise<Rendered | null> {
       if (!checksum || !/^[0-9a-f]{64}$/.test(checksum)) return null;
       try {
-        return JSON.parse(await readFile(join(at(checksum), "meta.json"), "utf8")) as Rendered;
+        return JSON.parse(await readFile(join(/* turbopackIgnore: true */ at(checksum), "meta.json"), "utf8")) as Rendered;
       } catch {}
       let p = inFlight.get(checksum);
       if (!p) {
@@ -86,8 +86,8 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(tmpdir(),
     async page(checksum: string, n: number): Promise<{ bytes: Uint8Array; mime: string } | null> {
       if (!/^[0-9a-f]{64}$/.test(checksum) || !Number.isSafeInteger(n) || n < 1 || n > MAX_PAGES) return null;
       try {
-        const meta = JSON.parse(await readFile(join(at(checksum), "meta.json"), "utf8")) as Rendered;
-        return { bytes: new Uint8Array(await readFile(join(at(checksum), String(n)))), mime: meta.mime };
+        const meta = JSON.parse(await readFile(join(/* turbopackIgnore: true */ at(checksum), "meta.json"), "utf8")) as Rendered;
+        return { bytes: new Uint8Array(await readFile(join(/* turbopackIgnore: true */ at(checksum), String(n)))), mime: meta.mime };
       } catch {
         return null;
       }
