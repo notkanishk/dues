@@ -28,3 +28,20 @@ export function Toast(p: { t: number; hidden?: boolean; onExpire(): void; place?
     </div>
   );
 }
+
+/** A result to say as a toast on the page a change goes to (a claim gone: Home; a claim made: its page), kept for one read. */
+const HANDOFF = "dues:toast";
+export const handOff = (lines: readonly unknown[]) => {
+  try {
+    sessionStorage.setItem(HANDOFF, JSON.stringify(lines));
+  } catch {}
+};
+export const takeHandOff = <T,>(): T[] | null => {
+  try {
+    const s = sessionStorage.getItem(HANDOFF);
+    sessionStorage.removeItem(HANDOFF);
+    return s ? (JSON.parse(s) as T[]) : null;
+  } catch {
+    return null;
+  }
+};

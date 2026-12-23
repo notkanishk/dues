@@ -35,7 +35,8 @@ export type DoneRow = { readonly key: string; readonly title: string | null; rea
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
 export type WaitRow = { readonly key: string; readonly href?: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
-export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
+/** key: the fund. claimId: its claim being prepared, which "Prepare claim" opens as it is; prepare: without one, whether a claim can be made now. */
+export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null; readonly claimId: string | null; readonly prepare: boolean };
 export type SentRow = { readonly key: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
 export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
 export type HomeView = {
@@ -254,7 +255,7 @@ export function homeView(raw: Raw): HomeView {
     const amount = own.length ? claimTotal(own) : (f.draft?.total ?? null);
     // The tube's part is exact paise, every Bill and the draft together: the row's total is rounded up, the advance is not.
     const exact = sum([...own, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
-    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact }];
+    return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact, claimId: f.draft?.claimId ?? null, prepare: !f.draft && f.canFile }];
   });
   const sent = raw.home.filedAwaitingMoney.flatMap((c) => {
     const claim = raw.claims.get(c.claimId);

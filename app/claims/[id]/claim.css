@@ -1,0 +1,185 @@
+/* One claim's page (claim spec 23 Dec, part 1; comp private/ops/proto-claim-23dec, way=steps). Home's tokens, parts, tube
+ * and sheet (app/_home/home.css, loaded with it); here only what this page adds, every selector under .clm: the board's
+ * Filing parts (docs/design-systems/9-argon style.css: the table, seats, rail, paper, mail and files). No transform,
+ * opacity, filter, z-index or containment between the page and the tube, or the wash paints over the text (board rule). */
+
+.clm .bar .brand { display: flex; align-items: center; gap: 8px; min-height: 36px; border-radius: 8px; }
+.clm .ttl { font: 600 16px/1.3 var(--f-n); }
+.clm .tag { display: inline-flex; align-items: center; gap: 4px; font: 400 12.5px/1.4 var(--f-t); padding: 1px 7px; border-radius: 4px; background: var(--tint); color: var(--ink); white-space: nowrap; }
+.clm .tag.hol { background: none; border: 1px solid var(--line-strong); color: var(--ink-2); padding: 0 6px; }
+.clm .pilot { display: block; width: 14px; height: 14px; flex: none; border-radius: 50%; background: radial-gradient(circle, var(--lit) 0 3px, var(--accent-soft) 3.5px 7px, transparent 7.5px); }
+.clm .dot { display: block; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.clm .spin { display: block; width: 14px; height: 14px; flex: none; border-radius: 50%; border: 1.5px solid var(--line-strong); border-top-color: var(--lit); animation: clm-spin .8s linear infinite; }
+.clm .spin.off { visibility: hidden; animation: none; }
+@keyframes clm-spin { to { transform: rotate(1turn); } }
+.clm .mk.ok { color: var(--ink); } .clm .mk.ok .g { color: var(--ok); }
+
+/* page head: the fund, the claim's name once it has one, its state */
+.clm .phd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 20px; margin-top: 12px; }
+.clm .pg-t { font: 500 26px/1.15 var(--f-n); letter-spacing: -.01em; }
+.clm .phd .nm { font-size: 13px; color: var(--ink-2); }
+
+/* the claim: label, Figure, rounded-up line, the tube, the table (board 5.9) */
+.clm .c1 { margin-top: 20px; }
+.clm .clh { padding: 0 20px; margin: 0; }
+.clm .clh .advl { margin-bottom: 6px; }
+.clm .clh .fig { font-size: 44px; }
+.clm .rup { margin-top: 8px; min-height: 18px; }
+.clm .jump { margin-top: 6px; min-height: 36px; }
+.clm .tz { min-height: 0; margin-top: 18px; }
+.clm .tw { position: relative; }
+.clm .ctab { width: calc(100% - 40px); margin: 16px 20px 0; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.clm .ctab th { font: 600 12.5px/16px var(--f-t); color: var(--ink-2); text-align: left; padding: 10px 0; border-bottom: 1px solid var(--divider); }
+.clm .ctab td { padding: 10px 0; border-bottom: 1px solid var(--divider); vertical-align: top; }
+.clm .ctab .cs { width: 45px; padding-left: 17px; }
+.clm .ctab td.cs { padding-top: 12px; }
+.clm .ctab .cd { display: none; width: 58px; font: 400 12.5px/20px var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; text-align: right; padding-right: 16px; }
+.clm .ctab th.cd { font: 600 12.5px/16px var(--f-t); color: var(--ink-2); }
+.clm .ctab .p1 { font: 600 14px/20px var(--f-t); }
+.clm .ctab .p1 a { display: inline-block; padding: 9px 0; margin: -9px 0; }
+.clm .ctab .p1 a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.clm .ctab .p2 { font: 400 13px/18px var(--f-t); color: var(--ink-2); }
+.clm .ctab .p2 .m { color: var(--ink-3); margin-left: 6px; }
+.clm .ctab .p2 .tag { margin-left: 8px; }
+.clm .ctab .p3 { margin-top: 1px; }
+.clm .ctab .ca { width: 112px; text-align: right; padding-right: 17px; }
+.clm .ctab td.ca .a { font-size: 14px; line-height: 20px; }
+.clm .ctab tr.off td.ca .a { color: var(--ink-2); font-weight: 400; } /* not on the claim: steps back, never struck through */
+.clm .seat { position: relative; background: none; }
+.clm button.seat::after { content: ""; position: absolute; inset: -14px; } /* a 44 hit area */
+.clm .seat.on { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+.clm .seat.on .g { visibility: visible; }
+.clm .seat.na { border-style: dashed; cursor: default; }
+.clm .lim { display: flex; gap: 8px; align-items: flex-start; font: 500 13px/1.45 var(--f-t); color: var(--low-text); margin-top: 6px; text-wrap: balance; }
+.clm .lim .g { color: var(--low); margin-top: 1.5px; }
+/* a bill that can't go on yet: the amber band over its row and its action row (Argon: never ink-3 on a state tint) */
+.clm .ctab tr.b1 td { background: var(--low-soft); border-bottom: 0; }
+.clm .ctab tr.b1 td:first-child { border-top-left-radius: 10px; }
+.clm .ctab tr.b1 td:last-child { border-top-right-radius: 10px; }
+.clm .ctab tr.b2 td { background: var(--low-soft); padding: 0 0 10px; }
+.clm .ctab tr.b2 td:first-child { border-bottom-left-radius: 10px; }
+.clm .ctab tr.b2 td:last-child { border-bottom-right-radius: 10px; }
+.clm .ctab tr.b1 :is(.cd, .p2 .m, .fine) { color: var(--ink-2); }
+.clm .act { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding-right: 17px; }
+.clm .act .mk { min-height: 20px; }
+.clm .act .btn { position: relative; height: 36px; }
+.clm .act .btn::after { content: ""; position: absolute; inset: -4px 0; }
+.clm .ctab tfoot td { border-bottom: 0; padding: 12px 0 0; }
+.clm .ctab tfoot .ca { position: relative; }
+.clm .ctab tfoot .ca::before { content: ""; position: absolute; right: 17px; top: -1px; width: 96px; height: 1px; background: var(--line-strong); }
+.clm .ctab tfoot .mk { min-height: 22px; margin-top: 2px; }
+.clm .rail { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.clm .rail line { stroke-width: 1; shape-rendering: crispEdges; fill: none; }
+.clm .rail .a1 { stroke: var(--accent); }
+.clm .rail .a2 { stroke: var(--scribe); stroke-dasharray: 3 3; }
+.clm .rail .a1d { fill: var(--accent); stroke: none; }
+.clm .toff { padding: 0 20px 0 65px; margin-top: 6px; }
+.clm .toff .tbtn { padding: 12px 0; }
+.clm .toff .tbtn[aria-expanded="true"] { text-decoration: underline; text-underline-offset: 3px; }
+.clm .fslot { padding: 0 20px 0 65px; }
+.clm .fslot:empty { display: none; }
+.clm .fslot .at { font-size: 14px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
+.clm .fslot .at + .also { margin-top: 6px; padding-top: 0; border-top: 0; }
+
+/* the steps (Home's Needs-you row), then the mail; then the form and the files */
+.clm :is(.c2, .c3) { padding: 0 20px; margin-top: 32px; display: flex; flex-direction: column; gap: 32px; }
+.clm .c3:empty { display: none; }
+.clm .stp { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 12px; padding: 14px 16px; }
+.clm .stp + .stp { border-top: 1px solid var(--divider); }
+.clm .stp > .g { margin-top: 2px; }
+.clm .stp > .pilot { margin: 3px 1px 0; }
+.clm .stp > .dot { margin: 7px 5px 0; }
+.clm .stp.later .l1 { font-weight: 500; color: var(--ink-2); }
+.clm .stp .l2 { text-wrap: balance; }
+.clm .pre { margin-top: 8px; }
+.clm .pre li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
+.clm .stp .acts { margin-top: 10px; }
+.clm .stp .acts .tbtn { padding: 0 6px 0 0; }
+.clm .stp .acts .dt { margin-left: auto; padding: 0 0 0 6px; font-weight: 500; color: var(--ink-2); } /* quiet: on the row's inner edge */
+.clm .mkf { margin-top: 8px; }
+.clm .mkf .err { margin-top: 0; align-items: flex-start; }
+.clm .mkf .err .g { margin-top: 1.5px; }
+.clm .resv { min-height: 38px; margin-top: 8px; } /* the result's two lines are kept, so nothing under it moves */
+.clm .resv .mk { min-height: 0; align-items: flex-start; }
+.clm .resv .mk .g { margin-top: 1.5px; }
+.clm .resv .err { margin-top: 0; }
+
+/* mail and files (board 5.11), the form's paper (board 5.10, never restyled) */
+.clm .ch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; height: 48px; }
+.clm .mf > div { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 8px; align-content: center; align-items: baseline; min-height: 36px; padding: 4px 16px; border-top: 1px solid var(--divider); }
+.clm .mf dt { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); }
+.clm .mf dd { font: 400 13px/1.45 var(--f-t); color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.clm .mf dd.m { font-family: var(--f-m); font-stretch: 87.5%; font-size: 11.2px; font-weight: 400; }
+.clm .cpy { min-width: 46px; justify-content: flex-end; padding: 12px 0; margin: -12px 0; }
+.clm .mb { position: relative; border-top: 1px solid var(--divider); padding: 14px 16px 16px; font: 400 13px/1.45 var(--f-t); color: var(--ink); }
+.clm .mb p { white-space: pre-line; padding-right: 96px; overflow-wrap: anywhere; }
+.clm .mb .cb { position: absolute; top: 14px; right: 16px; line-height: 19px; }
+.clm .fl { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; align-items: start; min-height: 28px; padding: 4px 16px; border-top: 1px solid var(--divider); font: 400 13px/1.45 var(--f-t); }
+.clm .fl .g { color: var(--ink-3); margin-top: 1.5px; }
+.clm .fl .nmf { overflow-wrap: anywhere; }
+.clm .fl .sz { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.clm .fl .tg { display: flex; align-items: center; gap: 12px; margin: 5px 0 3px; }
+.clm .fnote { padding: 10px 16px 12px; border-top: 1px solid var(--divider); }
+.clm .ftl { display: flex; align-items: baseline; justify-content: space-between; padding: 0 12px; margin-bottom: 14px; }
+.clm .paper { width: 344px; max-width: 100%; aspect-ratio: 344 / 486; margin: 0 auto; background: #fff; border-radius: 2px; box-shadow: var(--shadow-paper, 0 18px 40px rgba(40, 30, 80, .14)); overflow: hidden; }
+.clm .paper img { display: block; width: 100%; height: 100%; object-fit: contain; }
+@media not (prefers-color-scheme: light) { .clm .paper { --shadow-paper: 0 22px 50px rgba(0, 0, 0, .55); filter: brightness(.92); outline: 1px solid var(--line); } }
+.clm .fopen { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 0 12px; margin-top: 4px; }
+.clm .fopen .tbtn { padding: 12px 0; white-space: nowrap; }
+/* the page's one moment: the paper lands once the files are made, the plates fade in with it */
+@keyframes clm-land { from { transform: translateY(18px); opacity: 0; } }
+@keyframes clm-in { from { opacity: 0; } }
+.clm .land .paper { animation: clm-land 320ms var(--e-settle); }
+.clm .land > :is(section.plate, .plate:not(#steps)) { animation: clm-in var(--t-strike) ease-out; }
+
+.clm .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 32px 20px 0; }
+.clm .foot .tbtn { padding: 12px 0; white-space: nowrap; }
+
+@media (pointer: coarse) {
+  .clm :is(.ctab .p1 a, .jump, .cpy, .fopen .tbtn, .toff .tbtn) { position: relative; }
+}
+
+/* ---------- 720 and wider: the same column, 560 at most, centred (Home's .page) ---------- */
+/* ---------- laptop: the board's three columns ---------- */
+@media (min-width: 1180px) {
+  .clm .page { max-width: none; width: min(1280px, 100% - 64px); display: grid; grid-template-columns: minmax(400px, 480fr) minmax(300px, 384fr) 368px; column-gap: 24px; align-items: start; align-content: start; padding-bottom: 56px; }
+  .clm :is(.bar, .phd, .foot) { grid-column: 1 / -1; }
+  .clm .bar { height: 56px; padding: 0; }
+  .clm .av { width: 32px; height: 32px; }
+  .clm .phd { padding: 0; margin-top: 24px; min-height: 36px; flex-wrap: nowrap; }
+  .clm :is(.c1, .c2, .c3) { margin-top: 28px; padding: 0; }
+  .clm .c3:empty { display: flex; }
+  .clm .c2 { gap: 16px; }
+  .clm .c3 { gap: 24px; }
+  .clm .clh { padding: 0; }
+  .clm .clh .fig { font-size: 64px; }
+  .clm .jump { display: none; }
+  .clm .ctab { width: 100%; margin: 16px 0 0; }
+  .clm .ctab .cs { width: 48px; padding-left: 20px; }
+  .clm .ctab .cd { display: table-cell; }
+  .clm .ctab .pd { display: none; }
+  .clm .ctab .ca { width: 118px; padding-right: 20px; }
+  .clm .ctab tfoot .ca::before { right: 20px; }
+  .clm .act { padding-right: 20px; }
+  .clm .act .btn { height: 30px; padding: 0 14px; }
+  .clm .toff { padding-left: 106px; }
+  .clm .fslot { padding: 0 20px 0 106px; }
+  .clm .stp { padding: 14px 20px; }
+  .clm .stp .l1 { font-size: 14px; }
+  .clm .stp > .g { margin-top: 1.5px; }
+  .clm .stp > .pilot { margin-top: 2.5px; }
+  .clm .stp > .dot { margin-top: 6.5px; }
+  .clm :is(.ch, .mf > div, .fl) { padding-inline: 20px; }
+  .clm .mb { padding: 14px 20px 16px; }
+  .clm .mb .cb { right: 20px; }
+  .clm .fnote { padding-inline: 20px; }
+  .clm .foot { padding: 36px 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clm .spin:not(.off) { animation: clm-spin 2.4s linear infinite !important; } /* turns slowly; the strike and the landing are simply there */
+}
+@media (forced-colors: active) {
+  .clm :is(.seat, .tag.hol) { border-color: CanvasText; }
+  .clm .seat.on { background: Highlight; }
+}

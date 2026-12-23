@@ -158,8 +158,14 @@ describe("Advance and lists", () => {
   it("R4: a fund whose bills all wait for an answer has a Ready row that says so, at the full figure; never \"0 bills\"", () => {
     const blocked = file({ bills: [{ billId: "b-1", block: { reason: "needs_description", field: "whatFor" }, amount: p(90_000), estimated: false }] });
     const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [blocked], filedAwaitingMoney: [], toCheck: [] } as never }));
-    expect(v.ready).toEqual([{ key: "f-1", fund: "Makerspace", line: "1 bill: 1\u00a0needs your answer.", amount: p(90_000) }]);
+    expect(v.ready).toEqual([{ key: "f-1", fund: "Makerspace", line: "1 bill: 1\u00a0needs your answer.", amount: p(90_000), claimId: null, prepare: false }]);
     expect(v.advances[0].amounts.ready.paise).toBe(90_000);
+  });
+  it("claim spec, Home rows: a Ready row prepares a claim when its fund has none and a bill can be claimed, else opens the claim being prepared", () => {
+    const ready = file({ bills: [{ billId: "b-1", block: null, amount: p(10_000), estimated: false }], billIds: ["b-1"], canFile: true });
+    const prepared = file({ fundId: "f-2", bills: [{ billId: "b-2", block: null, amount: p(5_000), estimated: false }], billIds: ["b-2"], canFile: true, draft: { claimId: "c-9", billIds: ["b-3"], toCheck: [], total: p(1_000), notEstimated: p(1_000), estimated: p(0) } });
+    const v = homeView(raw([], { home: { waitingForInvoice: [], readyToFile: [ready, prepared], filedAwaitingMoney: [], toCheck: [] } as never }));
+    expect(v.ready.map((r) => [r.key, r.claimId, r.prepare])).toEqual([["f-1", null, true], ["f-2", "c-9", false]]);
   });
   it("R4: the Ready line counts bills to check and bills that need an answer apart", () => {
     expect([W.readyLine(3, 0), W.readyLine(3, 1), W.readyLine(5, 1, 2), W.readyLine(2, 0, 1)]).toEqual(["3 bills.", "3 bills: 1\u00a0to check.", "5 bills: 1\u00a0to check, 2\u00a0need your answer.", "2 bills: 1\u00a0needs your answer."]);

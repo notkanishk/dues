@@ -1,0 +1,132 @@
+// "Make the files" against a real Postgres, with fake Paperless, converter, shrinker and page image (never the real
+// Paperless: read only, and not here). Claim spec 23 Dec part 1, tests 6, 7, 9; brief: own only, plain words per refusal,
+// Dues keeps nothing. Invented shops and amounts; cartoon names.
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { eq } from "drizzle-orm";
+import PizZip from "pizzip";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createBooks, type Result } from "@/src/books/books";
+import type { Actor } from "@/src/books/core";
+import { sha256Of } from "@/src/books/funds";
+import { db, pool } from "@/src/db/index";
+import { bills, claimants, claims, documents } from "@/src/db/schema";
+import { type FilesDeps, makeFiles } from "./files";
+import * as W from "./words";
+
+const books = createBooks({ db, now: () => new Date("2026-12-23T06:30:00.000Z"), enqueue: async () => {} });
+const PROFILE = { fullName: "Kim Possible", employeeCode: "LAB-0042", designation: "Research Scholar" };
+const MAIL = { to: ["accounts@example.org"], cc: ["labhead@example.org"], subject: "Reimbursement {claim_name}", body: "Please find {claim_name} for {total}.\n{breakdown}" };
+const ok = (r: Result) => {
+  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
+  return r;
+};
+const person = async (name: string, admin = false): Promise<Actor> => {
+  const actor: Actor = { claimantId: randomUUID(), roles: admin ? ["claimant", "admin"] : ["claimant"], via: "session" };
+  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
+  return actor;
+};
+const fund = async (actor: Actor, mail: typeof MAIL | null = MAIL) => {
+  const e = ok(await books.execute(actor, { type: "CreateFund", name: `Toontown grant ${randomUUID().slice(0, 6)}`, mail })).events[0];
+  if (e?.type !== "FundCreated") throw new Error("expected a fund");
+  return e.fundId;
+};
+const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i < 4 ? (id >>> (8 * i)) & 255 : (i + id) % 251));
+/** A shop payment in the fund whose bill is a Paperless document Dues took for the person. */
+const billed = async (actor: Actor, fundId: string, paise: number, whatFor: string) => {
+  const doc = 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
+  const [logged, added] = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-12-12", payee: "Gizmo Parts Bazaar", whatFor, fundId })).events;
+  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected a payment");
+  await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-12-12", paperlessId: doc, fulfilledOn: "2026-12-12" }).where(eq(bills.id, added.billId));
+  await db.insert(documents).values({ paperlessId: doc, claimantId: actor.claimantId, billId: added.billId, checksum: sha256Of(fileOf(doc)) });
+  const [b] = await db.select({ reference: bills.reference }).from(bills).where(eq(bills.id, added.billId));
+  return { billId: added.billId, ref: b!.reference };
+};
+const draft = async (actor: Actor, ...billIds: string[]) => {
+  const c = ok(await books.execute(actor, { type: "CreateClaim", billIds })).events.find((x) => x.type === "ClaimCreated");
+  if (c?.type !== "ClaimCreated") throw new Error("expected a claim");
+  return c.claimId;
+};
+const paperless = (gone = false): FilesDeps["paperless"] => ({
+  async getDocument(id) {
+    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-12-12", newest: { checksum: sha256Of(fileOf(id)), version: id } } };
+  },
+  async download(id) {
+    return gone ? { status: "not_found" } : { status: "ok", value: fileOf(id) };
+  },
+});
+const deps = (over: Partial<FilesDeps> = {}): FilesDeps => ({
+  books,
+  profile: async () => PROFILE,
+  paperless: paperless(),
+  converter: { convert: async () => ({ ok: true, pdf: new TextEncoder().encode("%PDF-fake") }) },
+  shrinker: { shrink: async () => null },
+  textLayer: { source: { name: "pdfium-text-layer", model: "", version: "fake" }, read: async () => [] },
+  genericForm: new Uint8Array(readFileSync("src/claims/claim-form.docx")),
+  pageImage: async () => new Uint8Array([0xff, 0xd8, 0xff]),
+  ...over,
+});
+const nameOf = async (id: string) => (await db.select({ name: claims.name }).from(claims).where(eq(claims.id, id)))[0]?.name ?? null;
+
+beforeAll(() => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+});
+afterAll(() => pool.end());
+
+describe("Make the files", () => {
+  it("9: names the claim and returns the files the package holds, in its order, with their sizes, the mail, the zip and the bills' digest", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const a = await billed(kim, f, 118_050, "Solder wire");
+    const b = await billed(kim, f, 86_550, "Multimeter probes");
+    const id = await draft(kim, a.billId, b.billId);
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    expect(made.name).toBe("2026/December1");
+    expect(made.folder).toBe("2026-December1");
+    expect(await nameOf(id)).toBe("2026/December1");
+    expect(made.files.map((x) => [x.name, x.size])).toEqual([
+      ["December_Reimbursement_Form-1.pdf", 9],
+      ["Solder wire Invoice.pdf", 400],
+      ["Multimeter probes Invoice.pdf", 400],
+      ["mail.txt", expect.any(Number)],
+    ]);
+    expect(Object.keys(new PizZip(made.zip).files)).toEqual(made.files.map((x) => x.name));
+    expect(made.mail).toMatchObject({ to: MAIL.to, cc: MAIL.cc, subject: "Reimbursement 2026/December1" });
+    expect(made.linesDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(made.page).toEqual(new Uint8Array([0xff, 0xd8, 0xff]));
+    // made again in the same month: the name stays
+    const again = await makeFiles(deps(), kim, id);
+    expect(again.ok && again.name).toBe("2026/December1");
+  });
+
+  it("a fund with no mail: no mail.txt and no mail", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim, null);
+    const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
+    const made = await makeFiles(deps(), kim, id);
+    expect(made.ok && made.files.map((x) => x.name)).toEqual(["December_Reimbursement_Form-1.pdf", "Solder wire Invoice.pdf"]);
+    expect(made.ok && made.mail).toBeNull();
+  });
+
+  it("own only: another's claim, an admin's look too, is refused and stays unnamed", async () => {
+    const [kim, minnie] = [await person("Kim"), await person("Minnie", true)];
+    const f = await fund(kim);
+    const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
+    expect(await makeFiles(deps(), minnie, id)).toEqual({ ok: false, said: W.REFUSED.gone });
+    expect(await nameOf(id)).toBeNull();
+  });
+
+  it("7: each refusal is said in plain words, naming the bill; nothing is named", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const a = await billed(kim, f, 10_000, "Solder wire");
+    const id = await draft(kim, a.billId);
+    expect(await makeFiles(deps({ profile: async () => ({ ...PROFILE, employeeCode: "" }) }), kim, id)).toEqual({ ok: false, said: W.REFUSED.profile(["employeeCode"]), profile: true });
+    expect(await makeFiles(deps({ paperless: paperless(true) }), kim, id)).toEqual({ ok: false, said: W.REFUSED.missing(a.ref) });
+    expect(await makeFiles(deps({ converter: { convert: async () => ({ ok: false, code: "converter_unavailable" }) } }), kim, id)).toEqual({ ok: false, said: W.REFUSED.converter });
+    expect(await makeFiles(deps({ paperless: { ...paperless(), download: async () => ({ status: "too_big" }) } }), kim, id)).toEqual({ ok: false, said: W.REFUSED.fileTooBig(a.ref) });
+    expect(await nameOf(id)).toBeNull();
+    expect(W.REFUSED.profile(["fullName", "designation"])).toBe("Dues couldn't fill the form: your full name and designation are missing. Add them under Your details, then make the files.");
+  });
+});

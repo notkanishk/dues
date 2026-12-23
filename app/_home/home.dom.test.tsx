@@ -14,7 +14,12 @@ const calls: Call[] = [];
 let answer: ActResult = { ok: false };
 /** Answers given in turn before `answer`; an Error is a failed network call. */
 const queue: (ActResult | Error)[] = [];
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
+const pushed: string[] = [];
+const prepared: { fundId: string; key: string }[] = [];
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {}, push: (to: string) => pushed.push(to) }) }));
+vi.mock("@/app/claims/[id]/actions", () => ({
+  prepare: async (fundId: string, key: string) => (prepared.push({ fundId, key }), prepared.length === 1 ? { ok: false } : { ok: true, claimId: "c-7", said: "2 bills went on your next claim from Makerspace." }),
+}));
 vi.mock("./actions", () => ({
   act: async (command: Record<string, unknown>, fingerprint?: string, key?: string) => {
     calls.push({ command, fingerprint, key });
@@ -239,5 +244,29 @@ describe("the What for? sheet", () => {
     await save();
     expect(calls.slice(3).map((c) => c.command.expenseId)).toEqual(["e-2", "e-2"]);
     expect(calls[3].key).not.toBe(first);
+  });
+});
+
+describe("Prepare claim (claim spec, Home rows)", () => {
+  const p = (paise: number) => ({ paise, currency: "INR" as const });
+  const file = (more: Record<string, unknown>) => ({ fundId: "f-1", bills: [{ billId: "b-1", expenseId: "e-1", block: null, amount: p(10_000), estimated: false, toCheck: false }], billIds: ["b-1"], total: p(10_000), notEstimated: p(10_000), estimated: p(0), canFile: true, draft: null, ...more });
+  it("makes the claim with one key kept across a failed try, hands its toast to the claim's page and goes there", async () => {
+    pushed.length = 0;
+    prepared.length = 0;
+    const host = await mount(<Home view={homeView({ ...raw(), home: { waitingForInvoice: [], readyToFile: [file({})], filedAwaitingMoney: [], toCheck: [] } as never })} />);
+    await click(button(host, "Prepare claim")!);
+    expect(host.textContent).toContain(W.FAILED);
+    expect(pushed).toEqual([]);
+    await click(button(host, "Prepare claim")!);
+    expect(prepared.map((x) => x.fundId)).toEqual(["f-1", "f-1"]);
+    expect(prepared[1].key).toBe(prepared[0].key);
+    expect(pushed).toEqual(["/claims/c-7"]);
+    expect(JSON.parse(sessionStorage.getItem("dues:toast")!)).toEqual([["2 bills went on your next claim from Makerspace."]]);
+  });
+  it("a fund with a claim being prepared opens it as it is: a link, no command", async () => {
+    const host = await mount(<Home view={homeView({ ...raw(), home: { waitingForInvoice: [], readyToFile: [file({ draft: { claimId: "c-3", billIds: ["b-2"], toCheck: [], total: p(1_000), notEstimated: p(1_000), estimated: p(0) } })], filedAwaitingMoney: [], toCheck: [] } as never })} />);
+    const a = [...host.querySelectorAll("a")].find((x) => x.textContent === "Prepare claim");
+    expect(a?.getAttribute("href")).toBe("/claims/c-3");
+    expect(button(host, "Prepare claim")).toBeUndefined();
   });
 });

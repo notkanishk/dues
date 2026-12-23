@@ -246,6 +246,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .rt-r > .a { display: block; font-size: 15px; }
 .home .rr { position: relative; display: grid; grid-template-columns: 1fr auto; gap: 14px; padding: 14px 16px; align-items: start; }
 .home .rr .l2 { text-wrap: balance; }
+.home .rr .rt-r { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; } /* "Prepare claim" under the amount (claim spec) */
 .home .fr2 { position: relative; display: grid; grid-template-columns: 44px 1fr auto; gap: 14px; padding: 14px 16px; align-items: start; }
 .home .fr2 .l1 { font-family: var(--f-m); font-stretch: 87.5%; font-size: 14px; font-weight: 500; }
 .home .padds { display: flex; gap: 10px; padding: 32px 20px 0; }
@@ -334,8 +335,8 @@ body:has(> .home) { margin: 0; background: #111312; }
 /* ---------- touch: 44px targets ---------- */
 @media (pointer: coarse) {
   /* polish 6: the drawn height stays (36 phone, 30 laptop); the hit area reaches 44 above and below */
-  .home :is(.acts .btn, .acts .tbtn, .btn.sm) { position: relative; }
-  .home :is(.acts .btn, .acts .tbtn, .btn.sm)::after { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)) 0; }
+  .home :is(.acts .btn, .acts .tbtn, .btn.sm, .rt-r .btn) { position: relative; }
+  .home :is(.acts .btn, .acts .tbtn, .btn.sm, .rt-r .btn)::after { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)) 0; }
   .home .chip { min-height: 44px; }
 }
 
