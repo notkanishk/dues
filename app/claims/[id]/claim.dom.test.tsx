@@ -242,6 +242,21 @@ describe("the files", () => {
     expect(host.querySelector("#files-h")).toBeNull();
     expect(host.querySelector("#s1")!.textContent).toContain(W.MAKE.again);
   });
+  it("stale files, a lost answer: a tick whose answer never came may have changed the claim, so the files go and the page reads again", async () => {
+    const host = await mount(view());
+    await makeFiles(host);
+    const before = refreshed;
+    answers.push(new Error("network"));
+    await click(seat(host, 2));
+    expect(host.querySelector("#files-h")).toBeNull();
+    expect(refreshed).toBeGreaterThan(before);
+  });
+  it("stale files, a bill on the claim became to check: the same lines, but the files made before go", async () => {
+    const host = await mount(view());
+    await makeFiles(host);
+    await reread(view([row(1), row(2, { block: { reason: "check", words: "Dues read this bill. Check it first.", link: "Check the bill", href: "/bills/review?bill=B-2" } })]));
+    expect(host.querySelector("#files-h")).toBeNull();
+  });
   it("step 2 asks Did you send it? only as not yet available: a quiet line, no button", async () => {
     const host = await mount(view());
     await makeFiles(host);

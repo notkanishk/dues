@@ -150,11 +150,13 @@ export function Claim({ view }: { view: ClaimView }) {
   };
   // Read again (a focus, a refresh) with other lines than the made files came from: they are out of date. Only on a new read,
   // never on a new build (a build reads the lines fresh, so it may be newer than the page's read).
+  // A bill on the claim that became to check also makes them out of date: the digest holds neither (money re-verify r2).
+  const checkOn = view.rows.some((r) => r.on && r.block?.reason === "check");
   useEffect(() => {
     const m = madeRef.current;
-    if (m && m.linesDigest !== view.linesDigest && outOfDate()) say(W.OUT_OF_DATE);
+    if (m && (m.linesDigest !== view.linesDigest || checkOn) && outOfDate()) say(W.OUT_OF_DATE);
     // biome-ignore lint/correctness/useExhaustiveDependencies: on a new read only
-  }, [view.linesDigest]);
+  }, [view.linesDigest, checkOn]);
   /** The claim went (its last bill, or every bill): Home says what happened. */
   const gone = (lines: readonly HW.Line[]) => {
     handOff(lines);
@@ -173,7 +175,10 @@ export function Claim({ view }: { view: ClaimView }) {
     try {
       r = await send(view.id, command, go?.fingerprint, k);
     } catch {
+      // No answer: the books may have changed all the same, so the made files go and the page reads again (money re-verify r2).
       r = { ok: false };
+      outOfDate();
+      router.refresh();
     }
     setBusy(false);
     if (!r.ok) {
