@@ -58,7 +58,7 @@ export const naming = (name: string, previous: string | null): Line =>
 export const SEND = { title: "Send them yourself", save: "Save the files" };
 export const MONEY = "Mark the money received";
 /** Step 2's question, not yet available in part 1: a quiet line, no button. */
-export const SENT = { label: "Did you send it?", later: "You can say so here in a later version of Dues." };
+export const SENT = { label: "Did you send it?", later: "Once you have sent it, you will mark it sent here. Not ready yet." };
 export const YOUR_DETAILS = "Your details";
 /** Fine under Save the files: what it saves. */
 export const holds = (files: number, mail: boolean) => `The form, ${n(files, "bill file")}${mail ? " and mail.txt" : ""}.`;
