@@ -2240,6 +2240,21 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
+     * What the Actor's own last keyed DeleteExpense of this Expense did (its events), or null when none is on record: so
+     * the payment page's Undo runs only when that Delete was Undo-able, decided here, never on the client's word (round 3).
+     */
+    async keyedDelete(actor: Actor, expenseId: string): Promise<Extract<Result, { ok: true }>["events"] | null> {
+      if (!mayEnter(actor)) return null;
+      const [seen] = await db
+        .select({ result: idempotencyKeys.result })
+        .from(idempotencyKeys)
+        .where(and(eq(idempotencyKeys.claimantId, actor.claimantId), sql`${idempotencyKeys.command}->>'type' = 'DeleteExpense'`, sql`${idempotencyKeys.command}->>'expenseId' = ${expenseId}`))
+        .orderBy(desc(idempotencyKeys.at))
+        .limit(1);
+      return seen ? (seen.result as Extract<Result, { ok: true }>).events : null;
+    },
+
+    /**
      * What a command would do, before the Claimant confirms (platform-foundations "Automatic changes are shown", D1): the
      * same decide over the same slice as execute, returning its events and jobs or its refusal. Writes nothing and audits nothing;
      * an idempotency key plays no part. ponytail: no rerun when owners move under it (execute's OwnersMoved); it throws.

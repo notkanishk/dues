@@ -1681,6 +1681,18 @@ describe("CorrectExpense", () => {
     expect(derived(after).openAmount).toEqual(rupees(-50000)); // a Mismatch once its invoice is in
   });
 
+  // Payment round 3, item 1: a bill follows only when it is the payment's only bill that isn't cancelled and nothing used
+  // up can come back; lowered then raised is the before state, the ₹1,800.00 to come back, not the arrived bill grown.
+  it("₹3,000.00 Order with ₹1,200.00 arrived, lowered to ₹1,200.00 then raised to ₹3,000.00: the ₹1,800.00 to come comes back, the arrived bill stays ₹1,200.00", () => {
+    const before = run(order(300000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(120000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;
+    const lowered = run(before, correct({ amount: rupees(120000) })).slice;
+    const { decision, slice: after } = run(lowered, correct({ amount: rupees(300000) }));
+    expect(decision.ok && decision.events.slice(1)).toEqual([{ type: "ExpectedBillReopened", billId: "b-1", expenseId: "e-1" }]);
+    const bills = (s: Slice) => s.expenses["e-1"]!.bills.map((b) => [b.id, b.amount?.paise, !!b.cancelled]);
+    expect(bills(after)).toEqual(bills(before));
+    expect(derived(after)).toEqual(derived(before));
+  });
+
   // ₹5,000.00 Order: a ₹3,000.00 Bill delivered (b-2) and the ₹2,000.00 left claimed without a bill (n-1).
   const claimedWithoutBill = () => {
     const split = run(order(500000), { type: "SplitExpectedBill", billId: "b-1", amount: rupees(300000), fulfilledOn: "2026-11-21" }, ["b-2"]).slice;

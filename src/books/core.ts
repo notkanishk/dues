@@ -2185,8 +2185,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // An entry's No bill carries its Payment's amount and date (Fulfilled on the day paid).
       const carried = { ...(changes.amount && { amount: changes.amount }), ...(changes.paidOn && { fulfilledOn: changes.paidOn }) };
       // A bill to come with no document that waits for exactly what was paid follows the Payment, an Order's or a shop's,
-      // arrived or not (owner, 23 Dec 2026): never left at the old amount. Any other Bill is left alone.
-      const follows = from && to ? expense.bills.find((b) => deriveBill(b) === "expected" && b.paperlessId === null && b.amount?.paise === from.paise) : undefined;
+      // arrived or not (owner, 23 Dec 2026), but only as the Payment's only Bill not cancelled, with nothing used up to bring
+      // back (payment round 3): otherwise moveExpected runs, so lowered then raised is the before state.
+      const live = expense.bills.filter((b) => !b.cancelled);
+      const follows =
+        from && to && live.length === 1 && !expense.bills.some(reopenable)
+          ? live.find((b) => deriveBill(b) === "expected" && b.paperlessId === null && b.amount?.paise === from.paise)
+          : undefined;
       const moved: Event[] = entry
         ? Object.keys(carried).length
           ? [{ type: "BillCorrected", billId: entry.id, expenseId: expense.id, changes: carried, differs: entry.differs }]
@@ -3977,9 +3982,11 @@ function entryBill(expense: ExpenseState) {
  * never more than was uncovered), then the rest onto the expected Bill, else the delivered one, at exactly that amount
  * (never its old amount plus it). Anything left with no Bill to take it shows in the Open amount.
  */
+/** A Bill used up that a larger Payment can bring back (reopenUsedUp). */
+const reopenable = (b: BillState) => !!b.cancelled && !!b.usedUp && !b.claim && !!b.amount;
 function reopenUsedUp(expense: ExpenseState, by: number): Event[] {
   if (expense.closedReason) return [];
-  const usedUp = expense.bills.filter((b) => b.cancelled && b.usedUp && !b.claim && !!b.amount);
+  const usedUp = expense.bills.filter(reopenable);
   const leftover = usedUp.findLast(isLeftover);
   const waiting = usedUp.findLast((b) => !b.fulfilledOn) ?? usedUp.findLast((b) => !isLeftover(b));
   let left = by - Math.max(0, excessOf(expense) ?? 0);

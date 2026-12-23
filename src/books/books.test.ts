@@ -841,9 +841,9 @@ describe("Expense corrections", () => {
   });
 
   // Owner money rule (never block): to exactly what is Fulfilled, nothing is expected any more, so the expected Bill is used
-  // up. The arrived ₹1,200.00 then waits for the whole Payment with no document, so it follows a lower one (owner, 23 Dec
-  // 2026); a Bill with its document would stay and leave a Mismatch (money gaps item 4; payment page act test, money 2).
-  it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,200.00 uses the expected Bill up; to ₹1,000.00 the arrived bill to come follows", async () => {
+  // up; below that the rest is a Mismatch, never refused (money gaps item 4). The arrived bill doesn't follow: the used-up
+  // one can still come back (payment round 3).
+  it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,200.00 uses the expected Bill up; to ₹1,000.00 leaves a ₹200.00 Mismatch", async () => {
     const mickey = claimant();
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }));
@@ -851,7 +851,7 @@ describe("Expense corrections", () => {
     expect(events).toContainEqual({ type: "BillCancelled", billId: expectedBillId, expenseId, reason: "used_up" });
     expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(120000), openAmount: rupees(0) });
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(100000) }));
-    expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(100000), openAmount: rupees(0), bills: [{ status: "covered_by_another_bill" }, { amount: rupees(100000), status: "expected" }] });
+    expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(100000), openAmount: rupees(-20000) });
   });
 });
 

@@ -96,7 +96,7 @@ export const restored = (ref: string): Line => [refPart(ref), " is back as it wa
 
 // ---- Refund received ----
 export const REFUND_BLOCK = { on: "Came back on", amount: "How much came back", error: "Type how much came back first.", title: "Refund received" };
-export const cameBack = (amount: Money, on: string, short_: Money | null): Line => [amountPart(amount), ` came back on ${short(on)}`, ...(short_ ? [", ", amountPart(short_), " less than expected."] : ["."])];
+export const cameBack = (amount: Money, on: string): Line => [amountPart(amount), ` came back on ${short(on)}.`];
 
 // ---- The Edit sheet ----
 export const SHEET = { title: "Edit payment", save: "Save changes", changeFirst: "Change something first.", amountFirst: "Type what you paid first.", nothingElse: "Nothing else changes.", changed: "Payment changed.", takeOff: (name: string) => `Take ${name} off this payment` };
@@ -107,10 +107,32 @@ export const FIELD_NAMES = { amount: "what you paid", payee: "paid to", paidOn: 
 /** The payment's own change, said whenever what you paid changes, so "Nothing else changes." never follows it. */
 export const paidChange = (from: Money | null, to: Money): Line => ["What you paid: ", ...(from ? [amountPart(from), " to "] : []), amountPart(to), "."];
 export const billToCome = (to: Money, past: boolean): Line => [past ? "The bill to come changed to " : "The bill to come changes to ", amountPart(to), "."];
-/** Pending the owner's yes: the next claim left empty goes with its last bill. */
-export const draftGone = (past: boolean): Line => [past ? "Your next claim went: nothing else was on it." : "Your next claim goes: nothing else is on it."];
-/** Pending the owner's yes: a refund back for less leaves the difference open ("still to sort out", word sheet (a)). */
-export const keptBack = (amount: Money, by: string | null, ref: string): Line => ["The ", amountPart(amount), ` ${by ?? "the shop"} kept is still to sort out on `, refPart(ref), "."];
+/** Any other bill's new amount (round 3): "B-12 on E-31 changes to ₹5,000.00." */
+export const billChange = (bill: string | null, on: string | null, to: Money, past: boolean): Line => [
+  ...(bill ? [refPart(bill)] : ["A bill"]),
+  ...(on ? [" on ", refPart(on)] : []),
+  past ? " changed to " : " changes to ",
+  amountPart(to),
+  ".",
+];
+/** Money claimed with no bill, on the next claim (on: null) or on a payment: "₹2,000.00 claimed with no bill on your next claim changes to ₹1,000.00." */
+export const noBillChange = (from: Money | null, to: Money, on: string | null, past: boolean): Line => [
+  ...(from ? [amountPart(from), " claimed with no bill"] : ["What you claimed with no bill"]),
+  ...(on ? [" on ", refPart(on)] : [" on your next claim"]),
+  past ? " changed to " : " changes to ",
+  amountPart(to),
+  ".",
+];
+/** The next claim left empty goes with its last bill (round 3 words). */
+export const draftGone = (past: boolean): Line => [past ? "Your next claim was removed: nothing else was on it." : "Your next claim is removed: nothing else is on it."];
+/** A refund back for less leaves the difference open (word sheet (a)): the same sentence before (present) and after (past). */
+export const keptBack = (amount: Money, by: string | null, ref: string, past: boolean): Line => [
+  `${by ?? "The shop"} ${past ? "kept" : "keeps"} `,
+  amountPart(amount),
+  `, which ${past ? "was" : "is"} left to sort out on `,
+  refPart(ref),
+  ".",
+];
 
 // ---- Refusals (word sheet B7 #98, B8 #105–#107) ----
 export const REFUSED = {
@@ -118,5 +140,8 @@ export const REFUSED = {
   undoClaimed: (ref: string) => `Can't bring ${ref} back: its bill is on a claim you've sent. Take that claim back first.`,
   undoGone: (ref: string) => `Can't bring ${ref} back: its bill was cancelled. ${NOTHING}`,
   // #107; the read does not say which order holds the bill now.
+  // the reader took one of its documents in again after the Delete: another live bill holds that file now
+  undoTaken: (ref: string) => `Can't bring ${ref} back: one of its bills came in again since, as a new payment. ${NOTHING}`,
+  undoNotExact: (ref: string) => `Can't bring ${ref} back: deleting it also changed your next claim, and Undo can't change that back. ${NOTHING}`,
   undoMoneyBack: (ref: string) => `Can't bring ${ref} back: a refund on its bill keeps it with the order it moved to. ${NOTHING}`,
 };
