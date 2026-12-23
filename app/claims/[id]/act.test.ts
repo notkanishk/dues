@@ -5,7 +5,7 @@ import * as HW from "@/app/_home/words";
 import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims } from "@/src/db/schema";
+import { bills, claimants, claims, expenses } from "@/src/db/schema";
 import { claimAct, prepareClaim, saveDetails } from "./act";
 import { currentDigest, readClaimPage } from "./load";
 import * as W from "./words";
@@ -392,6 +392,7 @@ describe("Take back", () => {
       "It goes back to not sent, so you can change its bills.",
       "It keeps its name.",
       `${b.billRef} comes over from your next claim from Makerspace, which then goes.`,
+      "Send it again after you change it.",
     ]);
     expect(await statusOf(mickey, id)).toBe("submitted");
     const done = await act2(mickey, id, { type: "RecallClaim", claimId: id }, null, pre.fingerprint);
@@ -399,6 +400,7 @@ describe("Take back", () => {
       "It went back to not sent, so you can change its bills.",
       "It kept its name.",
       `${b.billRef} came over from your next claim from Makerspace, which is gone.`,
+      "Send it again after you change it.",
     ]);
     const v = (await read(mickey, id))!;
     expect(v).toMatchObject({ status: "draft", claimName: "2026/December1" });
@@ -415,6 +417,80 @@ describe("Take back", () => {
     expect(await run2(mickey, id, { type: "RecallClaim", claimId: id }, null, key)).toMatchObject({ ok: true, state: "done" });
     expect(await run2(mickey, id, { type: "RecallClaim", claimId: id }, null, key)).toMatchObject({ ok: true, state: "done" });
     expect(await statusOf(mickey, id)).toBe("draft");
+  });
+
+  it("words its title with the claim's name: Take claim 2026/December1 back to change it?", () => {
+    expect(W.takeBackTitle("2026/December1")).toBe("Take claim 2026/December1 back to change it?");
+  });
+
+  /** Take back's preview, then Go ahead with its fingerprint: both worded, every line its own words, never "next claim". */
+  const takeBack = async (actor: Actor, id: string) => {
+    const pre = await act2(actor, id, { type: "RecallClaim", claimId: id }, null);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    const done = await act2(actor, id, { type: "RecallClaim", claimId: id }, null, pre.fingerprint);
+    for (const l of [...(said(pre) as string[]), ...(said(done) as string[])]) expect(l).not.toMatch(/next claim|changes too|changed too/);
+    return { pre: said(pre), done: said(done) };
+  };
+  const back = ["It goes back to not sent, so you can change its bills.", "It keeps its name."];
+  const wentBack = ["It went back to not sent, so you can change its bills.", "It kept its name."];
+  const AGAIN = "Send it again after you change it.";
+
+  it("preview = result, a bill cancelled while sent: it comes off this claim; the claim then holds only the other", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id } = await named(mickey, a.billId, b.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    ok(await books.execute(mickey, { type: "ReturnBill", billId: b.billId }));
+    expect(await takeBack(mickey, id)).toEqual({ pre: [...back, `${b.billRef} comes off this claim.`, AGAIN], done: [...wentBack, `${b.billRef} came off this claim.`, AGAIN] });
+    expect((await read(mickey, id))!.rows.filter((r) => r.on).map((r) => r.billId)).toEqual([a.billId]);
+  });
+
+  it("preview = result, a refund netted: a part refund recorded while sent is claimed less from now on; the line is ₹800.00", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey, 100_000);
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: a.billId, amount: ps(20_000), reason: "partial" }));
+    expect(await takeBack(mickey, id)).toEqual({ pre: [...back, `${a.ref} is claimed less its refund from now on.`, AGAIN], done: [...wentBack, `${a.ref} is now claimed less its refund.`, AGAIN] });
+    expect((await read(mickey, id))!.rows.find((r) => r.billId === a.billId)!.amount).toEqual(ps(80_000));
+  });
+
+  it("preview = result, a leftover lowered: the line claimed without a bill reads in this claim's terms, ₹300.00 to ₹100.00", async () => {
+    const mickey = await person("Mickey");
+    const orderRef = `OD-${randomUUID()}`;
+    const [logged, expected] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: ps(100_000), paidOn: "2026-12-15", payee: "Gizmo Parts Bazaar", whatFor: "Solder", orderRef })).events;
+    if (logged?.type !== "ExpenseLogged" || expected?.type !== "BillAdded") throw new Error("expected an order");
+    const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expected.billId, amount: ps(70_000), fulfilledOn: "2026-12-15" })).events[1];
+    if (split?.type !== "BillAdded") throw new Error("expected the split");
+    await db.update(bills).set({ kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, billDate: "2026-12-15", paperlessId: Math.floor(Math.random() * 1e9), confirmedFields: [...BILL_FIELDS] }).where(eq(bills.id, split.billId));
+    const left = ok(await books.execute(mickey, { type: "CloseOrder", billId: expected.billId, choice: "claim_without_bill" })).events.find((e) => e.type === "BillAdded");
+    if (left?.type !== "BillAdded") throw new Error("expected the leftover");
+    const { id } = await named(mickey, split.billId, left.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    // a ₹200.00 bill of the order found since: of the ₹300.00 claimed without a bill, ₹200.00 now has a bill
+    await db.insert(bills).values({ expenseId: logged.expenseId, kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, amountPaise: 20_000, fulfilledOn: "2026-12-16", confirmedFields: [...BILL_FIELDS] });
+    const ref = (await read(mickey, id))!.rows.find((r) => r.billId === left.billId)!.ref;
+    expect(await takeBack(mickey, id)).toEqual({
+      pre: [...back, `${ref} on this claim changes from ₹300.00 to ₹100.00.`, AGAIN],
+      done: [...wentBack, `${ref} on this claim changed from ₹300.00 to ₹100.00.`, AGAIN],
+    });
+    expect((await read(mickey, id))!.rows.find((r) => r.billId === left.billId)!.amount).toEqual(ps(10_000));
+  });
+
+  it("preview = result, a write-off: a bill left on the claim when its payment closed comes off, is cancelled and its ₹500.00 written off", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey, 50_000);
+    await db.update(expenses).set({ amountPaise: 100_000 }).where(eq(expenses.id, a.expenseId));
+    const [b] = await db.insert(bills).values({ expenseId: a.expenseId, kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, amountPaise: 50_000, fulfilledOn: "2026-12-15", paperlessId: Math.floor(Math.random() * 1e9), confirmedFields: [...BILL_FIELDS] }).returning();
+    const { id } = await named(mickey, a.billId, b!.id);
+    ok(await books.execute(mickey, send(id) as never));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {}, bills: { [a.billId]: { choice: "keep" }, [b!.id]: { choice: "leave" } } }));
+    const bRef = (await read(mickey, id))!.rows.find((r) => r.billId === b!.id)!.ref;
+    expect(await takeBack(mickey, id)).toEqual({
+      pre: [...back, `${bRef} comes off this claim.`, `${bRef} is cancelled.`, `₹500.00 of ${a.ref} won't be claimed: its payment is closed.`, AGAIN],
+      done: [...wentBack, `${bRef} came off this claim.`, `${bRef} was cancelled.`, `₹500.00 of ${a.ref} won't be claimed: its payment is closed.`, AGAIN],
+    });
+    expect((await read(mickey, id))!.rows.filter((r) => r.on).map((r) => r.billId)).toEqual([a.billId]);
   });
 });
 
@@ -465,6 +541,30 @@ describe("Money received", () => {
     expect(await run2(mickey, id, { type: "MarkReimbursed", claimId: id, reimbursedOn: TODAY })).toEqual({ ok: false });
     expect(await run2(mickey, id, money(id, 90_000, "2026-12-24"))).toEqual({ ok: false, said: "Choose today or an earlier day." });
     expect(await statusOf(mickey, id)).toBe("submitted");
+  });
+
+  it("a day before the claim was sent is refused in plain words, naming the sent day; nothing changes", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id, "2026-12-20") as never));
+    expect(await run2(mickey, id, money(id, 90_000, "2026-12-19"))).toEqual({ ok: false, said: "It was sent 20 Dec. Choose that day or a later one." });
+    expect(await statusOf(mickey, id)).toBe("submitted");
+    expect(await run2(mickey, id, money(id, 90_000, "2026-12-20"))).toMatchObject({ ok: true, state: "done" });
+  });
+
+  it("This can't be changed in Dues afterwards comes last, after every line of the preview", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    // the books list one more change than the bills marked (as any later engine change would)
+    const more = { ...books, previewAll: async (...x: Parameters<typeof books.previewAll>) => {
+      const p = await books.previewAll(...x);
+      return p.ok ? { ...p, each: p.each.map((r) => ({ ...r, events: [...r.events, { type: "ExpenseClosed" as const, expenseId: a.expenseId, reason: "written_off" as const }] })) } : p;
+    } } as typeof books;
+    const pre = await claimAct(more, mickey, id, money(id, 80_000), undefined, undefined, { today: TODAY });
+    expect(said(pre)).toEqual(["₹100.00 less than the ₹900.00 claim. Dues does not keep track of the ₹100.00.", "Its bill is marked Money received.", `${a.ref} is closed.`, "This can't be changed in Dues afterwards."]);
   });
 
   it("retry-safe: a double press with one key marks it once", async () => {

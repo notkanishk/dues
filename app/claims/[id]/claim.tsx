@@ -206,7 +206,7 @@ export function Claim({ view }: { view: ClaimView }) {
     }
     if (r.state === "preview") {
       setAsk({ at, opener, command, title, lines: r.lines, fingerprint: r.fingerprint, k });
-      say(`${title}. ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
+      say(`${title}${/[.?!]$/.test(title) ? "" : "."} ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
       return;
     }
     pending.current = null;
@@ -237,7 +237,7 @@ export function Claim({ view }: { view: ClaimView }) {
     run(command, title, at, el, () => {});
   };
   const sendIt = (el: HTMLElement) => step("send", { type: "SubmitClaim", claimId: view.id, submittedOn: view.today }, W.SENT.title, el);
-  const takeBack = (el: HTMLElement) => step("back", { type: "RecallClaim", claimId: view.id }, W.TAKE_BACK_TITLE, el);
+  const takeBack = (el: HTMLElement) => step("back", { type: "RecallClaim", claimId: view.id }, W.takeBackTitle(view.claimName ?? ""), el);
   const moneyIn = (el: HTMLElement) => step("money", { type: "MarkReimbursed", claimId: view.id, reimbursedOn: view.today, amount: view.total }, W.MONEY_BLOCK.button, el);
   /** What came, as typed, or null when it isn't an amount above nothing. */
   const came = parseAmount(amount);
@@ -260,6 +260,7 @@ export function Claim({ view }: { view: ClaimView }) {
     let command = ask.command;
     if (command.type === "SubmitClaim" || command.type === "MarkReimbursed") {
       if (!DATE.test(day) || day > view.today) return field(`${ask.at}-on`, W.LATER_DAY);
+      if (command.type === "MarkReimbursed" && view.sent && day < view.sent.day) return field("money-on", W.beforeSent(view.sent.on));
       if (command.type === "SubmitClaim") command = { ...command, submittedOn: day };
       else {
         if (!typed) return field("money-amt", W.MONEY_BLOCK.first);
@@ -357,9 +358,9 @@ export function Claim({ view }: { view: ClaimView }) {
 
   const draft = view.status === "draft";
   const named = view.claimName !== null;
-  /** Named on an earlier visit, its files not in hand: step 2 is next (spec, "Has a name, files not in hand"). */
+  /** Named on an earlier visit (or just taken back), its files not in hand: step 1 is next; "Yes, I sent it" waits for files. */
   const later = draft && named && !made && !stale;
-  const next = !draft ? (view.status === "sent" ? W.NEXT.money : null) : made ? (saved ? W.NEXT.send : W.NEXT.save) : later ? W.NEXT.send : W.NEXT.make;
+  const next = !draft ? (view.status === "sent" ? W.NEXT.money : null) : made ? (saved ? W.NEXT.send : W.NEXT.save) : W.NEXT.make;
   const short = view.received && view.received.amount.paise < view.total.paise ? { ...view.total, paise: view.total.paise - view.received.amount.paise } : null;
 
   /** A step's block, on its own line under the control that opened it: the fields, what also happens, Go ahead. */
@@ -370,24 +371,32 @@ export function Claim({ view }: { view: ClaimView }) {
           <>
             <p className="l1 at">{ask.title}</p>
             {at !== "back" && (
-              <DayField id={`${at}-on`} label={at === "send" ? W.SENT.on : W.MONEY_BLOCK.on} value={day} max={view.today} bad={bad === W.LATER_DAY} onChange={(v) => (setDay(v), setBad(null))} />
+              <DayField
+                id={`${at}-on`}
+                label={at === "send" ? W.SENT.on : W.MONEY_BLOCK.on}
+                value={day}
+                min={at === "money" ? view.sent?.day : undefined}
+                max={view.today}
+                bad={!!bad && bad !== W.MONEY_BLOCK.first}
+                onChange={(v) => (setDay(v), setBad(null))}
+              />
             )}
-            {bad === W.LATER_DAY && <Err text={bad} />}
             {at === "money" && (
               <>
                 <label className="lbl" htmlFor="money-amt">
                   {W.MONEY_BLOCK.amount}
                 </label>
-                <div className={`fld${!typed ? " bad" : ""}`}>
+                <div className={`fld${bad === W.MONEY_BLOCK.first ? " bad" : ""}`}>
                   <span className="r" aria-hidden="true">
                     ₹
                   </span>
-                  <input id="money-amt" name="came" inputMode="decimal" autoComplete="off" spellCheck={false} aria-invalid={!typed || undefined} aria-describedby="money-m" value={amount} onChange={(e) => (setAmount(e.target.value), setBad(null))} />
+                  <input id="money-amt" name="came" inputMode="decimal" autoComplete="off" spellCheck={false} aria-invalid={bad === W.MONEY_BLOCK.first || undefined} aria-describedby="step-err" value={amount} onChange={(e) => (setAmount(e.target.value), setBad(null))} />
                 </div>
-                <div id="money-m">{!typed && <Err text={W.MONEY_BLOCK.first} />}</div>
               </>
             )}
             <Also lines={shown(ask)} busy={busy} onGo={go} onCancel={close} />
+            {/* a field's error: under Go ahead, after the press, so the pressed button never moves (polish 5) */}
+            <div id="step-err">{bad && <Err text={bad} />}</div>
           </>
         )}
         {error?.at === at && <Refused e={error} />}
@@ -437,11 +446,6 @@ export function Claim({ view }: { view: ClaimView }) {
     </Step>
   ) : !draft ? (
     <Step id="s1" lead="done" title={W.MAKE.made} />
-  ) : later ? (
-    <Step id="s1" lead="done" title={W.MAKE.earlier} text={W.MAKE.earlierText}>
-      {makeButton("out")}
-      {fail}
-    </Step>
   ) : (
     <Step id="s1" lead="next" title={stale ? W.MAKE.again : named ? W.MAKE.earlier : W.MAKE.title} text={making ? W.MAKE.making : stale ? W.MAKE.stale : named ? W.MAKE.earlierText : W.MAKE.text(view.billFiles)}>
       {view.naming && (
@@ -475,9 +479,7 @@ export function Claim({ view }: { view: ClaimView }) {
       )}
     </Step>
   ) : later ? (
-    <Step id="s2" lead="next" title={W.SEND.title} text={W.SENT.attach}>
-      {question(true)}
-    </Step>
+    <Step id="s2" lead="later" title={W.SEND.title} text={W.SENT.already} />
   ) : made ? (
     <Step id="s2" lead="next" title={W.SEND.title} text={<Say l={W.how(way, made.list.length, made.folder)} />}>
       <div className="acts">
@@ -666,13 +668,13 @@ export function Claim({ view }: { view: ClaimView }) {
 }
 
 /** A day, today filled in, never a later one (the picker offers none; Go ahead checks it too). */
-const DayField = ({ id, label, value, max, bad, onChange }: { id: string; label: string; value: string; max: string; bad: boolean; onChange(v: string): void }) => (
+const DayField = ({ id, label, value, min, max, bad, onChange }: { id: string; label: string; value: string; min?: string; max: string; bad: boolean; onChange(v: string): void }) => (
   <>
     <label className="lbl" htmlFor={id}>
       {label}
     </label>
     <div className={`fld${bad ? " bad" : ""}`}>
-      <input id={id} type="date" max={max} value={value} aria-invalid={bad || undefined} onChange={(e) => onChange(e.target.value)} />
+      <input id={id} name="on" type="date" min={min} max={max} value={value} aria-invalid={bad || undefined} aria-describedby="step-err" onChange={(e) => onChange(e.target.value)} />
     </div>
   </>
 );
@@ -804,7 +806,9 @@ function Bills({ view, busy, onSeat, box, under }: { view: ClaimView; busy: bool
             <th className="cd" scope="col">
               {W.TABLE.date}
             </th>
-            <th scope="col">{W.TABLE.paidTo}</th>
+            <th className="cp" scope="col">
+              {W.TABLE.paidTo}
+            </th>
             <th className="ca" scope="col">
               {W.TABLE.amount}
             </th>

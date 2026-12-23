@@ -36,7 +36,8 @@ export type ClaimView = {
   readonly status: "draft" | "sent" | "done";
   /** Today in the person's zone: no date field offers a later day. */
   readonly today: string;
-  readonly sent: { readonly on: string; readonly days: number } | null;
+  /** on: "20 Dec"; day: the ISO day it was sent (Money received's earliest day). */
+  readonly sent: { readonly on: string; readonly days: number; readonly day: string } | null;
   readonly received: { readonly on: string; readonly amount: Money } | null;
   /** The signed-in person, for the bar. */
   readonly name: string;
@@ -127,7 +128,7 @@ export function claimView(raw: Raw): ClaimView {
     id: raw.claim.id,
     status: draft ? "draft" : raw.status === "submitted" ? "sent" : "done",
     today: raw.today,
-    sent: raw.submittedOn ? { on: shortDate(raw.submittedOn), days: days(raw.submittedOn, raw.today) } : null,
+    sent: raw.submittedOn ? { on: shortDate(raw.submittedOn), days: days(raw.submittedOn, raw.today), day: raw.submittedOn } : null,
     received: raw.reimbursedOn && raw.received ? { on: shortDate(raw.reimbursedOn), amount: raw.received } : null,
     name: raw.name,
     fund: raw.fund,

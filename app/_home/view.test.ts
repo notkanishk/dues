@@ -106,6 +106,14 @@ describe("words", () => {
     const refs = { bill: () => null, expense: () => "E-2", purpose: () => null };
     expect(W.plain(W.changeLine({ type: "ProofMovedFromDuplicate", paperlessId: 1, fromExpenseId: "e-1", toExpenseId: "e-2" } as never, refs, "now")!)).toBe("Its proof of payment moves to E-2.");
   });
+  it("word sheet #115 and #116: a refund no longer waited for, and the part of a payment that won't be claimed, named by its payment", () => {
+    const refs = { bill: () => "B-12", expense: () => "E-12", purpose: () => null };
+    const off = { type: "RefundWrittenOff", refundId: "r-1", expenseId: "e-1", amount: rs(200) } as const;
+    expect(W.plain(W.changeLine(off, refs, "now")!)).toBe("Dues stops waiting for the ₹200.00 refund.");
+    expect(W.plain(W.changeLine(off, refs, "past")!)).toBe("Dues stopped waiting for the ₹200.00 refund.");
+    const rest = { type: "RemainderWrittenOff", billId: "b-1", expenseId: "e-1", amount: rs(270) } as const;
+    expect(W.plain(W.changeLine(rest, refs, "now")!)).toBe("₹270.00 of E-12 won't be claimed.");
+  });
 });
 
 describe("Done for you", () => {

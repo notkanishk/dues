@@ -4,7 +4,7 @@
 // worded here.
 import { z } from "zod";
 import { changesBeyond, previewThenExecute, type Ran, readExpenses, refsFor, type Word } from "@/app/_home/act";
-import type { Books } from "@/app/_home/view";
+import { type Books, shortDate } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
 import type { Actor, AddBill, DiscardClaim, MarkReimbursed, RecallClaim, RemoveBill, SubmitClaim } from "@/src/books/core";
@@ -45,21 +45,29 @@ const fundsBy = async (books: Books, actor: Actor) => {
   return new Map(r.ok ? r.funds.map((f) => [f.id, f.name] as const) : []);
 };
 
-/** What wordOn knows of the claim: its fund's name and its own name, how many bills, its total. */
-type Known = { readonly funds: ReadonlyMap<string, string>; readonly name: string | null; readonly count: number; readonly total: Money | null };
+/** What wordOn knows of the claim: its fund's name and its own name, how many bills, its total, each line's amount. */
+type Known = { readonly funds: ReadonlyMap<string, string>; readonly name: string | null; readonly count: number; readonly total: Money | null; readonly lines: ReadonlyMap<string, Money> };
 /**
  * This page's words: a bill going back to Ready, the claim going, sending, taking back and the money are said as the page
  * says them (spec, "Every action"); whatever else a command changes, as Home says it.
  */
 const wordOn =
-  ({ funds, name, count, total }: Known): Word =>
+  ({ funds, name, count, total, lines }: Known): Word =>
   (commands, each, refs, tense) =>
     commands.flatMap((command, i) => {
       const events = each[i]!.events;
       const past = tense === "past";
       const ref = (billId: string) => refs.bill(billId) ?? "A bill";
       const refsOf = (es: Events) => es.flatMap((e) => (e.type === "BillRemovedFromClaim" ? [ref(e.billId)] : []));
-      const rest = (skip: readonly string[], es: Events = events) => changesBeyond(command, es.filter((e) => !skip.includes(e.type)), refs, tense);
+      const amounts = new Map<string, Money | null>();
+      // a line of this claim whose amount moves is said in this claim's terms; anything else as Home says it
+      const rest = (skip: readonly string[], es: Events = events) =>
+        es.filter((e) => !skip.includes(e.type)).flatMap((e) => {
+          const was = "billId" in e ? lines.get(e.billId) : undefined;
+          if (e.type === "DraftLineChanged" && lines.has(e.billId)) return [W.lineMoves(ref(e.billId), e.from, e.to, past)];
+          if ((e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") && was && was.paise !== e.amount.paise) return [W.lineMoves(ref(e.billId), was, e.amount, past)];
+          return changesBeyond(command, [e], refs, tense, undefined, false, amounts);
+        });
       const said = (e: Events[number] | undefined) => (e ? (HW.changeLine(e, refs, tense) ?? []) : []);
       switch (command.type) {
         case "DiscardClaim":
@@ -77,12 +85,13 @@ const wordOn =
             ...(over.length ? [W.comesOver(over, funds.get(gone?.type === "DraftClaimRemoved" ? gone.fundId : "") ?? "", past)] : []),
             ...off,
             ...rest(["ClaimRecalled", "BillAddedToClaim", "DraftClaimRemoved", "BillRemovedFromClaim"]),
+            [W.SEND_AGAIN],
           ].filter((l) => l.length);
         }
         case "MarkReimbursed": {
           const diff = total ? W.moneyDiff(command.amount ?? total, total) : null;
           const marked = events.filter((e) => e.type === "BillReimbursed").length;
-          return [...(diff ? [diff] : []), W.billsMarked(marked, past), [W.CANT_CHANGE], ...rest(["BillReimbursed", "ClaimReimbursed"])];
+          return [...(diff ? [diff] : []), W.billsMarked(marked, past), ...rest(["BillReimbursed", "ClaimReimbursed"]), [W.CANT_CHANGE]];
         }
       }
       const goes = events.find((e) => e.type === "DraftClaimRemoved");
@@ -118,7 +127,7 @@ export async function claimAct(books: Books, actor: Actor, claimId: string, raw:
   const command = parseClaimCommand(raw);
   if (!command) return { ok: false };
   const [funds, seen, claim] = await Promise.all([fundsBy(books, actor), key ? books.keyed(actor, key) : null, ownClaim(books, actor, claimId)]);
-  const known = (c: typeof claim): Known => ({ funds, name: c?.name ?? null, count: c?.lines.length ?? 0, total: c?.total ?? null });
+  const known = (c: typeof claim): Known => ({ funds, name: c?.name ?? null, count: c?.lines.length ?? 0, total: c?.total ?? null, lines: new Map(c?.lines.map((l) => [l.billId, l.amount] as const)) });
   if (seen && same(seen.command, command)) {
     const events = seen.result.events;
     const refs = await refsFor(books, actor, events);
@@ -127,6 +136,7 @@ export async function claimAct(books: Books, actor: Actor, claimId: string, raw:
   if (!claim || ("claimId" in command && command.claimId !== claimId)) return { ok: false };
   const on = "submittedOn" in command ? command.submittedOn : "reimbursedOn" in command ? command.reimbursedOn : null;
   if (on && ctx.today && on > ctx.today) return { ok: false, said: W.LATER_DAY };
+  if (command.type === "MarkReimbursed" && claim.submittedOn && command.reimbursedOn < claim.submittedOn) return { ok: false, said: W.beforeSent(shortDate(claim.submittedOn)) };
 
   if (command.type === "RecallClaim" || command.type === "MarkReimbursed") {
     if (claim.status !== "submitted") return { ok: false };

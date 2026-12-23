@@ -66,15 +66,19 @@ export const SENT = {
   yes: "Yes, I sent it",
   title: "You sent it",
   on: "Sent on",
-  attach: "Attach the form and the bill files to your own mail. Dues never sends mail.",
+  /** A later visit (claim named, no files made on this one): step 1 is next, and this says why (polish 23 Dec, decided). */
+  already: "Already sent them? Make the files again here, then say so.",
 };
 /** A date field's one error: never a later day. */
 export const LATER_DAY = "Choose today or an earlier day.";
+/** Money received's day: never before the claim was sent. */
+export const beforeSent = (on: string) => `It was sent ${on}. Choose that day or a later one.`;
 // ---- Sent, and the money (part 2) ----
 export const sentOn = (on: string) => `Sent ${on}`;
 export const daysAgo = (days: number) => (days === 0 ? "Today." : `${n(days, "day")} ago.`);
 export const TAKE_BACK = "Take back";
-export const TAKE_BACK_TITLE = "Take this claim back";
+export const takeBackTitle = (name: string) => `Take claim ${name} back to change it?`; // #82
+export const SEND_AGAIN = "Send it again after you change it.";
 export const MONEY_TEXT = "When it reaches your account.";
 export const late = (days: number) => `No money after ${days} days. Ask Finance, then mark it here.`;
 export const MONEY_BLOCK = { button: "Money received", on: "Received on", amount: "How much came", first: "Type how much came first." };
@@ -109,6 +113,8 @@ export const comesOver = (refs: readonly string[], fund: string, past: boolean):
   ` from your next claim from ${fund}, ${past ? "which is gone" : "which then goes"}.`,
 ];
 export const offThis = (ref: string, past: boolean): Line => [refPart(ref), past ? " came off this claim." : " comes off this claim."];
+/** A line of this claim whose amount moves (#110 in this claim's terms: never "your next claim" on its own page). */
+export const lineMoves = (ref: string, from: Money, to: Money, past: boolean): Line => [refPart(ref), past ? " on this claim changed from " : " on this claim changes from ", amountPart(from), " to ", amountPart(to), "."];
 export const SEND_REFUSED = {
   makeFirst: "Make the files first, then send them.",
   changed: "The bills changed since the files were made. Make the files again, then send them.",

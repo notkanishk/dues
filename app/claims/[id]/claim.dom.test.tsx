@@ -314,7 +314,7 @@ describe("Save the files: the way is chosen by what the device can do", () => {
 });
 
 const sentLines = [["Claim MS/1 moves to Sent, waiting for money."], ["Its 2 bills can't change until the money comes or you take the claim back."], ["Its name is fixed from now on."]] as HW.Line[];
-const sent = (more: Partial<ClaimView> = {}): ClaimView => ({ ...view(), status: "sent", claimName: "MS/1", sent: { on: "4 Dec", days: 19 }, ...more });
+const sent = (more: Partial<ClaimView> = {}): ClaimView => ({ ...view(), status: "sent", claimName: "MS/1", sent: { on: "4 Dec", days: 19, day: "2026-12-04" }, ...more });
 const field = (host: HTMLElement, id: string) => host.querySelector<HTMLInputElement>(`#${id}`)!;
 const type = (input: HTMLInputElement, value: string) =>
   run(async () => {
@@ -352,12 +352,19 @@ describe("Yes, I sent it", () => {
     expect(live(host)).toContain("Claim MS/1 is sent, waiting for money.");
     expect(host.querySelector("#files-h")).toBeNull();
   });
-  it("a refusal (no files made on this visit) is said under the question, in plain words", async () => {
+  it("a later visit (named, no files made on this one): step 1 is next with the accent Make the files; no Yes, I sent it until the files are made", async () => {
     const host = await mount({ ...view(), claimName: "MS/1" });
-    expect(host.querySelector("#s2")!.textContent).toContain(W.SENT.attach);
-    answers.push({ ok: false, said: W.SEND_REFUSED.makeFirst });
-    await click(button(host, W.SENT.yes)!);
-    expect(host.querySelector('[data-at="send"]')!.textContent).toContain(W.SEND_REFUSED.makeFirst);
+    const s1 = host.querySelector("#s1")!;
+    expect(s1.className).toContain("next");
+    expect(button(host, W.MAKE.button)!.className).toContain("acc");
+    expect(host.querySelector(".jump")?.textContent ?? "").not.toContain(W.NEXT.send);
+    const s2 = host.querySelector("#s2")!;
+    expect(s2.className).toContain("later");
+    expect(s2.textContent).toContain(W.SENT.already);
+    expect(button(host, W.SENT.yes)).toBeUndefined();
+    await makeFiles(host);
+    expect(button(host, W.SENT.yes)!.className).toContain("out");
+    expect(button(host, W.SEND.save)!.className).toContain("acc");
   });
 });
 
@@ -371,21 +378,32 @@ describe("a sent claim", () => {
     expect(button(host, W.MONEY_BLOCK.button)).toBeDefined();
     expect(button(host, W.MAKE.button)).toBeUndefined();
     expect(host.textContent).not.toMatch(/undo/i);
+    // "Paid to" heads the names on their own inset (polish 1)
+    expect([...host.querySelectorAll("thead th")].find((t) => t.textContent === W.TABLE.paidTo)!.className).toBe("cp");
   });
   it("more than 45 days: step 3 says the money is late", async () => {
-    const host = await mount(sent({ sent: { on: "1 Nov", days: 52 } }));
+    const host = await mount(sent({ sent: { on: "1 Nov", days: 52, day: "2026-11-01" } }));
     expect(host.querySelector("#s3")!.textContent).toContain(W.late(52));
   });
-  it("13: Take back lists the preview's lines and runs only with Go ahead", async () => {
-    const lines = [["It goes back to not sent, so you can change its bills."], ["It keeps its name."]] as HW.Line[];
+  it("13: Take back, titled with the claim's name, lists the preview's lines and runs only with Go ahead; then step 1 is next and no Yes, I sent it shows", async () => {
+    const lines = [["It goes back to not sent, so you can change its bills."], ["It keeps its name."], [W.SEND_AGAIN]] as HW.Line[];
     answers.push({ ok: true, state: "preview", lines, fingerprint: "fp" });
     const host = await mount(sent());
-    await click(button(host, W.TAKE_BACK)!);
+    const tb = button(host, W.TAKE_BACK)!;
+    await click(tb);
     expect(calls).toHaveLength(1);
-    expect(host.querySelector('[data-at="back"]')!.textContent).toContain("It keeps its name.");
+    expect(tb.getAttribute("aria-expanded")).toBe("true");
+    const block = host.querySelector('[data-at="back"]')!;
+    expect(block.querySelector(".at")!.textContent).toBe("Take claim MS/1 back to change it?");
+    expect(block.textContent).toContain(W.SEND_AGAIN);
+    expect(live(host)).toBe(`Take claim MS/1 back to change it? ${HW.ALSO}: It goes back to not sent, so you can change its bills. It keeps its name. Send it again after you change it.`);
     answers.push({ ok: true, state: "done", lines, gone: false });
     await click(button(host, HW.GO_AHEAD)!);
     expect(calls[1]).toMatchObject({ command: { type: "RecallClaim", claimId: "c-1" }, fingerprint: "fp" });
+    await reread({ ...view(), claimName: "MS/1" }); // the page read again: a named claim being prepared, no files in hand
+    expect(host.querySelector("#s1")!.className).toContain("next");
+    expect(button(host, W.SENT.yes)).toBeUndefined();
+    expect(host.querySelector("#s2")!.textContent).toContain(W.SENT.already);
   });
   it("14: Money received: the total filled in; under it, the short line live for what is typed; nothing or zero says Type how much came first and sends nothing", async () => {
     const own = [W.billsMarked(2, false), [W.CANT_CHANGE]] as HW.Line[];
@@ -399,14 +417,37 @@ describe("a sent claim", () => {
     await type(amt, "250");
     expect(block()).toContain("₹50.00 less than the ₹300.00 claim. Dues does not keep track of the ₹50.00.");
     expect(block()).toContain(W.CANT_CHANGE);
+    await type(amt, "");
+    // emptying the field to retype changes nothing but the difference line: no red edge, no sentence
+    expect(block()).not.toContain(W.MONEY_BLOCK.first);
+    expect(amt.closest(".fld")!.className).not.toContain("bad");
     await type(amt, "0");
-    expect(block()).toContain(W.MONEY_BLOCK.first);
-    await click(button(host, HW.GO_AHEAD)!);
+    const go = button(host, HW.GO_AHEAD)!;
+    const box = go.getBoundingClientRect();
+    await click(go);
     expect(calls).toHaveLength(1);
+    // after the press: the sentence under Go ahead, the field marked and focused, Go ahead where it was
+    const err = host.querySelector("#step-err")!;
+    expect(err.textContent).toBe(W.MONEY_BLOCK.first);
+    expect(go.compareDocumentPosition(err) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect([amt.getAttribute("aria-invalid"), amt.getAttribute("aria-describedby"), document.activeElement]).toEqual(["true", "step-err", amt]);
+    expect(button(host, HW.GO_AHEAD)!.getBoundingClientRect()).toEqual(box);
     await type(amt, "250");
     answers.push({ ok: true, state: "preview", lines: [W.moneyDiff(rs(250), rs(300))!, ...own], fingerprint: "fp2" }, { ok: true, state: "done", lines: own, gone: false });
     await click(button(host, HW.GO_AHEAD)!);
     expect(calls.at(-1)).toMatchObject({ command: { type: "MarkReimbursed", claimId: "c-1", reimbursedOn: "2026-12-23", amount: rs(250) }, fingerprint: "fp2" });
+  });
+  it("a received day before the sent day: said under Go ahead in plain words; nothing is sent", async () => {
+    answers.push({ ok: true, state: "preview", lines: [[W.CANT_CHANGE]], fingerprint: "fp" });
+    const host = await mount(sent());
+    await click(button(host, W.MONEY_BLOCK.button)!);
+    const on = field(host, "money-on");
+    expect(on.min).toBe("2026-12-04");
+    await type(on, "2026-12-03");
+    await click(button(host, HW.GO_AHEAD)!);
+    expect(calls).toHaveLength(1);
+    expect(host.querySelector("#step-err")!.textContent).toBe("It was sent 4 Dec. Choose that day or a later one.");
+    expect([on.getAttribute("aria-invalid"), document.activeElement]).toEqual(["true", on]);
   });
   it("more than the total says so plainly before Go ahead, and Go ahead still works (warn, never block)", async () => {
     answers.push({ ok: true, state: "preview", lines: [[W.CANT_CHANGE]], fingerprint: "fp" });

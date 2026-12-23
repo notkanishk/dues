@@ -250,9 +250,9 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "PaidMoreSent": return line([B(e.billId), t(tense, " goes at what you paid, ", " went at what you paid, "), amountPart(e.amount), " more than its bill."]);
     case "CoverSent": return line([B(e.billId), t(tense, " goes ", " went "), amountPart(e.amount), " less: that much is already claimed with no bill."]);
     case "RefundClaimedNet": return line([E(e.expenseId), t(tense, " is claimed less its refund from now on.", " is now claimed less its refund.")]);
-    case "RefundWrittenOff": return line(["The ", amountPart(e.amount), " refund on ", E(e.expenseId), t(tense, " is no longer expected.", " is no longer expected.")]);
+    case "RefundWrittenOff": return line([t(tense, "Dues stops waiting for the ", "Dues stopped waiting for the "), amountPart(e.amount), " refund."]); // #115
     case "ExpenseRemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed: its payment is closed."]);
-    case "RemainderWrittenOff": return line([amountPart(e.amount), " of ", B(e.billId), " won't be claimed."]);
+    case "RemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed."]); // #116
     // the answer's own event, or one the line above already says
     case "PaybackOfferCleared": case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "ExpenseCorrected": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
       return null;
