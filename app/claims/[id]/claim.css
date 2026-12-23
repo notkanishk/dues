@@ -45,6 +45,7 @@
 .clm .ctab .p2 .tag { margin-left: 8px; }
 .clm .ctab .p3 { margin-top: 1px; }
 .clm .ctab .ca { width: 112px; text-align: right; padding-right: 17px; }
+.clm .ctab.rec .cp { padding-left: 17px; } /* a sent or finished claim: no seat column, the row text on a 17 inset */
 .clm .ctab td.ca .a { font-size: 15px; line-height: 1.35; }
 .clm .ctab tr.off td.ca .a { color: var(--ink-2); font-weight: 400; } /* not on the claim: steps back, never struck through */
 .clm .ctab .cp > :not(.p1) { margin-right: -95px; } /* under the first line, text runs to the amounts' edge (112 - 17) */
@@ -114,8 +115,16 @@
 .clm .resv .mk { min-height: 0; align-items: flex-start; }
 .clm .resv .mk .g { margin-top: 1.5px; }
 .clm .resv .err { margin-top: 0; }
-.clm .sent { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--divider); }
-.clm .sent .lbl { margin-bottom: 2px; }
+/* "Did you send it?" with its button at the row's inner edge (comp sentq) */
+.clm .sent { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--divider); }
+/* a step's block (Yes, I sent it, Take back, Money received): on its own line under the control that opened it */
+.clm .sslot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
+.clm .sslot .at { font-size: 14px; }
+.clm .sslot .lbl { display: block; margin: 10px 0 6px; }
+.clm .sslot .at + .also { margin-top: 6px; padding-top: 0; border-top: 0; }
+.clm .sslot .also { border-top: 0; padding-top: 0; }
+.clm .sslot .fld .r { font: 400 16px/1 var(--f-t); color: var(--ink-3); margin-right: 6px; }
+.clm .sslot .err { margin-top: 6px; }
 
 /* mail and files (board 5.11), the form's paper (board 5.10, never restyled) */
 .clm .ch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; height: 48px; }
@@ -173,6 +182,8 @@
   .clm .ctab { width: 100%; margin: 16px 0 0; }
   .clm .ctab .cs { width: 48px; padding-left: 20px; }
   .clm .ctab .cd { display: table-cell; }
+  .clm .ctab.rec .cd { width: 78px; padding-left: 20px; } /* no seat column: the date on a 20 inset */
+  .clm .ctab.rec .cp { padding-left: 0; }
   .clm .ctab .pd { display: none; }
   .clm .ctab .ca { width: 118px; padding-right: 20px; }
   .clm .ctab .p1 { font: 600 14px/20px var(--f-t); }

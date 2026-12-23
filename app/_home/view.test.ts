@@ -216,6 +216,13 @@ describe("Advance and lists", () => {
     expect(v.advances[0].amounts.sent.paise).toBe(236_025);
     expect(v.sent[0].amount?.paise).toBe(236_100);
   });
+  it("claim page part 2: a Sent row and its No money yet row open the claim's page", () => {
+    const claims = new Map([["k-1", { id: "k-1", label: "2026/October1", fundId: "f-1", total: p(236_100), exact: p(236_025), bills: 1, submittedOn: "2026-10-04" }]]);
+    const unpaid = it_({ rule: "claim_unpaid", title: "Claim unpaid", claimId: "k-1", days: 79 });
+    const v = homeView(raw([unpaid], { claims, home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [{ claimId: "k-1" }], toCheck: [] } as never }));
+    expect(v.sent.map((r) => r.href)).toEqual(["/claims/k-1"]);
+    expect(v.needs.find((r) => r.key.startsWith("claim_unpaid:"))?.href).toBe("/claims/k-1");
+  });
   it("R5: what Out holds beyond the three lists is said under the tube, never dropped; none when it foots", () => {
     const gap = homeView(raw([], { advances: [{ fundId: "f-1", name: "Makerspace", total: p(100_000), left: p(80_000), state: "green" }] as never })).advances[0];
     expect(gap.gap && W.plain(gap.gap)).toBe("₹200.00 of what's out is on none of these lists: a refund still to come, a claim paid short, or a closed payment.");

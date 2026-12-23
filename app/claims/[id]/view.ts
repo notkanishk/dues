@@ -1,7 +1,7 @@
 // One claim's page as data (claim spec 23 Dec, part 1): Books' own reads in, the rows and figures out. Pure, so which bills
 // are listed, ticked and blocked, and what the total is, are tested without a database.
 import type { ExpenseRead, HomeRead } from "@/app/_home/view";
-import { shortDate } from "@/app/_home/view";
+import { days, shortDate } from "@/app/_home/view";
 import type { Line } from "@/app/_home/words";
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import { BILL_LIMIT } from "@/src/review/state";
@@ -32,6 +32,12 @@ export type Row = {
 export type ProfileFields = { readonly fullName: string; readonly employeeCode: string; readonly designation: string };
 export type ClaimView = {
   readonly id: string;
+  /** draft: being prepared; sent: waiting for money; done: money received. A sent or finished claim is a plain record. */
+  readonly status: "draft" | "sent" | "done";
+  /** Today in the person's zone: no date field offers a later day. */
+  readonly today: string;
+  readonly sent: { readonly on: string; readonly days: number } | null;
+  readonly received: { readonly on: string; readonly amount: Money } | null;
   /** The signed-in person, for the bar. */
   readonly name: string;
   readonly fund: string;
@@ -58,10 +64,15 @@ export type ClaimView = {
 type ClaimLine = { readonly billId: string; readonly expenseId: string; readonly amount: Money; readonly remark: string | null; readonly kind: string | null; readonly whatFor: string | null; readonly purposeId: string | null; readonly reference: string };
 export type Raw = {
   readonly name: string;
+  readonly today: string;
+  readonly status: "draft" | "submitted" | "reimbursed";
+  readonly submittedOn: string | null;
+  readonly reimbursedOn: string | null;
+  readonly received: Money | null;
   readonly fund: string;
   readonly claim: { readonly id: string; readonly name: string | null; readonly total: Money | null; readonly lines: readonly ClaimLine[] };
-  /** The fund's Ready file from the person's own Home lists (its draft is this claim). */
-  readonly file: ReadyFile;
+  /** The fund's Ready file from the person's own Home lists (its draft is this claim); null once sent. */
+  readonly file: ReadyFile | null;
   readonly expenses: ReadonlyMap<string, ExpenseRead>;
   readonly purposes: ReadonlyMap<string, string>;
   readonly naming: { readonly name: string; readonly previous: string | null } | null;
@@ -79,6 +90,7 @@ const blockOf = (reason: string, paymentHref: string, ref: string): Block => {
 };
 
 export function claimView(raw: Raw): ClaimView {
+  const draft = raw.status === "draft";
   const row = (billId: string, expenseId: string, on: boolean, amount: Money | null, line: ClaimLine | null, blockReason: string | null): (Row & { paidOn: string })[] => {
     const e = raw.expenses.get(expenseId);
     const b = e?.bills.find((x) => x.id === billId);
@@ -98,14 +110,14 @@ export function claimView(raw: Raw): ClaimView {
       remark: line?.remark ?? null,
       amount,
       on,
-      over: on && !!amount && amount.paise > BILL_LIMIT.paise,
+      over: draft && on && !!amount && amount.paise > BILL_LIMIT.paise,
       block,
     }];
   };
   // A bill not yet checked never goes on a claim (brief r2): off, it can't be ticked; on (it became to check), it says so.
-  const onToCheck = new Set(raw.file.draft?.toCheck.map((b) => b.billId));
+  const onToCheck = new Set(raw.file?.draft?.toCheck.map((b) => b.billId));
   const on = raw.claim.lines.flatMap((l) => row(l.billId, l.expenseId, true, l.amount, l, onToCheck.has(l.billId) ? "check" : null));
-  const off = raw.file.bills.flatMap((b) => row(b.billId, b.expenseId, false, b.amount, null, b.toCheck ? "check" : b.block ? b.block.reason : null));
+  const off = (raw.file?.bills ?? []).flatMap((b) => row(b.billId, b.expenseId, false, b.amount, null, b.toCheck ? "check" : b.block ? b.block.reason : null));
   // Every row by the day it was paid, then its number: a tick never moves a row.
   const rows = [...on, ...off].sort((a, b) => a.paidOn.localeCompare(b.paidOn) || a.ref.localeCompare(b.ref, "en", { numeric: true })).map(({ paidOn: _p, ...r }) => r);
   const exact = sum(on.flatMap((r) => r.amount ?? []));
@@ -113,6 +125,10 @@ export function claimView(raw: Raw): ClaimView {
   const check = blocked.filter((r) => r.block!.reason === "check" || r.block!.reason === "newer_file").length;
   return {
     id: raw.claim.id,
+    status: draft ? "draft" : raw.status === "submitted" ? "sent" : "done",
+    today: raw.today,
+    sent: raw.submittedOn ? { on: shortDate(raw.submittedOn), days: days(raw.submittedOn, raw.today) } : null,
+    received: raw.reimbursedOn && raw.received ? { on: shortDate(raw.reimbursedOn), amount: raw.received } : null,
     name: raw.name,
     fund: raw.fund,
     claimName: raw.claim.name,

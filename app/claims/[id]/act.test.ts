@@ -7,7 +7,7 @@ import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, claims } from "@/src/db/schema";
 import { claimAct, prepareClaim, saveDetails } from "./act";
-import { readClaimPage } from "./load";
+import { currentDigest, readClaimPage } from "./load";
 import * as W from "./words";
 
 // One claim's page against a real Postgres (claim spec 23 Dec, part 1; the money checklist: own only, same money once,
@@ -40,7 +40,7 @@ const draft = async (actor: Actor, ...billIds: string[]) => {
   return c.claimId;
 };
 const profile = { name: "Kim Possible", timeZone: "Asia/Kolkata" };
-const read = (actor: Actor, id: string) => readClaimPage(books, actor, id, profile);
+const read = (actor: Actor, id: string) => readClaimPage(books, actor, id, profile, NOW);
 const act = (actor: Actor, id: string, command: unknown, fingerprint?: string, key?: string) => claimAct(books, actor, id, command, fingerprint, key);
 /** Preview, then (with the preview's fingerprint) execute, as the page does. */
 const run = async (actor: Actor, id: string, command: unknown, key = randomUUID()) => {
@@ -153,7 +153,7 @@ describe("the page's action", () => {
     expect(await run(minnie, theirClaim, { type: "RemoveBill", billId: theirs.billId })).toEqual({ ok: false });
     expect(await run(minnie, myClaim, { type: "AddBill", claimId: theirClaim, billId: other.billId })).toEqual({ ok: false });
     expect((await read(mickey, theirClaim))!.on).toBe(1);
-    for (const c of [{ type: "SubmitClaim", claimId: myClaim, submittedOn: "2026-12-23" }, { type: "CreateClaim", billIds: [other.billId] }, { type: "DeleteExpense", expenseId: other.expenseId }])
+    for (const c of [{ type: "NameClaim", claimId: myClaim }, { type: "CreateClaim", billIds: [other.billId] }, { type: "DeleteExpense", expenseId: other.expenseId }])
       expect(await run(minnie, myClaim, c)).toEqual({ ok: false });
   });
 });
@@ -277,5 +277,225 @@ describe("Your details for the form", () => {
     expect(await saveDetails(update, kim, { ...fields, timeZone: "UTC" })).toEqual({ ok: false });
     expect(calls).toHaveLength(1);
     expect(await saveDetails(async () => ({ ok: false, reason: "validation" }), kim, fields)).toEqual({ ok: false, tooLong: true });
+  });
+});
+
+// ---- Part 2: Yes, I sent it; Take back; Money received (brief 23 Dec, claim 2) ----
+const TODAY = "2026-12-23";
+/** As the page's action: today in the person's zone, and the made files' digest when files were made on this visit. */
+const act2 = (actor: Actor, id: string, command: unknown, made: string | null, fingerprint?: string, key?: string) => claimAct(books, actor, id, command, fingerprint, key, { today: TODAY, made });
+const run2 = async (actor: Actor, id: string, command: unknown, made: string | null = null, key = randomUUID()) => {
+  const p = await act2(actor, id, command, made, undefined, key);
+  if (!p.ok || p.state !== "preview") return p;
+  return act2(actor, id, command, made, p.fingerprint, key);
+};
+/** A claim with its files made: named, and the digest the page holds for them. */
+const named = async (actor: Actor, ...billIds: string[]) => {
+  const id = await draft(actor, ...billIds);
+  ok(await books.execute(actor, { type: "NameClaim", claimId: id }));
+  return { id, made: (await currentDigest(books, actor, id))! };
+};
+const send = (id: string, on = TODAY) => ({ type: "SubmitClaim", claimId: id, submittedOn: on });
+const money = (id: string, paise: number, on = TODAY) => ({ type: "MarkReimbursed", claimId: id, reimbursedOn: on, amount: ps(paise) });
+const statusOf = async (actor: Actor, id: string) => ((await books.claim(actor, id)) as { claim: { status: string } }).claim.status;
+
+describe("Yes, I sent it", () => {
+  it("12, preview = result: lists what also happens, runs nothing before Go ahead, then the claim is sent on the chosen day", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id, made } = await named(mickey, a.billId, b.billId);
+    const pre = await act2(mickey, id, send(id, "2026-12-20"), made);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual([
+      "Claim 2026/December1 moves to Sent, waiting for money.",
+      "Its 2 bills can't change until the money comes or you take the claim back.",
+      "Its name is fixed from now on.",
+    ]);
+    expect(await statusOf(mickey, id)).toBe("draft");
+    const done = await act2(mickey, id, send(id, "2026-12-20"), made, pre.fingerprint);
+    expect(said(done)).toEqual([
+      "Claim 2026/December1 is sent, waiting for money.",
+      "Its 2 bills can't change until the money comes or you take the claim back.",
+      "Its name is fixed from now on.",
+      "Nothing for you to do until it comes.",
+    ]);
+    const v = (await read(mickey, id))!;
+    expect(v).toMatchObject({ status: "sent", claimName: "2026/December1", sent: { on: "20 Dec", days: 3 }, received: null });
+    expect(v.rows.map((r) => r.billId).sort()).toEqual([a.billId, b.billId].sort());
+    expect(v.rows.every((r) => r.on && !r.block && !r.over)).toBe(true);
+  });
+
+  it("stale files: none made on this visit, or made from other bills, are refused in plain words; nothing changes", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id, made } = await named(mickey, a.billId, b.billId);
+    expect(await run2(mickey, id, send(id), null)).toEqual({ ok: false, said: "Make the files first, then send them." });
+    ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
+    expect(await run2(mickey, id, send(id), made)).toEqual({ ok: false, said: "The bills changed since the files were made. Make the files again, then send them." });
+    expect(await statusOf(mickey, id)).toBe("draft");
+  });
+
+  it("a bill on the claim that is to check is refused, naming it, with where it is checked", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id, made } = await named(mickey, a.billId, b.billId);
+    await db.update(bills).set({ confirmedFields: ["date"] }).where(eq(bills.id, b.billId));
+    expect(await run2(mickey, id, send(id), made)).toEqual({ ok: false, said: `Bill ${b.billRef} isn't checked yet, so the claim can't be sent. Check it, or take it off this claim.`, href: `/bills/review?bill=${b.billRef}`, link: "Check the bill" });
+    expect(await statusOf(mickey, id)).toBe("draft");
+  });
+
+  it("never a later day than today", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id, made } = await named(mickey, a.billId);
+    expect(await run2(mickey, id, send(id, "2026-12-24"), made)).toEqual({ ok: false, said: "Choose today or an earlier day." });
+    expect(await statusOf(mickey, id)).toBe("draft");
+  });
+
+  it("retry-safe: a double press with one key sends once; the retry says what was done", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id, made } = await named(mickey, a.billId);
+    const pre = await act2(mickey, id, send(id), made);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    const key = randomUUID();
+    const [one, two] = await Promise.all([act2(mickey, id, send(id), made, pre.fingerprint, key), act2(mickey, id, send(id), made, pre.fingerprint, key)]);
+    expect(one).toMatchObject({ ok: true, state: "done" });
+    expect(two).toEqual(one);
+    expect(await statusOf(mickey, id)).toBe("submitted");
+  });
+
+  it("sent claim lines never change: ticks, Take all bills off and a new bill on it are refused; its lines read the same", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id, made } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    const before = (await read(mickey, id))!.rows;
+    expect(await run2(mickey, id, { type: "RemoveBill", billId: a.billId })).toEqual({ ok: false });
+    expect(await run2(mickey, id, { type: "AddBill", claimId: id, billId: b.billId })).toEqual({ ok: false });
+    expect(await run2(mickey, id, { type: "DiscardClaim", claimId: id })).toEqual({ ok: false });
+    expect(await run2(mickey, id, send(id), made)).toEqual({ ok: false });
+    expect((await read(mickey, id))!.rows).toEqual(before);
+  });
+});
+
+describe("Take back", () => {
+  it("13, preview = result: every change it brings is listed (another claim's bills joining it), nothing runs before Go ahead; it keeps its name", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    await draft(mickey, b.billId); // a next claim of the same fund, made since
+    const pre = await act2(mickey, id, { type: "RecallClaim", claimId: id }, null);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual([
+      "It goes back to not sent, so you can change its bills.",
+      "It keeps its name.",
+      `${b.billRef} comes over from your next claim from Makerspace, which then goes.`,
+    ]);
+    expect(await statusOf(mickey, id)).toBe("submitted");
+    const done = await act2(mickey, id, { type: "RecallClaim", claimId: id }, null, pre.fingerprint);
+    expect(said(done)).toEqual([
+      "It went back to not sent, so you can change its bills.",
+      "It kept its name.",
+      `${b.billRef} came over from your next claim from Makerspace, which is gone.`,
+    ]);
+    const v = (await read(mickey, id))!;
+    expect(v).toMatchObject({ status: "draft", claimName: "2026/December1" });
+    expect(v.rows.filter((r) => r.on).map((r) => r.billId).sort()).toEqual([a.billId, b.billId].sort());
+  });
+
+  it("only a sent claim, and a retry with one key takes it back once", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id } = await named(mickey, a.billId);
+    expect(await run2(mickey, id, { type: "RecallClaim", claimId: id })).toEqual({ ok: false });
+    ok(await books.execute(mickey, send(id) as never));
+    const key = randomUUID();
+    expect(await run2(mickey, id, { type: "RecallClaim", claimId: id }, null, key)).toMatchObject({ ok: true, state: "done" });
+    expect(await run2(mickey, id, { type: "RecallClaim", claimId: id }, null, key)).toMatchObject({ ok: true, state: "done" });
+    expect(await statusOf(mickey, id)).toBe("draft");
+  });
+});
+
+describe("Money received", () => {
+  it("14, preview = result, paid short: the shortfall before Go ahead, the bills marked, can't be changed; the finished claim says it", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey, 1_242_250), await billed(mickey, 1_242_250)];
+    const { id } = await named(mickey, a.billId, b.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    const pre = await act2(mickey, id, money(id, 2_400_000), null);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    expect(said(pre)).toEqual([
+      "₹845.00 less than the ₹24,845.00 claim. Dues does not keep track of the ₹845.00.",
+      "Its 2 bills are marked Money received.",
+      "This can't be changed in Dues afterwards.",
+    ]);
+    expect(await statusOf(mickey, id)).toBe("submitted");
+    const done = await act2(mickey, id, money(id, 2_400_000), null, pre.fingerprint);
+    expect(said(done)).toEqual([
+      "₹845.00 less than the ₹24,845.00 claim. Dues does not keep track of the ₹845.00.",
+      "Its 2 bills were marked Money received.",
+      "This can't be changed in Dues afterwards.",
+    ]);
+    expect((await read(mickey, id))!).toMatchObject({ status: "done", received: { on: "23 Dec", amount: ps(2_400_000) } });
+  });
+
+  it("the whole claim says nothing extra; more than the total says so plainly and still runs (warn, never block)", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey, 1_000_000);
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    const whole = await act2(mickey, id, money(id, 1_000_000), null);
+    expect(said(whole)).toEqual(["Its bill is marked Money received.", "This can't be changed in Dues afterwards."]);
+    const more = await act2(mickey, id, money(id, 1_015_500), null);
+    if (!more.ok || more.state !== "preview") throw new Error("expected a preview");
+    expect((said(more) as string[])[0]).toBe("₹155.00 more than the ₹10,000.00 claim.");
+    expect(await act2(mickey, id, money(id, 1_015_500), null, more.fingerprint)).toMatchObject({ ok: true, state: "done" });
+    expect(await statusOf(mickey, id)).toBe("reimbursed");
+  });
+
+  it("nothing or zero received, a later day, or a claim not sent: refused, nothing changes", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id } = await named(mickey, a.billId);
+    expect(await run2(mickey, id, money(id, 90_000))).toEqual({ ok: false });
+    ok(await books.execute(mickey, send(id) as never));
+    expect(await run2(mickey, id, money(id, 0))).toEqual({ ok: false });
+    expect(await run2(mickey, id, { type: "MarkReimbursed", claimId: id, reimbursedOn: TODAY })).toEqual({ ok: false });
+    expect(await run2(mickey, id, money(id, 90_000, "2026-12-24"))).toEqual({ ok: false, said: "Choose today or an earlier day." });
+    expect(await statusOf(mickey, id)).toBe("submitted");
+  });
+
+  it("retry-safe: a double press with one key marks it once", async () => {
+    const mickey = await person("Mickey");
+    const a = await billed(mickey);
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    const pre = await act2(mickey, id, money(id, 90_000), null);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    const key = randomUUID();
+    const [one, two] = await Promise.all([act2(mickey, id, money(id, 90_000), null, pre.fingerprint, key), act2(mickey, id, money(id, 90_000), null, pre.fingerprint, key)]);
+    expect(one).toMatchObject({ ok: true, state: "done" });
+    expect(two).toEqual(one);
+    expect(await statusOf(mickey, id)).toBe("reimbursed");
+  });
+});
+
+describe("part 2, own only (an admin's too)", () => {
+  it("Yes, I sent it, Take back and Money received on another's claim are refused; another's sent claim is not found", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const a = await billed(mickey);
+    const { id, made } = await named(mickey, a.billId);
+    const mine = await billed(minnie);
+    const my = await named(minnie, mine.billId);
+    expect(await run2(minnie, id, send(id), made)).toEqual({ ok: false });
+    expect(await run2(minnie, my.id, send(id), made)).toEqual({ ok: false });
+    ok(await books.execute(mickey, send(id) as never));
+    expect(await read(minnie, id)).toBeNull();
+    expect(await run2(minnie, id, { type: "RecallClaim", claimId: id })).toEqual({ ok: false });
+    expect(await run2(minnie, my.id, { type: "RecallClaim", claimId: id })).toEqual({ ok: false });
+    expect(await run2(minnie, id, money(id, 90_000))).toEqual({ ok: false });
+    expect(await statusOf(mickey, id)).toBe("submitted");
   });
 });
