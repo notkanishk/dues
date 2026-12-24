@@ -321,6 +321,20 @@ export const fileNow = (f: { readonly billIds: readonly string[]; readonly bills
   const held = new Set(f.bills.filter((b) => b.toCheck).map((b) => b.billId));
   return f.billIds.filter((id) => !held.has(id));
 };
+/**
+ * A Ready row's figures, the one definition (Home's Ready row, the Everyone page): how many bills, how many to check, how
+ * many wait for the person's answer (round 4: a blocked Bill counts in Ready), and the amount: the Bills' full figure rounded
+ * up as a claim's, blocked ones included, else (only a draft claim) the draft's; never the two summed (owner FL3).
+ */
+export function readyFigures(f: ReturnType<typeof homeLists>["readyToFile"][number]) {
+  const own = f.bills.flatMap((b) => b.amount ?? []);
+  return {
+    bills: f.bills.length + (f.draft?.billIds.length ?? 0),
+    toCheck: toCheckIn(f).length,
+    answer: f.bills.filter((b) => b.block).length,
+    amount: own.length ? claimTotal(own) : (f.draft?.total ?? null),
+  };
+}
 /** To check (GLOSSARY): every own Bill with a document not confirmed, wherever its payment stands (a draft payment, a
  *  delivery not yet come, held, on a Draft Claim); a sent one can't change, so it is not. "Check N bills" counts these and
  *  bill review lists exactly these; each Ready File's "N to check" is among them. */

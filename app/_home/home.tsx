@@ -20,7 +20,7 @@ import * as W from "./words";
 
 // ---------- small parts ----------
 
-export type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file" | "x" | "search";
+export type GlyphName = "ok" | "low" | "over" | "check" | "age" | "tick" | "chev" | "plus" | "file" | "x" | "search" | "people";
 export const Defs = () => (
   <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
     <defs>
@@ -35,6 +35,7 @@ export const Defs = () => (
       <symbol id="g-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" strokeWidth="1.8" /></symbol>
       <symbol id="g-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" strokeWidth="1.8" /></symbol>
       <symbol id="g-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.75" /><path d="M10.5 10.5l3.6 3.6" /></symbol>
+      <symbol id="g-people" viewBox="0 0 16 16"><circle cx="6" cy="5.4" r="2.4" /><path d="M1.7 13.3c.3-2.6 2-4.1 4.3-4.1s4 1.5 4.3 4.1" /><path d="M10.6 3.3a2.1 2.1 0 0 1 0 4.1M12.2 9.7c1.2.6 1.9 1.8 2.1 3.6" /></symbol>
     </defs>
   </svg>
 );
@@ -88,7 +89,8 @@ type Asking = { readonly row: string; readonly answer: number; readonly command:
 type SheetState = { readonly mode: "pay" | "nobill"; readonly opener: HTMLElement | null } | { readonly mode: "whatfor"; readonly list: readonly WhatForPay[]; readonly opener: HTMLElement | null };
 type ToastState = { readonly t: number; readonly lines: readonly W.Line[] };
 
-export function Home({ view }: { view: HomeView }) {
+/** everyone: the signed-in person is an admin by session, so the foot links to the Everyone page (everyone spec, section 1). */
+export function Home({ view, everyone = false }: { view: HomeView; everyone?: boolean }) {
   const router = useRouter();
   const [held, setHeld] = useState<Record<string, Held>>({});
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -495,7 +497,7 @@ export function Home({ view }: { view: HomeView }) {
 
         <div className="padds">{addButtons(true)}</div>
 
-        <Foot finished />
+        <Foot finished everyone={everyone} />
       </div>
 
       {sheet && (sheet.mode === "whatfor" ? (
@@ -1168,23 +1170,36 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
 
 /** A page's foot (Home, Finished, the payment and claim pages): each link with its Fine line in one item, so a phone
  * never tears a link from its words (POLISH-finished-23dec item 2). */
-export const Foot = ({ home = false, finished = false }: { home?: boolean; finished?: boolean }) => (
-  <footer className="foot">
-    {home && (
-      <p>
-        <a className="tbtn" href="/">
-          {W.HOME}
-        </a>
-        <span className="fine">{W.HOME_FINE}</span>
-      </p>
-    )}
-    {finished && (
-      <p>
-        <a className="tbtn" href="/finished">
-          {W.FINISHED}
-        </a>
-        <span className="fine">{W.FINISHED_FINE}</span>
-      </p>
-    )}
-  </footer>
-);
+/** everyone: an admin's link to the Everyone page, after the others (Home), or "first" (a look's foot: Everyone, then Home). */
+export const Foot = ({ home = false, finished = false, everyone = false }: { home?: boolean; finished?: boolean; everyone?: boolean | "first" }) => {
+  const toEveryone = (
+    <p>
+      <a className="tbtn" href="/everyone">
+        {W.EVERYONE}
+      </a>
+      <span className="fine">{W.EVERYONE_FINE}</span>
+    </p>
+  );
+  return (
+    <footer className="foot">
+      {everyone === "first" && toEveryone}
+      {home && (
+        <p>
+          <a className="tbtn" href="/">
+            {W.HOME}
+          </a>
+          <span className="fine">{W.HOME_FINE}</span>
+        </p>
+      )}
+      {finished && (
+        <p>
+          <a className="tbtn" href="/finished">
+            {W.FINISHED}
+          </a>
+          <span className="fine">{W.FINISHED_FINE}</span>
+        </p>
+      )}
+      {everyone === true && toEveryone}
+    </footer>
+  );
+};

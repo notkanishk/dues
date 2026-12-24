@@ -46,6 +46,33 @@ export const STATUS = {
   onClaim: () => ({ title: "On a claim", text: [NOTHING] as Line }),
   nothing: () => ({ title: "Nothing needs you", text: [NOTHING] as Line }),
 };
+/**
+ * The same table on a look at another person's payment (everyone spec 25 Dec, word sheet 66 to 72): N is the person, in
+ * the third person, and every status ends "Nothing for you to do." The titles are the page's own but "Nothing needs N".
+ */
+export const LOOK_STATUS = {
+  closedPaidBack: (by: string, n: string) => ({ title: "Closed", text: [`${by} paid ${n} back, so this payment is closed. ${NOTHING}`] as Line }),
+  closedWrittenOff: (n: string) => ({ title: "Closed", text: [`${n} closed it without claiming the rest. ${NOTHING}`] as Line }),
+  check: (count: number, one: { amount: Money | null; ref: string } | null, n: string) => ({
+    title: `${count} ${count === 1 ? "bill" : "bills"} to check`, // a state, not an order (fix round 2)
+    text: (one
+      ? [...(one.amount ? [amountPart(one.amount), " on bill "] : ["Bill "]), refPart(one.ref), ` is what Dues read. ${n} confirms it before the bill can be claimed. ${NOTHING}`]
+      : [`Dues read ${count} bills on this payment. ${n} confirms what it read before they can be claimed. ${NOTHING}`]) as Line,
+  }),
+  mismatch: (open: Money, n: string) => {
+    const by: Money = { ...open, paise: Math.abs(open.paise) };
+    return {
+      title: STATUS.mismatch(open).title,
+      text: (open.paise > 0 ? [amountPart(by), ` of what ${n} paid has no bill or refund. ${NOTHING}`] : ["The bills come to ", amountPart(by), ` more than ${n} paid. ${NOTHING}`]) as Line,
+    };
+  },
+  refund: (amount: Money, from: string | null) => ({ title: "Refund to come", text: [amountPart(amount), ` is coming back from ${from ?? "the shop"}. ${NOTHING}`] as Line }),
+  waiting: (days: number) => [`Paid ${days} ${days === 1 ? "day" : "days"} ago. No bill has come for it yet. ${NOTHING}`] as Line,
+  ready: () => ({ title: "Ready to claim", text: [`Nothing is missing on this payment. ${NOTHING}`] as Line }),
+  nothing: (n: string) => ({ title: `Nothing needs ${n}`, text: [NOTHING] as Line }),
+};
+/** The Bill limit's why on a look (everyone spec 25 Dec): bill review's own warning, the person named instead of "you". */
+export const LOOK_LIMIT_WHY = (n: string) => `Finance usually turns down a single bill this large. ${n} can still claim it.`;
 export const MAIN = { check: "Check the bill", correct: "Correct what you paid", refund: "Refund received" };
 export const MORE = "More";
 
@@ -68,8 +95,12 @@ export const BILL_STATE = {
   // FUNCTIONAL W2.9 (N9, N13); word sheet #22, #23 name the bill or the money when the read gives them: it does not yet.
   covered: "Included in another bill.",
   movedLine: "Included in money you moved here.",
+  /** The same on a look: who moved it, by name (fix round 2). */
+  lookMovedLine: (n: string) => `Included in money ${n} moved here.`,
 };
 export const billFine = (no: string | null, date: string | null): Line => [...(no ? ["No. ", refPart(no)] : []), ...(no && date ? [", "] : []), ...(date ? [short(date)] : [])];
+/** A bill's claim line on a look: "N claims ₹2,100.00, less the ₹480.00 refund." (word sheet 72). */
+export const theyClaim = (n: string, claimable: Money, less: Money | null): Line => [`${n} claims `, amountPart(claimable), ...(less ? [", less the ", amountPart(less), " refund."] : ["."])];
 export const youClaim = (claimable: Money, less: Money | null): Line => ["You claim ", amountPart(claimable), ...(less ? [", less the ", amountPart(less), " refund."] : ["."])];
 export const REFUND = {
   toCome: "Refund to come",

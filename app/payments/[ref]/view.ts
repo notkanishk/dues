@@ -26,6 +26,8 @@ export type Raw = {
   readonly methods: readonly MethodRead[];
   /** What the engine takes now (load.ts asks it); NO_OFFERS when only the status is wanted. */
   readonly offers?: Offers;
+  /** A look at another person's payment (everyone spec 25 Dec): their name; the page a record, its words in the third person. */
+  readonly look?: { readonly name: string };
 };
 
 /** One bill's More items as the engine takes them now. refund: a bill to come's part cancelled, or an arrived bill's part back with how it may be claimed. */
@@ -134,35 +136,39 @@ export function paymentView(raw: Raw): PaymentView {
   const checkHref = (b: Bill) => (toCheck.has(b.id) ? `/bills/review?bill=${encodeURIComponent(b.reference)}` : null);
   const waited = e.paidOn ? days(e.paidOn, raw.today) : 0;
   const late = waited > 14;
-  const open = e.status === "open" || e.status === "draft";
+  const look = raw.look?.name ?? null;
+  const open = !look && (e.status === "open" || e.status === "draft");
   const offers = raw.offers ?? NO_OFFERS;
 
   // ---- the status: the first true row of the spec's table ----
   const status = ((): Status => {
     const done = (w: { title: string; text: HW.Line }): Status => ({ glyph: "ok", tone: "c-ok", ...w, main: null });
-    if (e.status === "closed") return done(e.paidBackBy ? W.STATUS.closedPaidBack(e.paidBackBy) : e.closedReason === "duplicate" ? W.STATUS.closedDuplicate() : W.STATUS.closedWrittenOff());
+    if (e.status === "closed")
+      return done(
+        e.paidBackBy ? (look ? W.LOOK_STATUS.closedPaidBack(e.paidBackBy, look) : W.STATUS.closedPaidBack(e.paidBackBy)) : e.closedReason === "duplicate" ? W.STATUS.closedDuplicate() : look ? W.LOOK_STATUS.closedWrittenOff(look) : W.STATUS.closedWrittenOff(),
+      );
     if (e.status === "settled") return done(universityPaid(e.bills) ? W.STATUS.settled() : W.STATUS.nothingLeft());
     const checking = e.bills.filter((b) => toCheck.has(b.id));
     if (checking.length) {
       const one = checking.length === 1 ? { amount: checking[0]!.amount, ref: checking[0]!.reference } : null;
-      return { glyph: "file", tone: "c-low", ...W.STATUS.check(checking.length, one), main: { kind: "check", href: checkHref(checking[0]!)! } };
+      return { glyph: "file", tone: "c-low", ...(look ? W.LOOK_STATUS.check(checking.length, one, look) : W.STATUS.check(checking.length, one)), main: { kind: "check", href: checkHref(checking[0]!)! } };
     }
     const reason = e.reason?.code ?? null;
-    if (e.reason?.code === "mismatch") return { glyph: "low", tone: "c-low", ...W.STATUS.mismatch(e.reason.amount), main: e.reason.amount.paise < 0 ? { kind: "correct" } : null };
+    if (e.reason?.code === "mismatch") return { glyph: "low", tone: "c-low", ...(look ? W.LOOK_STATUS.mismatch(e.reason.amount, look) : W.STATUS.mismatch(e.reason.amount)), main: e.reason.amount.paise < 0 ? { kind: "correct" } : null };
     if (reason === "refund_owed") {
       const r = e.refunds.find((x) => x.status === "expected");
-      if (r) return { glyph: "age", tone: "c-low", ...W.STATUS.refund(r.amount, name), main: { kind: "refund", refundId: r.id, amount: r.amount } };
+      if (r) return { glyph: "age", tone: "c-low", ...(look ? W.LOOK_STATUS.refund(r.amount, name) : W.STATUS.refund(r.amount, name)), main: { kind: "refund", refundId: r.id, amount: r.amount } };
     }
     if (reason === "awaiting_goods" || reason === "bill_missing") {
       // Until "Add the bill" is built (owner question 5): Home's own words, and no main button.
       const waits = raw.home.waitingForInvoice.find((w) => w.expenseId === e.id)?.amount;
       const lead = HW.lead({ amount: waits?.paise ? waits : e.amount, whatFor: e.whatFor, payee: name });
-      return { glyph: "age", tone: late ? "c-low" : "c-i3", title: reason === "bill_missing" ? W.STATUS.needsBill : W.STATUS.notArrived, text: HW.NEED.invoiceWaiting(lead, waited).text, main: null };
+      return { glyph: "age", tone: late ? "c-low" : "c-i3", title: reason === "bill_missing" ? W.STATUS.needsBill : W.STATUS.notArrived, text: look ? W.LOOK_STATUS.waiting(waited) : HW.NEED.invoiceWaiting(lead, waited).text, main: null };
     }
-    if (reason === "ready_to_file") return done(W.STATUS.ready());
+    if (reason === "ready_to_file") return done(look ? W.LOOK_STATUS.ready() : W.STATUS.ready());
     if (reason === "in_claim") return done(W.STATUS.onClaim());
-    if (!e.amount) return { glyph: "low", tone: "c-low", ...HW.NEED.couldntRead([]), main: null };
-    return done(W.STATUS.nothing());
+    if (!e.amount) return { glyph: "low", tone: "c-low", title: HW.NEED.couldntRead([]).title, text: look ? [W.NOTHING] : HW.NEED.couldntRead([]).text, main: null };
+    return done(look ? W.LOOK_STATUS.nothing(look) : W.STATUS.nothing());
   })();
   // "Claim the ₹20.00": the status's main button while the engine still takes it, when nothing else has the button
   const shortOf = e.refunds.find((r) => offers.short.includes(r.id));
@@ -203,7 +209,7 @@ export function paymentView(raw: Raw): PaymentView {
         : W.BILL_STATE.notArrived
       : checking
         ? W.BILL_STATE.toCheck
-        : ({ ready: W.BILL_STATE.ready, claimed: W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
+        : ({ ready: W.BILL_STATE.ready, claimed: W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: look ? W.BILL_STATE.lookMovedLine(look) : W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
     // "You claim ₹9,700.00, less the ₹1,800.00 refund.": only when the claim differs from the bill; the refund named when one is.
     const net = e.refunds.filter((r) => r.billId === b.id && r.reason === "partial" && r.claimAs !== "full");
     const differs = !toCome && !gone && b.claimable && b.amount && b.claimable.paise !== b.amount.paise;
@@ -219,7 +225,7 @@ export function paymentView(raw: Raw): PaymentView {
       amount: b.amount,
       state,
       fine: fine?.length ? fine : null,
-      claim: differs ? W.youClaim(b.claimable!, net.length === 1 ? net[0]!.amount : null) : null,
+      claim: differs ? (look ? W.theyClaim(look, b.claimable!, net.length === 1 ? net[0]!.amount : null) : W.youClaim(b.claimable!, net.length === 1 ? net[0]!.amount : null)) : null,
       limit: over,
       more: open ? moreOf(b) : [],
     };

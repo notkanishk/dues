@@ -15,6 +15,8 @@ import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money"
 import { act } from "./actions";
 import type { PayCommand, PayResult } from "./act";
 import { amountText, type BillRow, type CloseAsk, type More, type PaymentView, type RefundRow } from "./view";
+import { LookPlate } from "@/app/everyone/look";
+import * as EW from "@/app/everyone/words";
 import * as W from "./words";
 
 /** A preview that changes nothing beyond the command is followed at once with its fingerprint (Home's send). */
@@ -34,7 +36,18 @@ type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" }
 /** A bill row's result, held at the height of the block it replaces. */
 type RowHeld = { readonly at: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly height: number };
 
-export function Payment({ view }: { view: PaymentView }) {
+/** look: another person's payment, seen by an admin (everyone spec 25 Dec): a record with the look plate, never re-read by itself. */
+/** A look's status, a sentence per piece (POLISH S1): a line breaks at a full stop before it breaks inside one. */
+const sentences = (l: HW.Line): HW.Line[] => {
+  const out: HW.Part[][] = [[]];
+  for (const p of l) {
+    if (typeof p !== "string") out.at(-1)!.push(p);
+    else p.split(/(?<=\.) +/).forEach((b, i) => (i && out.push([]), b && out.at(-1)!.push(b)));
+  }
+  return out.filter((x) => x.length);
+};
+
+export function Payment({ view, look }: { view: PaymentView; look?: { readonly name: string } }) {
   const router = useRouter();
   const [open, setOpen] = useState<Open>(null);
   const [step, setStep] = useState<Step | null>(null);
@@ -62,12 +75,13 @@ export function Payment({ view }: { view: PaymentView }) {
 
   // Read the page again when the window regains focus, unless something is open or held (a deleted payment never: it is gone).
   useEffect(() => {
+    if (look) return; // a look records each read: it never reads again by itself
     const f = () => {
       if (!open && !step && !ask && !held && !rowHeld && !sheet && !closing) router.refresh();
     };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
-  }, [open, step, ask, held, rowHeld, sheet, closing, router]);
+  }, [open, step, ask, held, rowHeld, sheet, closing, router, look]);
 
   const close = useCallback(() => {
     setOpen(null);
@@ -333,6 +347,7 @@ export function Payment({ view }: { view: PaymentView }) {
         </header>
 
         <section className="hero" aria-labelledby="pt" onPointerLeave={(e) => e.pointerType === "mouse" && settle()}>
+          {look && <LookPlate whose={EW.LOOK.payment(look.name)} name={look.name} />}
           <h1 className="ptl" id="pt">
             <span className="sr">{W.spoken(view.online, view.ref)}</span>
             {view.payee ? <b>{view.payee}</b> : null}
@@ -379,7 +394,18 @@ export function Payment({ view }: { view: PaymentView }) {
                   <h2 className="hd">{s.title}</h2>
                 </div>
                 <p className="sen">
-                  <Say l={s.text} />
+                  {look ? (
+                    sentences(s.text).map((x, i) => (
+                      <span key={i}>
+                        {i ? " " : ""}
+                        <span className="s">
+                          <Say l={x} />
+                        </span>
+                      </span>
+                    ))
+                  ) : (
+                    <Say l={s.text} />
+                  )}
                 </p>
                 {controls && (
                   <div className="pacts">
@@ -466,6 +492,7 @@ export function Payment({ view }: { view: PaymentView }) {
                     key={r.key}
                     r={r}
                     link={controls}
+                    limitWhy={look ? W.LOOK_LIMIT_WHY(look.name) : HW.LIMIT.why}
                     more={controls && r.more.length ? { open: step?.at === r.key || ask?.at === r.key, onClick: (el) => toggleRow(r.key, "more", el) } : null}
                     block={controls ? rowBlock(r) : null}
                   />
@@ -500,7 +527,7 @@ export function Payment({ view }: { view: PaymentView }) {
           </div>
         </section>
 
-        <Foot home finished={!view.open} />
+        {look ? <Foot everyone="first" home /> : <Foot home finished={!view.open} />}
       </div>
 
       {sheet && (
@@ -553,7 +580,7 @@ export function Payment({ view }: { view: PaymentView }) {
   );
 }
 
-function BillItem({ r, link, more, block }: { r: BillRow; link: boolean; more: { open: boolean; onClick(el: HTMLElement): void } | null; block: ReactNode }) {
+function BillItem({ r, link, limitWhy, more, block }: { r: BillRow; link: boolean; limitWhy: string; more: { open: boolean; onClick(el: HTMLElement): void } | null; block: ReactNode }) {
   return (
     <div className={`br${more ? " hm" : ""}`} data-bill={r.key}>
       <G n={r.glyph} c={r.tone} />
@@ -585,7 +612,7 @@ function BillItem({ r, link, more, block }: { r: BillRow; link: boolean; more: {
       )}
       {r.limit && (
         <p className="bx low">
-          {HW.LIMIT.tag}. {HW.LIMIT.why}
+          {HW.LIMIT.tag}. {limitWhy}
         </p>
       )}
       <div className="bslot" id={`bs-${r.key}`} data-at={r.key}>

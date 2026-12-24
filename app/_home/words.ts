@@ -20,6 +20,9 @@ export const SIGN_OUT = "Sign out";
 /** Home's foot, and a finished payment's or claim's foot (finished spec, word sheet 34). */
 export const FINISHED = "Finished";
 export const FINISHED_FINE = "Payments and claims that are done";
+/** Home's foot for an admin, and a look's foot (everyone spec, word sheet 1). */
+export const EVERYONE = "Everyone";
+export const EVERYONE_FINE = "Other people's payments and claims";
 export const HOME = "Home";
 export const HOME_FINE = "Everything that needs you";
 
@@ -40,9 +43,9 @@ export const sentOn = (date: string) => `Sent ${date}`;
 export const sentFrom = (fund: string, bills: number) => `${fund}, ${bills} ${bills === 1 ? "bill" : "bills"}`;
 /** A Ready row's line (round 4 draft "5 bills: 1 to check, 2 need your answer."): how many bills, how many are not
  * confirmed yet, and how many can't be claimed until the person answers. */
-export const readyLine = (bills: number, toCheck: number, answer = 0) => {
-  // A count and its words never part at a wrap (no "2" left at a line end).
-  const why = [...(toCheck ? [`${toCheck}\u00a0to check`] : []), ...(answer ? [`${answer}\u00a0${answer === 1 ? "needs" : "need"} your answer`] : [])];
+export const readyLine = (bills: number, toCheck: number, answer = 0, whose = "your") => {
+  // A count and its words never part at a wrap (no "2" left at a line end). whose: "an" on the Everyone page (word sheet 46).
+  const why = [...(toCheck ? [`${toCheck}\u00a0to check`] : []), ...(answer ? [`${answer}\u00a0${answer === 1 ? "needs" : "need"} ${whose} answer`] : [])];
   return `${bills} ${bills === 1 ? "bill" : "bills"}${why.length ? `: ${why.join(", ")}` : ""}.`;
 };
 /** A Waiting row's line when some of the payment already has its bill (round 4 draft). */

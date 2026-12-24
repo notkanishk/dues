@@ -74,13 +74,17 @@ export type Raw = {
   readonly claim: { readonly id: string; readonly name: string | null; readonly total: Money | null; readonly lines: readonly ClaimLine[] };
   /** The fund's Ready file from the person's own Home lists (its draft is this claim); null once sent. */
   readonly file: ReadyFile | null;
-  readonly expenses: ReadonlyMap<string, ExpenseRead>;
+  /** Each line's payment, as much of it as a row shows (a look builds these from the claim's own read). */
+  readonly expenses: ReadonlyMap<string, LineExpense>;
+  /** Where a row's payment opens: its own page, or a look's (everyone spec 25 Dec). */
+  readonly paymentHref?: (ref: string) => string;
   readonly purposes: ReadonlyMap<string, string>;
   readonly naming: { readonly name: string; readonly previous: string | null } | null;
   readonly profile: ProfileFields;
   readonly linesDigest: string | null;
 };
 
+export type LineExpense = Pick<ExpenseRead, "reference" | "paidOn" | "vendor" | "payee" | "whatFor" | "purposeId"> & { readonly bills: readonly Pick<ExpenseRead["bills"][number], "id" | "reference" | "kind">[] };
 const ZERO: Money = { paise: 0, currency: "INR" };
 /** Bill checking, opened on this bill. */
 export const checkHref = (ref: string) => `/bills/review?bill=${encodeURIComponent(ref)}`;
@@ -96,7 +100,7 @@ export function claimView(raw: Raw): ClaimView {
     const e = raw.expenses.get(expenseId);
     const b = e?.bills.find((x) => x.id === billId);
     if (!e || !b) return [];
-    const href = `/payments/${e.reference}`;
+    const href = raw.paymentHref ? raw.paymentHref(e.reference) : `/payments/${e.reference}`;
     const block = blockReason ? blockOf(blockReason, href, b.reference) : null;
     return [{
       paidOn: e.paidOn ?? "",

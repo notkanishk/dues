@@ -19,19 +19,30 @@ export async function readPayment(books: Books, actor: Actor, ref: string, profi
   if (!id.ok) return null;
   const read = await books.expense(actor, id.id);
   if (!read.ok) return null;
+  return readPaymentView(books, actor, async () => read.expense, actor.claimantId, profile, now, null, opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense));
+}
+
+/**
+ * The page's view of one payment: the lists, funds and names around it, of its owner only, read first; then the payment
+ * itself (expense), last, so a look's audited read (everyone spec 25 Dec, fix round 2) is never recorded for a page that
+ * failed to render. null: expense found nothing. look: an admin's look at another's, with no offers.
+ */
+export async function readPaymentView(books: Books, actor: Actor, expense: () => Promise<ExpenseRead | null>, owner: string, profile: { readonly name: string; readonly timeZone: string }, now: Date, look: { readonly name: string } | null, offering: Offers | Promise<Offers> = NO_OFFERS): Promise<PaymentView | null> {
   const [home, funds, prompt, purposes, methods, offers] = await Promise.all([
-    books.home(actor, "own"),
+    books.home(actor, look ? "everyone" : "own"),
     books.funds(actor),
     books.prompt(actor),
     books.purposes(actor),
     books.paymentMethods(actor),
-    opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense),
+    offering,
   ]).then(([h, f, p, pu, m, o]) => [must(h), must(f).funds, must(p), must(pu).purposes, must(m).paymentMethods, o] as const);
   const { ok: _h, ...lists } = home;
   const { ok: _p, ...offered } = prompt;
-  // An admin's lists are everyone's (D6): the page keeps only the person's own.
-  const mine = <T extends { readonly claimantId: string }>(l: readonly T[]) => l.filter((x) => x.claimantId === actor.claimantId);
-  return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense: read.expense, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers });
+  // An admin's lists are everyone's (D6): the page keeps only the owner's.
+  const mine = <T extends { readonly claimantId: string }>(l: readonly T[]) => l.filter((x) => x.claimantId === owner);
+  const read = await expense();
+  if (!read) return null;
+  return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense: read, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers, ...(look ? { look } : {}) });
 }
 
 const PROBE = { paise: 1, currency: "INR" as const };

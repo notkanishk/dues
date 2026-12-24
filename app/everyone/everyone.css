@@ -1,0 +1,66 @@
+/* Everyone (everyone spec 25 Dec; proto private/ops/proto-everyone-25dec). Home's tokens, parts and rows (app/_home/home.css,
+ * loaded with it); here only what this page and its look plate add. The list under .evr; the plate (.lk) on the look pages.
+ * No motion: the chevron turns without a transition. */
+
+.evr .bar .brand { display: flex; align-items: center; gap: 8px; min-height: 36px; border-radius: 8px; }
+.evr .hero { padding: 0 20px; margin-top: 12px; }
+.evr .hero.nofld .hdr { margin-bottom: 6px; }
+.evr :is(.sen, .sub) { max-width: 440px; }
+.evr .sen { font: 400 14px/1.5 var(--f-t); color: var(--ink); text-wrap: balance; }
+.evr .sub { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 6px; text-wrap: balance; }
+.evr .sub + .sub { margin-top: 2px; }
+.evr .c-i2 { color: var(--ink-2); }
+.evr .srt { margin-left: auto; padding-left: 12px; text-align: right; }
+:is(.evr .sen, .lk .sen2, .pay .sen) .s { display: inline-block; } /* a sentence breaks at its full stop before it breaks inside */
+
+/* a person, and what opens under them */
+.evr .plate > * + * { border-top: 1px solid var(--divider); }
+.evr details > summary { list-style: none; cursor: pointer; }
+.evr details > summary::-webkit-details-marker { display: none; }
+.evr summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 12px; }
+.evr details[open] > summary > .g.chev { transform: rotate(90deg); }
+:is(.evr, .lk) .pr { display: grid; grid-template-columns: 44px minmax(0, 1fr) 16px; column-gap: 14px; padding: 14px 16px; align-items: center; }
+:is(.evr, .lk) .pr .pav { justify-self: center; }
+.evr .pr .l2 { text-wrap: balance; }
+.evr .pr > .g { color: var(--ink-3); }
+:is(.evr, .lk) .pav { width: 36px; height: 36px; border-radius: 50%; background: var(--tint); display: grid; place-items: center; font: 600 12.5px/1 var(--f-t); color: var(--ink-2); }
+.evr .gb > * { border-top: 1px solid var(--divider); }
+.evr .gl2 { display: flex; align-items: baseline; padding: 14px 16px 0 74px; font: 600 12.5px/1.4 var(--f-t); color: var(--ink-2); }
+.evr .gl2 .cnt { font-size: 12.5px; }
+.evr .gb > :is(.gl2 + *, .gnote, .gnote + *) { border-top: 0; }
+.evr .gnote { padding: 2px 16px 0 74px; }
+/* one text edge in the people plate: the seat column holds the avatar, a row's glyph and the days; every word starts after it */
+.evr .gb .nr { grid-template-columns: 44px minmax(0, 1fr); column-gap: 14px; }
+.evr .gb .nr.go { grid-template-columns: 44px minmax(0, 1fr) 16px; }
+.evr .gb .nr > .g:first-child { justify-self: center; }
+.evr .gb .rr { padding-left: 74px; }
+.evr .wr :is(.w2, .w3) > span { overflow: visible; white-space: normal; text-overflow: clip; } /* what-for wraps */
+.evr .rest { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 12px; text-wrap: pretty; }
+
+/* a document that belongs to nobody: its name at rest, Dues' own words when opened */
+.evr .nd .full { padding: 0 16px 14px 44px; font: 400 13px/1.45 var(--f-t); color: var(--ink-2); overflow-wrap: anywhere; }
+.evr .nd summary .fine { margin-top: 2px; }
+.evr .nd > summary.nr > .g:last-child { color: var(--ink-3); }
+
+/* the look plate: first in a look's head */
+.lk { max-width: 440px; margin-bottom: 24px; }
+.lk .pr { grid-template-columns: 44px minmax(0, 1fr); align-items: start; }
+.lk .l1 { font: 600 15px/1.35 var(--f-t); color: var(--ink); }
+.lk .l2 { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
+.clm .lk { margin: 12px 20px 12px; } /* a claim's head has no hero: the plate sits above its title line */
+
+/* ---------- laptop: Home's page and columns; People where Finished has Payments ---------- */
+@media (min-width: 1180px) {
+  .evr .page { grid-template-rows: auto auto 1fr auto; }
+  .evr .hero { grid-column: 1; grid-row: 2; padding: 36px 0 0; margin: 0; }
+  .evr .c1 { grid-column: 1; grid-row: 3; margin-top: 36px; max-width: 440px; }
+  .evr .c2 { grid-column: 2; grid-row: 2 / span 2; padding-top: 36px; }
+  .evr .foot { grid-row: 4; }
+  .evr .pr, .lk .pr { padding-inline: 20px; }
+  .evr :is(.gl2, .gnote) { padding-right: 20px; padding-left: 78px; }
+  .evr .gb .rr { padding-left: 78px; }
+  .evr .nd .full { padding: 0 20px 14px 48px; }
+  :is(.evr, .lk) .l1 { font-size: 14px; }
+  .clm .lk { grid-column: 1 / -1; margin: 36px 0 0; }
+  .evr .pr .l2 .c { display: inline-block; } /* a clause breaks at its comma (laptop only: at 390 whole clauses make three lines) */
+}

@@ -9,7 +9,7 @@ import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, returnedCopies, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
-import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices } from "./reminders";
+import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices, readyFigures } from "./reminders";
 import { formatRupees, type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
 import {
@@ -1055,8 +1055,9 @@ async function attentionSnapshots(q: NodePgDatabase, actor: Actor, view: View) {
     };
     return { claimantId, zone: zones.get(claimantId) ?? DEFAULT_TIME_ZONE, snapshot };
   });
-  return { snapshots, referenceOf: (id: string) => references.get(id)! };
+  return { snapshots, claimRows, referenceOf: (id: string) => references.get(id)! };
 }
+type Snapshots = Awaited<ReturnType<typeof attentionSnapshots>>;
 
 /**
  * A newer file's item as the Claimant reads it (NEWER_FILE_WORDS): the bill, what to do, and its choices; one Dues did
@@ -2117,10 +2118,120 @@ export function createBooks({ db, now, enqueue }: Deps) {
         total: money(row.totalPaise, row.currency) ?? view.total,
       },
       lines: view.lines.map((line) => {
-        const { state: expense, bills: expenseBills } = loaded.find((e) => e.state.id === line.expenseId)!;
+        const { state: expense, bills: expenseBills, row: paid } = loaded.find((e) => e.state.id === line.expenseId)!;
         const bill = expenseBills.find((b) => b.id === line.billId)!;
-        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId }, expense, bill };
+        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId }, expense, bill, expenseReference: paid.reference };
       }),
+    };
+  };
+
+  /** items' rules over one snapshot read (items; everyone reads the same snapshot for its lists too). */
+  const itemsOver = async (actor: Actor, now: Date, view: View, { snapshots, referenceOf }: Snapshots) => {
+    // ponytail: openWarnings reads every Claimant's open Bills and every Ledger line on each call; index by amount and number
+    // form if it slows. sharedBills reads only what the shown Bills could match.
+    const { warnings, claimNames, onClaim } = await openWarnings(db);
+    const billIds = snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id)));
+    const shared = await sharedBills(db, billIds);
+    const returned = await returnedCopies(db, billIds);
+    const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
+    const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
+    const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
+    const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
+    const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
+      // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
+      attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
+        item.rule === "needs_description"
+          ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
+          : item.rule === "possible_duplicate"
+            ? item.otherClaimantId === claimantId
+              ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
+              : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
+                {
+                  rule: item.rule,
+                  title: item.title,
+                  billId: item.billId,
+                  otherId: item.otherId,
+                  claimantId,
+                  reference: referenceOf(item.billId),
+                  [claimNames.has(item.otherId) || onClaim.has(item.otherId) ? "claimedBy" : "heldBy"]: names.get(item.otherClaimantId) ?? null,
+                }
+            : item.rule === "link_as_payback"
+              ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
+                // id or state of theirs. The commands name the Actor's own Bill or Expense.
+                { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
+              : item.rule === "paid_you_back"
+                ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
+                  // because they offered; the vendor is this Claimant's own.
+                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
+                : item.rule === "same_payment"
+                  ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
+                  : item.rule === "newer_file"
+                    ? newerFileItem(item, claimantId, referenceOf(item.billId), referenceOf)
+                    : item.rule === "shared_returned"
+                    ? // Who returned it by name only, never their id or bill (PB4); the bill named is this Claimant's own.
+                      { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), returnedBy: names.get(item.returnedBy) ?? null, text: shareWords.returned(names.get(item.returnedBy) ?? null, referenceOf(item.billId)) }
+                    : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
+      ),
+    );
+    // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
+    const everyone = isAdmin(viewer(actor, view));
+    // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
+    const problems = everyone
+      ? await db
+          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
+          .from(documentProblems)
+          .leftJoin(bills, eq(bills.id, documentProblems.billId))
+          .leftJoin(expenses, eq(expenses.id, bills.expenseId))
+          .leftJoin(claimantsTable, eq(claimantsTable.id, documentProblems.claimantId))
+          .orderBy(documentProblems.paperlessId)
+      : [];
+    // One item while the reader is signed out (owner H3): it stands for every document waiting on it, which stay
+    // recorded for the sweep at sign-in but are not listed one by one. ponytail: Dues learns of a sign-out only when a
+    // read is refused, so with nothing to read, no item; a periodic `dues-claude-status` check would show it sooner.
+    const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
+    // bill_id is set only for the same file twice (documentHeldBy), and follows the holding Bill through a withdraw.
+    const notTaken = problems
+      .filter((p) => !(signedOut && p.reason === SIGNED_OUT))
+      .map((p) => ({
+        rule: "document_not_taken" as const,
+        ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true }, name: p.name }),
+        paperlessId: p.paperlessId,
+        since: p.since,
+        claimantId: null,
+      }));
+    const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];
+    // A newer file Dues would not swap in, its Bill on a sent or paid Claim, or would not use (owner P13): an admin is
+    // told too, by name.
+    const kept = everyone ? items.flatMap((i) => (i.rule === "newer_file" && (i.claim !== "none" || i.refused) ? [i] : [])) : [];
+    const keptNames = kept.length ? new Map((await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, kept.map((i) => i.claimantId)))).map((r) => [r.id, r.name])) : new Map<string, string>();
+    const adminKept = kept.map((i) => {
+      const [bill, name] = [billWords(i.reference, i.amount), keptNames.get(i.claimantId)!]; // every item's Claimant has a row
+      const words = i.refused ? NEWER_FILE_WORDS.adminRefused(bill, i.paperlessId, name, i.refused.why) : NEWER_FILE_WORDS.admin(bill, i.paperlessId, name);
+      return { rule: "newer_file_kept" as const, ...words, billId: i.billId, paperlessId: i.paperlessId, claimantId: null };
+    });
+    return [...items, ...reader, ...notTaken, ...adminKept];
+  };
+
+  /** Home's three lists over one snapshot read: per Claimant (lists) and as home returns them (read). */
+  const homeOver = async ({ snapshots, referenceOf }: Snapshots) => {
+    // One duplicatesOf for every Claimant shown: two reads, however many Claimants the Everyone view holds.
+    const blocked = await fileBlockers(db, snapshots.map(({ snapshot }) => snapshot.expenses));
+    const lists = snapshots.map(({ claimantId, snapshot }) => ({ claimantId, ...homeLists({ ...snapshot, ...blocked }) }));
+    return {
+      lists,
+      read: {
+        waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),
+        readyToFile: lists.flatMap((l) =>
+          l.readyToFile.map((f) => ({
+            ...f,
+            claimantId: l.claimantId,
+            bills: f.bills.map((b) => ({ ...b, reference: referenceOf(b.billId) })),
+            draft: f.draft && { ...f.draft, label: referenceOf(f.draft.claimId), bills: f.draft.billIds.map((billId) => ({ billId, reference: referenceOf(billId) })) },
+          })),
+        ),
+        filedAwaitingMoney: lists.flatMap((l) => l.filedAwaitingMoney.map((c) => ({ ...c, claimantId: l.claimantId, label: referenceOf(c.claimId) }))),
+        toCheck: lists.flatMap((l) => l.toCheck),
+      },
     };
   };
 
@@ -2421,9 +2532,11 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ok: true as const,
         claim: {
           ...claim,
-          lines: lines.map(({ line, expense, bill }) => ({
+          lines: lines.map(({ line, expense, bill, expenseReference }) => ({
             ...line,
             reference: bill.reference,
+            expenseReference,
+            expenseVendor: expense.vendor ?? null,
             description: bill.description ?? null,
             billNo: bill.billNo,
             billDate: bill.billDate,
@@ -2518,6 +2631,65 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
+     * The Everyone page (everyone spec 25 Dec, §4): an admin by session only (anyone else is forbidden). Every OTHER Claimant
+     * with a payment or a Claim, with their attention items and Home's three lists, and the items that belong to no Claimant
+     * yet, from ONE snapshot read. Writes no Read entry: nothing is opened here, so a row's words come from the snapshot,
+     * never from expense or claim (which record a look). Never the admin's own rows, never an Advance, nothing finished.
+     * pay: the payment a row names (a bill's row: the payment holding the bill); billAmount: the bill's own; could: a Check's
+     * other payments by their References. All for the words.
+     */
+    async everyone(actor: Actor, now: Date) {
+      if (!mayEnter(actor) || !isAdmin(actor)) return forbidden;
+      const snap = await attentionSnapshots(db, actor, "everyone");
+      const others = snap.snapshots.filter((x) => x.claimantId !== actor.claimantId);
+      const [items, { lists }, fundRows, people] = await Promise.all([
+        itemsOver(actor, now, "everyone", snap),
+        homeOver(snap),
+        listFunds(db, actor, "settings"),
+        others.length ? db.select({ id: claimantsTable.id, name: claimantsTable.name, email: claimantsTable.email }).from(claimantsTable).where(inArray(claimantsTable.id, others.map((x) => x.claimantId))) : [],
+      ]);
+      const expenseOf = new Map(snap.snapshots.flatMap((x) => x.snapshot.expenses.map((e) => [e.id, e] as const)));
+      const billOf = new Map([...expenseOf.values()].flatMap((e) => e.bills.map((b) => [b.id, { expenseId: e.id, amount: b.amount }] as const)));
+      const pay = (id: string | undefined) => {
+        const e = id ? expenseOf.get(id) : undefined;
+        return e ? { draft: e.draft, reference: snap.referenceOf(e.id), amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee, paidOn: e.paidOn } : null;
+      };
+      const who = new Map(people.map((p) => [p.id, p]));
+      return {
+        ok: true as const,
+        people: others.map(({ claimantId, snapshot }) => {
+          const l = lists.find((x) => x.claimantId === claimantId)!;
+          const slice = { newIds: [], expenses: Object.fromEntries(snapshot.expenses.map((e) => [e.id, e])) };
+          return {
+            claimantId,
+            name: who.get(claimantId)?.name ?? "",
+            email: who.get(claimantId)?.email ?? "",
+            needs: items.flatMap((i) => {
+              if (i.claimantId !== claimantId) return [];
+              const bill = "billId" in i && typeof i.billId === "string" ? billOf.get(i.billId) : undefined;
+              const could = i.rule === "check_match" ? i.couldAlsoBe.map(snap.referenceOf) : [];
+              return [{ ...i, pay: pay("expenseId" in i && typeof i.expenseId === "string" ? i.expenseId : bill?.expenseId), billAmount: bill?.amount ?? null, could }];
+            }),
+            toCheck: l.toCheck.length,
+            waiting: l.waitingForInvoice.map((w) => {
+              const e = expenseOf.get(w.expenseId)!;
+              return { expenseId: e.id, reference: snap.referenceOf(e.id), payee: e.payee, vendor: e.vendor ?? null, whatFor: e.whatFor, fundId: e.fundId, paidOn: e.paidOn, paid: e.amount, waits: w.amount };
+            }),
+            ready: l.readyToFile.flatMap((f) => ((r) => (r.bills ? [{ fundId: f.fundId, ...r }] : []))(readyFigures(f))),
+            sent: l.filedAwaitingMoney.map(({ claimId }) => {
+              const row = snap.claimRows.find((r) => r.id === claimId)!;
+              // Its lines as readClaim derives them, from the snapshot already read; its total as stored once sent.
+              const view = claimView({ ...slice, claims: { [claimId]: claimStateOf(row) } }, claimId);
+              return { claimId, label: snap.referenceOf(claimId), fundId: row.fundId, bills: view?.lines.length ?? 0, total: money(row.totalPaise, row.currency) ?? view?.total ?? null, submittedOn: row.submittedOn };
+            }),
+          };
+        }),
+        nobody: items.filter((i) => i.claimantId === null),
+        funds: fundRows.map((f) => ({ id: f.id, name: f.name })),
+      };
+    },
+
+    /**
      * The attention list (reminders spec; design §8 `items(actor, now)`): every item whose condition holds at `now`, each
      * aged in its Claimant's zone and carrying that Claimant and the Reference of what it is about (the grouped Needs
      * description: each Expense's). The viewer's own; an admin by session sees every Claimant's (D6) only on the Everyone view
@@ -2528,90 +2700,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
      */
     async items(actor: Actor, now: Date, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
-      const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
-      // ponytail: openWarnings reads every Claimant's open Bills and every Ledger line on each call; index by amount and number
-      // form if it slows. sharedBills reads only what the shown Bills could match.
-      const { warnings, claimNames, onClaim } = await openWarnings(db);
-      const billIds = snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id)));
-      const shared = await sharedBills(db, billIds);
-      const returned = await returnedCopies(db, billIds);
-      const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
-      const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
-      const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
-      const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
-      const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
-        // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
-        attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
-          item.rule === "needs_description"
-            ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
-            : item.rule === "possible_duplicate"
-              ? item.otherClaimantId === claimantId
-                ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
-                : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
-                  {
-                    rule: item.rule,
-                    title: item.title,
-                    billId: item.billId,
-                    otherId: item.otherId,
-                    claimantId,
-                    reference: referenceOf(item.billId),
-                    [claimNames.has(item.otherId) || onClaim.has(item.otherId) ? "claimedBy" : "heldBy"]: names.get(item.otherClaimantId) ?? null,
-                  }
-              : item.rule === "link_as_payback"
-                ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
-                  // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
-                : item.rule === "paid_you_back"
-                  ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
-                    // because they offered; the vendor is this Claimant's own.
-                    { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
-                  : item.rule === "same_payment"
-                    ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
-                    : item.rule === "newer_file"
-                      ? newerFileItem(item, claimantId, referenceOf(item.billId), referenceOf)
-                      : item.rule === "shared_returned"
-                      ? // Who returned it by name only, never their id or bill (PB4); the bill named is this Claimant's own.
-                        { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), returnedBy: names.get(item.returnedBy) ?? null, text: shareWords.returned(names.get(item.returnedBy) ?? null, referenceOf(item.billId)) }
-                      : { ...item, claimantId, reference: referenceOf(subjectOf(item)) },
-        ),
-      );
-      // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
-      const everyone = isAdmin(viewer(actor, view));
-      // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
-      const problems = everyone
-        ? await db
-            .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
-            .from(documentProblems)
-            .leftJoin(bills, eq(bills.id, documentProblems.billId))
-            .leftJoin(expenses, eq(expenses.id, bills.expenseId))
-            .leftJoin(claimantsTable, eq(claimantsTable.id, documentProblems.claimantId))
-            .orderBy(documentProblems.paperlessId)
-        : [];
-      // One item while the reader is signed out (owner H3): it stands for every document waiting on it, which stay
-      // recorded for the sweep at sign-in but are not listed one by one. ponytail: Dues learns of a sign-out only when a
-      // read is refused, so with nothing to read, no item; a periodic `dues-claude-status` check would show it sooner.
-      const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
-      // bill_id is set only for the same file twice (documentHeldBy), and follows the holding Bill through a withdraw.
-      const notTaken = problems
-        .filter((p) => !(signedOut && p.reason === SIGNED_OUT))
-        .map((p) => ({
-          rule: "document_not_taken" as const,
-          ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true }, name: p.name }),
-          paperlessId: p.paperlessId,
-          since: p.since,
-          claimantId: null,
-        }));
-      const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];
-      // A newer file Dues would not swap in, its Bill on a sent or paid Claim, or would not use (owner P13): an admin is
-      // told too, by name.
-      const kept = everyone ? items.flatMap((i) => (i.rule === "newer_file" && (i.claim !== "none" || i.refused) ? [i] : [])) : [];
-      const keptNames = kept.length ? new Map((await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, kept.map((i) => i.claimantId)))).map((r) => [r.id, r.name])) : new Map<string, string>();
-      const adminKept = kept.map((i) => {
-        const [bill, name] = [billWords(i.reference, i.amount), keptNames.get(i.claimantId)!]; // every item's Claimant has a row
-        const words = i.refused ? NEWER_FILE_WORDS.adminRefused(bill, i.paperlessId, name, i.refused.why) : NEWER_FILE_WORDS.admin(bill, i.paperlessId, name);
-        return { rule: "newer_file_kept" as const, ...words, billId: i.billId, paperlessId: i.paperlessId, claimantId: null };
-      });
-      return { ok: true as const, items: [...items, ...reader, ...notTaken, ...adminKept] };
+      return { ok: true as const, items: await itemsOver(actor, now, view, await attentionSnapshots(db, actor, view)) };
     },
 
     /**
@@ -2702,24 +2791,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
      */
     async home(actor: Actor, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
-      const { snapshots, referenceOf } = await attentionSnapshots(db, actor, view);
-      // One duplicatesOf for every Claimant shown: two reads, however many Claimants the Everyone view holds.
-      const blocked = await fileBlockers(db, snapshots.map(({ snapshot }) => snapshot.expenses));
-      const lists = snapshots.map(({ claimantId, snapshot }) => ({ claimantId, ...homeLists({ ...snapshot, ...blocked }) }));
-      return {
-        ok: true as const,
-        waitingForInvoice: lists.flatMap((l) => l.waitingForInvoice.map((w) => ({ ...w, claimantId: l.claimantId, reference: referenceOf(w.expenseId) }))),
-        readyToFile: lists.flatMap((l) =>
-          l.readyToFile.map((f) => ({
-            ...f,
-            claimantId: l.claimantId,
-            bills: f.bills.map((b) => ({ ...b, reference: referenceOf(b.billId) })),
-            draft: f.draft && { ...f.draft, label: referenceOf(f.draft.claimId), bills: f.draft.billIds.map((billId) => ({ billId, reference: referenceOf(billId) })) },
-          })),
-        ),
-        filedAwaitingMoney: lists.flatMap((l) => l.filedAwaitingMoney.map((c) => ({ ...c, claimantId: l.claimantId, label: referenceOf(c.claimId) }))),
-        toCheck: lists.flatMap((l) => l.toCheck),
-      };
+      return { ok: true as const, ...(await homeOver(await attentionSnapshots(db, actor, view))).read };
     },
 
     /**
@@ -2736,6 +2808,17 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
+     * A look at another person's payment (everyone spec 25 Dec): any live, confirmed Expense by its Reference, for an admin by session
+     * only; its id and owner, or not_found. Records nothing: the look page's one audited read is books.expense after it.
+     */
+    async anyExpenseId(actor: Actor, reference: string) {
+      if (!mayEnter(actor) || !isAdmin(actor)) return forbidden;
+      // a draft is not confirmed yet: not found, as an unsent claim is (spec Q11)
+      const [row] = await db.select({ id: expenses.id, claimantId: expenses.claimantId }).from(expenses).where(and(eq(expenses.reference, reference), live, eq(expenses.draft, false)));
+      return row ? { ok: true as const, id: row.id, claimantId: row.claimantId } : notFound;
+    },
+
+    /**
      * One Expense with its Bills; status, Open amount, why it is open and Bill status derived on read (design D3).
      * withDeleted: a deleted one too (status "deleted"), so a page can name what its Delete did.
      */
@@ -2745,7 +2828,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!found) return notFound;
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);
-      await auditRead(actor, "expense", row);
       // Closed as "paid back by" the paying Claimant: named, nothing else of their Payback (paybacks "Link confirmed").
       const [paidBackBy] = row.paidBackBy
         ? await db.select({ name: claimantsTable.name }).from(expenses).innerJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId)).where(eq(expenses.id, row.paidBackBy))
@@ -2756,6 +2838,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .from(expenses)
         .where(and(eq(expenses.duplicateOf, row.id), isNotNull(expenses.notes)))
         .orderBy(expenses.id);
+      await auditRead(actor, "expense", row); // after every other read: a read that throws records no look
       return {
         ok: true as const,
         expense: {

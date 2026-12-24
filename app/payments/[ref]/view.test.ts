@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import { type BillRow, paymentView, type Raw } from "./view";
+import * as W from "./words";
 
 // Payment spec tests 1, 3, 8, 9 and 10, and the brief's bill-to-come words, on the page as data. Fictional shops and money.
 const rs = (rupees: number) => ({ paise: Math.round(rupees * 100), currency: "INR" as const });
@@ -148,5 +149,46 @@ describe("Details", () => {
       { label: "Order number", value: "402-7712345-9911", mono: true },
     ]);
     expect(v.edit).toMatchObject({ methods: [{ id: "m-1", name: "UPI" }], funds: [{ id: "f-1", name: "Makerspace · Advance" }], purpose: { id: "p-1", name: "O-week" } });
+  });
+});
+
+// A look at another person's payment (everyone spec 25 Dec, word rows 64 to 74; fix round 2, items 5, 6 and 8): Mickey Mouse is
+// the person, in the third person; every status ends "Nothing for you to do."; the person's own page is unchanged.
+describe("a look", () => {
+  const look = (e: ExpenseRead, toCheck: string[] = []) => paymentView(raw(e, toCheck, { look: { name: "Mickey Mouse" } }));
+  const said = (e: ExpenseRead, toCheck: string[] = []) => ((s) => `${s.title} · ${HW.plain(s.text)}`)(look(e, toCheck).status);
+
+  it("item 8: mismatch, either way, names the person", () => {
+    expect(said(expense({ reason: { code: "mismatch", amount: rs(100) } }))).toBe("Doesn't add up by ₹100.00 · ₹100.00 of what Mickey Mouse paid has no bill or refund. Nothing for you to do.");
+    expect(said(expense({ reason: { code: "mismatch", amount: rs(-100) } }))).toMatch(/· The bills come to ₹100\.00 more than Mickey Mouse paid\. Nothing for you to do\.$/);
+  });
+
+  it("item 8: a refund to come asks nothing of the admin", () => {
+    const refund = { id: "r-1", amount: rs(1800), status: "expected", billId: "431", reason: "partial", claimAs: "net" };
+    expect(said(expense({ reason: { code: "refund_owed" }, refunds: [refund] }))).toBe("Refund to come · ₹1,800.00 is coming back from Acme Online. Nothing for you to do.");
+  });
+
+  it("items 5 and 8: bills to check are a state, not an order, and the person confirms them", () => {
+    const one = [bill("436", { confirmed: false })];
+    expect(said(expense({ bills: one }), ["436"])).toBe("1 bill to check · ₹2,100.00 on bill B-436 is what Dues read. Mickey Mouse confirms it before the bill can be claimed. Nothing for you to do.");
+    const three = ["436", "437", "438"].map((id) => bill(id, { confirmed: false, amount: null }));
+    expect(said(expense({ bills: three }), ["436", "437", "438"])).toBe("3 bills to check · Dues read 3 bills on this payment. Mickey Mouse confirms what it read before they can be claimed. Nothing for you to do.");
+    expect(status(expense({ bills: three }), ["436", "437", "438"]).title).toBe("Check 3 bills"); // own page unchanged
+  });
+
+  it("item 8: closed, written off or paid back, names the person", () => {
+    const closed = (more: Record<string, unknown>) => said(expense({ status: "closed", reason: null, ...more }));
+    expect(closed({ closedReason: "written_off" })).toBe("Closed · Mickey Mouse closed it without claiming the rest. Nothing for you to do.");
+    expect(closed({ paidBackBy: "Goofy", closedReason: "paid_back" })).toBe("Closed · Goofy paid Mickey Mouse back, so this payment is closed. Nothing for you to do.");
+  });
+
+  it("item 5: a bill in money moved here names who moved it; the own page keeps 'you'", () => {
+    const e = expense({ bills: [bill("442", { status: "claimed_on_moved_line" })] });
+    expect(look(e).rows.filter((r): r is BillRow => r.kind === "bill")[0]!.state).toBe("Included in money Mickey Mouse moved here.");
+    expect(bills(e)[0]!.state).toBe("Included in money you moved here.");
+  });
+
+  it("item 6: the bill limit's why on a look is its own sentence", () => {
+    expect(W.LOOK_LIMIT_WHY("Mickey Mouse")).toBe("Finance usually turns down a single bill this large. Mickey Mouse can still claim it.");
   });
 });

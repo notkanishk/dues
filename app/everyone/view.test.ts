@@ -1,0 +1,147 @@
+// The Everyone page as data (everyone spec 25 Dec, tests 6, 7, 9 and the states): order, every word, which rows link.
+import { describe, expect, it } from "vitest";
+import { plain } from "@/app/_home/words";
+import { everyoneView, type Raw } from "./view";
+
+const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
+type Read = Raw["read"];
+type PersonRead = Read["people"][number];
+type Need = PersonRead["needs"][number];
+const person = (name: string, more: Partial<PersonRead> = {}): PersonRead => ({ claimantId: `c-${name}`, name, email: `${name.toLowerCase().replace(/\W/g, "")}@example.org`, needs: [], toCheck: 0, waiting: [], ready: [], sent: [], ...more });
+const pay = { draft: false, reference: "E-207", amount: rs(6400), whatFor: "Soldering stations", payee: "Sample Electronics", paidOn: "2026-12-09" };
+const need = (n: Record<string, unknown>) => ({ claimantId: "c-x", pay: null, billAmount: null, could: [], ...n }) as unknown as Need;
+const raw = (people: PersonRead[], nobody: Read["nobody"] = []): Raw => ({ name: "Daisy Duck", today: "2026-12-25", zone: "Asia/Kolkata", read: { people, nobody, funds: [{ id: "f-1", name: "Makerspace" }, { id: "f-2", name: "Travel grant" }] } });
+
+const mickey = person("Mickey Mouse", {
+  needs: [
+    need({ rule: "invoice_waiting", title: "Invoice waiting", expenseId: "e-207", days: 16, reference: "E-207", pay }),
+    need({ rule: "link_as_payback", title: "Link as payback?", billId: "b-431", reference: "B-431", heldBy: "Dexter", next: "mark_payback", pay: { ...pay, payee: "Sample Tools" }, billAmount: rs(2100) }),
+    need({ rule: "mismatch", title: "Mismatch", expenseId: "e-198", amount: rs(100), reference: "E-198", pay: { ...pay, reference: "E-198", payee: "Duckburg Components" } }),
+  ],
+  waiting: [
+    { expenseId: "e-213", reference: "E-213", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", paidOn: "2026-12-22", paid: rs(4870), waits: rs(2770) },
+    { expenseId: "e-207", reference: "E-207", payee: "Sample Electronics", vendor: null, whatFor: "Soldering stations", fundId: "f-1", paidOn: "2026-12-09", paid: rs(6400), waits: rs(6400) },
+  ],
+  ready: [{ fundId: "f-1", bills: 5, toCheck: 1, answer: 2, amount: rs(11530) }],
+  sent: [{ claimId: "c5", label: "2026/December1", fundId: "f-1", bills: 4, total: rs(8240), submittedOn: "2026-12-04" }],
+});
+
+describe("people", () => {
+  it("6: A to Z, case-insensitive; nothing open goes to one line; the sentence counts both", () => {
+    const v = everyoneView(raw([person("pluto"), mickey, person("Blossom", { sent: mickey.sent }), person("Goofy")]));
+    expect(v.people.map((p) => p.name)).toEqual(["Blossom", "Mickey Mouse"]);
+    expect(v.rest).toEqual(["Goofy", "pluto"]);
+    expect(v.sentence).toEqual(["2 people have something open.", "2 have nothing open."]);
+    expect(v.sub).toEqual(["Your own payments and claims are on Home.", "Someone with no payment and no claim yet is not listed."]);
+  });
+
+  it("18: the count line names only the parts that are not zero", () => {
+    const v = everyoneView(raw([mickey, person("Blossom", { sent: mickey.sent })]));
+    expect(v.people.map((p) => p.line)).toEqual(["1 sent.", "3 things need them, 2 waiting for a bill, 1 ready to claim, 1 sent."]);
+  });
+
+  it("the same name twice: each row carries its email; once, none", () => {
+    const v = everyoneView(raw([person("Dexter", { sent: mickey.sent }), { ...person("Dexter", { sent: mickey.sent }), claimantId: "c-2", email: "dexter2@example.org" }, mickey]));
+    expect(v.people.map((p) => p.email)).toEqual(["dexter@example.org", "dexter2@example.org", null]);
+  });
+
+  it("9: Waiting and Sent link to their look pages, longest wait first; Ready never links; needs link only the rows Home links", () => {
+    const p = everyoneView(raw([mickey])).people[0]!;
+    expect(p.waiting.map((w) => [w.href, w.days])).toEqual([["/everyone/payments/E-207", 16], ["/everyone/payments/E-213", 3]]);
+    expect(p.waiting[1]!.part && plain(p.waiting[1]!.part)).toBe("₹2,100.00 of ₹4,870.00 has its bill.");
+    expect(p.sent.map((s) => [s.href, s.days, s.line, s.on])).toEqual([["/everyone/claims/c5", 21, "Makerspace, 4 bills", "4 Dec"]]);
+    expect(p.ready).toEqual([{ key: "f-1", fund: "Makerspace", line: "5 bills: 1\u00a0to check, 2\u00a0need an answer.", amount: rs(11530) }]);
+    expect(p.needs.map((n) => [n.title, n.href])).toEqual([
+      ["Dexter has this bill too", null],
+      ["Doesn't add up", "/everyone/payments/E-198"],
+      ["Bill still missing", "/everyone/payments/E-207"],
+    ]);
+  });
+});
+
+describe("r2 item 7: Couldn't read links to its look only when the payment is confirmed", () => {
+  it("a confirmed payment links; a draft, by any row, stays plain", () => {
+    const rows = (draft: boolean) =>
+      everyoneView(raw([person("Mickey Mouse", { needs: [need({ rule: "couldnt_read", expenseId: "e-3", reference: "E-3", pay: { ...pay, draft } }), need({ rule: "mismatch", expenseId: "e-1", amount: rs(100), reference: "E-1", pay: { ...pay, draft } })] })])).people[0]!.needs.map((n) => [n.title, n.href]);
+    expect(rows(false)).toEqual([["Couldn't read the amount", "/everyone/payments/E-207"], ["Doesn't add up", "/everyone/payments/E-207"]]);
+    expect(rows(true)).toEqual([["Couldn't read the amount", null], ["Doesn't add up", null]]);
+  });
+});
+
+describe("7: words for another person", () => {
+  const nexts = ["offer", "waiting", "share_waiting", "mark_payback", "share_or_pick", "both_paybacks", "fix_expense", "payback_not_open", "picked", "say_share", "shares_too_much"];
+  const rules = [
+    need({ rule: "paid_you_back", billId: "b-1", reference: "B-1", paidBackBy: "Dexter", amount: rs(900), vendor: "Sample Tools" }),
+    need({ rule: "mismatch", expenseId: "e-1", amount: rs(100), reference: "E-1", pay }),
+    need({ rule: "mismatch", expenseId: "e-2", amount: rs(-100), reference: "E-2", pay }),
+    need({ rule: "couldnt_read", expenseId: "e-3", reference: "E-3", pay }),
+    need({ rule: "needs_description", expenseIds: ["e-1", "e-2", "e-3"], references: [] }),
+    need({ rule: "draft_waiting", expenseId: "e-4", reference: "E-220" }),
+    need({ rule: "goods_late", expenseId: "e-5", billId: "b-5", days: 16, reference: "E-5", pay, billAmount: rs(6400) }),
+    need({ rule: "refund_owed", expenseId: "e-6", refundId: "r-6", days: 9, reference: "R-6", pay }),
+    need({ rule: "claim_unpaid", claimId: "c-4", days: 34, reference: "2026/November2" }),
+    ...nexts.map((next) => need({ rule: "link_as_payback", billId: `b-${next}`, reference: "B-431", heldBy: "Dexter", next, takenOffDraft: true, left: rs(900), pay, billAmount: rs(2100) })),
+  ];
+  const v = everyoneView(raw([person("Mickey Mouse", { needs: rules, toCheck: 3 })]));
+  const rows = v.people[0]!.needs.map((n) => `${n.title} · ${plain(n.text)}`);
+
+  it("never says you or your", () => {
+    for (const r of rows) expect(r, r).not.toMatch(/\byou(r)?\b/i);
+  });
+
+  it("names the person where the sheet does", () => {
+    expect(rows).toContain("Did Dexter pay Mickey Mouse back? · ₹900.00 for Sample Tools. Only Mickey Mouse can answer.");
+    expect(rows).toContain("Doesn't add up · ₹100.00 of what Mickey Mouse paid Sample Electronics has no bill or refund.");
+    expect(rows).toContain("Doesn't add up · The bills come to ₹100.00 more than Mickey Mouse paid Sample Electronics.");
+    expect(rows).toContain("Couldn't read the amount · Sample Electronics, paid 9 Dec.");
+    expect(rows).toContain("3 payments don't say what they were for · Dues needs them for the claim form.");
+    expect(rows).toContain("A payment isn't confirmed · E-220 came in and isn't confirmed yet.");
+    expect(rows).toContain("Not arrived yet · ₹6,400.00 for Soldering stations, paid 16 days ago.");
+    expect(rows).toContain("Refund not back yet · Expected 9 days ago.");
+    expect(rows).toContain("No money yet for claim 2026/November2 · Sent 34 days ago.");
+    expect(rows).toContain("3 bills to check · Dues read 3 new bills. Mickey Mouse confirms what it read before they can be claimed.");
+    expect(rows).toContain("Dexter has this bill too · Bill B-431, ₹2,100.00 from Sample Electronics. Mickey Mouse paid Dexter back for it, and has not asked Dexter to confirm. It came off Mickey Mouse's next claim until this is sorted.");
+    expect(rows).toContain("Dexter has this bill too · Bill B-431, ₹2,100.00 from Sample Electronics. Mickey Mouse has not said how much of it they paid. ₹900.00 of the bill is left. It came off Mickey Mouse's next claim until this is sorted.");
+  });
+
+  it("keeps Home's order: questions, things to fix, late (longest first), waiting on someone", () => {
+    const titles = v.people[0]!.needs.map((n) => n.title);
+    expect(titles[0]).toBe("Did Dexter pay Mickey Mouse back?");
+    expect(titles.indexOf("No money yet for claim 2026/November2")).toBeLessThan(titles.indexOf("Not arrived yet"));
+    expect(titles.at(-1)).toBe("Dexter has this bill too");
+  });
+});
+
+describe("states", () => {
+  it("nobody else yet: the head only", () => {
+    const v = everyoneView(raw([]));
+    expect(v).toMatchObject({ empty: true, sentence: ["Nobody else has a payment or a claim yet.", "Nothing for you to do."], sub: ["Your own payments and claims are on Home."], people: [], rest: [] });
+  });
+
+  it("people but nothing open: the sentence says so and everyone is in the one line", () => {
+    const v = everyoneView(raw([person("Goofy"), person("Minnie Mouse")]));
+    expect(v.sentence).toEqual(["Nobody has anything open.", "Nothing for you to do."]);
+    expect(v.rest).toEqual(["Goofy", "Minnie Mouse"]);
+  });
+
+  it("belongs to nobody: the signed-out reader first, then documents oldest first, each with Dues' own words", () => {
+    const v = everyoneView(
+      raw(
+        [],
+        [
+          { rule: "document_not_taken", title: "Same file as bill B-431", text: "Paperless document #415 is the same file…", paperlessId: 415, since: new Date("2026-12-22T05:00:00Z"), claimantId: null },
+          { rule: "newer_file_kept", title: "Newer file for Mickey Mouse's bill B-418", text: "…", billId: "b-418", paperlessId: 420, claimantId: null },
+          { rule: "document_not_taken", title: "Couldn't take in Paperless document #412", text: "It has no owner in Paperless.", paperlessId: 412, since: new Date("2026-12-19T05:00:00Z"), claimantId: null },
+          { rule: "reader_signed_out", title: "The bill reader is signed out", text: "No documents are read…", claimantId: null },
+        ] as Read["nobody"],
+      ),
+    );
+    expect(v.empty).toBe(false);
+    expect(v.nobody.map((d) => [d.title, d.since, d.low])).toEqual([
+      ["The bill reader is signed out", null, true],
+      ["Couldn't take in Paperless document #412", "Since 19 Dec", false],
+      ["Same file as bill B-431", "Since 22 Dec", false],
+      ["Newer file for Mickey Mouse's bill B-418", null, false],
+    ]);
+  });
+});

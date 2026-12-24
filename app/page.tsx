@@ -2,6 +2,7 @@ import type { Viewport } from "next";
 import { Home } from "./_home/home";
 import { homeActor, loadHome } from "./_home/load";
 import * as W from "./_home/words";
+import { isAdmin } from "@/src/books/core";
 import "./_home/home.css";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +21,7 @@ export default async function HomePage() {
     console.error("home: load failed", e);
     return null;
   });
-  if (view) return <Home view={view} />;
+  if (view) return <Home view={view} everyone={isAdmin(actor)} />;
   return (
     <div className="home">
       <main className="page">
