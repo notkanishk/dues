@@ -122,7 +122,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           <G n="chev" c="chev" />
                         </summary>
                         <p className="full">{d.text}</p>
-                        {d.different !== null && <Different key={gen} d={d} paperlessId={d.different} />}
+                        {d.different !== null && <Different gen={gen} d={d} paperlessId={d.different} />}
                       </details>
                     ))}
                   </div>
@@ -197,7 +197,7 @@ function Rows({ p, gen }: { p: Person; gen: number }) {
           <Label text={W.needsName(p.name)} n={p.needs.length} />
           <p className="fine gnote">{W.answersOwn(p.name)}</p>
           {p.needs.map((n) => (
-            <Need n={n} key={`${n.key}:${gen}`} rowKey={`${p.key}|${n.key}`} />
+            <Need n={n} key={n.key} gen={gen} rowKey={`${p.key}|${n.key}`} />
           ))}
         </>
       )}
@@ -282,6 +282,14 @@ function Rows({ p, gen }: { p: Person; gen: number }) {
   );
 }
 
+/** A held result goes when the page lets results go (gen moves); a chooser open elsewhere stays as it is. */
+function useLetGo(gen: number, setDone: (d: null) => void) {
+  const first = useRef(gen);
+  useEffect(() => {
+    if (gen !== first.current) setDone(null);
+  }, [gen, setDone]);
+}
+
 /** Focus lands on a result once, when it appears (a stable ref callback, so a re-render never pulls focus back). */
 const focusOnce = (el: HTMLElement | null) => el?.focus({ preventScroll: true });
 /** A result in its row's place: the ok glyph and the lines, past tense, focusable so focus lands on what happened. */
@@ -299,7 +307,7 @@ const Result = ({ lines, rowKey }: { lines: readonly Line[]; rowKey: string }) =
 );
 
 /** A needs-row; on a bill several people hold, "Choose who claims" on its action line and the chooser under it. */
-function Need({ n, rowKey }: { n: NeedRow; rowKey: string }) {
+function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
   const page = useContext(PageCtx);
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -308,6 +316,7 @@ function Need({ n, rowKey }: { n: NeedRow; rowKey: string }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<readonly Line[] | null>(null);
+  useLetGo(gen, setDone);
   const c = n.choose;
 
   const close = () => {
@@ -410,13 +419,14 @@ function Need({ n, rowKey }: { n: NeedRow; rowKey: string }) {
 }
 
 /** "It's a different bill: add it" on a document refused as a bill its owner already claimed: Books' own words, asked first. */
-function Different({ d, paperlessId }: { d: Doc; paperlessId: number }) {
+function Different({ d, paperlessId, gen }: { d: Doc; paperlessId: number; gen: number }) {
   const page = useContext(PageCtx);
   const button = useRef<HTMLButtonElement>(null);
   const [changes, setChanges] = useState<readonly string[] | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<readonly Line[] | null>(null);
+  useLetGo(gen, setDone);
   const key = `nobody|${d.key}`;
   const close = () => {
     setChanges(null);

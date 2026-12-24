@@ -154,6 +154,20 @@ describe("the Everyone page", () => {
       expect(host.querySelector("[data-go]")).toBeNull();
     });
 
+    it("a result let go elsewhere (1.6 s on touch) leaves an open chooser open", async () => {
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })); // touch: no hover
+      const host = await mount(["c-mickey"], v());
+      await click(host.querySelector("[data-different]")!);
+      await click(host.querySelector(".nd [data-go]")!);
+      expect(host.querySelector(".nd .nr.res")).not.toBeNull();
+      await click(btn(host));
+      await run(async () => void (await new Promise((r) => setTimeout(r, 1800))));
+      expect(host.querySelector(".nd .nr.res")).toBeNull(); // the result went
+      expect(host.querySelector("fieldset")).not.toBeNull(); // the chooser stayed
+      expect(btn(host).getAttribute("aria-expanded")).toBe("true");
+      vi.unstubAllGlobals();
+    });
+
     it("It's a different bill: asks first (nothing changed), then adds it, saying what it did", async () => {
       const host = await mount([], v());
       const b = host.querySelector<HTMLButtonElement>("[data-different]")!;
