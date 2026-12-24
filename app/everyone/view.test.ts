@@ -8,7 +8,7 @@ type Read = Raw["read"];
 type PersonRead = Read["people"][number];
 type Need = PersonRead["needs"][number];
 const person = (name: string, more: Partial<PersonRead> = {}): PersonRead => ({ claimantId: `c-${name}`, name, email: `${name.toLowerCase().replace(/\W/g, "")}@example.org`, needs: [], toCheck: 0, waiting: [], ready: [], sent: [], ...more });
-const pay = { reference: "E-207", amount: rs(6400), whatFor: "Soldering stations", payee: "Sample Electronics", paidOn: "2026-12-09" };
+const pay = { draft: false, reference: "E-207", amount: rs(6400), whatFor: "Soldering stations", payee: "Sample Electronics", paidOn: "2026-12-09" };
 const need = (n: Record<string, unknown>) => ({ claimantId: "c-x", pay: null, billAmount: null, could: [], ...n }) as unknown as Need;
 const raw = (people: PersonRead[], nobody: Read["nobody"] = []): Raw => ({ name: "Daisy Duck", today: "2026-12-25", zone: "Asia/Kolkata", read: { people, nobody, funds: [{ id: "f-1", name: "Makerspace" }, { id: "f-2", name: "Travel grant" }] } });
 
@@ -56,6 +56,15 @@ describe("people", () => {
       ["Doesn't add up", "/everyone/payments/E-198"],
       ["Bill still missing", "/everyone/payments/E-207"],
     ]);
+  });
+});
+
+describe("r2 item 7: Couldn't read links to its look only when the payment is confirmed", () => {
+  it("a confirmed payment links; a draft, by any row, stays plain", () => {
+    const rows = (draft: boolean) =>
+      everyoneView(raw([person("Mickey Mouse", { needs: [need({ rule: "couldnt_read", expenseId: "e-3", reference: "E-3", pay: { ...pay, draft } }), need({ rule: "mismatch", expenseId: "e-1", amount: rs(100), reference: "E-1", pay: { ...pay, draft } })] })])).people[0]!.needs.map((n) => [n.title, n.href]);
+    expect(rows(false)).toEqual([["Couldn't read the amount", "/everyone/payments/E-207"], ["Doesn't add up", "/everyone/payments/E-207"]]);
+    expect(rows(true)).toEqual([["Couldn't read the amount", null], ["Doesn't add up", null]]);
   });
 });
 

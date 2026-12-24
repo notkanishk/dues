@@ -62,7 +62,7 @@ function needsOf(p: PersonRead): NeedRow[] {
     .flatMap((i): (NeedRow & { group: Group; days: number })[] => {
       const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: HW.Line }, href: string | null = null, d = 0) => [{ key: `${i.rule}:${key}`, group, glyph, title: w.title, text: w.text, href, days: d }];
       const pay = i.pay;
-      const payHref = pay ? lookPayment(pay.reference) : null;
+      const payHref = pay && !pay.draft ? lookPayment(pay.reference) : null; // a draft has no look (spec Q11): its rows stay plain
       const lead = (amount: Money | null) => HW.lead(pay && { amount: amount ?? pay.amount, whatFor: pay.whatFor, payee: pay.payee });
       switch (i.rule) {
         case "paid_you_back":
@@ -103,7 +103,7 @@ function needsOf(p: PersonRead): NeedRow[] {
         case "mismatch":
           return row(i.expenseId, "fix", "low", W.NEED.mismatch(n, i.amount, pay?.payee ?? null), payHref);
         case "couldnt_read":
-          return row(i.expenseId, "fix", "low", W.NEED.couldntRead(pay?.payee ? [`${pay.payee}${pay.paidOn ? `, paid ${shortDate(pay.paidOn)}` : ""}`] : []));
+          return row(i.expenseId, "fix", "low", W.NEED.couldntRead(pay?.payee ? [`${pay.payee}${pay.paidOn ? `, paid ${shortDate(pay.paidOn)}` : ""}`] : []), payHref);
         case "needs_description":
           return row("all", "fix", "low", W.NEED.needsDescription(i.expenseIds.length));
         case "draft_waiting":

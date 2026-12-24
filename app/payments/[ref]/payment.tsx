@@ -37,6 +37,16 @@ type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" }
 type RowHeld = { readonly at: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly height: number };
 
 /** look: another person's payment, seen by an admin (everyone spec 25 Dec): a record with the look plate, never re-read by itself. */
+/** A look's status, a sentence per piece (POLISH S1): a line breaks at a full stop before it breaks inside one. */
+const sentences = (l: HW.Line): HW.Line[] => {
+  const out: HW.Part[][] = [[]];
+  for (const p of l) {
+    if (typeof p !== "string") out.at(-1)!.push(p);
+    else p.split(/(?<=\.) +/).forEach((b, i) => (i && out.push([]), b && out.at(-1)!.push(b)));
+  }
+  return out.filter((x) => x.length);
+};
+
 export function Payment({ view, look }: { view: PaymentView; look?: { readonly name: string } }) {
   const router = useRouter();
   const [open, setOpen] = useState<Open>(null);
@@ -384,7 +394,18 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                   <h2 className="hd">{s.title}</h2>
                 </div>
                 <p className="sen">
-                  <Say l={s.text} />
+                  {look ? (
+                    sentences(s.text).map((x, i) => (
+                      <span key={i}>
+                        {i ? " " : ""}
+                        <span className="s">
+                          <Say l={x} />
+                        </span>
+                      </span>
+                    ))
+                  ) : (
+                    <Say l={s.text} />
+                  )}
                 </p>
                 {controls && (
                   <div className="pacts">
@@ -471,7 +492,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                     key={r.key}
                     r={r}
                     link={controls}
-                    limitWhy={look ? W.lookLimitWhy(look.name) : HW.LIMIT.why}
+                    limitWhy={look ? W.LOOK_LIMIT_WHY(look.name) : HW.LIMIT.why}
                     more={controls && r.more.length ? { open: step?.at === r.key || ask?.at === r.key, onClick: (el) => toggleRow(r.key, "more", el) } : null}
                     block={controls ? rowBlock(r) : null}
                   />

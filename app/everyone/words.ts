@@ -85,6 +85,8 @@ export const LOOK = {
   claim: (name: string) => `${name}'s claim`,
   looking: ["You are looking.", "Nothing here can be changed."],
   recorded: "Dues recorded that you looked.",
+  /** A sent claim's last step on a look (POLISH M3): Home's own words for the state, never the person's button. */
+  noMoney: "No money yet",
 };
 
 // ---- Not an admin (row 73) ----

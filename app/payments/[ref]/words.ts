@@ -1,7 +1,7 @@
 // Every string of one payment's page (payment spec 23 Dec; word sheet WORDS-22dec by number where it has one, else the
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
-import { amountPart, LIMIT, type Line, NOTHING, refPart } from "../../_home/words";
+import { amountPart, type Line, NOTHING, refPart } from "../../_home/words";
 
 export { amountPart, refPart, NOTHING };
 
@@ -54,7 +54,7 @@ export const LOOK_STATUS = {
   closedPaidBack: (by: string, n: string) => ({ title: "Closed", text: [`${by} paid ${n} back, so this payment is closed. ${NOTHING}`] as Line }),
   closedWrittenOff: (n: string) => ({ title: "Closed", text: [`${n} closed it without claiming the rest. ${NOTHING}`] as Line }),
   check: (count: number, one: { amount: Money | null; ref: string } | null, n: string) => ({
-    title: STATUS.check(count, one).title,
+    title: `${count} ${count === 1 ? "bill" : "bills"} to check`, // a state, not an order (fix round 2)
     text: (one
       ? [...(one.amount ? [amountPart(one.amount), " on bill "] : ["Bill "]), refPart(one.ref), ` is what Dues read. ${n} confirms it before the bill can be claimed. ${NOTHING}`]
       : [`Dues read ${count} bills on this payment. ${n} confirms what it read before they can be claimed. ${NOTHING}`]) as Line,
@@ -72,7 +72,7 @@ export const LOOK_STATUS = {
   nothing: (n: string) => ({ title: `Nothing needs ${n}`, text: [NOTHING] as Line }),
 };
 /** The Bill limit's why on a look (everyone spec 25 Dec): bill review's own warning, the person named instead of "you". */
-export const lookLimitWhy = (n: string) => LIMIT.why.replace("You can", `${n} can`);
+export const LOOK_LIMIT_WHY = (n: string) => `Finance usually turns down a single bill this large. ${n} can still claim it.`;
 export const MAIN = { check: "Check the bill", correct: "Correct what you paid", refund: "Refund received" };
 export const MORE = "More";
 
@@ -95,6 +95,8 @@ export const BILL_STATE = {
   // FUNCTIONAL W2.9 (N9, N13); word sheet #22, #23 name the bill or the money when the read gives them: it does not yet.
   covered: "Included in another bill.",
   movedLine: "Included in money you moved here.",
+  /** The same on a look: who moved it, by name (fix round 2). */
+  lookMovedLine: (n: string) => `Included in money ${n} moved here.`,
 };
 export const billFine = (no: string | null, date: string | null): Line => [...(no ? ["No. ", refPart(no)] : []), ...(no && date ? [", "] : []), ...(date ? [short(date)] : [])];
 /** A bill's claim line on a look: "N claims ₹2,100.00, less the ₹480.00 refund." (word sheet 72). */

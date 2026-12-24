@@ -2652,7 +2652,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const billOf = new Map([...expenseOf.values()].flatMap((e) => e.bills.map((b) => [b.id, { expenseId: e.id, amount: b.amount }] as const)));
       const pay = (id: string | undefined) => {
         const e = id ? expenseOf.get(id) : undefined;
-        return e ? { reference: snap.referenceOf(e.id), amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee, paidOn: e.paidOn } : null;
+        return e ? { draft: e.draft, reference: snap.referenceOf(e.id), amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee, paidOn: e.paidOn } : null;
       };
       const who = new Map(people.map((p) => [p.id, p]));
       return {
@@ -2808,12 +2808,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
     },
 
     /**
-     * A look at another person's payment (everyone spec 25 Dec): any live Expense by its Reference, for an admin by session
+     * A look at another person's payment (everyone spec 25 Dec): any live, confirmed Expense by its Reference, for an admin by session
      * only; its id and owner, or not_found. Records nothing: the look page's one audited read is books.expense after it.
      */
     async anyExpenseId(actor: Actor, reference: string) {
       if (!mayEnter(actor) || !isAdmin(actor)) return forbidden;
-      const [row] = await db.select({ id: expenses.id, claimantId: expenses.claimantId }).from(expenses).where(and(eq(expenses.reference, reference), live));
+      // a draft is not confirmed yet: not found, as an unsent claim is (spec Q11)
+      const [row] = await db.select({ id: expenses.id, claimantId: expenses.claimantId }).from(expenses).where(and(eq(expenses.reference, reference), live, eq(expenses.draft, false)));
       return row ? { ok: true as const, id: row.id, claimantId: row.claimantId } : notFound;
     },
 
@@ -2827,7 +2828,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!found) return notFound;
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);
-      await auditRead(actor, "expense", row);
       // Closed as "paid back by" the paying Claimant: named, nothing else of their Payback (paybacks "Link confirmed").
       const [paidBackBy] = row.paidBackBy
         ? await db.select({ name: claimantsTable.name }).from(expenses).innerJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId)).where(eq(expenses.id, row.paidBackBy))
@@ -2838,6 +2838,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .from(expenses)
         .where(and(eq(expenses.duplicateOf, row.id), isNotNull(expenses.notes)))
         .orderBy(expenses.id);
+      await auditRead(actor, "expense", row); // after every other read: a read that throws records no look
       return {
         ok: true as const,
         expense: {

@@ -4,7 +4,7 @@
 // Z, each opening in place to Home's rows for them, with none of their buttons. Which people are open stays in the address
 // (?open=), replaced, never pushed. No motion, no totals: a calm record.
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Say } from "@/app/_shared/also";
 import { Defs, Foot, G, initials } from "@/app/_home/home";
 import { formatRupees } from "@/src/money/money";
@@ -111,7 +111,14 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           <div>
                             <h3 className="l1">{p.name}</h3>
                             {p.email && <p className="fine">{p.email}</p>}
-                            <p className="l2">{p.line}</p>
+                            <p className="l2">
+                              {p.line.split(", ").map((c, i, a) => (
+                                <Fragment key={i}>
+                                  <span className="c">{c}{i < a.length - 1 ? "," : ""}</span>
+                                  {i < a.length - 1 ? " " : ""}
+                                </Fragment>
+                              ))}
+                            </p>
                           </div>
                           <G n="chev" c="chev" />
                         </summary>

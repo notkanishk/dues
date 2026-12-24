@@ -10,8 +10,8 @@ const must = <T extends { ok: boolean }>(r: T) => {
 };
 
 /**
- * A look at another person's sent claim (everyone spec 25 Dec): found in books.claims without recording, then the one
- * audited read (claimForPackage), then always shown. A row's payment comes from that same read, never books.expense (each
+ * A look at another person's sent claim (everyone spec 25 Dec): found in books.claims without recording, then the funds,
+ * purposes and name, then the one audited read (claimForPackage) last, then always shown. A row's payment comes from that same read, never books.expense (each
  * would record a look). Refused, missing, a claim not sent yet or the admin's own: nothing read, nothing recorded.
  */
 export async function readClaimLook(books: Books, admin: Actor, id: string, profile: { readonly name: string; readonly timeZone: string }, nameOf: (claimantId: string) => Promise<string>, now: Date): Promise<Look<ClaimView>> {
@@ -19,10 +19,11 @@ export async function readClaimLook(books: Books, admin: Actor, id: string, prof
   const found = must(await books.claims(admin)).claims.find((c) => c.id === id);
   if (!found || found.status === "draft") return { state: "missing" };
   if (found.claimantId === admin.claimantId) return { state: "own" };
-  const read = await books.claimForPackage(admin, id); // the one "Read" row
+  // every other read first: one that throws records no look (fix round 2)
+  const [funds, purposes, name] = await Promise.all([books.funds(admin).then((r) => must(r).funds), books.purposes(admin).then((r) => must(r).purposes), nameOf(found.claimantId)]);
+  const read = await books.claimForPackage(admin, id); // the one "Read" row, last
   if (!read.ok) return { state: "missing" };
   const c = read.claim;
-  const [funds, purposes, name] = await Promise.all([books.funds(admin).then((r) => must(r).funds), books.purposes(admin).then((r) => must(r).purposes), nameOf(found.claimantId)]);
   const expenses = new Map<string, LineExpense>();
   for (const l of c.lines) {
     const e = expenses.get(l.expenseId);

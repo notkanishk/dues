@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -8,7 +9,7 @@ import { Payment } from "@/app/payments/[ref]/payment";
 import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants } from "@/src/db/schema";
+import { auditLog, bills, claimants, expenses } from "@/src/db/schema";
 import { readClaimLook } from "./claims/[id]/load";
 import { readEveryone } from "./load";
 import { readPaymentLook } from "./payments/[ref]/load";
@@ -89,6 +90,25 @@ describe("a look at a payment", () => {
     expect(await looks(daisy)).toEqual([]);
   });
 
+  it("r2 item 4: a payment not confirmed yet (a draft) is not found by its guessed number, and writes no Read row", async () => {
+    const [mickey, daisy] = [await person("Mickey Mouse"), await person("Daisy Duck", true)];
+    const p = await paid(mickey);
+    await db.update(expenses).set({ draft: true }).where(eq(expenses.id, p.id));
+    expect((await lookPay(daisy, p.ref)).state).toBe("missing");
+    expect(await looks(daisy)).toEqual([]);
+  });
+
+  it("r2 item 2: a read after the audited one that throws leaves no Read row (the audited read is the last)", async () => {
+    const [mickey, daisy] = [await person("Mickey Mouse"), await person("Daisy Duck", true)];
+    const p = await paid(mickey);
+    for (const broken of ["home", "funds", "prompt", "purposes", "paymentMethods"] as const) {
+      const failing = { ...books, [broken]: async () => { throw new Error(`${broken} failed`); } };
+      await expect(readPaymentLook(failing, daisy, p.ref, profile, nameOf, NOW)).rejects.toThrow(`${broken} failed`);
+    }
+    await expect(readPaymentLook(books, daisy, p.ref, profile, async () => { throw new Error("name failed"); }, NOW)).rejects.toThrow("name failed");
+    expect(await looks(daisy)).toEqual([]);
+  });
+
   it("14: waiting, ready and paid: the plate with the person's name, nothing to press, nothing said to 'you' but the closing line", async () => {
     const [mickey, daisy] = [await person("Mickey Mouse"), await person("Daisy Duck", true)];
     const waiting = await paid(mickey);
@@ -106,6 +126,7 @@ describe("a look at a payment", () => {
       const status = look.view.status.text.map((s) => (typeof s === "string" ? s : "a" in s ? s.a : s.m)).join("");
       expect(status).toMatch(/Nothing for you to do\.$/);
       expect(status.replace("Nothing for you to do.", "")).not.toMatch(/\byou(r)?\b/i);
+      expect(html).toContain('<span class="s">Nothing for you to do.</span>'); // POLISH S1: a sentence per span
     }
   });
 });
@@ -146,7 +167,24 @@ describe("a look at a claim", () => {
       expect(html).toContain("Dues recorded that you looked.");
       expect(acting(html)).toEqual([]);
       expect(belowBar(html)).not.toContain('href="/payments/');
+      // r2 item 1 (POLISH M3): never the person's step as an order; a sent claim's last step says nothing is asked
+      expect(html).not.toContain("Mark the money received");
+      if (state === "sent") {
+        expect(html).toContain("No money yet");
+        expect(html).toContain("Nothing for you to do.");
+      }
     }
+  });
+
+  it("r2 item 2: a read after the audited one that throws leaves no Read row", async () => {
+    const [mickey, daisy] = [await person("Mickey Mouse"), await person("Daisy Duck", true)];
+    const id = await claimOf(mickey, "sent", (await paid(mickey, true)).billId);
+    for (const broken of ["funds", "purposes"] as const) {
+      const failing = { ...books, [broken]: async () => { throw new Error(`${broken} failed`); } };
+      await expect(readClaimLook(failing, daisy, id, profile, nameOf, NOW)).rejects.toThrow(`${broken} failed`);
+    }
+    await expect(readClaimLook(books, daisy, id, profile, async () => { throw new Error("name failed"); }, NOW)).rejects.toThrow("name failed");
+    expect(await looks(daisy)).toEqual([]);
   });
 });
 
@@ -159,5 +197,27 @@ describe("the list", () => {
     expect(v?.people.some((p) => p.name === "Mickey Mouse")).toBe(true);
     expect(v?.people.some((p) => p.key === daisy.claimantId)).toBe(false);
     expect(await looks(daisy)).toEqual([]);
+  });
+});
+
+// r2 item 3: one "Read" row per visit. A look page's title is static (no generateMetadata reading the record), and the page
+// reaches its audited loader once, inside React's per-request cache(); nothing else in app/ calls the loader or the audited read.
+describe("one Read row per visit", () => {
+  const pages = [
+    { file: "app/everyone/payments/[ref]/page.tsx", loader: "readPaymentLook" },
+    { file: "app/everyone/claims/[id]/page.tsx", loader: "readClaimLook" },
+  ];
+  it.each(pages)("$file: static metadata, and its loader called once, inside cache()", ({ file, loader }) => {
+    const src = readFileSync(file, "utf8");
+    expect(src).toMatch(/export const metadata\b/);
+    expect(src).not.toMatch(/export[^\n]*generateMetadata/);
+    expect(src.match(new RegExp(`\\b${loader}\\(`, "g"))).toHaveLength(1);
+    expect(src).toMatch(new RegExp(`const load = cache\\(async [^]*?\\b${loader}\\([^]*?\\n\\}\\);`));
+    expect(src.match(/\bload\(/g)).toHaveLength(1); // the page calls the cached loader once
+  });
+  it("no other source in app/ calls a look loader (its definition and its page only)", () => {
+    const files = (readdirSync("app", { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+    const callers = files.filter((f) => /\b(readPaymentLook|readClaimLook)\(/.test(readFileSync(`app/${f}`, "utf8")));
+    expect(callers.sort()).toEqual(["everyone/claims/[id]/load.ts", "everyone/claims/[id]/page.tsx", "everyone/payments/[ref]/load.ts", "everyone/payments/[ref]/page.tsx"]);
   });
 });

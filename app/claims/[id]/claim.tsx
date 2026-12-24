@@ -515,7 +515,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
   const lateDays = view.sent && view.sent.days > 45 ? view.sent.days : 0;
   const step3 =
     look && view.status === "sent" ? (
-      <Step id="s3" lead="later" title={W.MONEY} />
+      <Step id="s3" lead="later" title={EW.LOOK.noMoney} text={EW.NOTHING} />
     ) : view.status === "sent" ? (
       <Step id="s3" lead={lateDays ? "age" : "next"} title={W.MONEY} text={lateDays ? W.late(lateDays) : W.MONEY_TEXT}>
         <div className="acts">

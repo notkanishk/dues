@@ -209,7 +209,7 @@ export function paymentView(raw: Raw): PaymentView {
         : W.BILL_STATE.notArrived
       : checking
         ? W.BILL_STATE.toCheck
-        : ({ ready: W.BILL_STATE.ready, claimed: W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
+        : ({ ready: W.BILL_STATE.ready, claimed: W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: look ? W.BILL_STATE.lookMovedLine(look) : W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
     // "You claim ₹9,700.00, less the ₹1,800.00 refund.": only when the claim differs from the bill; the refund named when one is.
     const net = e.refunds.filter((r) => r.billId === b.id && r.reason === "partial" && r.claimAs !== "full");
     const differs = !toCome && !gone && b.claimable && b.amount && b.claimable.paise !== b.amount.paise;

@@ -11,7 +11,7 @@
 .evr .sub + .sub { margin-top: 2px; }
 .evr .c-i2 { color: var(--ink-2); }
 .evr .srt { margin-left: auto; padding-left: 12px; text-align: right; }
-:is(.evr .sen, .lk .sen2) .s { display: inline-block; } /* a sentence breaks at its full stop before it breaks inside */
+:is(.evr .sen, .lk .sen2, .pay .sen) .s { display: inline-block; } /* a sentence breaks at its full stop before it breaks inside */
 
 /* a person, and what opens under them */
 .evr .plate > * + * { border-top: 1px solid var(--divider); }
@@ -47,7 +47,7 @@
 .lk .pr { grid-template-columns: 44px minmax(0, 1fr); align-items: start; }
 .lk .l1 { font: 600 15px/1.35 var(--f-t); color: var(--ink); }
 .lk .l2 { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
-.clm .lk { margin: 12px 20px 0; } /* a claim's head has no hero: the plate sits above its title line */
+.clm .lk { margin: 12px 20px 12px; } /* a claim's head has no hero: the plate sits above its title line */
 
 /* ---------- laptop: Home's page and columns; People where Finished has Payments ---------- */
 @media (min-width: 1180px) {
@@ -61,5 +61,6 @@
   .evr .gb .rr { padding-left: 78px; }
   .evr .nd .full { padding: 0 20px 14px 48px; }
   :is(.evr, .lk) .l1 { font-size: 14px; }
-  .clm .lk { grid-column: 1 / -1; margin: 24px 0 0; }
+  .clm .lk { grid-column: 1 / -1; margin: 36px 0 0; }
+  .evr .pr .l2 .c { display: inline-block; } /* a clause breaks at its comma (laptop only: at 390 whole clauses make three lines) */
 }
