@@ -197,7 +197,7 @@ describe("the list", () => {
     expect(v?.people.some((p) => p.name === "Mickey Mouse")).toBe(true);
     expect(v?.people.some((p) => p.key === daisy.claimantId)).toBe(false);
     expect(await looks(daisy)).toEqual([]);
-  });
+  }, 30_000); // reads every person in the shared test DB, which holds the whole suite's rows on CI
 });
 
 // r2 item 3: one "Read" row per visit. A look page's title is static (no generateMetadata reading the record), and the page

@@ -319,7 +319,7 @@ describe("everyone(actor, now)", () => {
     expect(r.people.find((p) => p.claimantId === mickey.claimantId)).toMatchObject({ name: "Mickey Mouse", waiting: [{ payee: "Gizmo Parts Bazaar", whatFor: "Solder", paid: rupees(25000), waits: rupees(25000) }] });
     expect(r.nobody.every((i) => i.claimantId === null)).toBe(true);
     expect(await looks(daisy, mickey)).toBe(0);
-  });
+  }, 30_000); // reads every person in the shared test DB, which holds the whole suite's rows on CI
 
   it("gives each person exactly what their own Home reads: items, Waiting, Ready (Home's figures) and Sent", async () => {
     const daisy = await named("Daisy Duck", ["claimant", "admin"]);
