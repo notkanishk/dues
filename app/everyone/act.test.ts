@@ -1,0 +1,166 @@
+import { randomInt, randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { plain } from "@/app/_shared/words";
+import { createBooks, DIFFERENT_BILL_WORDS, type Result } from "@/src/books/books";
+import type { Actor } from "@/src/books/core";
+import { db, pool } from "@/src/db/index";
+import { auditLog, bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
+import { choose } from "./act";
+import * as W from "./words";
+
+// "Choose who claims" (everyone spec 25 Dec, tests 16 to 21) through the Everyone page's one action, against a real
+// Postgres. Mickey and Dexter each paid one ₹6,000.00 Sample Tools bill and both hold its file; Daisy is the admin.
+const NOW = new Date("2026-12-25T06:30:00.000Z");
+const MAKERSPACE = "00000000-0000-7000-8000-000000000001";
+const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
+const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
+  const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
+  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.split(" ")[0]!.toLowerCase()}-${randomUUID()}@example.org` });
+  return actor;
+};
+const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+const ok = (r: Result) => {
+  if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
+  return r;
+};
+const paidTowards = async (actor: Actor, paid: number, checksum: string) => {
+  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paid), paidOn: "2026-12-19", payee: "Sample Tools", whatFor: "Laser tube" })).events[1];
+  if (added?.type !== "BillAdded") throw new Error("expected a Bill");
+  const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+  await db.update(bills).set({ kind: "invoice", amountPaise: 600000, paperlessId }).where(eq(bills.id, added.billId));
+  await db.insert(documents).values({ paperlessId, claimantId: actor.claimantId, billId: added.billId, checksum });
+  return added.billId;
+};
+const aFile = () => randomUUID().replaceAll("-", "").repeat(2);
+const refOf = async (billId: string) => (await db.select({ r: bills.reference }).from(bills).where(eq(bills.id, billId)))[0]!.r;
+const audits = async () => (await db.select({ id: auditLog.id }).from(auditLog)).length;
+const pickedOf = async (billId: string) => (await db.select({ p: bills.pickedInstead }).from(bills).where(eq(bills.id, billId)))[0]!.p;
+const twoHold = async () => {
+  const [mickey, dexter, daisy] = [await named(`Mickey ${randomInt(10 ** 6)}`), await named(`Dexter ${randomInt(10 ** 6)}`), await named("Daisy Duck", ["claimant", "admin"])];
+  const checksum = aFile();
+  return { mickey, dexter, daisy, mine: await paidTowards(mickey, 600000, checksum), dexters: await paidTowards(dexter, 600000, checksum) };
+};
+const linesOf = (r: Awaited<ReturnType<typeof choose>>) => ("lines" in r ? r.lines.map(plain) : [plain(r.line)]);
+
+beforeAll(() => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+});
+afterAll(() => pool.end());
+
+describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => {
+  it("each holder's row carries the holders by name, none chosen; the read writes no audit row", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    const before = await audits();
+    const r = await books.everyone(daisy, NOW);
+    if (!r.ok) throw new Error("expected everyone");
+    expect(await audits()).toBe(before);
+    const rowOf = (a: Actor) => r.people.find((p) => p.claimantId === a.claimantId)!.needs.find((n) => n.rule === "link_as_payback")!;
+    for (const [who, billId] of [[mickey, mine], [dexter, dexters]] as const) {
+      const row = rowOf(who) as { choose?: { holders: { billId: string; name: string }[]; chosen: string | null } };
+      expect(row.choose?.chosen).toBeNull();
+      expect(row.choose?.holders.map((h) => h.billId).sort()).toEqual([mine, dexters].sort());
+      expect(row.choose?.holders.find((h) => h.billId === billId)?.name).toBe((await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, who.claimantId)))[0]!.n);
+    }
+  });
+
+  it("not an admin, or an admin by MCP: refused, nothing previewed or written", async () => {
+    const { mickey, daisy, dexters } = await twoHold();
+    const before = await audits();
+    for (const actor of [mickey, { ...daisy, via: "mcp" as const }]) {
+      const r = await choose(books, actor, dexters);
+      expect(r.ok).toBe(false);
+      expect("fingerprint" in r).toBe(false);
+    }
+    expect(await audits()).toBe(before);
+    expect(await pickedOf(dexters)).toBeNull();
+  });
+
+  it("choosing previews only; Go ahead with that fingerprint runs once, saying the same events in the past; each holder is told", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    const [m, d] = [(await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, mickey.claimantId)))[0]!.n, (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, dexter.claimantId)))[0]!.n];
+    const before = await audits();
+    const preview = await choose(books, daisy, dexters);
+    if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
+    const told = `Dues tells ${[m, d].sort((a, b) => a.localeCompare(b)).join(" and ")} under Done for you.`;
+    expect(preview.lines.map(plain)).toEqual([`${d} claims the whole bill, ₹6,000.00.`, `${m} does not claim it.`, told]);
+    expect(await audits()).toBe(before); // a preview writes nothing, and reads nobody's payment
+    expect(await pickedOf(mine)).toBeNull();
+
+    // a stale fingerprint is refused: it previews again and nothing runs
+    const stale = await choose(books, daisy, dexters, "not-the-fingerprint");
+    expect(stale).toMatchObject({ ok: true, state: "preview", fingerprint: preview.fingerprint });
+    expect(await pickedOf(mine)).toBeNull();
+
+    const done = await choose(books, daisy, dexters, preview.fingerprint);
+    if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
+    expect(done.lines.map(plain)).toEqual([`You chose ${d} to claim the whole bill, ₹6,000.00.`, `${m} does not claim it.`, told.replace("tells", "told"), "To change it, choose again."]);
+    expect(await pickedOf(mine)).toBe(dexters);
+    // no Read row: the words came from no audited read
+    expect((await db.select({ e: auditLog.event }).from(auditLog)).slice(before).map((r) => r.e)).not.toContain("Read");
+
+    // each holder's own Home says it under Done for you
+    const [mn, dn] = [await books.notices(mickey), await books.notices(dexter)];
+    expect(mn.ok && mn.notices).toEqual([expect.objectContaining({ notice: "picked_other", billId: mine, claimedBy: d })]);
+    expect(dn.ok && dn.notices).toEqual([expect.objectContaining({ notice: "picked_you", billId: dexters, pickedBy: "Daisy Duck" })]);
+
+    // a second press runs nothing again: already so
+    const again = await choose(books, daisy, dexters, preview.fingerprint);
+    expect(linesOf(again)).toEqual([`${d} already claims this bill. Nothing changed.`]);
+    // who holds it says who is chosen now (the passed-over rows go: each holder has a notice instead)
+    expect(await books.holders(daisy, mine)).toMatchObject({ ok: true, chosen: dexters });
+  });
+
+  it("lists a part cleared, a copy off a next claim and its claim gone, in order, the same before and after", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    ok(await books.execute(dexter, { type: "SetBillShare", billId: dexters, share: rupees(250000) }));
+    const [draft] = await db.insert(claimsTable).values({ claimantId: mickey.claimantId, fundId: MAKERSPACE, status: "draft" }).returning();
+    await db.update(bills).set({ claimId: draft!.id }).where(eq(bills.id, mine));
+    const [m, d] = [(await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, mickey.claimantId)))[0]!.n, (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, dexter.claimantId)))[0]!.n];
+    const ref = await refOf(mine);
+    const preview = await choose(books, daisy, dexters);
+    if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
+    const now = preview.lines.map(plain);
+    expect(now[0]).toBe(`${d} claims the whole bill, ₹6,000.00.`);
+    expect(now).toContain(`${d}'s part of ₹2,500.00 no longer counts.`);
+    expect(now).toContain(`${m} does not claim it.`);
+    expect(now).toContain(`${ref} comes off ${m}'s next claim.`);
+    expect(now).toContain(`${m}'s next claim has no bills left, so it goes.`);
+    expect(now.indexOf(`${m} does not claim it.`)).toBeLessThan(now.indexOf(`${ref} comes off ${m}'s next claim.`));
+    expect(now.at(-1)).toMatch(/^Dues tells .* under Done for you\.$/);
+    expect(now.join(" ")).not.toContain("changes too");
+    const done = await choose(books, daisy, dexters, preview.fingerprint);
+    if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
+    const past = done.lines.map(plain);
+    expect(past).toContain(`${ref} came off ${m}'s next claim.`);
+    expect(past).toContain(`${m}'s next claim had no bills left, so it is gone.`);
+    expect(past.length).toBe(now.length + 1); // the same events, and the next step
+  });
+
+  it("refused while the other copy is on a sent claim: its sheet line, nothing changed", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    const d = (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, dexter.claimantId)))[0]!.n;
+    const [sent] = await db.insert(claimsTable).values({ claimantId: dexter.claimantId, fundId: MAKERSPACE, status: "submitted", name: `2026/December${randomInt(10 ** 6)}`, nameMonth: "2026-12", submittedOn: "2026-12-20", totalPaise: 600000 }).returning();
+    await db.update(bills).set({ claimId: sent!.id }).where(eq(bills.id, dexters));
+    const before = await audits();
+    const r = await choose(books, daisy, mine);
+    expect(r.ok).toBe(false);
+    expect(linesOf(r)).toEqual([`Can't choose yet: ${d}'s copy is on a claim already sent. Nothing changed. ${d} takes that claim back first.`]);
+    expect(await audits()).toBe(before);
+    expect(await pickedOf(dexters)).toBeNull();
+    void mickey;
+  });
+
+  it("refused once each said their part and the parts fit: its sheet line, nothing changed", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    ok(await books.execute(mickey, { type: "SetBillShare", billId: mine, share: rupees(300000) }));
+    ok(await books.execute(dexter, { type: "SetBillShare", billId: dexters, share: rupees(300000) }));
+    const before = await audits();
+    expect(linesOf(await choose(books, daisy, dexters))).toEqual(["Nothing to choose: each of them said their part, and the parts fit the bill. Nothing changed."]);
+    expect(await audits()).toBe(before);
+  });
+
+  it("the different-bill button says Books' own words for its action", () => {
+    expect(W.DIFFERENT).toBe(DIFFERENT_BILL_WORDS.action);
+  });
+});

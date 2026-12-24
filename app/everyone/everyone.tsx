@@ -1,27 +1,65 @@
 "use client";
 
-// The Everyone page (everyone spec 25 Dec, slices 1 and 2): the head, the documents that belong to nobody yet, and People, A to
-// Z, each opening in place to Home's rows for them, with none of their buttons. Which people are open stays in the address
-// (?open=), replaced, never pushed. No motion, no totals: a calm record.
+// The Everyone page (everyone spec 25 Dec): the head, the documents that belong to nobody yet, and People, A to Z, each
+// opening in place to Home's rows for them, with none of their buttons. Which people are open stays in the address
+// (?open=), replaced, never pushed. No motion, no totals: a calm record. The admin's two jobs (slice 3): "Choose who claims"
+// on a bill several people hold, and "It's a different bill: add it" on the one document whose words ask for it.
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useState } from "react";
-import { Say } from "@/app/_shared/also";
-import { Defs, Foot, G, initials } from "@/app/_home/home";
+import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { sayDifferentBill } from "@/app/admin/documents/actions";
+import { Also, Say } from "@/app/_shared/also";
+import { plainAll, type Line } from "@/app/_shared/words";
+import { Defs, Err, Foot, G, failWords, hoverable, initials } from "@/app/_home/home";
 import { formatRupees } from "@/src/money/money";
+import { chooseWhoClaims } from "./actions";
 import { Bar, Sentences } from "./look";
-import type { EveryoneView, Person } from "./view";
+import type { Doc, EveryoneView, NeedRow, Person } from "./view";
 import * as W from "./words";
+
+/**
+ * What a row's job tells the page: say (the one live region; the same words twice are said twice), asking (a chooser or a
+ * "This also happens" is open), held (a result shows; the page is read again once it is let go).
+ */
+type Page = { say(text: string): void; asking(key: string, on: boolean): void; held(key: string): void };
+const PageCtx = createContext<Page>({ say: () => {}, asking: () => {}, held: () => {} });
 
 export function Everyone({ view, open }: { view: EveryoneView; open: readonly string[] }) {
   const router = useRouter();
   const [shown, setShown] = useState(() => new Set(open));
+  const live = useRef<HTMLSpanElement>(null);
+  const asking = useRef(new Set<string>());
+  const [held, setHeld] = useState<ReadonlySet<string>>(new Set());
+  /** Results let go: each row's job starts again (gen), and the page is read again. */
+  const [gen, setGen] = useState(0);
+  const release = useCallback(() => {
+    setHeld((h) => {
+      if (!h.size) return h;
+      setGen((g) => g + 1);
+      router.refresh();
+      return new Set();
+    });
+  }, [router]);
+  const page: Page = {
+    say: (text) => {
+      const el = live.current;
+      if (el) el.textContent = el.textContent === text ? `${text}\u00a0` : text;
+    },
+    asking: (key, on) => void (on ? asking.current.add(key) : asking.current.delete(key)),
+    // a result stays until the pointer leaves its plate; with no hover (touch, keys), 1.6 s
+    held: (key) => {
+      setHeld((h) => new Set([...h, key]));
+      if (!hoverable()) window.setTimeout(release, 1600);
+    },
+  };
 
-  // Read the page again when the window regains focus (nothing here is ever held: no chooser in this slice).
+  // Read the page again when the window regains focus, unless a chooser is open or a result is held.
   useEffect(() => {
-    const f = () => router.refresh();
+    const f = () => {
+      if (!asking.current.size && !held.size) router.refresh();
+    };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
-  }, [router]);
+  }, [router, held]);
 
   /** A person opened or closed: the address says who is open, replaced, so Back and a reload return to the same view. */
   const toggle = (key: string, isOpen: boolean) => {
@@ -37,6 +75,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
   };
 
   return (
+    <PageCtx.Provider value={page}>
     <div className="home evr">
       <Defs />
       <div className="page">
@@ -51,6 +90,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
           </div>
           <p className="sen" role="status">
             <Sentences s={view.sentence} />
+            <span className="sr" ref={live} />
           </p>
           {view.sub.map((t) => (
             <p className="sub" key={t}>
@@ -70,7 +110,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                   {view.nobody.length > 0 && <span className="cnt">{view.nobody.length}</span>}
                 </div>
                 {view.nobody.length ? (
-                  <div className="plate">
+                  <div className="plate" onPointerLeave={release}>
                     {view.nobody.map((d) => (
                       <details className="nd" key={d.key}>
                         <summary className="nr go">
@@ -82,6 +122,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           <G n="chev" c="chev" />
                         </summary>
                         <p className="full">{d.text}</p>
+                        {d.different !== null && <Different key={gen} d={d} paperlessId={d.different} />}
                       </details>
                     ))}
                   </div>
@@ -101,7 +142,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                   <span className="fine srt">{W.A_TO_Z}</span>
                 </div>
                 {view.people.length > 0 && (
-                  <div className="plate">
+                  <div className="plate" onPointerLeave={release}>
                     {view.people.map((p) => (
                       <details className="pg" key={p.key} data-p={p.key} open={shown.has(p.key)} onToggle={(e) => toggle(p.key, e.currentTarget.open)}>
                         <summary className="pr">
@@ -122,7 +163,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           </div>
                           <G n="chev" c="chev" />
                         </summary>
-                        <Rows p={p} />
+                        <Rows p={p} gen={gen} />
                       </details>
                     ))}
                   </div>
@@ -136,6 +177,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
         <Foot home />
       </div>
     </div>
+    </PageCtx.Provider>
   );
 }
 
@@ -147,7 +189,7 @@ const Label = ({ text, n }: { text: string; n: number }) => (
 );
 
 /** An open person: Home's sections for them, each only when it has rows, on one seat axis and one text edge. */
-function Rows({ p }: { p: Person }) {
+function Rows({ p, gen }: { p: Person; gen: number }) {
   return (
     <div className="gb">
       {p.needs.length > 0 && (
@@ -155,18 +197,7 @@ function Rows({ p }: { p: Person }) {
           <Label text={W.needsName(p.name)} n={p.needs.length} />
           <p className="fine gnote">{W.answersOwn(p.name)}</p>
           {p.needs.map((n) => (
-            <div className={n.href ? "nr go" : "nr"} key={n.key}>
-              <G n={n.glyph} c="c-low" />
-              <div className="nb">
-                <p className="l1">{n.href ? <a href={n.href}>{n.title}</a> : n.title}</p>
-                {n.text.length > 0 && (
-                  <p className="l2">
-                    <Say l={n.text} />
-                  </p>
-                )}
-              </div>
-              {n.href && <G n="chev" />}
-            </div>
+            <Need n={n} key={`${n.key}:${gen}`} rowKey={`${p.key}|${n.key}`} />
           ))}
         </>
       )}
@@ -247,6 +278,189 @@ function Rows({ p }: { p: Person }) {
           ))}
         </>
       )}
+    </div>
+  );
+}
+
+/** Focus lands on a result once, when it appears (a stable ref callback, so a re-render never pulls focus back). */
+const focusOnce = (el: HTMLElement | null) => el?.focus({ preventScroll: true });
+/** A result in its row's place: the ok glyph and the lines, past tense, focusable so focus lands on what happened. */
+const Result = ({ lines, rowKey }: { lines: readonly Line[]; rowKey: string }) => (
+  <div className="nr res" data-row={rowKey} tabIndex={-1} ref={focusOnce}>
+    <G n="ok" c="c-ok" />
+    <div className="nb">
+      {lines.map((l, i) => (
+        <p className="l2" key={i}>
+          <Say l={l} />
+        </p>
+      ))}
+    </div>
+  </div>
+);
+
+/** A needs-row; on a bill several people hold, "Choose who claims" on its action line and the chooser under it. */
+function Need({ n, rowKey }: { n: NeedRow; rowKey: string }) {
+  const page = useContext(PageCtx);
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ lines: readonly Line[]; fingerprint: string } | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<readonly Line[] | null>(null);
+  const c = n.choose;
+
+  const close = () => {
+    setOpen(false);
+    setPick(null);
+    setPreview(null);
+    setRefused(null);
+    page.asking(rowKey, false);
+    button.current?.focus();
+  };
+  const toggle = () => {
+    if (open) return close();
+    setOpen(true);
+    page.asking(rowKey, true);
+  };
+  // the first chip takes focus when the chooser opens (spec Keyboard)
+  const first = useCallback((el: HTMLInputElement | null) => el?.focus(), []);
+  const ask = async (billId: string, fingerprint?: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await chooseWhoClaims(billId, fingerprint);
+      if (!r.ok) {
+        const t = plainAll([r.line]);
+        setPreview(null);
+        setRefused(t);
+        page.say(t);
+      } else if (r.state === "preview") {
+        setRefused(null);
+        setPreview({ lines: r.lines, fingerprint: r.fingerprint });
+      } else {
+        page.asking(rowKey, false);
+        setDone(r.lines);
+        page.say(plainAll(r.lines));
+        page.held(rowKey);
+      }
+    } catch {
+      setPreview(null);
+      setRefused(failWords());
+      page.say(failWords());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (done) return <Result lines={done} rowKey={rowKey} />;
+  return (
+    <div className={n.href ? "nr go" : "nr"} data-row={rowKey}>
+      <G n={n.glyph} c="c-low" />
+      <div className="nb">
+        <p className="l1">{n.href ? <a href={n.href}>{n.title}</a> : n.title}</p>
+        {n.text.length > 0 && (
+          <p className="l2">
+            <Say l={n.text} />
+          </p>
+        )}
+        {c && (
+          <>
+            <div className="acts">
+              <button type="button" className="btn out" data-choose ref={button} aria-expanded={open} aria-controls={`ch-${rowKey}`} onClick={toggle}>
+                {W.CHOOSE.button}
+              </button>
+            </div>
+            {open && (
+              <div className="also ch" id={`ch-${rowKey}`} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), close())}>
+                <fieldset>
+                  <legend className="lbl">{W.CHOOSE.question}</legend>
+                  <div className="chips">
+                    {c.holders.map((h, i) => (
+                      <label className="chip" key={h.billId}>
+                        <input
+                          type="radio"
+                          name={`ch-${rowKey}`}
+                          value={h.billId}
+                          ref={i === 0 ? first : undefined}
+                          checked={pick ? pick === h.billId : c.chosen === h.billId}
+                          onChange={() => {
+                            setPick(h.billId);
+                            void ask(h.billId);
+                          }}
+                        />
+                        <span className="seat" aria-hidden="true">
+                          <G n="tick" />
+                        </span>
+                        {c.chosen === h.billId ? W.CHOOSE.chosenNow(h.name) : h.name}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {refused && <Err text={refused} />}
+                {preview && pick && !refused && <Also lines={preview.lines} busy={busy} onGo={() => void ask(pick, preview.fingerprint)} onCancel={close} />}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+      {n.href && <G n="chev" />}
+    </div>
+  );
+}
+
+/** "It's a different bill: add it" on a document refused as a bill its owner already claimed: Books' own words, asked first. */
+function Different({ d, paperlessId }: { d: Doc; paperlessId: number }) {
+  const page = useContext(PageCtx);
+  const button = useRef<HTMLButtonElement>(null);
+  const [changes, setChanges] = useState<readonly string[] | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<readonly Line[] | null>(null);
+  const key = `nobody|${d.key}`;
+  const close = () => {
+    setChanges(null);
+    setRefused(null);
+    page.asking(key, false);
+    button.current?.focus();
+  };
+  const ask = async (confirm: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await sayDifferentBill(paperlessId, confirm);
+      if (!r.ok) {
+        setChanges(null);
+        setRefused(failWords());
+        page.say(failWords());
+      } else if (!confirm) {
+        setRefused(null);
+        setChanges(r.changes);
+        page.asking(key, true);
+      } else {
+        const lines: Line[] = [...r.changes.map((t) => [t]), [W.NOTHING]];
+        page.asking(key, false);
+        setDone(lines);
+        page.say(plainAll(lines));
+        page.held(key);
+      }
+    } catch {
+      setRefused(failWords());
+      page.say(failWords());
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (done) return <Result lines={done} rowKey={key} />;
+  return (
+    <div className="dif" onKeyDown={(e) => e.key === "Escape" && changes && (e.preventDefault(), close())}>
+      <div className="acts">
+        <button type="button" className="btn out" data-different ref={button} aria-expanded={changes !== null} onClick={() => (changes ? close() : void ask(false))}>
+          {W.DIFFERENT}
+        </button>
+      </div>
+      {refused && <Err text={refused} />}
+      {changes && <Also lines={changes.map((t) => [t])} busy={busy} onGo={() => void ask(true)} onCancel={close} />}
     </div>
   );
 }

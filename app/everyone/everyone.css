@@ -42,6 +42,16 @@
 .evr .nd summary .fine { margin-top: 2px; }
 .evr .nd > summary.nr > .g:last-child { color: var(--ink-3); }
 
+/* the admin's two jobs (slice 3): Home's button, chips and "This also happens"; the button keeps its box when pressed */
+.evr .btn.out[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
+.evr .ch fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.evr .ch .chips { margin-top: 8px; }
+.evr .nr.res:focus { outline: 0; }
+.evr .nr.res:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.evr .nd .full:has(+ .dif) { padding-bottom: 0; }
+.evr .nd .dif { padding: 0 16px 14px 44px; }
+.evr .nd .dif .acts { margin-top: 10px; }
+
 /* the look plate: first in a look's head */
 .lk { max-width: 440px; margin-bottom: 24px; }
 .lk .pr { grid-template-columns: 44px minmax(0, 1fr); align-items: start; }
@@ -60,6 +70,7 @@
   .evr :is(.gl2, .gnote) { padding-right: 20px; padding-left: 78px; }
   .evr .gb .rr { padding-left: 78px; }
   .evr .nd .full { padding: 0 20px 14px 48px; }
+  .evr .nd .dif { padding: 0 20px 14px 48px; }
   :is(.evr, .lk) .l1 { font-size: 14px; }
   .clm .lk { grid-column: 1 / -1; margin: 36px 0 0; }
   .evr .pr .l2 .c { display: inline-block; } /* a clause breaks at its comma (laptop only: at 390 whole clauses make three lines) */

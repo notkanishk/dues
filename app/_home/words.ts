@@ -108,7 +108,8 @@ export const TRY_AGAIN = "Try again";
 
 // ---- Needs you (B3) ----
 /** billAmount: what a Bill waited for before the change, so "waits for ₹X less" says the difference (unknown: null). */
-export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null };
+/** whose: a person's name by their payment's or their own id, for words about other people (an admin's pick); none: "your". */
+export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null; readonly whose?: (id: string) => string | null };
 const someone = (name: string | null) => name ?? "Someone";
 /** Lead-in (owner question 5): the payment named first, "₹6,400.00 for Soldering stations" or "₹2,500.00 to Sample Tools". */
 export const lead = (p: { amount: Money | null; whatFor: string | null; payee: string | null } | null): Part[] =>
@@ -223,9 +224,22 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
   const B = (id: string): Part => (refs.bill(id) ? refPart(refs.bill(id)!) : "a bill");
   const E = (id: string | null | undefined): Part => (id && refs.expense(id) ? refPart(refs.expense(id)!) : "a payment");
   const line = (l: Part[]): Line => cap(l);
+  const whose = (id: string) => refs.whose?.(id) ?? null;
+  const yours = (id: string) => (whose(id) ? `${whose(id)}'s` : "your");
   switch (e.type) {
     case "BillAddedToClaim": return line([B(e.billId), t(tense, " goes on your next claim.", " went on your next claim.")]); // #108
-    case "BillRemovedFromClaim": return line([B(e.billId), t(tense, " comes off your next claim.", " came off your next claim.")]); // #109
+    case "BillRemovedFromClaim": return line([B(e.billId), t(tense, ` comes off ${yours(e.expenseId)} next claim.`, ` came off ${yours(e.expenseId)} next claim.`)]); // #109; everyone #56
+    // An admin's pick (everyone word sheet 52 to 58): the people by name.
+    case "PickedToClaim": {
+      const amount = refs.billAmount?.(e.billId);
+      const who = whose(e.expenseId) ?? "Someone";
+      const tail: Part[] = amount ? [", ", amountPart(amount), "."] : ["."];
+      return tense === "now" ? [`${who} claims the whole bill`, ...tail] : [`You chose ${who} to claim the whole bill`, ...tail]; // #52, #60
+    }
+    case "BillShareSet": // a part cleared (#53); a part said is its own page's to word
+      return e.share || !e.was ? line([E(e.expenseId), t(tense, " changes too.", " changed too.")]) : line([`${yours(e.expenseId)} part of `, amountPart(e.was), " no longer counts."]);
+    case "BillPassedOver": return [`${whose(e.expenseId) ?? "Someone"} does not claim it.`]; // #55
+    case "ClaimedOnSentLine": return [amountPart(e.amount), ` of it stays on a claim ${whose(e.expenseId) ?? "you"} already sent, claimed with no bill.`]; // #58
     case "DraftLineChanged": return line([B(e.billId), t(tense, " on your next claim changes from ", " on your next claim changed from "), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110
     case "ExpectedBillReduced": case "ExpectedBillIncreased": {
       // e.amount is the bill's new amount; the line says by how much it moved, and with no amount from before only the new one.
@@ -250,7 +264,7 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     // A claim's own events (claim page part 2): plain words, never draft, submit, recall or line.
     case "ClaimCreated": return line([t(tense, "Your next claim starts.", "Your next claim started.")]);
     case "ClaimDiscarded": return line([t(tense, "This claim goes.", "This claim is gone.")]);
-    case "DraftClaimRemoved": return line([t(tense, "Your next claim has no bills left, so it goes.", "Your next claim had no bills left, so it is gone.")]);
+    case "DraftClaimRemoved": return line([t(tense, `${yours(e.claimantId)} next claim has no bills left, so it goes.`, `${yours(e.claimantId)} next claim had no bills left, so it is gone.`)]); // everyone #57
     case "ClaimSubmitted": return line(["Claim ", refPart(e.name), t(tense, " moves to Sent, waiting for money.", " is sent, waiting for money.")]);
     case "ClaimRecalled": return line([t(tense, "It goes back to not sent, so you can change its bills.", "It went back to not sent, so you can change its bills.")]);
     case "ClaimReimbursed": return line([amountPart(e.received), t(tense, " comes in, and the claim is finished.", " came in, and the claim is finished.")]);

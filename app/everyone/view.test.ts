@@ -145,3 +145,24 @@ describe("states", () => {
     ]);
   });
 });
+
+describe("the admin's two jobs (slice 3)", () => {
+  const holders = [
+    { claimantId: "c-d", name: "Dexter", billId: "b-dex", reference: "B-430", expenseId: "e-d", payment: "E-90", bills: [] },
+    { claimantId: "c-m", name: "Mickey Mouse", billId: "b-431", reference: "B-431", expenseId: "e-207", payment: "E-207", bills: [] },
+  ];
+  const shared = (choose: unknown) => person("Mickey Mouse", { needs: [need({ rule: "link_as_payback", title: "Link as payback?", billId: "b-431", reference: "B-431", heldBy: "Dexter", next: "picked", billAmount: rs(2100), choose })] });
+
+  it("16: a bill several people hold carries its chooser, names A to Z and who is chosen now; none where the read gave none", () => {
+    const row = everyoneView(raw([shared({ holders, chosen: "b-dex" })])).people[0]!.needs[0]!;
+    expect(row.choose).toEqual({ holders: [{ billId: "b-dex", name: "Dexter" }, { billId: "b-431", name: "Mickey Mouse" }], chosen: "b-dex" });
+    expect(everyoneView(raw([shared(null)])).people[0]!.needs[0]!.choose).toBeNull();
+    expect(everyoneView(raw([mickey])).people[0]!.needs.every((n) => n.choose === null)).toBe(true);
+  });
+
+  it("16 (row 16): only a document refused as a bill its owner already claimed offers 'It's a different bill'", () => {
+    const doc = (paperlessId: number, reason: string) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), reason, claimantId: null });
+    const v = everyoneView(raw([mickey], [doc(41, "blocked_duplicate: ledger"), doc(42, "blocked_duplicate: shared")] as Read["nobody"]));
+    expect(v.nobody.map((d) => d.different)).toEqual([41, null]);
+  });
+});

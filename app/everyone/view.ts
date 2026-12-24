@@ -19,8 +19,10 @@ export type Raw = {
 };
 
 export type Glyph = "check" | "low" | "age" | "file";
+/** "Choose who claims" on a bill several people hold: each holder's copy by name, A to Z, and the copy chosen now. */
+export type Choose = { readonly holders: readonly { readonly billId: string; readonly name: string }[]; readonly chosen: string | null };
 /** A needs-row; href: the look page of the one payment or claim it names (the rows Home links), else plain text. */
-export type NeedRow = { readonly key: string; readonly glyph: Glyph; readonly title: string; readonly text: HW.Line; readonly href: string | null };
+export type NeedRow = { readonly key: string; readonly glyph: Glyph; readonly title: string; readonly text: HW.Line; readonly href: string | null; readonly choose: Choose | null };
 export type WaitRow = { readonly key: string; readonly ref: string; readonly href: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: HW.Line | null; readonly whatFor: string | null; readonly fund: string };
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null };
 export type SentRow = { readonly key: string; readonly href: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
@@ -35,8 +37,11 @@ export type Person = {
   readonly ready: readonly ReadyRow[];
   readonly sent: readonly SentRow[];
 };
-/** A document that belongs to nobody yet: its title at rest, Dues' own words when opened. low: the signed-out reader. */
-export type Doc = { readonly key: string; readonly low: boolean; readonly title: string; readonly since: string | null; readonly text: string };
+/**
+ * A document that belongs to nobody yet: its title at rest, Dues' own words when opened. low: the signed-out reader.
+ * different: its Paperless id when it was refused as a bill its owner already claimed (the one an admin may add anyway).
+ */
+export type Doc = { readonly key: string; readonly low: boolean; readonly title: string; readonly since: string | null; readonly text: string; readonly different: number | null };
 export type EveryoneView = {
   readonly name: string;
   /** Each sentence its own piece, so a line breaks at a full stop first. */
@@ -51,6 +56,8 @@ export type EveryoneView = {
   readonly rest: readonly string[];
 };
 
+/** The one refusal an admin may answer "It's a different bill: add it" (books.ts CLAIMED_BEFORE). */
+const DIFFERENT_REASON = "blocked_duplicate: ledger";
 const byName = (a: { name: string; email: string }, b: { name: string; email: string }) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.email.localeCompare(b.email);
 export const lookPayment = (ref: string) => `/everyone/payments/${encodeURIComponent(ref)}`;
 export const lookClaim = (id: string) => `/everyone/claims/${encodeURIComponent(id)}`;
@@ -60,7 +67,7 @@ function needsOf(p: PersonRead): NeedRow[] {
   const waits = new Map(p.waiting.map((w) => [w.expenseId, w.waits]));
   return p.needs
     .flatMap((i): (NeedRow & { group: Group; days: number })[] => {
-      const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: HW.Line }, href: string | null = null, d = 0) => [{ key: `${i.rule}:${key}`, group, glyph, title: w.title, text: w.text, href, days: d }];
+      const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: HW.Line }, href: string | null = null, d = 0, choose: Choose | null = null) => [{ key: `${i.rule}:${key}`, group, glyph, title: w.title, text: w.text, href, days: d, choose }];
       const pay = i.pay;
       const payHref = pay && !pay.draft ? lookPayment(pay.reference) : null; // a draft has no look (spec Q11): its rows stay plain
       const lead = (amount: Money | null) => HW.lead(pay && { amount: amount ?? pay.amount, whatFor: pay.whatFor, payee: pay.payee });
@@ -98,7 +105,8 @@ function needsOf(p: PersonRead): NeedRow[] {
           };
           const group = NEXT[i.next](null, null).group; // Home's order for the same step
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), ...said[i.next], ...(i.takenOffDraft ? [P.offDraft(n)] : [])];
-          return row(i.billId, group, group === "question" ? "check" : "low", { title: W.NEED.heldToo(o), text });
+          const choose = i.choose ? { holders: i.choose.holders.map((h) => ({ billId: h.billId, name: h.name })).sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })), chosen: i.choose.chosen } : null;
+          return row(i.billId, group, group === "question" ? "check" : "low", { title: W.NEED.heldToo(o), text }, null, 0, choose);
         }
         case "mismatch":
           return row(i.expenseId, "fix", "low", W.NEED.mismatch(n, i.amount, pay?.payee ?? null), payHref);
@@ -125,7 +133,7 @@ function needsOf(p: PersonRead): NeedRow[] {
           return []; // the documents that belong to nobody never carry a person
       }
     })
-    .concat(p.toCheck ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(n, p.toCheck), href: null }] : [])
+    .concat(p.toCheck ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(n, p.toCheck), href: null, choose: null }] : [])
     .map((r, k) => ({ r, k }))
     .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.k - b.k)
     .map(({ r: { group: _g, days: _d, ...r } }) => r);
@@ -181,7 +189,8 @@ export function everyoneView(raw: Raw): EveryoneView {
     .map((d: DocRead) => {
       const since = "since" in d && d.since ? new Date(d.since) : null;
       const key = "paperlessId" in d ? `${d.rule}:${d.paperlessId}` : d.rule;
-      return { doc: { key, low: d.rule === "reader_signed_out", title: d.title, since: since ? W.since(day.format(since)) : null, text: d.text }, at: d.rule === "reader_signed_out" ? -Infinity : since ? since.getTime() : Infinity };
+      const different = d.rule === "document_not_taken" && d.reason === DIFFERENT_REASON ? d.paperlessId : null;
+      return { doc: { key, low: d.rule === "reader_signed_out", title: d.title, since: since ? W.since(day.format(since)) : null, text: d.text, different }, at: d.rule === "reader_signed_out" ? -Infinity : since ? since.getTime() : Infinity };
     })
     .sort((a, b) => a.at - b.at)
     .map((x): Doc => x.doc);
