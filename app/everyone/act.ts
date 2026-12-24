@@ -73,5 +73,5 @@ export async function choose(books: Books, actor: Actor, billId: string, fingerp
   if (fingerprint !== now) return { ok: true, state: "preview", lines, fingerprint: now };
   const r = await books.executeAll(actor, [command]);
   if (!r.ok) return { ok: false, line: refusal(r, billId, held) };
-  return { ok: true, state: "done", lines: [...words(r.each[0]!.events, refs, "past"), [W.CHOOSE.again]] };
+  return { ok: true, state: "done", lines: [...words(r.each[0]!.events, refs, "past"), [W.NOTHING]] };
 }

@@ -161,8 +161,8 @@ describe("the admin's two jobs (slice 3)", () => {
   });
 
   it("16 (row 16): only a document refused as a bill its owner already claimed offers 'It's a different bill'", () => {
-    const doc = (paperlessId: number, reason: string) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), reason, claimantId: null });
-    const v = everyoneView(raw([mickey], [doc(41, "blocked_duplicate: ledger"), doc(42, "blocked_duplicate: shared")] as Read["nobody"]));
-    expect(v.nobody.map((d) => d.different)).toEqual([41, null]);
+    const doc = (paperlessId: number, claimedBefore: boolean, adding = false) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), claimedBefore, adding, claimantId: null });
+    const v = everyoneView(raw([mickey], [doc(41, true), doc(42, false), doc(43, true, true)] as Read["nobody"]));
+    expect(v.nobody.map((d) => [d.different, d.adding])).toEqual([[41, false], [null, false], [null, true]]);
   });
 });

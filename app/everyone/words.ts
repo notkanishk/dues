@@ -87,7 +87,6 @@ export const CHOOSE = {
   question: "Who claims this bill?",
   chosenNow: (name: string) => `${name}, chosen now`,
   told: (names: readonly string[], tense: "now" | "past") => `Dues ${tense === "now" ? "tells" : "told"} ${and(names)} under Done for you.`,
-  again: "To change it, choose again.",
   onSent: (o: string) => `Can't choose yet: ${o}'s copy is on a claim already sent. Nothing changed. ${o} takes that claim back first.`,
   fit: "Nothing to choose: each of them said their part, and the parts fit the bill. Nothing changed.",
   already: (p: string) => `${p} already claims this bill. Nothing changed.`,
@@ -95,6 +94,8 @@ export const CHOOSE = {
 
 // ---- It's a different bill: add it (row 16; Books' own words) ----
 export const DIFFERENT = "It's a different bill: add it";
+/** Once an admin said so, until Dues takes the document in (new words, pending the owner's yes). */
+export const ADDING = `Dues is adding it. ${NOTHING}`;
 
 // ---- A look (rows 64, 65; the foot, row 1) ----
 export const LOOK = {

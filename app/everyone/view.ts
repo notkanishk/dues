@@ -40,8 +40,9 @@ export type Person = {
 /**
  * A document that belongs to nobody yet: its title at rest, Dues' own words when opened. low: the signed-out reader.
  * different: its Paperless id when it was refused as a bill its owner already claimed (the one an admin may add anyway).
+ * adding: an admin said it is a different bill, and Dues has not taken it in yet (no button then: it is said).
  */
-export type Doc = { readonly key: string; readonly low: boolean; readonly title: string; readonly since: string | null; readonly text: string; readonly different: number | null };
+export type Doc = { readonly key: string; readonly low: boolean; readonly title: string; readonly since: string | null; readonly text: string; readonly different: number | null; readonly adding: boolean };
 export type EveryoneView = {
   readonly name: string;
   /** Each sentence its own piece, so a line breaks at a full stop first. */
@@ -56,8 +57,6 @@ export type EveryoneView = {
   readonly rest: readonly string[];
 };
 
-/** The one refusal an admin may answer "It's a different bill: add it" (books.ts CLAIMED_BEFORE). */
-const DIFFERENT_REASON = "blocked_duplicate: ledger";
 const byName = (a: { name: string; email: string }, b: { name: string; email: string }) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.email.localeCompare(b.email);
 export const lookPayment = (ref: string) => `/everyone/payments/${encodeURIComponent(ref)}`;
 export const lookClaim = (id: string) => `/everyone/claims/${encodeURIComponent(id)}`;
@@ -189,8 +188,10 @@ export function everyoneView(raw: Raw): EveryoneView {
     .map((d: DocRead) => {
       const since = "since" in d && d.since ? new Date(d.since) : null;
       const key = "paperlessId" in d ? `${d.rule}:${d.paperlessId}` : d.rule;
-      const different = d.rule === "document_not_taken" && d.reason === DIFFERENT_REASON ? d.paperlessId : null;
-      return { doc: { key, low: d.rule === "reader_signed_out", title: d.title, since: since ? W.since(day.format(since)) : null, text: d.text, different }, at: d.rule === "reader_signed_out" ? -Infinity : since ? since.getTime() : Infinity };
+      const claimed = d.rule === "document_not_taken" && d.claimedBefore;
+      const adding = claimed && d.adding;
+      const different = claimed && !adding ? d.paperlessId : null;
+      return { doc: { key, low: d.rule === "reader_signed_out", title: d.title, since: since ? W.since(day.format(since)) : null, text: d.text, different, adding }, at: d.rule === "reader_signed_out" ? -Infinity : since ? since.getTime() : Infinity };
     })
     .sort((a, b) => a.at - b.at)
     .map((x): Doc => x.doc);

@@ -12,15 +12,24 @@ const holders = [
 ];
 const row = (billId: string, claimantId: string) => ({ rule: "link_as_payback", title: "Link as payback?", billId, reference: "B-431", heldBy: "Dexter", next: "mark_payback", claimantId, pay: null, billAmount: null, could: [], choose: { holders, chosen: null } });
 const person = (claimantId: string, name: string, billId: string) => ({ claimantId, name, email: `${claimantId}@example.org`, needs: [row(billId, claimantId)], toCheck: 0, waiting: [], ready: [], sent: [] });
-const booksTaking = (takes: (billId: string) => boolean) => {
+const doc = (paperlessId: number, more: object = {}) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "Dues didn't add it.", paperlessId, since: null, claimedBefore: true, adding: false, claimantId: null, ...more });
+const booksTaking = (takes: (billId: string) => boolean | "throws", different: (id: number) => boolean | "throws" = () => true, nobody: object[] = []) => {
   const asked: string[] = [];
   const books = {
-    everyone: async () => ({ ok: true as const, people: [person("c-m", "Mickey Mouse", "b-431"), person("c-d", "Dexter", "b-dex")], nobody: [], funds: [] }),
+    everyone: async () => ({ ok: true as const, people: [person("c-m", "Mickey Mouse", "b-431"), person("c-d", "Dexter", "b-dex")], nobody, funds: [] }),
     preview: async (_a: Actor, c: { type: string; billId: string }) => {
       asked.push(`${c.type}:${c.billId}`);
-      return takes(c.billId) ? { ok: true as const, events: [], jobs: [] } : { ok: false as const, reason: "locked" };
+      const t = takes(c.billId);
+      if (t === "throws") throw new Error("owners moved");
+      return t ? { ok: true as const, events: [], jobs: [] } : { ok: false as const, reason: "locked" };
     },
-  } as unknown as Pick<Books, "everyone" | "preview">;
+    differentBill: async (_a: Actor, id: number, o: { confirm: boolean }) => {
+      asked.push(`different:${id}:${o.confirm}`);
+      const t = different(id);
+      if (t === "throws") throw new Error("gone");
+      return t ? { ok: true as const, action: "", changes: [] } : { ok: false as const, reason: "forbidden" };
+    },
+  } as unknown as Pick<Books, "everyone" | "preview" | "differentBill">;
   return { books, asked };
 };
 const chooseOf = (v: Awaited<ReturnType<typeof readEveryone>>) => v!.people.map((p) => p.needs[0]!.choose);
@@ -37,5 +46,19 @@ describe("readEveryone: the chooser, asked of the engine", () => {
     const { books } = booksTaking(() => false);
     const v = await readEveryone(books, admin, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, new Date("2026-12-25T06:30:00Z"));
     expect(chooseOf(v)).toEqual([null, null]);
+  });
+
+  it("a holder's preview that throws hides only that bill's button; the page still renders", async () => {
+    const { books } = booksTaking(() => "throws");
+    const v = await readEveryone(books, admin, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, new Date("2026-12-25T06:30:00Z"));
+    expect(chooseOf(v)).toEqual([null, null]);
+    expect(v!.people.map((p) => p.name)).toEqual(["Dexter", "Mickey Mouse"]);
+  });
+
+  it("'It's a different bill' only where Books' dry-run takes it (never confirmed); said already: no dry-run, a line instead", async () => {
+    const { books, asked } = booksTaking(() => true, (id) => (id === 41 ? true : id === 42 ? false : "throws"), [doc(41), doc(42), doc(43), doc(44, { adding: true })]);
+    const v = await readEveryone(books, admin, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, new Date("2026-12-25T06:30:00Z"));
+    expect(v!.nobody.map((d) => [d.different, d.adding])).toEqual([[41, false], [null, false], [null, false], [null, true]]);
+    expect(asked.filter((a) => a.startsWith("different")).sort()).toEqual(["different:41:false", "different:42:false", "different:43:false"]);
   });
 });

@@ -114,6 +114,16 @@ describe("words", () => {
     const rest = { type: "RemainderWrittenOff", billId: "b-1", expenseId: "e-1", amount: rs(270) } as const;
     expect(W.plain(W.changeLine(rest, refs, "now")!)).toBe("₹270.00 of E-12 won't be claimed.");
   });
+  it("on Home, a pick's lines about the person's own books say 'you': what stays on a sent claim, a part cleared, a next claim's line", () => {
+    const refs = { bill: () => "B-12", expense: () => "E-12", purpose: () => null, whose: () => null };
+    const stays = { type: "ClaimedOnSentLine", billId: "b-1", expenseId: "e-1", amount: rs(260), sentLine: rs(500) } as const;
+    expect(W.plain(W.changeLine(stays, refs, "now")!)).toBe("₹260.00 of it stays on a claim you already sent, claimed with no bill.");
+    const cleared = { type: "BillShareSet", billId: "b-1", expenseId: "e-1", share: null, was: rs(1200) } as never;
+    expect(W.plain(W.changeLine(cleared, refs, "now")!)).toBe("Your part of ₹1,200.00 no longer counts.");
+    const line = { type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rs(2500), to: rs(6000) } as const;
+    expect(W.plain(W.changeLine(line, refs, "now")!)).toBe("B-12 on your next claim changes from ₹2,500.00 to ₹6,000.00.");
+    expect(W.plain(W.changeLine(line, refs, "past")!)).toBe("B-12 on your next claim changed from ₹2,500.00 to ₹6,000.00.");
+  });
 });
 
 describe("Done for you", () => {

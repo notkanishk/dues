@@ -51,6 +51,9 @@
 .evr .nd .full:has(+ .dif) { padding-bottom: 0; }
 .evr .nd .dif { padding: 0 16px 14px 44px; }
 .evr .nd .dif .acts { margin-top: 10px; }
+.evr .nr.res .l2 + .l2 { margin-top: 2px; } /* the result's sentences step as the preview's lines (polish S1) */
+.evr .nd .full:has(+ .res) { display: none; } /* the result comes in place of the words it answers (polish M2) */
+.evr .nd p.dif.add { margin-top: 2px; font: 400 13px/1.45 var(--f-t); color: var(--ink-2); } /* said already: Books' words, then this */
 
 /* the look plate: first in a look's head */
 .lk { max-width: 440px; margin-bottom: 24px; }

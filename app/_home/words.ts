@@ -240,7 +240,7 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       return e.share || !e.was ? line([E(e.expenseId), t(tense, " changes too.", " changed too.")]) : line([`${yours(e.expenseId)} part of `, amountPart(e.was), " no longer counts."]);
     case "BillPassedOver": return [`${whose(e.expenseId) ?? "Someone"} does not claim it.`]; // #55
     case "ClaimedOnSentLine": return [amountPart(e.amount), ` of it stays on a claim ${whose(e.expenseId) ?? "you"} already sent, claimed with no bill.`]; // #58
-    case "DraftLineChanged": return line([B(e.billId), t(tense, " on your next claim changes from ", " on your next claim changed from "), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110
+    case "DraftLineChanged": return line([B(e.billId), t(tense, ` on ${yours(e.expenseId)} next claim changes from `, ` on ${yours(e.expenseId)} next claim changed from `), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110; everyone: the person by name
     case "ExpectedBillReduced": case "ExpectedBillIncreased": {
       // e.amount is the bill's new amount; the line says by how much it moved, and with no amount from before only the new one.
       const by = ctx.was ? Math.abs(e.amount.paise - ctx.was.paise) : null;

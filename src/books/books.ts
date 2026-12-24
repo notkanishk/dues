@@ -1370,7 +1370,7 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   "validation: total": BAD_AMOUNT,
   // LogDocument refuses a duplicate only on the bill an Expense ID puts on an entry on a Claim (core.ts logDocument), and
   // only the Claimant's own copy: another Claimant's is taken. Blocks are near-certain matches (duplicate-guard).
-  "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose "${DIFFERENT_BILL_WORDS.action}".`,
+  "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose “${DIFFERENT_BILL_WORDS.action}”.`,
   "blocked_duplicate: on_claim": () => `Dues didn't add it: its number and amount match another bill of its owner's already on a claim, so it would be claimed twice. ${NOT_TWICE}`,
   "blocked_duplicate: shared": () => `Dues didn't add it: its number and amount match a bill someone else in Dues already has. ${NOT_TWICE}`,
   // picked comes only from a bill an admin chose another holder for (owner N19). Intake's new bills carry no pick, so this is a safety net.
@@ -2205,7 +2205,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
     const problems = everyone
       ? await db
-          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
+          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, differentBy: documentProblems.differentBy, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
           .from(documentProblems)
           .leftJoin(bills, eq(bills.id, documentProblems.billId))
           .leftJoin(expenses, eq(expenses.id, bills.expenseId))
@@ -2224,8 +2224,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true }, name: p.name }),
         paperlessId: p.paperlessId,
         since: p.since,
-        // its note's reason: "blocked_duplicate: ledger" is the one an admin may answer "It's a different bill" (Everyone)
-        reason: p.reason,
+        // claimed before (CLAIMED_BEFORE): the one an admin may answer "It's a different bill" (Everyone), never its raw code;
+        // adding: an admin said so, and it stays listed until Intake takes it in (the page offers no second say-so)
+        claimedBefore: p.reason === CLAIMED_BEFORE,
+        adding: p.reason === CLAIMED_BEFORE && p.differentBy !== null,
         claimantId: null,
       }));
     const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];

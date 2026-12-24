@@ -45,12 +45,19 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
       if (el) el.textContent = el.textContent === text ? `${text}\u00a0` : text;
     },
     asking: (key, on) => void (on ? asking.current.add(key) : asking.current.delete(key)),
-    // a result stays until the pointer leaves its plate; with no hover (touch, keys), 1.6 s
-    held: (key) => {
-      setHeld((h) => new Set([...h, key]));
-      if (!hoverable()) window.setTimeout(release, 1600);
-    },
+    // a result stays until the pointer leaves its plate; with no hover (touch), until the next tap elsewhere (polish Q3)
+    held: (key) => setHeld((h) => new Set([...h, key])),
   };
+
+  // With no hover, a tap anywhere but a result lets results go, after that tap has done its own work (click, not pointerdown).
+  useEffect(() => {
+    if (!held.size || hoverable()) return;
+    const f = (e: MouseEvent) => {
+      if (!(e.target instanceof Element && e.target.closest(".nr.res"))) release();
+    };
+    document.addEventListener("click", f);
+    return () => document.removeEventListener("click", f);
+  }, [held, release]);
 
   // Read the page again when the window regains focus, unless a chooser is open or a result is held.
   useEffect(() => {
@@ -122,7 +129,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           <G n="chev" c="chev" />
                         </summary>
                         <p className="full">{d.text}</p>
-                        {d.different !== null && <Different gen={gen} d={d} paperlessId={d.different} />}
+                        {d.adding ? <p className="dif add">{W.ADDING}</p> : d.different !== null && <Different gen={gen} d={d} paperlessId={d.different} />}
                       </details>
                     ))}
                   </div>
@@ -318,6 +325,9 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
   const [done, setDone] = useState<readonly Line[] | null>(null);
   useLetGo(gen, setDone);
   const c = n.choose;
+  /** The latest ask: an answer to an earlier one (a name chosen before the one checked now) is dropped. */
+  const latest = useRef(0);
+  const box = useRef<HTMLDivElement>(null);
 
   const close = () => {
     setOpen(false);
@@ -334,17 +344,24 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
   };
   // the first chip takes focus when the chooser opens (spec Keyboard)
   const first = useCallback((el: HTMLInputElement | null) => el?.focus(), []);
+  /** A refusal: nothing stands, so no name stays ticked and the same one can be tried again; focus stays on that name. */
+  const refuse = (billId: string, t: string) => {
+    setPick(null);
+    setPreview(null);
+    setRefused(t);
+    page.say(t);
+    if (!box.current?.contains(document.activeElement) || document.activeElement?.closest(".also:not(.ch)"))
+      box.current?.querySelector<HTMLInputElement>(`input[value="${CSS.escape(billId)}"]`)?.focus();
+  };
   const ask = async (billId: string, fingerprint?: string) => {
     if (busy) return;
-    setBusy(true);
+    const me = ++latest.current;
+    if (fingerprint) setBusy(true);
     try {
       const r = await chooseWhoClaims(billId, fingerprint);
-      if (!r.ok) {
-        const t = plainAll([r.line]);
-        setPreview(null);
-        setRefused(t);
-        page.say(t);
-      } else if (r.state === "preview") {
+      if (me !== latest.current) return;
+      if (!r.ok) refuse(billId, plainAll([r.line]));
+      else if (r.state === "preview") {
         setRefused(null);
         setPreview({ lines: r.lines, fingerprint: r.fingerprint });
       } else {
@@ -354,11 +371,9 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
         page.held(rowKey);
       }
     } catch {
-      setPreview(null);
-      setRefused(failWords());
-      page.say(failWords());
+      if (me === latest.current) refuse(billId, failWords());
     } finally {
-      setBusy(false);
+      if (fingerprint) setBusy(false);
     }
   };
 
@@ -381,7 +396,7 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
               </button>
             </div>
             {open && (
-              <div className="also ch" id={`ch-${rowKey}`} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), close())}>
+              <div className="also ch" id={`ch-${rowKey}`} ref={box} onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), close())}>
                 <fieldset>
                   <legend className="lbl">{W.CHOOSE.question}</legend>
                   <div className="chips">
@@ -394,7 +409,10 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
                           ref={i === 0 ? first : undefined}
                           checked={pick ? pick === h.billId : c.chosen === h.billId}
                           onChange={() => {
+                            if (busy) return;
                             setPick(h.billId);
+                            setPreview(null);
+                            setRefused(null);
                             void ask(h.billId);
                           }}
                         />
@@ -406,7 +424,16 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
                     ))}
                   </div>
                 </fieldset>
-                {refused && <Err text={refused} />}
+                {refused && (
+                  <>
+                    <Err text={refused} />
+                    <div className="acts">
+                      <button type="button" className="btn gh sm" onClick={close}>
+                        {W.CANCEL}
+                      </button>
+                    </div>
+                  </>
+                )}
                 {preview && pick && !refused && <Also lines={preview.lines} busy={busy} onGo={() => void ask(pick, preview.fingerprint)} onCancel={close} />}
               </div>
             )}

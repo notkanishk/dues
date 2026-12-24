@@ -6,6 +6,7 @@ import { createBooks, DIFFERENT_BILL_WORDS, type Result } from "@/src/books/book
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
+import { changesBeyond } from "@/app/_home/act";
 import { choose } from "./act";
 import * as W from "./words";
 
@@ -94,7 +95,7 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
 
     const done = await choose(books, daisy, dexters, preview.fingerprint);
     if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
-    expect(done.lines.map(plain)).toEqual([`You chose ${d} to claim the whole bill, ₹6,000.00.`, `${m} does not claim it.`, told.replace("tells", "told"), "To change it, choose again."]);
+    expect(done.lines.map(plain)).toEqual([`You chose ${d} to claim the whole bill, ₹6,000.00.`, `${m} does not claim it.`, told.replace("tells", "told"), "Nothing for you to do."]);
     expect(await pickedOf(mine)).toBe(dexters);
     // no Read row: the words came from no audited read
     expect((await db.select({ e: auditLog.event }).from(auditLog)).slice(before).map((r) => r.e)).not.toContain("Read");
@@ -132,9 +133,55 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     const done = await choose(books, daisy, dexters, preview.fingerprint);
     if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
     const past = done.lines.map(plain);
-    expect(past).toContain(`${ref} came off ${m}'s next claim.`);
-    expect(past).toContain(`${m}'s next claim had no bills left, so it is gone.`);
-    expect(past.length).toBe(now.length + 1); // the same events, and the next step
+    // the same events, line by line, in the past tense, then the next step
+    expect(past).toEqual([
+      `You chose ${d} to claim the whole bill, ₹6,000.00.`,
+      `${d}'s part of ₹2,500.00 no longer counts.`,
+      `${m} does not claim it.`,
+      `${ref} came off ${m}'s next claim.`,
+      `${m}'s next claim had no bills left, so it is gone.`,
+      now.at(-1)!.replace("Dues tells", "Dues told"),
+      "Nothing for you to do.",
+    ]);
+    expect(now).toEqual([`${d} claims the whole bill, ₹6,000.00.`, past[1], past[2], `${ref} comes off ${m}'s next claim.`, `${m}'s next claim has no bills left, so it goes.`, now.at(-1)]);
+  });
+
+  it("the chosen copy on that person's next claim, its part cleared: the line names them, never 'your'; the audit names the admin and each owner", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    ok(await books.execute(dexter, { type: "SetBillShare", billId: dexters, share: rupees(250000) }));
+    const [draft] = await db.insert(claimsTable).values({ claimantId: dexter.claimantId, fundId: MAKERSPACE, status: "draft" }).returning();
+    await db.update(bills).set({ claimId: draft!.id }).where(eq(bills.id, dexters));
+    const d = (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, dexter.claimantId)))[0]!.n;
+    const ref = await refOf(dexters);
+    const preview = await choose(books, daisy, dexters);
+    if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
+    expect(preview.lines.map(plain)).toContain(`${ref} on ${d}'s next claim changes from ₹2,500.00 to ₹6,000.00.`);
+    expect(preview.lines.map(plain).join(" ")).not.toMatch(/\byour\b/i);
+    const done = await choose(books, daisy, dexters, preview.fingerprint);
+    if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
+    expect(done.lines.map(plain)).toContain(`${ref} on ${d}'s next claim changed from ₹2,500.00 to ₹6,000.00.`);
+    expect(done.lines.map(plain).join(" ")).not.toMatch(/\byour\b/i);
+    // every entry the pick wrote is the admin's act, in the books of the holder whose bill it changed
+    const entries = await db.select({ actor: auditLog.actorId, owner: auditLog.ownerId, command: auditLog.command }).from(auditLog).where(eq(auditLog.actorId, daisy.claimantId));
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => e.command === "PickWhoClaims")).toBe(true);
+    expect(new Set(entries.map((e) => e.owner))).toEqual(new Set([mickey.claimantId, dexter.claimantId]));
+    void mine;
+  });
+
+  it("Go ahead after the books changed under the preview: refused with a fresh preview, nothing changed", async () => {
+    const { dexter, daisy, mine, dexters } = await twoHold();
+    const preview = await choose(books, daisy, dexters);
+    if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
+    ok(await books.execute(dexter, { type: "SetBillShare", billId: dexters, share: rupees(250000) })); // the other holder says a part
+    const before = await audits();
+    const late = await choose(books, daisy, dexters, preview.fingerprint);
+    if (!late.ok || late.state !== "preview") throw new Error(`expected a fresh preview, got ${JSON.stringify(late)}`);
+    expect(late.fingerprint).not.toBe(preview.fingerprint);
+    expect(late.lines.map(plain)).toContain(`${(await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, dexter.claimantId)))[0]!.n}'s part of ₹2,500.00 no longer counts.`);
+    expect(await audits()).toBe(before);
+    expect(await pickedOf(mine)).toBeNull();
+    expect(await books.holders(daisy, mine)).toMatchObject({ ok: true, chosen: null });
   });
 
   it("refused while the other copy is on a sent claim: its sheet line, nothing changed", async () => {
@@ -158,6 +205,14 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     const before = await audits();
     expect(linesOf(await choose(books, daisy, dexters))).toEqual(["Nothing to choose: each of them said their part, and the parts fit the bill. Nothing changed."]);
     expect(await audits()).toBe(before);
+  });
+
+  it("word sheet rows 54 and 58, both tenses: what the pick moves, and what stays on a sent claim, by name", () => {
+    const refs = { bill: () => "B-447", expense: () => "E-213", purpose: () => null, billAmount: () => rupees(210000), whose: () => "Dexter" };
+    const pick = { type: "PickWhoClaims" as const, billId: "" };
+    const moved = [{ type: "ExpectedBillReduced", billId: "b-1", expenseId: "e-1", amount: rupees(120000) }, { type: "ClaimedOnSentLine", billId: "b-1", expenseId: "e-1", amount: rupees(26000), sentLine: rupees(50000) }] as never;
+    expect(changesBeyond(pick, moved, refs, "now").map(plain)).toEqual(["E-213 waits for ₹900.00 less.", "₹260.00 of it stays on a claim Dexter already sent, claimed with no bill."]);
+    expect(changesBeyond(pick, moved, refs, "past").map(plain)).toEqual(["E-213 now waits for ₹900.00 less.", "₹260.00 of it stays on a claim Dexter already sent, claimed with no bill."]);
   });
 
   it("the different-bill button says Books' own words for its action", () => {
