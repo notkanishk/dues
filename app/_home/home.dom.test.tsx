@@ -79,6 +79,16 @@ describe("Home's foot (finished spec, test 14)", () => {
     const host = await mount(<Home view={homeView(raw([]))} />);
     expect(footLinks(host)).toEqual([["Finished", "/finished", "Payments and claims that are done"]]);
   });
+  it("links to Everyone only for an admin, after Finished; the rows are the same either way (everyone spec, test 5)", async () => {
+    const admin = await mount(<Home view={homeView(raw([payback]))} everyone />);
+    expect(footLinks(admin)).toEqual([
+      ["Finished", "/finished", "Payments and claims that are done"],
+      ["Everyone", "/everyone", "Other people's payments and claims"],
+    ]);
+    const person = await mount(<Home view={homeView(raw([payback]))} />);
+    expect(person.querySelector("#needs")!.innerHTML).toBe(admin.querySelector("#needs")!.innerHTML);
+    expect(person.querySelector('a[href="/everyone"]')).toBeNull();
+  });
 });
 
 describe("rows that open a payment's page", () => {

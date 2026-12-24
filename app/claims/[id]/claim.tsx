@@ -18,6 +18,8 @@ import { act, details, make } from "./actions";
 import type { ClaimCommand, ClaimResult } from "./act";
 import type { Made } from "./files";
 import type { ClaimView, Row } from "./view";
+import { LookPlate } from "@/app/everyone/look";
+import * as EW from "@/app/everyone/words";
 import * as W from "./words";
 
 /**
@@ -51,7 +53,8 @@ const wayFor = (files: readonly File[]): W.Way => {
 };
 type DirHandle = { getDirectoryHandle(name: string, o: { create: boolean }): Promise<DirHandle>; getFileHandle(name: string, o: { create: boolean }): Promise<{ createWritable(): Promise<{ write(b: Blob): Promise<void>; close(): Promise<void> }> }> };
 
-export function Claim({ view }: { view: ClaimView }) {
+/** look: another person's sent claim, seen by an admin (everyone spec 25 Dec): a record with the look plate, never re-read by itself. */
+export function Claim({ view, look }: { view: ClaimView; look?: { readonly name: string } }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -94,6 +97,7 @@ export function Claim({ view }: { view: ClaimView }) {
   const owed = useRef(false);
   const table = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (look) return; // a look records each read: it never reads again by itself
     const f = () => {
       if (ask || making || sheet || busy) return;
       if (inTable.current) owed.current = true;
@@ -101,7 +105,7 @@ export function Claim({ view }: { view: ClaimView }) {
     };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
-  }, [ask, making, sheet, busy, router]);
+  }, [ask, making, sheet, busy, router, look]);
   useEffect(() => {
     const t = table.current;
     if (!t) return;
@@ -360,7 +364,7 @@ export function Claim({ view }: { view: ClaimView }) {
   const named = view.claimName !== null;
   /** Named on an earlier visit (or just taken back), its files not in hand: step 1 is next; "Yes, I sent it" waits for files. */
   const later = draft && named && !made && !stale;
-  const next = !draft ? (view.status === "sent" ? W.NEXT.money : null) : made ? (saved ? W.NEXT.send : W.NEXT.save) : W.NEXT.make;
+  const next = look ? null : !draft ? (view.status === "sent" ? W.NEXT.money : null) : made ? (saved ? W.NEXT.send : W.NEXT.save) : W.NEXT.make;
   const short = view.received && view.received.amount.paise < view.total.paise ? { ...view.total, paise: view.total.paise - view.received.amount.paise } : null;
 
   /** A step's block, on its own line under the control that opened it: the fields, what also happens, Go ahead. */
@@ -467,7 +471,7 @@ export function Claim({ view }: { view: ClaimView }) {
   const way = made ? wayFor(made.list) : "zip";
   const step2 = !draft ? (
     <Step id="s2" lead="done" title={W.sentOn(view.sent?.on ?? "")} text={view.status === "sent" ? W.daysAgo(view.sent?.days ?? 0) : undefined}>
-      {view.status === "sent" && (
+      {view.status === "sent" && !look && (
         <>
           <div className="acts">
             <button type="button" className="tbtn" aria-expanded={ask?.at === "back"} onClick={(e) => takeBack(e.currentTarget)}>
@@ -510,7 +514,9 @@ export function Claim({ view }: { view: ClaimView }) {
   // ---------- step 3 ----------
   const lateDays = view.sent && view.sent.days > 45 ? view.sent.days : 0;
   const step3 =
-    view.status === "sent" ? (
+    look && view.status === "sent" ? (
+      <Step id="s3" lead="later" title={W.MONEY} />
+    ) : view.status === "sent" ? (
       <Step id="s3" lead={lateDays ? "age" : "next"} title={W.MONEY} text={lateDays ? W.late(lateDays) : W.MONEY_TEXT}>
         <div className="acts">
           <button type="button" className="btn acc" aria-expanded={ask?.at === "money"} onClick={(e) => moneyIn(e.currentTarget)}>
@@ -521,9 +527,9 @@ export function Claim({ view }: { view: ClaimView }) {
       </Step>
     ) : view.status === "done" && view.received ? (
       short ? (
-        <Step id="s3" lead="low" title={<Say l={W.receivedOn(view.received.amount, view.received.on)} />} text={<Say l={W.short(view.received.amount, view.total)} />} />
+        <Step id="s3" lead="low" title={<Say l={W.receivedOn(view.received.amount, view.received.on)} />} text={<Say l={look ? W.shortFor(look.name, view.received.amount, view.total) : W.short(view.received.amount, view.total)} />} />
       ) : view.received.amount.paise > view.total.paise ? (
-        <Step id="s3" lead="done" title={<Say l={W.receivedOn(view.received.amount, view.received.on)} />} text={<Say l={W.more(view.received.amount, view.total)} />} />
+        <Step id="s3" lead="done" title={<Say l={W.receivedOn(view.received.amount, view.received.on)} />} text={<Say l={look ? W.moreFor(look.name, view.received.amount, view.total) : W.more(view.received.amount, view.total)} />} />
       ) : (
         <Step id="s3" lead="done" title={W.MONEY_DONE(view.received.on)} text={<Say l={W.whole(view.received.amount)} />} />
       )
@@ -554,6 +560,7 @@ export function Claim({ view }: { view: ClaimView }) {
           </div>
         </header>
 
+        {look && <LookPlate whose={EW.LOOK.claim(look.name)} name={look.name} />}
         <div className="phd">
           <h1 className="pg-t">
             <span className="sr">{W.SPOKEN}</span>
@@ -630,7 +637,7 @@ export function Claim({ view }: { view: ClaimView }) {
         </div>
         <div className={`c3${made ? " land" : ""}`}>{made && <Made made={made} total={view.total} view={view} />}</div>
 
-        <Foot home finished={view.status === "done"} />
+        {look ? <Foot everyone="first" home /> : <Foot home finished={view.status === "done"} />}
       </div>
 
       {sheet && (

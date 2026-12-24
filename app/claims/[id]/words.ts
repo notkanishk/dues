@@ -102,6 +102,12 @@ export const short = (received: Money, total: Money): Line => {
   return [by, " less than the ", amountPart(total), " you claimed. Dues does not keep track of the ", by, ". Ask Finance about it."];
 };
 export const more = (received: Money, total: Money): Line => [amountPart({ ...total, paise: received.paise - total.paise }), " more than the ", amountPart(total), " you claimed."];
+/** The same two on a look at another person's claim (everyone spec 25 Dec): N named, nothing asked of the admin. */
+export const shortFor = (name: string, received: Money, total: Money): Line => {
+  const by = amountPart({ ...total, paise: total.paise - received.paise });
+  return [by, " less than the ", amountPart(total), ` ${name} claimed. Dues does not keep track of the `, by, ". Nothing for you to do."];
+};
+export const moreFor = (name: string, received: Money, total: Money): Line => [amountPart({ ...total, paise: received.paise - total.paise }), " more than the ", amountPart(total), ` ${name} claimed. Nothing for you to do.`];
 // ---- Yes, I sent it: also happens, and its refusals ----
 export const billsFixed = (count: number): Line => [`${count === 1 ? "Its bill" : `Its ${count} bills`} can't change until the money comes or you take the claim back.`];
 export const NAME_FIXED = "Its name is fixed from now on.";

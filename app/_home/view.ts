@@ -2,8 +2,8 @@
 // database). Only "own" reads come in (Q12: Home never widens, an admin's included).
 import type { createBooks } from "@/src/books/books";
 import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
-import { claimTotal, minus, type Money, sum } from "@/src/money/money";
-import { fileNow, toCheckBills, toCheckIn } from "@/src/books/reminders";
+import { minus, type Money, sum } from "@/src/money/money";
+import { fileNow, readyFigures, toCheckBills } from "@/src/books/reminders";
 import type { Parts } from "./tube";
 import * as W from "./words";
 
@@ -27,7 +27,7 @@ export type Answer = { readonly label: string; readonly command: HomeCommand };
 export type Glyph = "check" | "low" | "age" | "file";
 /** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
 export type Group = "question" | "fix" | "late" | "waiting";
-const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
+export const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
 /** A Needs-you row. href: the page it opens: bill review (Check N bills), or the payment's page for the rows it answers (payment spec, "Home rows that open this page"). */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
@@ -91,7 +91,7 @@ type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
 const P = W.NEED.payback;
 /** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and
  * share_or_pick wait for their buttons (owner and designer), so they sit with the things to fix and say what is wrong. */
-const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.Line; group: Group }> = {
+export const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.Line; group: Group }> = {
   offer: (n) => ({ text: P.offer(n), group: "question" }),
   waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
   share_waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
@@ -247,13 +247,9 @@ export function homeView(raw: Raw): HomeView {
   });
   // Round 4 (decided): a Bill that waits for the person's answer (blocked) counts in Ready, and the row says how many.
   const ready = raw.home.readyToFile.flatMap((f) => {
-    const n = f.bills.length + (f.draft?.billIds.length ?? 0);
+    const { bills: n, toCheck, answer, amount } = readyFigures(f);
     if (!n) return [];
-    const toCheck = toCheckIn(f).length;
-    const answer = f.bills.filter((b) => b.block).length;
-    // The Bills' full figure, rounded up as a claim's, blocked ones included, else (only a draft claim) the draft's; never the two summed (owner FL3).
     const own = f.bills.flatMap((b) => b.amount ?? []);
-    const amount = own.length ? claimTotal(own) : (f.draft?.total ?? null);
     // The tube's part is exact paise, every Bill and the draft together: the row's total is rounded up, the advance is not.
     const exact = sum([...own, ...(f.draft ? [f.draft.notEstimated, f.draft.estimated] : [])]);
     return [{ key: f.fundId, fundId: f.fundId, fund: fundName.get(f.fundId) ?? "", line: W.readyLine(n, toCheck, answer), amount, exact, claimId: f.draft?.claimId ?? null, prepare: !f.draft && fileNow(f).length > 0 }];

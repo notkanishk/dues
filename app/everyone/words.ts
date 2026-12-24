@@ -1,0 +1,91 @@
+// Every string of the Everyone page and its looks (everyone spec 25 Dec, section 7, by row). Existing words are imported from
+// where they live; the rest are new and pending the owner's yes. Third person, by name: "you" is always the admin. Plain
+// words: "bill", never "invoice"; "choose", never "pick"; "part", never "share".
+import { amountPart, type Line, NOTHING, type Part, refPart } from "../_home/words";
+import type { Money } from "@/src/money/money";
+
+export { DUES, ACCOUNT, SIGN_OUT, EVERYONE, NOTHING, WAITING, READY, SENT, DAY, DAYS, BILL_MISSING, sentOn, sentFrom, hasItsBill, readyLine, lead } from "../_home/words";
+export { BACK_HOME } from "../payments/[ref]/words";
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const ago = (days: number) => `${count(days, "day")} ago`;
+
+// ---- Head (rows 4 to 10) ----
+export const openCount = (n: number) => `${count(n, "person has", "people have")} something open.`;
+export const closedCount = (n: number) => `${n} ${n === 1 ? "has" : "have"} nothing open.`;
+export const NOBODY_ELSE = ["Nobody else has a payment or a claim yet.", NOTHING];
+export const OWN_ON_HOME = "Your own payments and claims are on Home.";
+export const NOT_LISTED = "Someone with no payment and no claim yet is not listed.";
+export const NOTHING_OPEN = ["Nobody has anything open.", NOTHING];
+
+// ---- Belongs to nobody yet (rows 11 to 15) ----
+export const NOBODY = "Belongs to nobody yet";
+export const NO_DOCUMENT = `No document is stuck. ${NOTHING}`;
+export const since = (day: string) => `Since ${day}`;
+
+// ---- People (rows 17 to 23) ----
+export const PEOPLE = "People";
+export const A_TO_Z = "A to Z";
+export const countLine = (needs: number, waiting: number, ready: number, sent: number) =>
+  `${[needs && `${count(needs, "thing needs", "things need")} them`, waiting && `${waiting} waiting for a bill`, ready && `${ready} ready to claim`, sent && `${sent} sent`].filter(Boolean).join(", ")}.`;
+export const nothingOpen = (names: readonly string[]) => `Nothing open: ${names.join(", ")}.`;
+export const needsName = (name: string) => `Needs ${name}`;
+export const answersOwn = (name: string) => `${name} answers these on their own Home.`;
+export const PAYMENT_SPOKEN = (ref: string) => `Payment ${ref}, `;
+export const CLAIM_SPOKEN = "Claim ";
+
+// ---- Needs rows for another person (rows 24 to 44): the title is Home's when it has no "you"; the sentence is the fact ----
+const someone = (name: string | null) => name ?? "Someone";
+export const NEED = {
+  paidBack: (n: string, o: string | null, amount: Money | null, vendor: string | null) => ({
+    title: `Did ${someone(o)} pay ${n} back?`,
+    text: [...(amount ? [amountPart(amount)] : ["What they paid"]), vendor ? ` for ${vendor}.` : ".", ` Only ${n} can answer.`] as Line,
+  }),
+  heldToo: (o: string | null) => `${someone(o)} has this bill too`,
+  /** Every such row's lead-in: "Bill B-431, ₹2,100.00 from Sample Tools." */
+  billLead: (ref: string, amount: Money | null, shop: string | null): Part[] => ["Bill ", refPart(ref), ...(amount ? [", ", amountPart(amount)] : []), shop ? ` from ${shop}. ` : ". "],
+  payback: {
+    offer: (n: string, o: string | null) => `${n} paid ${someone(o)} back for it, and has not asked ${o ?? "them"} to confirm.`,
+    waiting: (o: string | null) => `Waiting for ${o ? `${o}'s` : "their"} answer.`,
+    mark: () => "Neither of them has said who paid the other back.",
+    shareOrPick: () => "More than two people have it, and nobody has said how much of it they paid.",
+    both: (n: string, o: string | null) => `${n} and ${someone(o)} both say they paid the other back.`,
+    fix: (n: string, o: string | null) => `${someone(o)} says they paid ${n} back, but ${n}'s payment has other bills on it.`,
+    notOpen: (n: string, o: string | null) => `${someone(o)} can't confirm it while ${n}'s payment is closed or not confirmed.`,
+    picked: (n: string, o: string | null) => `An admin chose ${o ?? "someone else"} to claim it. ${n} does not claim it.`,
+    sayShare: (n: string, left: Money | null): Part[] => [`${n} has not said how much of it they paid.`, ...(left ? [" ", amountPart(left), " of the bill is left."] : [])],
+    tooMuch: () => "Their parts add up to more than the bill.",
+    offDraft: (n: string) => ` It came off ${n}'s next claim until this is sorted.`,
+  },
+  mismatch: (n: string, amount: Money, payee: string | null) => ({
+    title: "Doesn't add up",
+    text: (amount.paise >= 0
+      ? [amountPart(amount), ` of what ${n} paid${payee ? ` ${payee}` : ""} has no bill or refund.`]
+      : ["The bills come to ", amountPart({ ...amount, paise: -amount.paise }), ` more than ${n} paid${payee ? ` ${payee}` : ""}.`]) as Line,
+  }),
+  couldntRead: (l: Part[]) => ({ title: "Couldn't read the amount", text: (l.length ? [...l, "."] : [NOTHING]) as Line }),
+  needsDescription: (k: number) => ({
+    title: k === 1 ? "1 payment doesn't say what it was for" : `${k} payments don't say what they were for`,
+    text: [k === 1 ? "Dues needs it for the claim form." : "Dues needs them for the claim form."] as Line,
+  }),
+  draftWaiting: (ref: string) => ({ title: "A payment isn't confirmed", text: [refPart(ref), " came in and isn't confirmed yet."] as Line }),
+  late: (title: string, l: Part[], days: number) => ({ title, text: (l.length ? [...l, `, paid ${ago(days)}.`] : [`Paid ${ago(days)}.`]) as Line }),
+  refundOwed: (days: number) => ({ title: "Refund not back yet", text: [`Expected ${ago(days)}.`] as Line }),
+  claimUnpaid: (label: string, days: number) => ({ title: `No money yet for claim ${label}`, text: [`Sent ${ago(days)}.`] as Line }),
+  checkBills: (n: string, k: number) => ({
+    title: `${count(k, "bill")} to check`,
+    text: [`Dues read ${count(k, "new bill")}. ${n} confirms what it read before ${k === 1 ? "it" : "they"} can be claimed.`] as Line,
+  }),
+};
+export const NOT_ARRIVED = "Not arrived yet";
+
+// ---- A look (rows 64, 65; the foot, row 1) ----
+export const LOOK = {
+  payment: (name: string) => `${name}'s payment`,
+  claim: (name: string) => `${name}'s claim`,
+  looking: ["You are looking.", "Nothing here can be changed."],
+  recorded: "Dues recorded that you looked.",
+};
+
+// ---- Not an admin (row 73) ----
+export const DENIED = "Everyone is for admins";

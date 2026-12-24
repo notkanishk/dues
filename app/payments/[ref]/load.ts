@@ -19,19 +19,27 @@ export async function readPayment(books: Books, actor: Actor, ref: string, profi
   if (!id.ok) return null;
   const read = await books.expense(actor, id.id);
   if (!read.ok) return null;
+  return readPaymentView(books, actor, read.expense, actor.claimantId, profile, now, null, opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense));
+}
+
+/**
+ * The page's view of one payment already read: the lists, funds and names around it, of its owner only. look: an admin's
+ * look at another's (everyone spec 25 Dec), with no offers; nothing here records a read.
+ */
+export async function readPaymentView(books: Books, actor: Actor, expense: ExpenseRead, owner: string, profile: { readonly name: string; readonly timeZone: string }, now: Date, look: { readonly name: string } | null, offering: Offers | Promise<Offers> = NO_OFFERS): Promise<PaymentView> {
   const [home, funds, prompt, purposes, methods, offers] = await Promise.all([
-    books.home(actor, "own"),
+    books.home(actor, look ? "everyone" : "own"),
     books.funds(actor),
     books.prompt(actor),
     books.purposes(actor),
     books.paymentMethods(actor),
-    opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense),
+    offering,
   ]).then(([h, f, p, pu, m, o]) => [must(h), must(f).funds, must(p), must(pu).purposes, must(m).paymentMethods, o] as const);
   const { ok: _h, ...lists } = home;
   const { ok: _p, ...offered } = prompt;
-  // An admin's lists are everyone's (D6): the page keeps only the person's own.
-  const mine = <T extends { readonly claimantId: string }>(l: readonly T[]) => l.filter((x) => x.claimantId === actor.claimantId);
-  return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense: read.expense, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers });
+  // An admin's lists are everyone's (D6): the page keeps only the owner's.
+  const mine = <T extends { readonly claimantId: string }>(l: readonly T[]) => l.filter((x) => x.claimantId === owner);
+  return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers, ...(look ? { look } : {}) });
 }
 
 const PROBE = { paise: 1, currency: "INR" as const };

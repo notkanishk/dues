@@ -1,10 +1,11 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, documents, expenses } from "@/src/db/schema";
+import { auditLog, bills, claimants, claims, documents, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
-import { type Actor, MAKERSPACE } from "./core";
+import { type Actor, BILL_FIELDS, MAKERSPACE } from "./core";
+import { readyFigures } from "./reminders";
 
 // Reminders through Books' Interface against a real Postgres (reminders spec; tasks 5.7, 5.8, 5.8a, 5.8b): items(actor, now)
 // and home(actor) read the Actor's own books, in the Claimant's zone. Fresh Claimants in every test; invented shops and amounts.
@@ -45,6 +46,8 @@ const itemsOf = async (actor: Actor, now: Date, view?: "everyone") => {
 
 /** Ceilings on the Everyone view's reads (today Home 9, items 16), a few spare, so a new read is noticed rather than slipped in. */
 const [HOME_QUERIES, ITEMS_QUERIES] = [12, 20];
+/** The Everyone page's one read (one snapshot, then items' and Home's own reads, names and funds), a few spare. */
+const EVERYONE_QUERIES = 24;
 
 beforeAll(() => {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
@@ -264,4 +267,97 @@ describe("home(actor)", () => {
     expect(home).toBeLessThanOrEqual(HOME_QUERIES);
     expect(items).toBeLessThanOrEqual(ITEMS_QUERIES);
   }, 30_000); // four reads of every Claimant's books, in a database the whole suite has filled
+});
+
+describe("everyone(actor, now)", () => {
+  /** A person with a name, as Everyone lists them (Disney names; an email of their own). */
+  const named = async (name: string, roles = ["claimant"]) => {
+    const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
+    await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${randomUUID()}@example.org` });
+    return actor;
+  };
+  /** A shop payment whose bill has its document, checked: ready to claim. */
+  const billed = async (actor: Actor) => {
+    const { expenseId, billId } = await shop(actor);
+    await db.update(bills).set({ kind: "invoice", billNo: `GPB-${randomUUID().slice(0, 8)}`, paperlessId: randomInt(1e9), fulfilledOn: "2026-11-25", confirmedFields: [...BILL_FIELDS] }).where(eq(bills.id, billId));
+    return { expenseId, billId };
+  };
+  /** A claim of these bills, sent. */
+  const sent = async (actor: Actor, billId: string) => {
+    const made = ok(await books.execute(actor, { type: "CreateClaim", billIds: [billId] })).events.find((e) => e.type === "ClaimCreated");
+    if (made?.type !== "ClaimCreated") throw new Error("expected a claim");
+    ok(await books.execute(actor, { type: "NameClaim", claimId: made.claimId }));
+    ok(await books.execute(actor, { type: "SubmitClaim", claimId: made.claimId, submittedOn: "2026-11-25" }));
+    return made.claimId;
+  };
+  const read = async (actor: Actor, now = LOGGED) => {
+    const r = await books.everyone(actor, now);
+    if (!r.ok) throw new Error(`expected everyone, got ${JSON.stringify(r)}`);
+    return r;
+  };
+  const looks = async (...actors: Actor[]) => (await db.select().from(auditLog).where(and(eq(auditLog.event, "Read"), or(...actors.map((a) => eq(auditLog.actorId, a.claimantId)))))).length;
+
+  it("is refused for anyone who is not an admin by session, before a row is read", async () => {
+    const goofy = await named("Goofy");
+    await shop(goofy);
+    expect(await books.everyone(goofy, LOGGED)).toEqual({ ok: false, reason: "forbidden" });
+    const byToken: Actor = { ...(await named("Daisy Duck", ["claimant", "admin"])), via: "mcp" };
+    expect(await books.everyone(byToken, LOGGED)).toEqual({ ok: false, reason: "forbidden" });
+    expect(await books.everyone({ ...goofy, roles: ["admin"] }, LOGGED)).toEqual({ ok: false, reason: "forbidden" });
+  });
+
+  it("lists every other person with a payment or a claim, never the admin's own rows, and records no look", async () => {
+    const daisy = await named("Daisy Duck", ["claimant", "admin"]);
+    const mickey = await named("Mickey Mouse");
+    await shop(daisy);
+    await shop(mickey);
+    const r = await read(daisy, new Date(LOGGED.getTime() + 16 * DAY));
+    const ids = r.people.map((p) => p.claimantId);
+    expect(ids).toContain(mickey.claimantId);
+    expect(ids).not.toContain(daisy.claimantId);
+    expect(r.people.flatMap((p) => p.needs).some((i) => i.claimantId === daisy.claimantId)).toBe(false);
+    expect(r.people.find((p) => p.claimantId === mickey.claimantId)).toMatchObject({ name: "Mickey Mouse", waiting: [{ payee: "Gizmo Parts Bazaar", whatFor: "Solder", paid: rupees(25000), waits: rupees(25000) }] });
+    expect(r.nobody.every((i) => i.claimantId === null)).toBe(true);
+    expect(await looks(daisy, mickey)).toBe(0);
+  });
+
+  it("gives each person exactly what their own Home reads: items, Waiting, Ready (Home's figures) and Sent", async () => {
+    const daisy = await named("Daisy Duck", ["claimant", "admin"]);
+    const mickey = await named("Mickey Mouse");
+    await shop(mickey, null);
+    await billed(mickey);
+    const onClaim = await billed(mickey);
+    const claimId = await sent(mickey, onClaim.billId);
+    const now = new Date(LOGGED.getTime() + 20 * DAY);
+    const p = (await read(daisy, now)).people.find((x) => x.claimantId === mickey.claimantId)!;
+    const own = await books.home(mickey, "own");
+    const items = await books.items(mickey, now, "own");
+    if (!own.ok || !items.ok) throw new Error("expected Mickey's own reads");
+    expect(p.needs.map(({ pay: _p, billAmount: _b, could: _c, ...i }) => i)).toEqual(items.items);
+    expect(p.waiting.map((w) => ({ expenseId: w.expenseId, amount: w.waits, claimantId: mickey.claimantId, reference: w.reference }))).toEqual(own.waitingForInvoice);
+    expect(p.ready).toEqual(own.readyToFile.map((f) => ({ fundId: f.fundId, ...readyFigures(f) })));
+    expect(p.ready[0]).toMatchObject({ bills: 1, toCheck: 0, answer: 0 });
+    const claim = await books.claim(mickey, claimId);
+    if (!claim.ok) throw new Error("expected the claim");
+    expect(p.sent).toEqual([{ claimId, label: claim.claim.label, fundId: MAKERSPACE, bills: claim.claim.lines.length, total: claim.claim.total, submittedOn: "2026-11-25" }]);
+    expect(p.toCheck).toBe(own.toCheck.length);
+  }, 30_000);
+
+  it("reads in the same number of queries for one other person or four", async () => {
+    const daisy = await named("Daisy Duck", ["claimant", "admin"]);
+    const queries = async (run: () => Promise<unknown>) => {
+      const spy = vi.spyOn(pool, "query");
+      try {
+        await run();
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    await billed(await named("Mickey Mouse"));
+    const one = await queries(() => books.everyone(daisy, LOGGED));
+    for (const n of ["Minnie Mouse", "Goofy", "Pluto"]) await billed(await named(n));
+    expect(await queries(() => books.everyone(daisy, LOGGED))).toBe(one);
+    expect(one).toBeLessThanOrEqual(EVERYONE_QUERIES);
+  }, 60_000);
 });

@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as HW from "@/app/_home/words";
 import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, expenses } from "@/src/db/schema";
+import { auditLog, bills, claimants, claims, expenses } from "@/src/db/schema";
 import { claimAct, prepareClaim, saveDetails } from "./act";
-import { currentDigest, readClaimPage } from "./load";
+import { currentDigest, ownClaim, readClaimPage } from "./load";
 import * as W from "./words";
 
 // One claim's page against a real Postgres (claim spec 23 Dec, part 1; the money checklist: own only, same money once,
@@ -597,5 +597,17 @@ describe("part 2, own only (an admin's too)", () => {
     expect(await run2(minnie, my.id, { type: "RecallClaim", claimId: id })).toEqual({ ok: false });
     expect(await run2(minnie, id, money(id, 90_000))).toEqual({ ok: false });
     expect(await statusOf(mickey, id)).toBe("submitted");
+  });
+
+  it("the false record: an admin opening another's claim at its own address gets not-found, and Dues records no look", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const a = await billed(mickey);
+    const { id } = await named(mickey, a.billId);
+    ok(await books.execute(mickey, send(id) as never));
+    const looks = async () => (await db.select().from(auditLog).where(and(eq(auditLog.actorId, minnie.claimantId), eq(auditLog.event, "Read")))).length;
+    expect(await read(minnie, id)).toBeNull();
+    expect(await ownClaim(books, minnie, id)).toBeNull();
+    expect(await currentDigest(books, minnie, id)).toBeNull();
+    expect(await looks()).toBe(0);
   });
 });
