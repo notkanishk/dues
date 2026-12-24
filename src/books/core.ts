@@ -3266,6 +3266,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const holders = slice.holders ?? [];
       if (picked.draft || picked.closedReason || bill.cancelled || new Set([picked.claimantId, ...holders.map((h) => h.claimantId)]).size < 2) return reject("invalid_transition");
       if (!isAdmin(actor)) return reject("forbidden"); // an admin decides, never a holder
+      // nor an admin who holds it (as "different bill" never acts on one's own document): another admin decides.
+      if ([picked.claimantId, ...holders.map((h) => h.claimantId)].includes(actor.claimantId)) return reject("forbidden");
       const others = holders.flatMap(({ billId }) => {
         const expense = holderOf(slice, billId);
         const copy = expense?.bills.find((b) => b.id === billId);

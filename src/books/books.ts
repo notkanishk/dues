@@ -1131,6 +1131,33 @@ async function holdersOf(tx: Tx, billId: string) {
   return [...new Map(all.map((b) => [b.id, b])).values()];
 }
 
+/**
+ * Who holds a bill, for "Choose who claims" (everyone spec 25 Dec): the copy named and every other holder's (holdersOf), A to Z
+ * by name, each with its payment's Reference and that payment's bills (the words of a pick name them), and the copy chosen now.
+ * Null with fewer than two people. Unscoped and writes no Read row: only an admin's read reaches it.
+ */
+async function holdersWith(tx: Tx, billId: string) {
+  if (!isUuid(billId)) return null;
+  const ids = [billId, ...(await holdersOf(tx, billId)).map((h) => h.id)];
+  const copies = await tx
+    .select({ billId: bills.id, reference: bills.reference, pickedInstead: bills.pickedInstead, expenseId: bills.expenseId, payment: expenses.reference, claimantId: expenses.claimantId, name: claimantsTable.name, email: claimantsTable.email })
+    .from(bills)
+    .innerJoin(expenses, eq(bills.expenseId, expenses.id))
+    .innerJoin(claimantsTable, eq(claimantsTable.id, expenses.claimantId))
+    .where(and(inArray(bills.id, ids), live));
+  if (new Set(copies.map((c) => c.claimantId)).size < 2) return null;
+  const all = await tx
+    .select({ id: bills.id, expenseId: bills.expenseId, reference: bills.reference, paise: bills.amountPaise, currency: bills.currency })
+    .from(bills)
+    .where(inArray(bills.expenseId, [...new Set(copies.map((c) => c.expenseId))]));
+  return {
+    chosen: copies.find((c) => copies.some((o) => o.pickedInstead === c.billId))?.billId ?? null,
+    holders: copies
+      .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.email.localeCompare(b.email))
+      .map(({ pickedInstead: _p, email: _e, ...c }) => ({ ...c, bills: all.filter((b) => b.expenseId === c.expenseId).map((b) => ({ id: b.id, reference: b.reference, amount: money(b.paise, b.currency) })) })),
+  };
+}
+
 /** The live copies passed over for a Bill of these Expenses (BillPassedOver), each with its Claimant. Unscoped (design D6). */
 async function passedOverOf(tx: Tx, expenseIds: readonly string[]) {
   const ids = expenseIds.filter(isUuid);
@@ -1343,7 +1370,7 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   "validation: total": BAD_AMOUNT,
   // LogDocument refuses a duplicate only on the bill an Expense ID puts on an entry on a Claim (core.ts logDocument), and
   // only the Claimant's own copy: another Claimant's is taken. Blocks are near-certain matches (duplicate-guard).
-  "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose "${DIFFERENT_BILL_WORDS.action}".`,
+  "blocked_duplicate: ledger": () => `Dues didn't add it: its number and amount match a bill already claimed before, so it would be claimed twice. Nothing to do if it is that bill. If it is a different bill, choose “${DIFFERENT_BILL_WORDS.action}”.`,
   "blocked_duplicate: on_claim": () => `Dues didn't add it: its number and amount match another bill of its owner's already on a claim, so it would be claimed twice. ${NOT_TWICE}`,
   "blocked_duplicate: shared": () => `Dues didn't add it: its number and amount match a bill someone else in Dues already has. ${NOT_TWICE}`,
   // picked comes only from a bill an admin chose another holder for (owner N19). Intake's new bills carry no pick, so this is a safety net.
@@ -2178,7 +2205,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
     const problems = everyone
       ? await db
-          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
+          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, differentBy: documentProblems.differentBy, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
           .from(documentProblems)
           .leftJoin(bills, eq(bills.id, documentProblems.billId))
           .leftJoin(expenses, eq(expenses.id, bills.expenseId))
@@ -2197,6 +2224,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
         ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true }, name: p.name }),
         paperlessId: p.paperlessId,
         since: p.since,
+        // claimed before (CLAIMED_BEFORE): the one an admin may answer "It's a different bill" (Everyone), never its raw code;
+        // adding: an admin said so, and it stays listed until Intake takes it in (the page offers no second say-so)
+        claimedBefore: p.reason === CLAIMED_BEFORE,
+        adding: p.reason === CLAIMED_BEFORE && p.differentBy !== null,
         claimantId: null,
       }));
     const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];
@@ -2655,6 +2686,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
         return e ? { draft: e.draft, reference: snap.referenceOf(e.id), amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee, paidOn: e.paidOn } : null;
       };
       const who = new Map(people.map((p) => [p.id, p]));
+      // A bill another person holds too: its holders, for "Choose who claims" (the page asks the engine whether it may).
+      const shared = [...new Set(items.flatMap((i) => (i.rule === "link_as_payback" && i.claimantId !== actor.claimantId ? [i.billId] : [])))];
+      const choose = new Map(shared.length ? await db.transaction(async (tx) => Promise.all(shared.map(async (id) => [id, await holdersWith(tx, id)] as const))) : []);
       return {
         ok: true as const,
         people: others.map(({ claimantId, snapshot }) => {
@@ -2668,7 +2702,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
               if (i.claimantId !== claimantId) return [];
               const bill = "billId" in i && typeof i.billId === "string" ? billOf.get(i.billId) : undefined;
               const could = i.rule === "check_match" ? i.couldAlsoBe.map(snap.referenceOf) : [];
-              return [{ ...i, pay: pay("expenseId" in i && typeof i.expenseId === "string" ? i.expenseId : bill?.expenseId), billAmount: bill?.amount ?? null, could }];
+              return [{ ...i, pay: pay("expenseId" in i && typeof i.expenseId === "string" ? i.expenseId : bill?.expenseId), billAmount: bill?.amount ?? null, could, ...(i.rule === "link_as_payback" && { choose: choose.get(i.billId) ?? null }) }];
             }),
             toCheck: l.toCheck.length,
             waiting: l.waitingForInvoice.map((w) => {
@@ -2687,6 +2721,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
         nobody: items.filter((i) => i.claimantId === null),
         funds: fundRows.map((f) => ({ id: f.id, name: f.name })),
       };
+    },
+
+    /** Who holds a bill, for "Choose who claims" (holdersWith): an admin by session only; writes no Read row. */
+    async holders(actor: Actor, billId: string) {
+      if (!mayEnter(actor) || !isAdmin(actor)) return forbidden;
+      const held = await db.transaction((tx) => holdersWith(tx, billId));
+      return held ? { ok: true as const, ...held } : notFound;
     },
 
     /**

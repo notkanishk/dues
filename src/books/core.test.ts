@@ -5913,6 +5913,16 @@ describe("Money answers, 15 Dec 2026", () => {
       expenses: { ...slice.expenses, "e-d": expense({ id: "e-d", claimantId: "dexter", amount: rupees(300000), bills: [bill({ id: "x-9", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 61 })] }) },
     });
 
+    it("an admin who holds the bill never decides who claims it, either copy (an admin decides, never a holder)", () => {
+      const base = withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" }));
+      const mickeyAdmin: Actor = { ...mickey, roles: ["claimant", "admin"], via: "session" };
+      // his own copy, then Dexter's (the holders are the bill's other copies)
+      expect(run({ ...base, holders: [{ billId: "x-9", claimantId: "dexter" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], mickeyAdmin).decision).toEqual({ ok: false, reason: "forbidden" });
+      expect(run({ ...base, holders: [{ billId: "i-1", claimantId: mickey.claimantId }] }, { type: "PickWhoClaims", billId: "x-9" }, [], mickeyAdmin).decision).toEqual({ ok: false, reason: "forbidden" });
+      // Minnie, an admin holding neither copy, still decides
+      expect(run({ ...base, holders: [{ billId: "x-9", claimantId: "dexter" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], minnie).decision.ok).toBe(true);
+    });
+
     it("(b, d) an admin picks Mickey's copy on a Draft Claim, his ₹3,000.00 share cleared: he claims the whole bill once, ₹6,000.00 less the ₹4,000.00 sent without a bill; the move ₹0.00 to ₹2,000.00 is listed", () => {
       const slice = { ...withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" })), holders: [{ billId: "x-9", claimantId: "dexter" }] };
       const { decision, slice: after } = run(slice, { type: "PickWhoClaims", billId: "i-1" }, [], minnie);

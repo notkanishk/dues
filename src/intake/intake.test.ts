@@ -1260,7 +1260,8 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
   it("lists what it will do before it is confirmed, then takes the document in, names the admin, and tells the person", async () => {
     const { actor, id, billId, claimId } = await refused();
     const [note] = await notTaken(id);
-    expect(note?.text).toContain("If it is a different bill, choose \"It's a different bill: add it\".");
+    expect(note?.text).toContain("If it is a different bill, choose “It's a different bill: add it”.");
+    expect(note).toMatchObject({ adding: false });
     const queued = jobs.length;
     const preview = await books.differentBill(admin, id, { confirm: false });
     expect(preview).toEqual({
@@ -1282,6 +1283,8 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
       ],
     });
     expect(jobs.at(-1)).toEqual({ name: "intake", data: { paperlessId: id, attempt: 1 } });
+    // Until Intake takes it, it stays listed, now said for: the page offers no second say-so (POLISH Fact 1).
+    expect(await notTaken(id)).toEqual([expect.objectContaining({ adding: true })]);
     // A command and its event through Books (design D2): in Dee Dee's books, under the admin's name.
     const said = await db.select().from(auditLog).where(and(eq(auditLog.actorId, admin.claimantId), eq(auditLog.ownerId, actor.claimantId), eq(auditLog.event, "DifferentBillSaid")));
     expect(said).toEqual([expect.objectContaining({ command: "SayDifferentBill", ownerId: actor.claimantId, payload: { type: "DifferentBillSaid", paperlessId: id, claimantId: actor.claimantId, dryRun: false } })]);
