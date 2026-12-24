@@ -128,7 +128,7 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           </div>
                           <G n="chev" c="chev" />
                         </summary>
-                        <p className="full">{d.text}</p>
+                        {d.text && <p className="full">{d.text}</p>}
                         {d.adding ? <p className="dif add">{W.ADDING}</p> : d.different !== null && <Different gen={gen} d={d} paperlessId={d.different} />}
                       </details>
                     ))}

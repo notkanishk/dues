@@ -40,9 +40,10 @@ export type Person = {
 /**
  * A document that belongs to nobody yet: its title at rest, Dues' own words when opened. low: the signed-out reader.
  * different: its Paperless id when it was refused as a bill its owner already claimed (the one an admin may add anyway).
- * adding: an admin said it is a different bill, and Dues has not taken it in yet (no button then: it is said).
+ * adding: an admin said it is a different bill, and Dues has not taken it in yet (no button then: it is said; Books' text,
+ * which tells the admin to choose that button, is dropped too).
  */
-export type Doc = { readonly key: string; readonly low: boolean; readonly title: string; readonly since: string | null; readonly text: string; readonly different: number | null; readonly adding: boolean };
+export type Doc = { readonly key: string; readonly low: boolean; readonly title: string; readonly since: string | null; readonly text: string | null; readonly different: number | null; readonly adding: boolean };
 export type EveryoneView = {
   readonly name: string;
   /** Each sentence its own piece, so a line breaks at a full stop first. */
@@ -191,7 +192,7 @@ export function everyoneView(raw: Raw): EveryoneView {
       const claimed = d.rule === "document_not_taken" && d.claimedBefore;
       const adding = claimed && d.adding;
       const different = claimed && !adding ? d.paperlessId : null;
-      return { doc: { key, low: d.rule === "reader_signed_out", title: d.title, since: since ? W.since(day.format(since)) : null, text: d.text, different, adding }, at: d.rule === "reader_signed_out" ? -Infinity : since ? since.getTime() : Infinity };
+      return { doc: { key, low: d.rule === "reader_signed_out", title: d.title, since: since ? W.since(day.format(since)) : null, text: adding ? null : d.text, different, adding }, at: d.rule === "reader_signed_out" ? -Infinity : since ? since.getTime() : Infinity };
     })
     .sort((a, b) => a.at - b.at)
     .map((x): Doc => x.doc);

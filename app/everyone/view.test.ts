@@ -164,5 +164,7 @@ describe("the admin's two jobs (slice 3)", () => {
     const doc = (paperlessId: number, claimedBefore: boolean, adding = false) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), claimedBefore, adding, claimantId: null });
     const v = everyoneView(raw([mickey], [doc(41, true), doc(42, false), doc(43, true, true)] as Read["nobody"]));
     expect(v.nobody.map((d) => [d.different, d.adding])).toEqual([[41, false], [null, false], [null, true]]);
+    // Books' sentence tells the admin to choose the button; once said, the button is gone, so the sentence goes too.
+    expect(v.nobody.map((d) => d.text)).toEqual(["…", "…", null]);
   });
 });
