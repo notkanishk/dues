@@ -1257,6 +1257,17 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
     expect(await handle(id)).toMatchObject({ kind: "logged" });
   });
 
+  it("a second say-so before Intake takes it is refused: one audit row, one intake job", async () => {
+    const { actor, id } = await refused();
+    ok(await books.differentBill(admin, id, { confirm: true }));
+    const queued = jobs.length;
+    expect(await books.differentBill(admin, id, { confirm: true })).toMatchObject({ ok: false, reason: "invalid_transition" });
+    expect(jobs.length).toBe(queued);
+    const said = await db.select().from(auditLog).where(and(eq(auditLog.ownerId, actor.claimantId), eq(auditLog.event, "DifferentBillSaid")));
+    expect(said).toHaveLength(1);
+    expect(await handle(id)).toMatchObject({ kind: "logged" }); // the first say-so still takes it in
+  });
+
   it("lists what it will do before it is confirmed, then takes the document in, names the admin, and tells the person", async () => {
     const { actor, id, billId, claimId } = await refused();
     const [note] = await notTaken(id);
