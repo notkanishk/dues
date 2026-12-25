@@ -2068,12 +2068,15 @@ const problemOwner = async (q: NodePgDatabase | Tx, paperlessId: unknown) =>
 async function stageSayDifferentBill(tx: Tx, actor: Actor, command: SayDifferentBill, enqueue: Deps["enqueue"]): Promise<Staged> {
   if (!isAdmin(actor) || actor.via !== "session") return { ok: false, reason: "forbidden" };
   if (!Number.isSafeInteger(command.paperlessId) || command.paperlessId <= 0) return { ok: false, reason: "validation", field: "paperlessId" };
-  const [problem] = await tx.select({ reason: documentProblems.reason, claimantId: documentProblems.claimantId, for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, command.paperlessId)).for("update");
+  const [problem] = await tx.select({ reason: documentProblems.reason, claimantId: documentProblems.claimantId, for: documentProblems.differentFor, by: documentProblems.differentBy }).from(documentProblems).where(eq(documentProblems.paperlessId, command.paperlessId)).for("update");
   if (!problem) return { ok: false, reason: "not_found" };
   // A refusal noted before its owner or its match was kept (claimant_id, different_for) is sent again first
   // (intake-resend), which notes them. Only a match with its owner's own claimed bill is said for, never another person's.
   if (problem.reason !== CLAIMED_BEFORE || !problem.claimantId || !problem.for?.lines?.length) return { ok: false, reason: "invalid_transition" };
   if (problem.claimantId === actor.claimantId) return { ok: false, reason: "forbidden" }; // never one's own document
+  // Said once, until Intake takes it: a second say-so would only queue the same take-in again and write a second
+  // audit row. A new refusal for another match clears different_by (noteDocument), so one more say-so is still possible.
+  if (problem.by) return { ok: false, reason: "invalid_transition" };
   const event: DifferentBillSaid = { type: "DifferentBillSaid", paperlessId: command.paperlessId, claimantId: problem.claimantId, dryRun: command.dryRun === true };
   const jobs: Job[] = event.dryRun ? [] : [{ name: "intake", data: { paperlessId: command.paperlessId, attempt: 1 } }];
   return {
