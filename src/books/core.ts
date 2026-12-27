@@ -354,6 +354,8 @@ export type MarkReimbursed = { readonly type: "MarkReimbursed"; readonly claimId
  * side into one. Only then: the shell reads who else holds its Bills (Slice.peers).
  */
 export type MarkAsPayback = { readonly type: "MarkAsPayback"; readonly expenseId: string };
+/** MarkAsPayback's Undo, the only way to clear the mark: refused (detail) while a Bill on it is offered or linked; withdraw or undo that first. */
+export type UndoMarkAsPayback = { readonly type: "UndoMarkAsPayback"; readonly expenseId: string };
 /**
  * "Link as payback?" offered by the paying Claimant (paybacks "Offer to link the colleague's Expense"; owner PB1): billId,
  * a Bill on the Actor's Payback Expense that one other Claimant holds too. Only that Bill is marked offered; nothing of
@@ -548,6 +550,7 @@ export type Command =
   | RecallClaim
   | MarkReimbursed
   | MarkAsPayback
+  | UndoMarkAsPayback
   | OfferPaybackLink
   | WithdrawPaybackOffer
   | AnswerPaybackLink
@@ -829,6 +832,7 @@ export type Event =
   | { readonly type: "ExpectedBillReopened"; readonly billId: string; readonly expenseId: string }
   // Payback links (owner PB1–PB6). Each changes one Claimant's books, named by expenseId, so its audit entry is theirs (D6).
   | { readonly type: "MarkedAsPayback"; readonly expenseId: string }
+  | { readonly type: "PaybackMarkUndone"; readonly expenseId: string }
   | { readonly type: "PaybackOffered"; readonly billId: string; readonly expenseId: string }
   /** The Payback's Bill billId is no longer offered: the colleague said no, the payer withdrew it, or the link was made. */
   | { readonly type: "PaybackOfferCleared"; readonly billId: string; readonly expenseId: string; readonly reason: "declined" | "withdrawn" | "linked" }
@@ -984,7 +988,7 @@ export type Rejected = {
    * UndoDeleteExpense of an Expense a Move removed (N8): "claimed", the moved Bill (billIds) is on a submitted or reimbursed
    * Claim; "bill_gone", it is cancelled or no longer there; "money_back", it has a partial Refund, so it stays where it is.
    */
-  readonly detail?: "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file";
+  readonly detail?: "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -2876,6 +2880,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (expense.payback || expense.draft || expense.closedReason || !peers.length || peers.some((p) => p.payback)) return reject("invalid_transition");
       return ok([{ type: "MarkedAsPayback", expenseId: expense.id }]);
     }
+    case "UndoMarkAsPayback": {
+      const expense = own(slice.expenses, command.expenseId);
+      if (!expense) return reject("not_found");
+      if (!expense.payback || expense.closedReason) return reject("invalid_transition");
+      if (expense.bills.some((b) => b.paybackOffered)) return { ...reject("invalid_transition"), detail: "offered" };
+      if (expense.bills.some((b) => (slice.peers?.[b.id] ?? []).some((p) => p.merged))) return { ...reject("invalid_transition"), detail: "linked" };
+      return ok([{ type: "PaybackMarkUndone", expenseId: expense.id }]);
+    }
     case "OfferPaybackLink": {
       const payback = holderOf(slice, command.billId);
       const bill = payback?.bills.find((b) => b.id === command.billId);
@@ -4265,7 +4277,8 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
     }
     case "MarkedAsPayback":
-      return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, payback: true } } };
+    case "PaybackMarkUndone":
+      return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, payback: event.type === "MarkedAsPayback" } } };
     case "PaybackOffered":
     case "PaybackOfferCleared":
       return updateBill(slice, event.expenseId, event.billId, { paybackOffered: event.type === "PaybackOffered" });

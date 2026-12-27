@@ -353,6 +353,7 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "CorrectExpense": // into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3)
       return [1, [command.expenseId]];
     case "MarkAsPayback":
+    case "UndoMarkAsPayback":
       return [0, [command.expenseId]];
     case "OfferPaybackLink":
     case "WithdrawPaybackOffer":
@@ -543,7 +544,7 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 }
 
 /** The commands that decide on who else holds the Actor's Bills (Slice.peers), so hold those Claimants' locks (ownersOf). */
-const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
+const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
 /** The commands whose Bills' peers the core reads (Slice.peers): LOCKS_PEERS, and what would take a colleague's copy away. */
 // ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
 const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
@@ -1213,6 +1214,7 @@ function entityOf(event: Event): [Entity, string] {
     case "PaybackLinked":
     case "PaybackLinkUndone":
     case "MarkedAsPayback":
+    case "PaybackMarkUndone":
     case "ExpenseClosedAsDuplicate":
     case "DuplicateReopened":
     case "OrderRefCleared":
@@ -1810,7 +1812,8 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(expenses).set({ closedReason: event.reason }).where(eq(expenses.id, event.expenseId));
       return;
     case "MarkedAsPayback":
-      await tx.update(expenses).set({ payback: true }).where(eq(expenses.id, event.expenseId));
+    case "PaybackMarkUndone":
+      await tx.update(expenses).set({ payback: event.type === "MarkedAsPayback" }).where(eq(expenses.id, event.expenseId));
       return;
     case "ExpenseDeleted":
     case "ExpenseRestored":

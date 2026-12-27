@@ -391,6 +391,24 @@ describe("This was a Payback (PB6)", () => {
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ next: "waiting" })]);
   });
 
+  it("UndoMarkAsPayback is the one way back: audited, refused while offered or linked, and only on a marked Payback", async () => {
+    const { mickey, dexter, payback, theirs } = await sharedBill({ payback: false });
+    const undoMark = { type: "UndoMarkAsPayback" as const, expenseId: payback.expenseId };
+    expect(await books.execute(mickey, undoMark)).toEqual({ ok: false, reason: "invalid_transition" });
+    ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }));
+    ok(await books.execute(mickey, offer(payback.billId)));
+    expect(await books.execute(mickey, undoMark)).toEqual({ ok: false, reason: "invalid_transition", detail: "offered" });
+    ok(await books.execute(dexter, answer(theirs.billId, true)));
+    expect(await books.execute(mickey, undoMark)).toEqual({ ok: false, reason: "invalid_transition", detail: "linked" });
+    ok(await books.execute(dexter, undo(theirs.billId)));
+    expect(await books.execute(dexter, { ...undoMark })).toEqual({ ok: false, reason: "not_found" });
+    const before = await auditCount();
+    expect(ok(await books.execute(mickey, undoMark)).events).toEqual([{ type: "PaybackMarkUndone", expenseId: payback.expenseId }]);
+    expect(await auditCount()).toBe(before + 1);
+    expect(await expenseRead(mickey, payback.expenseId)).toMatchObject({ payback: false });
+    expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "mark_payback" })]);
+  });
+
   it("both mark at once: the two locks serialise them, so only one side becomes the Payback", async () => {
     const { mickey, dexter, payback, theirs } = await sharedBill({ payback: false });
     const results = await Promise.all([books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }), books.execute(dexter, { type: "MarkAsPayback", expenseId: theirs.expenseId })]);
