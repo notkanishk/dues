@@ -128,6 +128,7 @@ The system SHALL let an admin, and only an admin, take in a document Intake refu
 - **AND** the lines noted are every one of the owner's own lines the match meets, those already said for too, so a line of theirs added before the re-take is refused once and then said for with the first
 - **AND** a wait before the re-take (the reader signed out or queued, Paperless unreachable, an error) never ends the say-so: only a refusal does
 - **AND** it lifts that match only: any other block (another bill of theirs on a claim) still refuses the document
+- **AND** a refusal with another block besides that match (a bill reimbursed in Dues is both a Ledger line and a bill on its claim) names that other block and never offers the action, so it is never offered where it could not finish (28 Dec 2026)
 
 #### Scenario: Before confirm
 - **WHEN** an admin chooses the action without confirming

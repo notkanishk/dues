@@ -1176,8 +1176,10 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
     if (colleague) await db.insert(ledgerLines).values({ claimantId: (await claimant(undefined, "Courage")).actor.claimantId, claimName: "2026/November1", billNo: no, amountPaise: 77000, source: "import" });
     const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, entry.expenseId));
     const id = arrives(username, service("770", no), { type: "Invoice", fields: { "Expense ID": reference } });
-    expect(await handle(id)).toMatchObject({ kind: "rejected", blocker: "ledger" });
-    expect(await problemOf(id)).toBe("blocked_duplicate: ledger");
+    // A second block of her own (on_claim) is named instead: the say-so lifts the Ledger match only, so it is not offered.
+    const blocker = ownOnClaim ? "on_claim" : "ledger";
+    expect(await handle(id)).toMatchObject({ kind: "rejected", blocker });
+    expect(await problemOf(id)).toBe(`blocked_duplicate: ${blocker}`);
     return { actor, id, no, line: line!.id, billId: entry.billId, claimId: claim.claimId };
   };
 
@@ -1204,11 +1206,50 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
     expect(await problemOf(id)).toBe("blocked_duplicate: ledger");
   });
 
-  it("the say-so lifts the claimed-bill match only: a second block (another bill of hers on a claim) still refuses it", async () => {
+  it("the say-so lifts the claimed-bill match only: with a second block (another bill of hers on a claim) it is never offered", async () => {
     const { id } = await refused({ ownOnClaim: true });
-    ok(await books.differentBill(admin, id, { confirm: true }));
+    expect(await books.differentBill(admin, id, { confirm: false })).toMatchObject({ ok: false });
+    expect(await books.differentBill(admin, id, { confirm: true })).toMatchObject({ ok: false });
     expect(await handle(id)).toMatchObject({ kind: "rejected", blocker: "on_claim" });
     expect(await problemOf(id)).toBe("blocked_duplicate: on_claim");
+  });
+
+  // Practice Paperless, 28 Dec 2026: the bill already claimed was claimed in Dues and reimbursed, so it is both a Ledger
+  // line (written at reimbursement) and a live bill on its claim. The refusal reads "claimed before" and offers the say-so,
+  // which lifts the Ledger line only: the re-take is refused again, on_claim. The offer must be one that can finish.
+  it("a bill claimed and reimbursed in Dues: the say-so is never offered and accepted only to be refused again", async () => {
+    const { actor, username } = await claimant(undefined, "Dee Dee");
+    const no = `LG-${randomUUID().slice(0, 6)}`;
+    const first = arrives(username, service("770", no), { type: "Invoice" });
+    expect(await handle(first)).toMatchObject({ kind: "logged" });
+    const [b] = await db.select().from(bills).where(eq(bills.paperlessId, first));
+    ok(await books.execute(actor, { type: "CorrectExpense", expenseId: b!.expenseId, whatFor: "Soldering kit" }));
+    ok(await books.execute(actor, { type: "ConfirmFields", billId: b!.id, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    const made = await books.execute(actor, { type: "CreateClaim", billIds: [b!.id] });
+    const claimed = made.ok ? made.events[0] : undefined;
+    if (claimed?.type !== "ClaimCreated") throw new Error(`expected ClaimCreated, got ${JSON.stringify(made)}`);
+    await db.update(claims).set({ name: `2026/December-${randomUUID().slice(0, 6)}`, nameMonth: "2026-12" }).where(eq(claims.id, claimed.claimId));
+    ok(await books.execute(actor, { type: "SubmitClaim", claimId: claimed.claimId, submittedOn: "2026-12-05" }));
+    ok(await books.execute(actor, { type: "MarkReimbursed", claimId: claimed.claimId, reimbursedOn: "2026-12-06" }));
+    // A payment with no bill on a new draft claim, and a different document (another file) with that number and amount for it.
+    const logged = await books.execute(actor, { type: "LogNoBillEntry", kind: "service", amount: rupees(77000), paidOn: "2026-12-03", whatFor: "Soldering kit" });
+    const entry = logged.ok ? logged.events[1] : undefined;
+    if (entry?.type !== "BillAdded") throw new Error("expected BillAdded");
+    ok(await books.execute(actor, { type: "CreateClaim", billIds: [entry.billId] }));
+    const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, entry.expenseId));
+    const id = arrives(username, service("770", no), { type: "Invoice", fields: { "Expense ID": reference } });
+    expect(await handle(id)).toMatchObject({ kind: "rejected" });
+    const offered = (await books.differentBill(admin, id, { confirm: false })).ok;
+    const reason = await problemOf(id);
+    let retake: string | undefined;
+    if (offered) {
+      ok(await books.differentBill(admin, id, { confirm: true }));
+      await handle(id);
+      retake = await problemOf(id);
+    }
+    // Was { reason: "blocked_duplicate: ledger", offered: true, retake: "blocked_duplicate: on_claim" }: the refusal now names
+    // the block the say-so can't lift (already on a claim) and offers no button.
+    expect({ reason, offered, retake }).toEqual({ reason: "blocked_duplicate: on_claim", offered: false, retake: undefined });
   });
 
   it("the say-so outlasts a wait for the reader: signed out at re-take, it is taken once read", async () => {
