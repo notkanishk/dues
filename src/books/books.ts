@@ -1423,7 +1423,7 @@ export const DIFFERENT_BILL_WORDS = {
     `${name} is told you said it's a different bill, and your name is kept with it.`,
   ],
   done: (paperlessId: number, name: string) => [
-    `Dues took Paperless document #${paperlessId} back in to add to ${name}'s bill, though its number and amount match a bill ${name} already claimed.`,
+    `Dues started adding Paperless document #${paperlessId} to ${name}'s bill, though its number and amount match a bill ${name} already claimed.`,
     `Your name was kept with it, and ${name} is told once it is added.`,
   ],
   notice: (bill: string, admin: string) => ({
@@ -1447,7 +1447,7 @@ export function documentNote({ paperlessId, reason, heldBy, name = null }: { pap
     return { title: "Being added", text: `The expense holding bill ${heldBy.reference}, the same file, was deleted (its owner can still undo that), so Dues is adding ${doc} now; nothing to do.` };
   if (heldBy) return { title: `Same file as bill ${heldBy.reference}`, text: `${doc} is the same file as bill ${heldBy.reference}, already in Dues, so it wasn't added twice; nothing to do, its owner was told in Dues.` };
   if (reason === NAMED_NOT_MINE)
-    return { title: `Check ${doc}`, text: "Dues took it in, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense." };
+    return { title: `Check ${doc}`, text: "Dues added it, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense." };
   const words = Object.hasOwn(DOCUMENT_WORDS, reason) ? DOCUMENT_WORDS[reason as keyof typeof DOCUMENT_WORDS](paperlessId, name) : `Dues couldn't add it: ${WHOEVER_RUNS_DUES} looks into it.`;
   return { title: `Couldn't add ${doc}`, text: words };
 }
@@ -2927,6 +2927,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             cancelReason: b.cancelReason,
             closedAs: b.closedAs, // set on a remainder "No more invoices" closed out, so it is not read as Item cancelled
             status: shownBill(b),
+            claim: b.claim, // the claim it is on: draft (the next claim), submitted (sent) or reimbursed; null when on none
             ...claimLine(state, b.id),
           })),
           refunds: refundStates.map((r) => ({

@@ -1289,7 +1289,7 @@ describe("Intake: an admin's \"It's a different bill: add it\" (owner P5a, 22 De
       ok: true,
       action: "It's a different bill: add it",
       changes: [
-        `Dues took Paperless document #${id} back in to add to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed.`,
+        `Dues started adding Paperless document #${id} to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed.`,
         "Your name was kept with it, and Dee Dee is told once it is added.",
       ],
     });
@@ -1373,7 +1373,7 @@ describe("Intake: a file too big to read (22 Dec 2026)", () => {
     expect(await notTaken(id)).toEqual([
       expect.objectContaining({
         title: `Couldn't add Paperless document #${id}`,
-        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js ${id}. This note goes once Dues adds it in.`,
+        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js ${id}. This note goes once Dues adds it.`,
       }),
     ]);
   });

@@ -118,7 +118,7 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
   it("an Expense ID that is none of its owner's: taken, worth a check", () => {
     expect(note(NAMED_NOT_MINE)).toEqual({
       title: "Check Paperless document #12",
-      text: "Dues took it in, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense.",
+      text: "Dues added it, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense.",
     });
   });
 

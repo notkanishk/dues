@@ -24,9 +24,20 @@ const status = (e: ExpenseRead, toCheck: string[] = []) => paymentView(raw(e, to
 const bills = (e: ExpenseRead, toCheck: string[] = []) => paymentView(raw(e, toCheck)).rows.filter((r): r is BillRow => r.kind === "bill");
 
 describe("word sheet 22 Dec on a payment (owner: all yes, 27 Dec)", () => {
-  it("B2: a bill on a sent claim says so", () => {
-    const [b] = bills(expense({ bills: [bill("431", { status: "claimed" })] }));
-    expect(b!.state).toBe("On a sent claim.");
+  it("B2: a bill says which claim it is on: a sent one, or your next one (r2 item 1)", () => {
+    const [sent] = bills(expense({ bills: [bill("431", { status: "claimed", claim: "submitted" })] }));
+    expect(sent!.state).toBe("On a sent claim.");
+    const [next] = bills(expense({ bills: [bill("431", { status: "claimed", claim: "draft" })] }));
+    expect(next!.state).toBe("On your next claim.");
+    const [theirs] = paymentView(raw(expense({ bills: [bill("431", { status: "claimed", claim: "draft" })] }), [], { look: { name: "Goofy" } })).rows.filter((r): r is BillRow => r.kind === "bill");
+    expect(theirs!.state).toBe("On Goofy's next claim.");
+  });
+  it("B2: waiting for money only once a bill is on a sent claim; only on the next claim, it isn't sent yet (r2 item 2)", () => {
+    const on = (...claims: string[]) => status(expense({ reason: { code: "in_claim" }, bills: claims.map((c, i) => bill(`43${i}`, { status: "claimed", claim: c })) }));
+    expect(on("submitted").title).toBe("On a claim, waiting for money");
+    expect(on("draft", "submitted").title).toBe("On a claim, waiting for money");
+    expect(on("draft").title).toBe("On your next claim");
+    expect(paymentView(raw(expense({ reason: { code: "in_claim" }, bills: [bill("431", { status: "claimed", claim: "draft" })] }), [], { look: { name: "Goofy" } })).status.title).toBe("On Goofy's next claim");
   });
   it("Q4: Don't claim it on a bill the sent money with no bill included: this bill, and nothing for you to do", async () => {
     const W = await import("./words");
@@ -50,7 +61,7 @@ describe("the status", () => {
     expect(status(expense({ reason: { code: "bill_missing" } })).title).toBe("Needs a bill");
     expect(status(expense({ reason: { code: "awaiting_goods" } })).title).toBe("Not arrived yet");
     expect(status(expense()).title).toBe("Ready to claim");
-    expect(status(expense({ reason: { code: "in_claim" } })).title).toBe("On a claim, waiting for money"); // word sheet B2
+    expect(status(expense({ reason: { code: "in_claim" }, bills: [bill("431", { status: "claimed", claim: "submitted" })] })).title).toBe("On a claim, waiting for money"); // word sheet B2
   });
 
   it("settled with every bill cancelled and the refund back: the university paid nothing, so it never says it did (brief 23 Dec)", () => {

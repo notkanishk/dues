@@ -3,7 +3,7 @@
 // previewed, an admin's included. Then Home's path: preview, fingerprint, execute (previewThenExecute), worded here.
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { changesBeyond, previewThenExecute, refsFor, type Word } from "@/app/_home/act";
+import { changeAt, previewThenExecute, refsFor, type Word } from "@/app/_home/act";
 import type { Books, ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
@@ -144,12 +144,12 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
   // A close that keeps bills holds the payment open (r2, item 4): said first, whenever it changes anything
   const kept = command.type === "CloseExpense" ? Object.entries(command.bills ?? {}).filter(([, c]) => c.choice === "keep").map(([id]) => refs.bill(id) ?? "a bill") : [];
   const open = kept.length && events.length && !events.some((e) => e.type === "ExpenseClosed") ? [W.CLOSE.staysOpen(refs.expense(mine.id) ?? "This payment", kept, past)] : [];
-  return [...open, ...events.flatMap((e): HW.Line[] => {
+  return [...open, ...events.flatMap((e, i): HW.Line[] => {
     if (itself.includes(e.type)) return [];
     switch (e.type) {
       case "BillCancelled":
         // the bill to come, before it is cancelled or (a retry, read after) once it is: no document, never arrived as a bill
-        return mine.bills.some((b) => b.id === e.billId && (b.status === "expected" || (b.status === "cancelled" && b.kind === null))) ? [W.PART2.toComeCancelled(past)] : changesBeyond(command, [e], refs, tense);
+        return mine.bills.some((b) => b.id === e.billId && (b.status === "expected" || (b.status === "cancelled" && b.kind === null))) ? [W.PART2.toComeCancelled(past)] : changeAt(command, events, i, refs, tense);
       case "RefundExpected": {
         // claimed in full (O4): outside Dues, never waited for (core outsideDues); on a sent claim, the claim already asks for it
         if (e.reason === "partial" && e.claimAs === "full") {
@@ -192,7 +192,7 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
       return [W.billChange(refs.bill(e.billId), refs.expense(e.expenseId), e.amount, past)];
     }
     if (e.type === "DraftClaimRemoved") return [W.draftGone(past)];
-    return changesBeyond(command, [e], refs, tense);
+    return changeAt(command, events, i, refs, tense);
   })];
 }
 /** Worded with the payment's own bills named even once it is deleted (Books' refs leave a deleted payment out). */

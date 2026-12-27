@@ -420,11 +420,11 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
           {W.SENT.label}
         </div>
         <div className="yn">
-          <button type="button" className="btn out" onClick={(e) => notYet(e.currentTarget)}>
-            {W.SENT.notYet}
-          </button>
           <button type="button" className={`btn ${accent ? "acc" : "out"}`} aria-expanded={ask?.at === "send"} onClick={(e) => sendIt(e.currentTarget)}>
             {W.SENT.yes}
+          </button>
+          <button type="button" className="btn out" onClick={(e) => notYet(e.currentTarget)}>
+            {W.SENT.notYet}
           </button>
         </div>
       </div>

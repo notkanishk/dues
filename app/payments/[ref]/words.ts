@@ -43,7 +43,9 @@ export const STATUS = {
   notArrived: "Not arrived yet",
   needsBill: "Needs a bill",
   ready: () => ({ title: "Ready to claim", text: ["Nothing is missing on this payment. Prepare the claim from Home."] as Line }),
-  onClaim: () => ({ title: "On a claim, waiting for money", text: [NOTHING] as Line }), // word sheet B2
+  onClaim: () => ({ title: "On a claim, waiting for money", text: [NOTHING] as Line }), // word sheet B2: a bill on a sent claim
+  /** Every claimed bill on the next claim, none sent (sheet B1 "Not sent yet" family). */
+  nextClaim: () => ({ title: "On your next claim", text: STATUS.ready().text }),
   nothing: () => ({ title: "Nothing needs you", text: [NOTHING] as Line }),
 };
 /**
@@ -69,6 +71,7 @@ export const LOOK_STATUS = {
   refund: (amount: Money, from: string | null) => ({ title: "Refund to come", text: [amountPart(amount), ` is coming back from ${from ?? "the shop"}. ${NOTHING}`] as Line }),
   waiting: (days: number) => [`Paid ${days} ${days === 1 ? "day" : "days"} ago. No bill has come for it yet. ${NOTHING}`] as Line,
   ready: () => ({ title: "Ready to claim", text: [`Nothing is missing on this payment. ${NOTHING}`] as Line }),
+  nextClaim: (n: string) => ({ title: `On ${n}'s next claim`, text: LOOK_STATUS.ready().text }),
   nothing: (n: string) => ({ title: `Nothing needs ${n}`, text: [NOTHING] as Line }),
 };
 /** The Bill limit's why on a look (everyone spec 25 Dec): bill review's own warning, the person named instead of "you". */
@@ -89,6 +92,8 @@ export const BILL_STATE = {
   toCheck: "Not confirmed yet.",
   ready: "Ready to claim.",
   claimed: "On a sent claim.", // word sheet B2
+  nextClaim: "On your next claim.", // a draft claim (sheet B1)
+  lookNextClaim: (n: string) => `On ${n}'s next claim.`,
   reimbursed: "Money received.",
   cancelled: "Item cancelled.",
   closedOut: "No more bills coming.",

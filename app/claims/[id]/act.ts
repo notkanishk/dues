@@ -3,7 +3,7 @@
 // address) and their own bills, an admin's included. Then Home's path: preview, fingerprint, execute (previewThenExecute),
 // worded here.
 import { z } from "zod";
-import { changesBeyond, previewThenExecute, type Ran, readExpenses, refsFor, type Word } from "@/app/_home/act";
+import { changeAt, previewThenExecute, type Ran, readExpenses, refsFor, type Word } from "@/app/_home/act";
 import { type Books, shortDate } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
@@ -51,7 +51,7 @@ type Known = { readonly funds: ReadonlyMap<string, string>; readonly name: strin
  * This page's words: a bill going back to Ready, the claim going, sending, taking back and the money are said as the page
  * says them (spec, "Every action"); whatever else a command changes, as Home says it.
  */
-const wordOn =
+export const wordOn =
   ({ funds, name, count, total, lines }: Known): Word =>
   (commands, each, refs, tense) =>
     commands.flatMap((command, i) => {
@@ -62,11 +62,12 @@ const wordOn =
       const amounts = new Map<string, Money | null>();
       // a line of this claim whose amount moves is said in this claim's terms; anything else as Home says it
       const rest = (skip: readonly string[], es: Events = events) =>
-        es.filter((e) => !skip.includes(e.type)).flatMap((e) => {
+        es.flatMap((e, i) => {
+          if (skip.includes(e.type)) return [];
           const was = "billId" in e ? lines.get(e.billId) : undefined;
           if (e.type === "DraftLineChanged" && lines.has(e.billId)) return [W.lineMoves(ref(e.billId), e.from, e.to, past)];
           if ((e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") && was && was.paise !== e.amount.paise) return [W.lineMoves(ref(e.billId), was, e.amount, past)];
-          return changesBeyond(command, [e], refs, tense, undefined, false, amounts);
+          return changeAt(command, es, i, refs, tense, undefined, false, amounts);
         });
       const said = (e: Events[number] | undefined) => (e ? (HW.changeLine(e, refs, tense) ?? []) : []);
       switch (command.type) {

@@ -359,6 +359,7 @@ describe("Yes, I sent it", () => {
     await makeFiles(host);
     const group = host.querySelector<HTMLElement>("#s2 [role=group]")!;
     expect(host.querySelector(`#${group.getAttribute("aria-labelledby")}`)!.textContent).toBe(W.SENT.label);
+    expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual([W.SENT.yes, W.SENT.notYet]); // the sheet's order (r2 item 5)
     answers.push({ ok: true, state: "preview", lines: sentLines, fingerprint: "fp" });
     const before = calls.length;
     const notYet = button(host, W.SENT.notYet)!;

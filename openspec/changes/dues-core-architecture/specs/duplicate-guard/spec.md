@@ -117,7 +117,7 @@ The system SHALL let an admin, and only an admin, take in a document Intake refu
 #### Scenario: Different bill added
 - **WHEN** an admin chooses "It's a different bill: add it" for a document refused as already claimed, and confirms
 - **THEN** the document is sent to Intake again and taken despite that match, the Bill names that admin, and that Ledger match no longer blocks it from a Claim
-- **AND** the admin reads what was done, in the past tense: "Dues took Paperless document #N back in to add to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed." and "Your name was kept with it, and Dee Dee is told once it is added."
+- **AND** the admin reads what was done, in the past tense: "Dues started adding Paperless document #N to Dee Dee's bill, though its number and amount match a bill Dee Dee already claimed." and "Your name was kept with it, and Dee Dee is told once it is added."
 - **AND** its owner reads a Notice: "Bill B-12 (₹770.00) was added. Its number and amount match a bill you already claimed, but Mandark said it's a different bill, so Dues added it. Nothing for you to do."
 
 #### Scenario: Only for the match it was said for

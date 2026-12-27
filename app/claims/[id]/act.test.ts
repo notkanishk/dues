@@ -6,7 +6,8 @@ import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims, expenses } from "@/src/db/schema";
-import { claimAct, prepareClaim, saveDetails } from "./act";
+import { changesBeyond } from "@/app/_home/act";
+import { claimAct, prepareClaim, saveDetails, wordOn } from "./act";
 import { currentDigest, ownClaim, readClaimPage } from "./load";
 import * as W from "./words";
 
@@ -609,5 +610,19 @@ describe("part 2, own only (an admin's too)", () => {
     expect(await ownClaim(books, minnie, id)).toBeNull();
     expect(await currentDigest(books, minnie, id)).toBeNull();
     expect(await looks()).toBe(0);
+  });
+});
+
+describe("r2 item 3: a bill reopened and raised in one step waits for its new amount, never its old one again", () => {
+  it("the claim's page sees the whole step, as Home does", () => {
+    const refs: HW.Refs = { bill: (b) => (b === "n-9" ? "B-77" : null), expense: (e) => (e === "e-2" ? "E-40" : null), purpose: () => null, billAmount: () => ps(40_000) };
+    const events = [
+      { type: "ExpectedBillReopened", billId: "n-9", expenseId: "e-2" },
+      { type: "ExpectedBillIncreased", billId: "n-9", expenseId: "e-2", amount: ps(60_000) },
+    ] as const;
+    const command = { type: "RemoveBill", billId: "b-1" } as const;
+    const lines = wordOn({ funds: new Map(), name: null, count: 1, total: null, lines: new Map() })([command], [{ events }], refs, "now", null).map(HW.plain);
+    expect(lines.join(" ")).not.toContain("₹400.00 again");
+    expect(lines).toEqual(changesBeyond(command, events, refs, "now").map(HW.plain));
   });
 });
