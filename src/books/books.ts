@@ -2195,7 +2195,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
               : item.rule === "paid_you_back"
                 ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                   // because they offered; the vendor is this Claimant's own.
-                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
+                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), amount: item.amount, vendor: item.vendor }
                 : item.rule === "same_payment"
                   ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
                   : item.rule === "newer_file"

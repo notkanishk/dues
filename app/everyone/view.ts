@@ -85,7 +85,7 @@ function needsOf(p: PersonRead): NeedRow[] {
       const lead = (amount: Money | null) => HW.lead(pay && { amount: amount ?? pay.amount, whatFor: pay.whatFor, payee: pay.payee });
       switch (i.rule) {
         case "paid_you_back":
-          return row(i.billId, "question", "check", W.NEED.paidBack(n, i.paidBackBy, i.amount, i.vendor));
+          return row(i.billId, "question", "check", W.NEED.paidBack(n, "you" in i && i.you ? null : i.paidBackBy, i.amount, i.vendor, "you" in i && !!i.you));
         case "same_payment": {
           const h = HW.NEED.samePayment(i.reference, i.otherReference, pay);
           return row(i.expenseId, "question", "check", { title: h.title, text: h.text });

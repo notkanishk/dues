@@ -211,6 +211,7 @@ describe("the admin's two jobs (slice 3)", () => {
       "You have this bill too · Bill B-431. An admin chose you to claim it. Mickey Mouse does not claim it.",
       "You have this bill too · Bill B-431. Waiting for your answer.",
     ]);
+    expect(rows([need({ rule: "paid_you_back", ...P, paidBackBy: "Daisy Duck", amount: rs(900), vendor: "Sample Tools" })])).toEqual(["Did you pay Mickey Mouse back? · ₹900.00 for Sample Tools. Only Mickey Mouse can answer."]);
     // the same rows of another holder keep that holder's name
     expect(rows([need({ rule: "possible_duplicate", ...P, you: undefined, otherId: "b-1", heldBy: "Dexter" })])).toEqual(["Same bill twice? · Dexter has a bill like B-431."]);
   });

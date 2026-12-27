@@ -44,8 +44,8 @@ export const CLAIM_SPOKEN = "Claim ";
 export const SOMEONE = "Someone";
 const someone = (name: string | null) => name ?? SOMEONE;
 export const NEED = {
-  paidBack: (n: string, o: string | null, amount: Money | null, vendor: string | null) => ({
-    title: `Did ${someone(o)} pay ${n} back?`,
+  paidBack: (n: string, o: string | null, amount: Money | null, vendor: string | null, you = false) => ({
+    title: `Did ${you ? "you" : someone(o)} pay ${n} back?`,
     text: [...(amount ? [amountPart(amount)] : ["What they paid"]), vendor ? ` for ${vendor}.` : ".", ` Only ${n} can answer.`] as Line,
   }),
   heldToo: (o: string | null) => `${someone(o)} has this bill too`,
