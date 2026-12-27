@@ -5913,14 +5913,50 @@ describe("Money answers, 15 Dec 2026", () => {
       expenses: { ...slice.expenses, "e-d": expense({ id: "e-d", claimantId: "dexter", amount: rupees(300000), bills: [bill({ id: "x-9", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 61 })] }) },
     });
 
-    it("an admin who holds the bill never decides who claims it, either copy (an admin decides, never a holder)", () => {
+    it("an admin who holds a copy decides who claims it, either copy (owner E2, 28 Dec 2026); a holder who is not an admin is refused", () => {
       const base = withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" }));
       const mickeyAdmin: Actor = { ...mickey, roles: ["claimant", "admin"], via: "session" };
       // his own copy, then Dexter's (the holders are the bill's other copies)
-      expect(run({ ...base, holders: [{ billId: "x-9", claimantId: "dexter" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], mickeyAdmin).decision).toEqual({ ok: false, reason: "forbidden" });
-      expect(run({ ...base, holders: [{ billId: "i-1", claimantId: mickey.claimantId }] }, { type: "PickWhoClaims", billId: "x-9" }, [], mickeyAdmin).decision).toEqual({ ok: false, reason: "forbidden" });
-      // Minnie, an admin holding neither copy, still decides
-      expect(run({ ...base, holders: [{ billId: "x-9", claimantId: "dexter" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], minnie).decision.ok).toBe(true);
+      expect(run({ ...base, holders: [{ billId: "x-9", claimantId: "dexter" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], mickeyAdmin).decision.ok).toBe(true);
+      expect(run({ ...base, holders: [{ billId: "i-1", claimantId: mickey.claimantId }] }, { type: "PickWhoClaims", billId: "x-9" }, [], mickeyAdmin).decision.ok).toBe(true);
+      // Mickey, holding a copy and no admin, never decides
+      expect(run({ ...base, holders: [{ billId: "x-9", claimantId: "dexter" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], mickey).decision).toEqual({ ok: false, reason: "forbidden" });
+    });
+
+    it("ES15: chosen again (owner, 28 Dec 2026): Mickey picked, then Dexter; Dexter claims the whole bill, Mickey is passed over and off his Draft Claim", () => {
+      const slice = { ...withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" })), holders: [{ billId: "x-9", claimantId: "dexter" }] };
+      const first = run(slice, { type: "PickWhoClaims", billId: "i-1" }, [], minnie).slice;
+      expect(claimed(first, "e-1")).toBe(700000); // Mickey claims the whole ₹6,000.00 bill once
+      const { decision, slice: after } = run({ ...first, holders: [{ billId: "i-1", claimantId: mickey.claimantId }] }, { type: "PickWhoClaims", billId: "x-9" }, [], minnie);
+      expect(decision.ok && decision.events).toEqual([
+        { type: "PickedToClaim", billId: "x-9", expenseId: "e-d" },
+        { type: "BillRemovedFromClaim", billId: "i-1", expenseId: "e-1" },
+        { type: "BillPassedOver", billId: "i-1", expenseId: "e-1", pickedBillId: "x-9", offDraft: true },
+        // the first pick cleared his ₹3,000.00 share, so his ₹4,000.00 sent line now claims ₹4,000.00 of the whole bill
+        { type: "ClaimedOnSentLine", billId: "i-1", expenseId: "e-1", amount: rupees(400000), sentLine: rupees(400000) },
+        expect.objectContaining({ type: "DraftClaimRemoved", claimId: "c-2" }),
+      ]);
+      // Mickey's share, cleared by the first pick, stays cleared.
+      expect(after.expenses["e-1"]!.bills.find((b) => b.id === "i-1")).toMatchObject({ pickedInstead: "x-9", share: null });
+      // Dexter claims the whole ₹6,000.00 bill; Mickey's copy, off every Draft Claim, claims none of it (passed over).
+      expect(claimable(after.expenses["e-d"]!, "x-9").amount).toEqual(rupees(600000));
+      expect(after.expenses["e-1"]!.bills.find((b) => b.id === "i-1")).toMatchObject({ claim: null, claimId: null });
+      expect(after.expenses["e-d"]!.bills.find((b) => b.id === "x-9")!.pickedInstead ?? null).toBeNull();
+      // chosen again for the one who claims now: nothing to change
+      expect(run({ ...after, holders: [{ billId: "i-1", claimantId: mickey.claimantId }] }, { type: "PickWhoClaims", billId: "x-9" }, [], minnie).decision).toEqual({ ok: false, reason: "invalid_transition" });
+    });
+
+    it("ES15: chosen again with a third holder passed over already: Courage now points at the new pick, with no new notice and no new line", () => {
+      const courage = expense({ id: "e-c", claimantId: "courage", amount: rupees(600000), bills: [bill({ id: "y-7", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 62 })] });
+      const base = withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" }));
+      const three = { ...base, expenses: { ...base.expenses, "e-c": courage } };
+      const first = run({ ...three, holders: [{ billId: "x-9", claimantId: "dexter" }, { billId: "y-7", claimantId: "courage" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], minnie).slice;
+      const told = { ...first, expenses: { ...first.expenses, "e-c": { ...first.expenses["e-c"]!, bills: first.expenses["e-c"]!.bills.map((b) => ({ ...b, pickNotice: null })) } } }; // Courage read it
+      const { decision, slice: after } = run({ ...told, holders: [{ billId: "i-1", claimantId: mickey.claimantId }, { billId: "y-7", claimantId: "courage" }] }, { type: "PickWhoClaims", billId: "x-9" }, [], minnie);
+      if (!decision.ok) throw new Error("expected the pick");
+      const ofCourage = decision.events.filter((e) => "expenseId" in e && e.expenseId === "e-c");
+      expect(ofCourage).toEqual([{ type: "BillPassedOver", billId: "y-7", expenseId: "e-c", pickedBillId: "x-9", again: true }]);
+      expect(after.expenses["e-c"]!.bills[0]).toMatchObject({ pickedInstead: "x-9", pickNotice: null });
     });
 
     it("(b, d) an admin picks Mickey's copy on a Draft Claim, his ₹3,000.00 share cleared: he claims the whole bill once, ₹6,000.00 less the ₹4,000.00 sent without a bill; the move ₹0.00 to ₹2,000.00 is listed", () => {

@@ -110,8 +110,11 @@ export const TRY_AGAIN = "Try again";
 
 // ---- Needs you (B3) ----
 /** billAmount: what a Bill waited for before the change, so "waits for ₹X less" says the difference (unknown: null). */
-/** whose: a person's name by their payment's or their own id, for words about other people (an admin's pick); none: "your". */
-export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null; readonly whose?: (id: string) => string | null };
+/**
+ * whose: a person's name by their payment's or their own id, for words about other people (an admin's pick); none: "your".
+ * mine: the read marks that payment as the acting admin's own copy (owner E2), so a pick's lines say "You"; never inferred.
+ */
+export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null; readonly whose?: (id: string) => string | null; readonly mine?: (id: string) => boolean };
 const someone = (name: string | null) => name ?? "Someone";
 /** Lead-in (owner question 5): the payment named first, "₹6,400.00 for Soldering stations" or "₹2,500.00 to Sample Tools". */
 export const lead = (p: { amount: Money | null; whatFor: string | null; payee: string | null } | null): Part[] =>
@@ -259,10 +262,11 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     // An admin's pick (everyone word sheet 52 to 58): the people by name.
     case "PickedToClaim": {
       const amount = refs.billAmount?.(e.billId);
-      const who = whose(e.expenseId) ?? "Someone";
+      const who = whose(e.expenseId);
       // word sheet B9 (27 Dec): the bill by its number; with none read, the whole bill by its amount
       const tail: Part[] = refs.bill(e.billId) ? [" all of ", B(e.billId), "."] : [" the whole bill", ...(amount ? [", ", amountPart(amount)] : []), "."];
-      return tense === "now" ? [`${who} claims`, ...tail] : [`You chose ${who} to claim`, ...tail]; // #52, #60
+      if (refs.mine?.(e.expenseId)) return [t(tense, "You claim", "You now claim"), ...tail]; // the admin's own copy (owner E2, 28 Dec 2026)
+      return tense === "now" ? [`${who ?? "Someone"} claims`, ...tail] : [`You chose ${who ?? "someone"} to claim`, ...tail]; // #52, #60
     }
     case "BillShareSet": { // a part cleared (#53); a part set (word sheet B9), all of the bill when it is the whole
       if (!e.share) return e.was ? line([`${yours(e.expenseId)} part of `, amountPart(e.was), " no longer counts."]) : line([E(e.expenseId), t(tense, " changes too.", " changed too.")]);
@@ -270,7 +274,8 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       if (refs.billAmount?.(e.billId)?.paise === e.share.paise) return [`${who ?? "You"} ${t(tense, "", "now ")}${who ? "claims" : "claim"} all of `, B(e.billId), "."];
       return line([`${yours(e.expenseId)} part of `, B(e.billId), t(tense, " is ", " is now "), amountPart(e.share), "."]);
     }
-    case "BillPassedOver": return [`${whose(e.expenseId) ?? "Someone"} does not claim it.`]; // #55
+    // #55; the admin's own copy by its marker (E2); passed over before, now for a new pick: nothing new to say (ES15)
+    case "BillPassedOver": return e.again ? null : [refs.mine?.(e.expenseId) ? "You do not claim it." : `${whose(e.expenseId) ?? "Someone"} does not claim it.`];
     case "ClaimedOnSentLine": return [amountPart(e.amount), ` of it stays on a claim ${whose(e.expenseId) ?? "you"} already sent, claimed with no bill.`]; // #58
     case "DraftLineChanged": return line([B(e.billId), t(tense, ` on ${yours(e.expenseId)} next claim changes from `, ` on ${yours(e.expenseId)} next claim changed from `), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110; everyone: the person by name
     case "ExpectedBillReduced": case "ExpectedBillIncreased": {
