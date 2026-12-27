@@ -9,7 +9,7 @@ import { db } from "@/src/db";
 import { enqueueTo } from "@/src/reactions/paperless";
 
 /**
- * "It's a different bill: add it" (owner P5a) on an admin's "Couldn't take in Paperless document #N" item. confirm false:
+ * "It's a different bill: add it" (owner P5a) on an admin's "Couldn't add Paperless document #N" item. confirm false:
  * what it will do, nothing changed; true: done, and what it did. Books decides who may (an admin by session, never on
  * their own document). The item's button waits for the admin screen (designer); this is its one way in.
  */

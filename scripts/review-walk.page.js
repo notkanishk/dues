@@ -60,7 +60,7 @@ export async function laptop() {
     ok("A3", "hidden h1 names the bill", txt(".bar h1.sr") === "Review bill B-431", txt(".bar h1.sr"));
     ok("A4", "top bar (question A): \"Bills 1 of 5\" as plain text, no back link (the one link is the wordmark, Home); 5 marks, refs, keys button", txt(".bar .cnt") === "Bills 1 of 5" && $$(".bar a").map((a) => a.className).join() === "brand" && !$(".bar .bk") && $(".bar .cnt").tabIndex < 0 && $$(".bar .mk").length === 5 && txt(".bar .ids") === "B-431 · E-213" && !!$(".bar .q") && $(".bar .mk.cur")?.getAttribute("aria-current") === "true", txt(".bar .cnt") + " | " + $$(".bar .mk").length + " | " + txt(".bar .ids"));
     ok("A5", "rail order: vendor, hero (strip, total, evidence), date, bill number, GSTIN, Payment line", $$(".A-scroll .ft").map((e) => e.dataset.key).join() === "vendor,total,date,billNo,gstin" && !!$(".A-hero .strip .crop") && !!$(".A-scroll .pay"), $$(".A-scroll .ft").map((e) => e.dataset.key).join());
-    ok("A6", "proof strip 72px over the read total; evidence line", $(".A-hero .strip .crop")?.clientHeight === 72 && txt(".A-hero .ev") === "On the page · equals Payment 14 Nov, UPI", $(".A-hero .strip .crop")?.clientHeight + " | " + txt(".A-hero .ev"));
+    ok("A6", "proof strip 72px over the read total; evidence line", $(".A-hero .strip .crop")?.clientHeight === 72 && txt(".A-hero .ev") === "On the page · same as you paid 14 Nov, UPI", $(".A-hero .strip .crop")?.clientHeight + " | " + txt(".A-hero .ev"));
     {
       const c = $(".A-hero .strip .crop").getBoundingClientRect();
       const bx = $(".A-hero .strip .bx.total").getBoundingClientRect();
@@ -125,14 +125,14 @@ export async function laptop() {
       ok("C3", "toast sits in the document pane, clear of the primary", t.right <= pane.right && (t.bottom <= p.top || t.right <= p.left), `toast ${Math.round(t.left)}-${Math.round(t.right)} pane right ${Math.round(pane.right)}`);
     }
     /* a Check stop with two candidates */
-    ok("S1", "B-432 opens on its stop; primary takes 1", focus() === "date" && priT() === "Take 1 · 6 Nov 2026", focus() + " | " + priT());
+    ok("S1", "B-432 opens on its stop; primary takes 1", focus() === "date" && priT() === "Use 1 · 6 Nov 2026", focus() + " | " + priT());
     ok("S2", 'Check row: "Choose 1 or 2", state words, hint, two candidates', rv("date") === "Choose 1 or 2" && txt('.row[data-key="date"] .st') === "Check this" && $$('.row[data-key="date"] .cand').length === 2 && $('.row[data-key="date"]').matches(".stop.s-check.f"), txt('.row[data-key="date"] .r2'));
     ok("S3", "one dashed candidate box tagged 1/2 on the page", $$(".A-pane .bx.cd").length === 1 && txt(".A-pane .bx.cd .tag") === "1/2", txt(".A-pane .bx.cd .tag"));
     ok("S4", "mark for a bill with stops is named", $$(".bar .mk")[1].getAttribute("aria-label") === "B-432, has things to check" && $$(".bar .mk")[0].getAttribute("aria-label") === "B-431, confirmed", $$(".bar .mk")[1].getAttribute("aria-label"));
     mark();
     key("2");
     await wait(500);
-    ok("S5", "2 takes candidate 2; a confirmed date far from the Payment keeps its line", rv("date") === "11 Jun 2026" && txt('.row[data-key="date"] .st').includes("148 days from Payment") && $('.row[data-key="date"] .st').classList.contains("s-conflict"), rv("date") + " | " + txt('.row[data-key="date"] .st'));
+    ok("S5", "2 takes candidate 2; a confirmed date far from the Payment keeps its line", rv("date") === "11 Jun 2026" && txt('.row[data-key="date"] .st').includes("148 days from when you paid") && $('.row[data-key="date"] .st').classList.contains("s-conflict"), rv("date") + " | " + txt('.row[data-key="date"] .st'));
     await undo();
     ok("U1", "Cmd+Z steps back one entry and names it", live().includes("Undone: date confirm, B-432") && $$('.row[data-key="date"] .cand').length === 2, live());
     /* pointing with the keyboard on a bill with a text layer */
@@ -175,13 +175,13 @@ export async function laptop() {
     enter();
     await wait(900);
     /* handwritten bill: no text layer, total not located and differing from the Payment */
-    ok("X1", "no-text caption under the page", !$(".A-pane .vw-chip").hidden && txt(".A-pane .vw-chip") === "No text layer here." /* Q10 */, txt(".A-pane .vw-chip"));
+    ok("X1", "no-text caption under the page", !$(".A-pane .vw-chip").hidden && txt(".A-pane .vw-chip") === "Dues can’t read text here." /* Q10 */, txt(".A-pane .vw-chip"));
     ok("X2", 'the strip is a "not found" slot that is a button to Point to it; hero left-aligned', $(".A-hero .strip .crop.slot")?.tagName === "BUTTON" && txt(".A-hero .strip .crop.slot > span").startsWith("Not found on the page · Point to it") && getComputedStyle($(".A-hero .B-read")).textAlign === "left", txt(".A-hero .strip .crop.slot > span"));
-    ok("X3", "disagreement with the Payment in glyph and words; primary names the total", txt(".A-hero .ev") === "≠ Payment ₹1,180.00 · ₹30.00 less · not found on page" && priT() === "Confirm total · ₹1,150.00" && $(".A-hero").matches(".stop.s-conflict"), txt(".A-hero .ev") + " | " + priT());
+    ok("X3", "disagreement with the Payment in glyph and words; primary names the total", txt(".A-hero .ev") === "₹30.00 less than the ₹1,180.00 you paid · not found on page" && priT() === "Confirm total · ₹1,150.00" && $(".A-hero").matches(".stop.s-conflict"), txt(".A-hero .ev") + " | " + priT());
     ok("X4", "no leader and no box for a value that was not located", !$(".A-lead").classList.contains("on") && !$(".A-pane .bx.total"), $(".A-lead").getAttribute("class"));
     key("l");
     await wait(400);
-    ok("X5", "pointing without a text layer: caption", txt(".A-pane .vw-cap").startsWith("No text layer here. Drag around the total, or click two corners, to mark it") && pointing(), txt(".A-pane .vw-cap"));
+    ok("X5", "pointing without a text layer: caption", txt(".A-pane .vw-cap").startsWith("Dues can’t read text here. Drag around the total, or click two corners, to mark it") && pointing(), txt(".A-pane .vw-cap"));
     enter();
     await wait(300);
     ok("X6", "R3-3: Enter while pointing cancels it and confirms nothing", !pointing() && !$(".A-hero").matches(".s-confirmed") && priT() === "Confirm total · ₹1,150.00", priT());
@@ -202,7 +202,7 @@ export async function laptop() {
       tap(0.92, 0.84);
       await wait(400);
     }
-    ok("X8", 'two clicks mark a region: status, "marked by you", a box, the value kept', live() === "Marked on the page. The value stays as read" && txt(".A-hero .ev").includes("marked by you") && !!$(".A-pane .bx.you") && txt(".A-hero .hero").includes("1,150.00"), live() + " | " + txt(".A-hero .ev"));
+    ok("X8", 'two clicks mark a region: status, "marked by you", a box, the value kept', live() === "Marked on the page. The value is unchanged" && txt(".A-hero .ev").includes("marked by you") && !!$(".A-pane .bx.you") && txt(".A-hero .hero").includes("1,150.00"), live() + " | " + txt(".A-hero .ev"));
     await undo();
     ok("U3", "Cmd+Z undoes the mark alone", live().includes("Undone: total mark, B-433") && !$(".A-pane .bx.you") && !txt(".A-hero .ev").includes("marked by you"), live());
     key("e");
@@ -225,7 +225,7 @@ export async function laptop() {
       const grouped = j.value;
       j.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await wait(500);
-      ok("E5", "typing regroups (1,180); Enter saves; the line says what is now true", grouped === "1,180" && txt(".A-hero .hero").includes("1,180.00") && txt(".A-hero .ev") === "Confirmed · equals Payment" && focus() === "date", grouped + " | " + txt(".A-hero .ev") + " | " + focus());
+      ok("E5", "typing regroups (1,180); Enter saves; the line says what is now true", grouped === "1,180" && txt(".A-hero .hero").includes("1,180.00") && txt(".A-hero .ev") === "Confirmed · same as you paid" && focus() === "date", grouped + " | " + txt(".A-hero .ev") + " | " + focus());
     }
     enter();
     await wait(400);
@@ -235,11 +235,11 @@ export async function laptop() {
     await wait(900);
     /* one file, two invoices */
     ok("M1", "segments for the invoices in the file, current marked", $$(".A-scroll .seg button").length === 2 && $(".A-scroll .seg button.on")?.getAttribute("aria-current") === "true" && txt(".A-scroll .seg button.on") === "Invoice 1 of 2 · p.1", txt(".A-scroll .seg"));
-    ok("M2", 'tally line and "part of Payment"', txt(".A-scroll .tally") === "₹6,490.00 + ₹3,186.00 = ₹9,676.00 equals Payment" && txt(".A-hero .ev") === "On the page · part of Payment", txt(".A-scroll .tally") + " | " + txt(".A-hero .ev"));
+    ok("M2", 'tally line and "part of what you paid"', txt(".A-scroll .tally") === "₹6,490.00 + ₹3,186.00 = ₹9,676.00 same as you paid" && txt(".A-hero .ev") === "On the page · part of what you paid", txt(".A-scroll .tally") + " | " + txt(".A-hero .ev"));
     ok("M3", "page buttons on the document", $$(".A-pane .pages button").length === 2, txt(".A-pane .pages"));
     enter();
     await wait(900);
-    ok("M4", "two candidates in two places: two dashed boxes, tagged 1 and 2", idx() === 4 && $$(".A-pane .bx.cd").length === 2 && priT() === "Take 1 · DRS-2611-0419", idx() + " | " + priT());
+    ok("M4", "two candidates in two places: two dashed boxes, tagged 1 and 2", idx() === 4 && $$(".A-pane .bx.cd").length === 2 && priT() === "Use 1 · DRS-2611-0419", idx() + " | " + priT());
     {
       const row = $('.row[data-key="billNo"]').getBoundingClientRect();
       const foot = $(".A-foot").getBoundingClientRect();
@@ -250,7 +250,7 @@ export async function laptop() {
     enter();
     await wait(900);
     /* end screen: the end's words and Docket are round 4's (Milled, not yet) */
-    ok("Z1", "end screen: heading focused, count, inert way on, no toast", done() && txt("#end h1") === "All bills reviewed." && document.activeElement === $("#end h1") && txt("#end .dk-c") === "5 bills are ready for a Claim" && txt("#end .dk-t") === "Build a Claim" && $("#end .dk")?.getAttribute("aria-disabled") === "true" && !$("#toast"), txt("#end"));
+    ok("Z1", "end screen: heading focused, count, inert way on, no toast", done() && txt("#end h1") === "All bills reviewed." && document.activeElement === $("#end h1") && txt("#end .dk-c") === "5 bills are ready to claim" && txt("#end .dk-t") === "Prepare claim" && $("#end .dk")?.getAttribute("aria-disabled") === "true" && !$("#toast"), txt("#end"));
     ok("Z2", "end screen is announced once", live().startsWith("All bills reviewed."), live());
     $('#end [data-act="undo"]').click();
     await wait(400);
@@ -262,7 +262,7 @@ export async function laptop() {
       key("k");
       await wait(i < 3 ? 300 : 900);
     }
-    ok("R1", 'a confirmed bill: "Next bill", one "Undo confirm" on the status line, tick boxes on the page', idx() === 0 && priT() === "Next bill" && txt(".A-foot .stat .lnk") === "Undo confirm" && $$(".A-pane .bx.conf").length === 5 && txt(".A-hero .ev") === "Confirmed · equals Payment", priT() + " | " + txt(".A-foot .stat"));
+    ok("R1", 'a confirmed bill: "Next bill", one "Undo confirm" on the status line, tick boxes on the page', idx() === 0 && priT() === "Next bill" && txt(".A-foot .stat .lnk") === "Undo confirm" && $$(".A-pane .bx.conf").length === 5 && txt(".A-hero .ev") === "Confirmed · same as you paid", priT() + " | " + txt(".A-foot .stat"));
     $('.row[data-key="date"] .val').click();
     await wait(300);
     {
@@ -352,7 +352,7 @@ export async function phone() {
     // the build's grid is one column at every phone width, so the comp's `.wide` has no rule to carry: measured instead
     ok("PH8", "a Check field: one crop for the one place, two candidates, the cell spans the column", $('.B-cell[data-key="date"]').matches(".stop.s-check") && $('.B-cell[data-key="date"]').offsetWidth === $(".B-grid").clientWidth && $$('.B-cell[data-key="date"] .crop').length === 1 && $('.B-cell[data-key="date"] .crop').clientHeight === 56 && $$('.B-cell[data-key="date"] .cand').length === 2, [$('.B-cell[data-key="date"]').className, $$('.B-cell[data-key="date"] .crop').length, $('.B-cell[data-key="date"] .crop')?.clientHeight, $$('.B-cell[data-key="date"] .cand').length].join(" | "));
     ok("PH9", "R3-2: a field with nothing read or located is a named slot that points", txt('.B-cell[data-key="gstin"] .crop.slot > span') === "GSTIN · Point to it", txt('.B-cell[data-key="gstin"] .crop.slot > span'));
-    ok("PH10", "the primary names the next action", txt(".B-pin .btn.pri span") === "Take 1 · 6 Nov 2026" && live() === "Bill B-432, 1 to check", txt(".B-pin .btn.pri span") + " | " + live());
+    ok("PH10", "the primary names the next action", txt(".B-pin .btn.pri span") === "Use 1 · 6 Nov 2026" && live() === "Bill B-432, 1 to check", txt(".B-pin .btn.pri span") + " | " + live());
     key("j");
     await wait(900);
     ok("PH11", "no text layer: the page on top, rows below, hero left-aligned", !$(".B-page").hidden && $$(".B-rows .row").length === 3 && $(".B-hero .B-read").classList.contains("L") && !$(".B-hero .crop"), $$(".B-rows .row").length);

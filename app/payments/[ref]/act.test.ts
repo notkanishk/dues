@@ -254,6 +254,20 @@ describe("round 3, item 2: only this payment's own bill to come is \"the bill to
   });
 });
 
+describe("r2 item 3: a bill reopened and raised in one step waits for its new amount, never its old one again", () => {
+  it("the payment's page sees the whole step", () => {
+    const refs: W.Refs = { bill: (b) => (b === "n-9" ? "B-77" : null), expense: (e) => ({ "e-1": "E-31", "e-2": "E-40" })[e] ?? null, purpose: () => null, billAmount: () => rs(400) };
+    const events = [
+      { type: "ExpectedBillReopened", billId: "n-9", expenseId: "e-2" },
+      { type: "ExpectedBillIncreased", billId: "n-9", expenseId: "e-2", amount: rs(600) },
+    ] as const;
+    const lines = pageLines({ type: "UndoDeleteExpense", expenseId: "e-1" }, events, refs, "now", { id: "e-1", bills: [] }).map(W.plain);
+    expect(lines.join(" ")).not.toContain("₹400.00 again");
+    expect(lines).toContain("E-40 waits for its bill again.");
+    expect(lines.join(" ")).toContain("₹600.00");
+  });
+});
+
 describe("money 3: retry-safe", () => {
   it("Edit: a lost answer, then a changed field sent with the same key, reports the first save and what was not saved; a fresh key saves the rest", async () => {
     const mickey = await person("Mickey");

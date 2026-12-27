@@ -74,19 +74,24 @@ const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
 /** What a command changes beyond itself, one line per event, in the tense asked. amounts: each Bill's amount as the events
  *  move it, from what it was before; a step's commands share one, so the second move of a Bill starts where the first left it. */
 export function changesBeyond(command: AnyCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null, every = false, amounts = new Map<string, Money | null>()): W.Line[] {
+  return events.flatMap((_, i) => changeAt(command, events, i, refs, tense, name, every, amounts));
+}
+/** changesBeyond's line for events[i] alone, seeing the whole step (a page that words some events itself, r2 item 3). */
+export function changeAt(command: AnyCommand, events: Events, i: number, refs: W.Refs, tense: W.Tense, name?: string | null, every = false, amounts = new Map<string, Money | null>()): W.Line[] {
   const itself = every ? [] : (ITSELF[command.type] ?? []);
-  return events.flatMap((e) => {
-    let was: Money | null = null;
-    // A bill that waits again waits from nothing: its next move says how much it now waits for.
-    if (e.type === "ExpectedBillReopened") amounts.set(e.billId, { paise: 0, currency: "INR" });
-    if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
-      was = amounts.has(e.billId) ? amounts.get(e.billId)! : (refs.billAmount?.(e.billId) ?? null);
-      amounts.set(e.billId, e.amount);
-    }
-    if (itself.includes(e.type)) return [];
-    const l = W.changeLine(e, refs, tense, { name, was, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
-    return l ? [l] : [];
-  });
+  const e = events[i]!;
+  let was: Money | null = null;
+  // a reopened bill waits for its own amount, unless a later move in the step says the amount itself
+  const again = e.type === "ExpectedBillReopened" && !events.slice(i + 1).some((x) => (x.type === "ExpectedBillReduced" || x.type === "ExpectedBillIncreased") && x.billId === e.billId) ? (refs.billAmount?.(e.billId) ?? null) : null;
+  // A bill that waits again waits from nothing: its next move says how much it now waits for.
+  if (e.type === "ExpectedBillReopened") amounts.set(e.billId, { paise: 0, currency: "INR" });
+  if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
+    was = amounts.has(e.billId) ? amounts.get(e.billId)! : (refs.billAmount?.(e.billId) ?? null);
+    amounts.set(e.billId, e.amount);
+  }
+  if (itself.includes(e.type)) return [];
+  const l = W.changeLine(e, refs, tense, { name, was, again, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
+  return l ? [l] : [];
 }
 
 /** References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed), and Purposes. */

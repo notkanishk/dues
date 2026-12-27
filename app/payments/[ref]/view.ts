@@ -166,7 +166,8 @@ export function paymentView(raw: Raw): PaymentView {
       return { glyph: "age", tone: late ? "c-low" : "c-i3", title: reason === "bill_missing" ? W.STATUS.needsBill : W.STATUS.notArrived, text: look ? W.LOOK_STATUS.waiting(waited) : HW.NEED.invoiceWaiting(lead, waited).text, main: null };
     }
     if (reason === "ready_to_file") return done(look ? W.LOOK_STATUS.ready() : W.STATUS.ready());
-    if (reason === "in_claim") return done(W.STATUS.onClaim());
+    // waiting for money once any bill is on a sent claim; bills only on the next claim aren't sent yet
+    if (reason === "in_claim") return done(e.bills.some((b) => b.claim === "draft") && !e.bills.some((b) => b.claim === "submitted") ? (look ? W.LOOK_STATUS.nextClaim(look) : W.STATUS.nextClaim()) : W.STATUS.onClaim());
     if (!e.amount) return { glyph: "low", tone: "c-low", title: HW.NEED.couldntRead([]).title, text: look ? [W.NOTHING] : HW.NEED.couldntRead([]).text, main: null };
     return done(look ? W.LOOK_STATUS.nothing(look) : W.STATUS.nothing());
   })();
@@ -209,7 +210,7 @@ export function paymentView(raw: Raw): PaymentView {
         : W.BILL_STATE.notArrived
       : checking
         ? W.BILL_STATE.toCheck
-        : ({ ready: W.BILL_STATE.ready, claimed: W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: look ? W.BILL_STATE.lookMovedLine(look) : W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
+        : ({ ready: W.BILL_STATE.ready, claimed: b.claim === "draft" ? (look ? W.BILL_STATE.lookNextClaim(look) : W.BILL_STATE.nextClaim) : W.BILL_STATE.claimed, reimbursed: W.BILL_STATE.reimbursed, cancelled: W.BILL_STATE.cancelled, covered_by_another_bill: W.BILL_STATE.covered, claimed_on_moved_line: look ? W.BILL_STATE.lookMovedLine(look) : W.BILL_STATE.movedLine } as const)[b.status as Exclude<Bill["status"], "expected">];
     // "You claim ₹9,700.00, less the ₹1,800.00 refund.": only when the claim differs from the bill; the refund named when one is.
     const net = e.refunds.filter((r) => r.billId === b.id && r.reason === "partial" && r.claimAs !== "full");
     const differs = !toCome && !gone && b.claimable && b.amount && b.claimable.paise !== b.amount.paise;

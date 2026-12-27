@@ -223,7 +223,7 @@ export function homeView(raw: Raw): HomeView {
       case "different_bill":
         return { key, title: n.title, text: [[n.text]], ok, undo: null };
       case "picked_you": {
-        const w = W.DONE.pickedYou(n.pickedBy, n.reference, ("shareCleared" in n && n.shareCleared) || null);
+        const w = W.DONE.pickedYou(n.pickedBy, n.reference, ("shareCleared" in n && n.shareCleared) || null, ex(n.expenseId)?.bills.find((b) => b.id === n.billId)?.amount ?? null);
         return { key, title: w.title, text: [w.text], ok, undo: null };
       }
       case "picked_other": {

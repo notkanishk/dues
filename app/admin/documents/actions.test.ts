@@ -46,7 +46,7 @@ describe("sayDifferentBill (server action)", () => {
     expect(await sayDifferentBill("12" as unknown as number, false)).toMatchObject({ ok: false, reason: "validation" });
     expect(await sayDifferentBill(paperlessId, false)).toMatchObject({ ok: true, changes: [expect.stringContaining("Dues adds"), expect.any(String)] });
     expect(sent).toEqual([]);
-    expect(await sayDifferentBill(paperlessId, true)).toMatchObject({ ok: true, changes: [expect.stringContaining("Dues took"), expect.any(String)] });
+    expect(await sayDifferentBill(paperlessId, true)).toMatchObject({ ok: true, changes: [expect.stringContaining("Dues started adding"), expect.any(String)] });
     expect(sent).toEqual([{ name: "intake", data: { paperlessId, attempt: 1 } }]);
     expect(await db.select({ by: documentProblems.differentBy }).from(documentProblems).where(eq(documentProblems.paperlessId, paperlessId))).toEqual([{ by: admin.claimantId }]);
   });

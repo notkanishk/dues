@@ -60,10 +60,11 @@ export const naming = (name: string, previous: string | null): Line =>
   previous ? ["This claim's name changes from ", refPart(previous), " to ", refPart(name), "."] : ["This claim gets the name ", refPart(name), "."];
 export const SEND = { title: "Send them yourself", save: "Save the files" };
 export const MONEY = "Mark the money received";
-/** Step 2's question (part 2): "Yes, I sent it" asks the day, lists what also happens, then Go ahead. */
+/** Step 2's question (part 2; word sheet B6): "Yes" asks the day, lists what also happens, then Go ahead; "Not yet" closes the question, changing nothing. */
 export const SENT = {
   label: "Did you send it?",
-  yes: "Yes, I sent it",
+  yes: "Yes",
+  notYet: "Not yet",
   title: "You sent it",
   on: "Sent on",
   /** A later visit (claim named, no files made on this one): step 1 is next, and this says why (polish 23 Dec, decided). */

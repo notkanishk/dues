@@ -120,6 +120,7 @@
 .clm .resv .err { margin-top: 0; }
 /* "Did you send it?" with its button at the row's inner edge (comp sentq) */
 .clm .sent { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--divider); }
+.clm .sent .yn { display: flex; gap: 8px; flex: none; }
 /* a step's block (Yes, I sent it, Take back, Money received): on its own line under the control that opened it */
 .clm .sslot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .clm .sslot .at { font-size: 14px; }

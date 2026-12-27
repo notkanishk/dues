@@ -94,7 +94,7 @@ describe("the Everyone page", () => {
         } as unknown as PersonRead["needs"][number],
       ],
     });
-    const doc = { rule: "document_not_taken", title: "Couldn't take in Paperless document #41", text: "Dues didn't add it.", paperlessId: 41, since: new Date("2026-12-20T05:00:00Z"), claimedBefore: true, adding: false, claimantId: null } as unknown as Raw["read"]["nobody"][number];
+    const doc = { rule: "document_not_taken", title: "Couldn't add Paperless document #41", text: "Dues didn't add it.", paperlessId: 41, since: new Date("2026-12-20T05:00:00Z"), claimedBefore: true, adding: false, claimantId: null } as unknown as Raw["read"]["nobody"][number];
     const v = () => everyoneView({ name: "Daisy Duck", today: "2026-12-25", zone: "Asia/Kolkata", read: { people: [shared], nobody: [doc], funds: [] } });
     const click = (el: Element) => run(async () => void (el as HTMLElement).click());
     const key = (k: string) => run(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
@@ -102,7 +102,7 @@ describe("the Everyone page", () => {
     beforeEach(() => {
       calls.choose = [];
       calls.different = [];
-      answers.choose = (_b, fp) => (fp ? { ok: true, state: "done", lines: [["You chose Dexter to claim the whole bill, ", { a: "₹2,100.00" }, "."], ["Nothing for you to do."]] } : { ok: true, state: "preview", lines: [["Dexter claims the whole bill, ", { a: "₹2,100.00" }, "."]], fingerprint: "fp-1" });
+      answers.choose = (_b, fp) => (fp ? { ok: true, state: "done", lines: [["You chose Dexter to claim all of ", { m: "B-431" }, "."], ["Nothing for you to do."]] } : { ok: true, state: "preview", lines: [["Dexter claims all of ", { m: "B-431" }, "."]], fingerprint: "fp-1" });
     });
 
     it("choosing a name previews only; Go ahead runs once with that fingerprint; the result takes the row's place", async () => {
@@ -120,11 +120,11 @@ describe("the Everyone page", () => {
       expect(calls.choose).toEqual([]);
       await click(chips[0]!);
       expect(calls.choose).toEqual([["b-dex"]]);
-      expect(host.querySelector(".also li")!.textContent).toBe("Dexter claims the whole bill, ₹2,100.00.");
+      expect(host.querySelector(".also li")!.textContent).toBe("Dexter claims all of B-431.");
       await click(host.querySelector("[data-go]")!);
       expect(calls.choose).toEqual([["b-dex"], ["b-dex", "fp-1"]]);
       const res = host.querySelector<HTMLElement>(".nr.res")!;
-      expect(res.textContent).toBe("You chose Dexter to claim the whole bill, ₹2,100.00.Nothing for you to do.");
+      expect(res.textContent).toBe("You chose Dexter to claim all of B-431.Nothing for you to do.");
       expect(document.activeElement).toBe(res);
       expect(host.querySelector(".sen .sr")!.textContent).toContain("You chose Dexter");
       expect(host.querySelector("[data-choose]")).toBeNull();

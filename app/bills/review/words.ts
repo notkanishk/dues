@@ -13,7 +13,7 @@ export const STATE = {
   check: "Check this",
   unlocated: "Not found on page",
   missing: "Nothing read",
-  conflict: "Differs from Payment",
+  conflict: "Not what you paid",
   confirmed: "Confirmed",
 } as const;
 export const MARKED = "Marked by you";
@@ -22,17 +22,17 @@ export const NOTE = {
   placed: "placed by you",
   differs: "differs from the document",
   absent: "not on the bill",
-  equals: "equals Payment",
+  equals: "same as you paid",
   onPage: "on the page",
   nothingRead: "nothing read",
-  part: "part of Payment",
+  part: "part of what you paid",
 } as const;
-export const daysFrom = (n: number) => `${n} days from Payment`;
-export const notPayment = (payment: string) => `≠ Payment ${payment}`;
+export const daysFrom = (n: number) => `${n} days from when you paid`;
+export const notPayment = (payment: string) => `not the ${payment} you paid`;
 export const gap = (diff: string, less: boolean) => `${diff} ${less ? "less" : "more"}`;
-export const differsBy = (payment: string, gapText: string) => `${notPayment(payment)}${J}${gapText}`;
+export const differsBy = (payment: string, gapText: string) => `${gapText} than the ${payment} you paid`;
 /** A Payment with no method recorded (a real one may have none) says only its day. */
-export const equalsPayment = (day: string, method: string) => `equals Payment ${day}${method ? `, ${method}` : ""}`;
+export const equalsPayment = (day: string, method: string) => `same as you paid ${day}${method ? `, ${method}` : ""}`;
 
 export const READING = "Reading the bill…";
 export const READING_SPOKEN = "reading the bill"; // mid-sentence, in a name or the live line: no capital, no ellipsis
@@ -55,11 +55,11 @@ export const PRIMARY = {
   next: "Next bill",
   confirm: "Confirm bill",
   type: (k: FieldKey) => `Type the ${NAMES_LOWER[k]}`,
-  take: (text: string) => `Take 1${J}${text}`,
+  take: (text: string) => `Use 1${J}${text}`,
   usePage: (text: string) => `Use page value${J}${text}`,
   confirmField: (k: FieldKey, v: string) => `Confirm ${NAMES_LOWER[k]}${J}${v}`,
   check: (k: FieldKey) => `Check ${NAMES_LOWER[k]}`,
-  bill: (again: boolean, total: string, differs: boolean) => `Confirm ${again ? "again" : "bill"}${J}${total}${differs ? `${J}≠ Payment` : ""}`,
+  bill: (again: boolean, total: string, differs: boolean) => `Confirm ${again ? "again" : "bill"}${J}${total}${differs ? `${J}not what you paid` : ""}`,
   /** S4: paid more, the reason saved: the primary names what is claimed. */
   claim: (again: boolean, paid: string) => `Confirm ${again ? "again" : "bill"}${J}claim ${paid}`,
 };
@@ -87,15 +87,15 @@ export const STATUS = {
   notDate: "That isn’t a date",
   notGstin: "That isn’t a GSTIN",
   nothing: "Nothing there",
-  marked: "Marked on the page. The value stays as read.",
-  disagree: "Page and reader disagree. Nothing was overwritten.",
+  marked: "Marked on the page. The value is unchanged.",
+  disagree: "The page says something else here. The value is unchanged.",
   reopened: "Edited after confirming · confirm again",
   confirmUndone: "Confirm undone",
   nothingToUndo: "Nothing to undo",
   // Q6
   failed: "Couldn’t save that. Try again.",
   stale: "This bill changed somewhere else. Check it again.",
-  locked: "This bill is on a submitted Claim. Nothing for you to do.",
+  locked: "This bill is on a claim you’ve sent. Nothing for you to do.",
   loadFailed: "Couldn’t load your bills.",
   tryAgain: "Try again",
 };
@@ -113,7 +113,7 @@ export function stepName(e: UndoEntry): string {
   const what = {
     "field-confirm": `${f} confirm`,
     "bill-confirm": "bill confirm",
-    reopen: "reopen",
+    reopen: "back to review",
     edit: `${f} edit`,
     absent: `${f} not on the bill`,
     mark: `${f} mark`,
@@ -139,32 +139,32 @@ export const TITLE = (ref: string) => `Review bill ${ref}${J}Dues`;
 export const TITLE_END = `All bills reviewed${J}Dues`;
 export const segTitle = (ref: string, total: string | null, word: string) => `${ref}, ${total ?? "nothing read"}, ${word}`;
 
-// Invoices in one file, pages
-export const INVOICES = "Invoices in this file";
+// Bills in one file, pages
+export const INVOICES = "Bills in this file";
 export const pageWord = (n: number) => `p.${n}`;
 export const pageRange = (a: number, b: number) => (a === b ? `p.${a}` : `p.${a}–${b}`);
-export const invoiceChip = (i: number, n: number, pages: string) => `Invoice ${i} of ${n}${J}${pages}`;
+export const invoiceChip = (i: number, n: number, pages: string) => `Bill ${i} of ${n}${J}${pages}`;
 export const TALLY_MISSING = "one total missing";
 export const TALLY = { plus: " + ", equals: (sum: string) => ` = ${sum} ` };
 
-export const payLine = (amount: string, date: string, method: string) => ["Payment", amount, date, method].filter(Boolean).join(J);
+export const payLine = (amount: string, date: string, method: string) => [`Paid ${amount}`, date, method].filter(Boolean).join(J);
 
 // Pointing captions
 export const caption = {
   opposite: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the opposite corner of the ${NAMES_LOWER[k]}`,
-  noText: (k: FieldKey, coarse: boolean) => `No text layer here. Drag around the ${NAMES_LOWER[k]}, or ${coarse ? "tap" : "click"} two corners, to mark it`,
+  noText: (k: FieldKey, coarse: boolean) => `Dues can’t read text here. Drag around the ${NAMES_LOWER[k]}, or ${coarse ? "tap" : "click"} two corners, to mark it`,
   text: (k: FieldKey, coarse: boolean) => `${coarse ? "Tap" : "Click"} the ${NAMES_LOWER[k]} on the bill, or ${coarse ? "tap" : "click"} two corners around it`,
   keys: `${J}arrows to move, Enter to take`,
   esc: `${J}Esc to cancel`,
 };
 export const POINTING_ENDED = "Pointing ended";
-export const NO_TEXT_CHIP = "No text layer here."; // Q10
+export const NO_TEXT_CHIP = "Dues can’t read text here."; // Q10
 
 // Rows, candidates
 export const ACT = { point: "Point to it", edit: "Edit", editTotal: "Edit total", notBill: "Not on the bill" };
-export const pageSays = (page: string, reader: string) => ({ a: "Page says ", page, b: `${J}reader said `, reader });
+export const pageSays = (page: string, reader: string) => ({ a: "Page says ", page, b: `${J}Dues read `, reader });
 export const USE_PAGE = "Use the page value";
-export const KEEP_READER = "Keep the reader’s value";
+export const KEEP_READER = "Keep what Dues read";
 
 // Slots
 export const FILE_NOT_SHOWN = "Dues couldn’t show the bill’s file"; // brief 23 Dec: plain words for a file it can’t fetch
@@ -201,9 +201,9 @@ export const arrival = (ref: string, n: number, confirmed: boolean, reading = fa
 export const END = {
   heading: "All bills reviewed.",
   over: (n: number, limit: string, list: string) => `${n} ${n === 1 ? "is" : "are"} over ${limit}: ${list}`,
-  differs: (n: number, list: string) => `${n} ${n === 1 ? "differs from its Payment" : "differ from their Payments"}: ${list}`,
-  claim: "Build a Claim",
-  ready: (n: number) => `${n} ${n === 1 ? "bill is" : "bills are"} ready for a Claim`,
+  differs: (n: number, list: string) => `${n} ${n === 1 ? "isn’t" : "aren’t"} what you paid: ${list}`,
+  claim: "Prepare claim", // Home's own button: one phrase app-wide (27 Dec)
+  ready: (n: number) => `${n} ${n === 1 ? "bill is" : "bills are"} ready to claim`,
   nothing: "Nothing for you to do.", // new, slice A only
 };
 export const UNDO_LAST = "Undo the last change";
@@ -226,17 +226,17 @@ export const KEY_ROWS: readonly (readonly [string, string])[] = [
   ["Enter", "Do the next obvious thing"],
   ["⌘/Ctrl Enter", "Confirm bill from anywhere, if clean"],
   ["↑ ↓  Tab", "Move between fields"],
-  ["1 2 3", "Take a candidate"],
+  ["1 2 3", "Use a numbered value"],
   ["E  F2", "Edit the focused value"],
   ["L", "Point to it on the page"],
   ["N", "Not on the bill"],
-  ["Z", "Fit page / fit field"],
+  ["Z", "Whole page / zoom to the field"],
   ["J  K", "Next / previous bill"],
   ["PgDn  PgUp", "Next / previous page"],
   ["S", "Skip for later"],
   ["⌘/Ctrl Z", "Undo the last change"],
   ["?", "This list"],
-  ["Esc", "Cancel edit, leave locate, zoom out"],
+  ["Esc", "Cancel edit, stop pointing, zoom out"],
 ];
 export const cmdZ = (mac: boolean) => (mac ? "⌘Z" : "Ctrl Z");
 export const cmdZSpoken = (mac: boolean) => (mac ? "Command Z" : "Control Z");
@@ -261,8 +261,8 @@ export const ARIA = {
   pageAlt: (ref: string, n: number) => `Bill ${ref}, p.${n}`,
   chooseCandidates: "choose between candidates",
   nothingRead: "nothing read",
-  /** A total's Payment and the gap: "differs from Payment ₹1,180.00 · ₹30.00 less". */
-  payDiff: (payment: string, gap: string) => `differs from Payment ${payment}${J}${gap}`,
+  /** A total's Payment and the gap: "not what you paid ₹1,180.00 · ₹30.00 less". */
+  payDiff: (payment: string, gap: string) => `not what you paid ${payment}${J}${gap}`,
   tag: { total: "Total", tick: "✓", you: "you" },
 };
 

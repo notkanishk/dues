@@ -95,13 +95,13 @@ function needsOf(p: PersonRead): NeedRow[] {
             waiting: [P.waiting(o)],
             share_waiting: [P.waiting(o)],
             mark_payback: [P.mark()],
-            share_or_pick: [P.shareOrPick()],
+            share_or_pick: [P.shareOrPick(i.choose ? new Set(i.choose.holders.map((h) => h.claimantId)).size : null)],
             both_paybacks: [P.both(n, o)],
             fix_expense: [P.fix(n, o)],
             payback_not_open: [P.notOpen(n, o)],
             picked: [P.picked(n, o)],
             say_share: P.sayShare(n, i.left ?? null),
-            shares_too_much: [P.tooMuch()],
+            shares_too_much: P.tooMuch(i.billAmount ?? null),
           };
           const group = NEXT[i.next](null, null).group; // Home's order for the same step
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), ...said[i.next], ...(i.takenOffDraft ? [P.offDraft(n)] : [])];

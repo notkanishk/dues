@@ -1,7 +1,7 @@
 // Every string of one payment's page (payment spec 23 Dec; word sheet WORDS-22dec by number where it has one, else the
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
-import { amountPart, type Line, NOTHING, refPart } from "../../_home/words";
+import { amountPart, type Line, NOTHING, refPart, refundAwaited } from "../../_home/words";
 
 export { amountPart, refPart, NOTHING };
 
@@ -43,7 +43,9 @@ export const STATUS = {
   notArrived: "Not arrived yet",
   needsBill: "Needs a bill",
   ready: () => ({ title: "Ready to claim", text: ["Nothing is missing on this payment. Prepare the claim from Home."] as Line }),
-  onClaim: () => ({ title: "On a claim", text: [NOTHING] as Line }),
+  onClaim: () => ({ title: "On a claim, waiting for money", text: [NOTHING] as Line }), // word sheet B2: a bill on a sent claim
+  /** Every claimed bill on the next claim, none sent (sheet B1 "Not sent yet" family). */
+  nextClaim: () => ({ title: "On your next claim", text: STATUS.ready().text }),
   nothing: () => ({ title: "Nothing needs you", text: [NOTHING] as Line }),
 };
 /**
@@ -69,6 +71,7 @@ export const LOOK_STATUS = {
   refund: (amount: Money, from: string | null) => ({ title: "Refund to come", text: [amountPart(amount), ` is coming back from ${from ?? "the shop"}. ${NOTHING}`] as Line }),
   waiting: (days: number) => [`Paid ${days} ${days === 1 ? "day" : "days"} ago. No bill has come for it yet. ${NOTHING}`] as Line,
   ready: () => ({ title: "Ready to claim", text: [`Nothing is missing on this payment. ${NOTHING}`] as Line }),
+  nextClaim: (n: string) => ({ title: `On ${n}'s next claim`, text: LOOK_STATUS.ready().text }),
   nothing: (n: string) => ({ title: `Nothing needs ${n}`, text: [NOTHING] as Line }),
 };
 /** The Bill limit's why on a look (everyone spec 25 Dec): bill review's own warning, the person named instead of "you". */
@@ -88,7 +91,9 @@ export const BILL_STATE = {
   arrived: (on: string) => `Arrived ${short(on)}.`,
   toCheck: "Not confirmed yet.",
   ready: "Ready to claim.",
-  claimed: "On a claim.",
+  claimed: "On a sent claim.", // word sheet B2
+  nextClaim: "On your next claim.", // a draft claim (sheet B1)
+  lookNextClaim: (n: string) => `On ${n}'s next claim.`,
   reimbursed: "Money received.",
   cancelled: "Item cancelled.",
   closedOut: "No more bills coming.",
@@ -245,7 +250,7 @@ export const CLOSE = {
 // ---- What these steps change (word sheet B9 #109, #114–#118; the rest proposed) ----
 export const PART2 = {
   toComeCancelled: (past: boolean): Line => [past ? "The bill to come was cancelled." : "The bill to come is cancelled."],
-  refundExpected: (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."],
+  refundExpected: refundAwaited,
   /** A part back on a bill claimed in full: Dues neither waits for it nor counts it (r2, item 2; proposed words). */
   untracked: (whole: Money | null, back: Money): Line => [...(whole ? ["You claim the whole ", amountPart(whole), ". "] : ["You claim the whole bill. "]), "The ", amountPart(back), " coming back is not tracked by Dues."],
   refundStopped: (amount: Money, past: boolean): Line => [past ? "Dues stopped waiting for the " : "Dues stops waiting for the ", amountPart(amount), " refund."],
@@ -254,7 +259,7 @@ export const PART2 = {
   noBillAdded: (amount: Money, past: boolean): Line => [amountPart(amount), past ? " will go on your next claim with no bill." : " goes on your next claim with no bill."],
   noBillTaken: (amount: Money): Line => [amountPart(amount), " no longer goes on your next claim."],
   leftOnClaim: (bill: string | null, past: boolean): Line => [...(bill ? [refPart(bill)] : ["The bill"]), past ? " stayed on the claim you sent." : " stays on the claim you sent."],
-  sentAlready: (amount: Money, bill: string | null, sent: Money): Line => [amountPart(amount), " of ", ...(bill ? [refPart(bill)] : ["this bill"]), " already went to the university inside the ", amountPart(sent), " you sent with no bill."],
+  sentAlready: (amount: Money, sent: Money): Line => [amountPart(amount), " of this bill already went to the university inside the ", amountPart(sent), ` you sent with no bill. ${NOTHING}`], // Q4
   sharedReturned: (bill: string | null, past: boolean): Line => ["The others who have ", ...(bill ? [refPart(bill)] : ["this bill"]), past ? " were asked about their part." : " are asked about their part."],
   ownPayment: (bill: string | null, made: string | null, past: boolean): Line => [
     ...(bill ? [refPart(bill)] : ["The bill"]),

@@ -12,7 +12,7 @@ const holders = [
 ];
 const row = (billId: string, claimantId: string) => ({ rule: "link_as_payback", title: "Link as payback?", billId, reference: "B-431", heldBy: "Dexter", next: "mark_payback", claimantId, pay: null, billAmount: null, could: [], choose: { holders, chosen: null } });
 const person = (claimantId: string, name: string, billId: string) => ({ claimantId, name, email: `${claimantId}@example.org`, needs: [row(billId, claimantId)], toCheck: 0, waiting: [], ready: [], sent: [] });
-const doc = (paperlessId: number, more: object = {}) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "Dues didn't add it.", paperlessId, since: null, claimedBefore: true, adding: false, claimantId: null, ...more });
+const doc = (paperlessId: number, more: object = {}) => ({ rule: "document_not_taken", title: `Couldn't add Paperless document #${paperlessId}`, text: "Dues didn't add it.", paperlessId, since: null, claimedBefore: true, adding: false, claimantId: null, ...more });
 const booksTaking = (takes: (billId: string) => boolean | "throws", different: (id: number) => boolean | "throws" = () => true, nobody: object[] = []) => {
   const asked: string[] = [];
   const books = {
