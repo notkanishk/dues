@@ -188,6 +188,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
           ["to", (was.payee ?? "") !== (command.payee ?? "")],
           ["whatFor", (was.whatFor ?? "") !== (command.whatFor ?? "")],
           ["fund", (was.fundId ?? null) !== (command.fundId ?? null)],
+          ["kind", was.kind !== command.kind],
         ] as const
       ).flatMap(([k, d]) => (d ? [W.FIELD[k].replace(/\?$/, "").toLowerCase()] : []));
       return { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replaySaved(was.amount, was.payee ?? null), notSaved: differs.length ? W.notSaved(differs) : null } };
