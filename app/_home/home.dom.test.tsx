@@ -221,6 +221,20 @@ describe("saving a sheet", () => {
     expect(closed!.map(W.plain)).toEqual(["Payment added.", "Add its bill when you have it."]);
   });
 
+  it("H1: the kind of payment is asked; Shop is picked first, and picking Online order sends online", async () => {
+    queue.push(preview([], "fp-0"), done());
+    await press(await open("pay"));
+    expect(calls[0].command).toMatchObject({ kind: "shop" });
+    calls.length = 0;
+    queue.push(preview([], "fp-0"), done());
+    const host = await open("nobill");
+    const group = [...host.querySelectorAll('[role="radiogroup"]')].find((g) => document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent === W.FIELD.kind)!;
+    expect([...group.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Shop", "Online order", "Service"]);
+    await click([...group.querySelectorAll("label")].find((l) => l.textContent === "Online order")!.querySelector("input")!);
+    await press(host);
+    expect(calls[0].command).toMatchObject({ kind: "online" });
+  });
+
   it("8: sends the person's payment method, and the preselected purpose only when it belongs to the chosen fund", async () => {
     const trip = { purposes: [{ id: "p-1", name: "O-week", fundId: "f-1" }], preselectedPurposeId: "p-1", preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
     queue.push(preview([], "fp-0"), done());
