@@ -4,7 +4,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { changeAt, ITSELF as HOME_ITSELF, nameFor, previewThenExecute, refsFor, takes, UNDO_KEEP_WHICH, undoKeepWhich, type Word } from "@/app/_home/act";
-import type { Books, ExpenseRead } from "@/app/_home/view";
+import { type Books, type ExpenseRead, isOwnPair } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
 import { moneyWords } from "@/src/books/core";
@@ -289,6 +289,8 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   // Closed, settled and deleted payments are a record: nothing runs on them but the Undo of a Delete.
   // ...and the Undo of a Same bill twice that closed it (the engine says which pair it reopens).
   if (command.type === "UndoDeleteExpense" ? e.status !== "deleted" : command.type !== "UndoKeepWhich" && SHUT.has(e.status)) return { ok: false };
+  // Different bills ends the warning for both sides: offered, and taken, only on the person's own pair (r3 1)
+  if (command.type === "ResolveDuplicate" && !(await ownPair(books, actor, command))) return { ok: false };
   // Undo runs only after this page's own Delete, and only when that Delete offered it (restores exactly), as stored.
   if (command.type === "UndoDeleteExpense") {
     const was = await books.keyedDelete(actor, e.id);
@@ -304,6 +306,12 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" ? await after.name() : null);
   if (ran.state === "preview") return { ok: true, ...ran };
   return done(command, ran.events, ran.past, after, null);
+}
+
+/** The Same bill twice this Different bills names is the person's own pair (no other person on it). */
+async function ownPair(books: Books, actor: Actor, c: ResolveDuplicate) {
+  const r = await books.items(actor, new Date(), "own");
+  return r.ok && r.items.some((i) => i.rule === "possible_duplicate" && i.billId === c.billId && i.otherId === c.otherId && isOwnPair(i));
 }
 
 /** An Undo of Same bill twice belongs on this page when the pair it reopens is this payment and the one it kept. */

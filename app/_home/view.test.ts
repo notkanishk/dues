@@ -60,13 +60,14 @@ describe("Needs you", () => {
     }
   });
 
-  it("r2 3c/1: a draft's mark_payback says confirm it first; a duplicate across people opens the payment (Different bills is open to them)", () => {
+  it("r2 3c, r3 1: a draft's mark_payback says confirm it first; a duplicate across people keeps prod's row, with no link", () => {
     const mark = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-5", expenseId: "e-1", heldBy: "Dexter", next: "mark_payback" });
     const across = it_({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-3", expenseId: "e-2", otherId: "b-4", reference: "B-12", heldBy: "Dexter" });
     const rows = homeView(raw([mark, across], { expenses: new Map([["e-1", expense("e-1", "E-1", { status: "draft" } as Partial<ExpenseRead>)], ["e-2", expense("e-2", "E-2")]]) })).needs;
-    expect(rows.map((r) => [W.plain(r.text), r.href])).toEqual([
+    expect(rows.map((r) => [W.plain(r.text), r.href ?? null])).toEqual([
       ["You both have it, and neither of you has said who paid the other back. Confirm this payment first.", "/payments/E-1"],
-      ["Dexter has a bill like B-12. Open the payment.", "/payments/E-2"],
+      // a pair with another person: prod's words, no link (r3 1: Different bills is not theirs to say yet)
+      ["Dexter has a bill like B-12.", null],
     ]);
   });
 
@@ -115,8 +116,8 @@ describe("Needs you", () => {
     const said = Object.fromEntries(rows.map((r) => [r.key, [r.group, r.href ?? null, W.plain(r.text)]]));
     expect(said).toEqual({
       "possible_duplicate:b-3:b-4": ["fix", "/payments/E-2", "B-12 looks like B-9. Open the payment."],
-      "possible_duplicate:b-5:l-1": ["fix", "/payments/E-2", "Dexter already claimed a bill like B-13. Open the payment."],
-      "possible_duplicate:b-6:b-7": ["fix", "/payments/E-2", "Dexter has a bill like B-14. Open the payment."],
+      "possible_duplicate:b-5:l-1": ["fix", null, "Dexter already claimed a bill like B-13."],
+      "possible_duplicate:b-6:b-7": ["fix", null, "Dexter has a bill like B-14."],
       "link_as_payback:b-mark_payback": ["fix", "/payments/E-2", "You both have it, and neither of you has said who paid the other back. Open the payment if you paid them back."],
       "link_as_payback:b-say_share": ["fix", "/payments/E-2", "Open the payment to say how much of it you paid. ₹3,500.00 of the bill is left."],
       "link_as_payback:b-share_or_pick": ["fix", "/payments/E-2", "More than two people have this bill. Open the payment to say how much of it you paid, or ask an admin to choose who claims it."],

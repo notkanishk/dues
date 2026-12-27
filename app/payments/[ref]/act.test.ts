@@ -986,7 +986,7 @@ describe("the page's data: each Home question under its bill, a button only wher
 
 // ---------- Fix round 1 (28 Dec r2) ----------
 
-describe("r2 1: Different bills, for your own pair and one with another person, never asked again, no Undo", () => {
+describe("r2 1: Different bills, for your own pair only, never asked again, no Undo", () => {
   const askOf = async (actor: Actor, ref: string, billId: string) => {
     const row = (await read(actor, ref))?.rows.find((r) => r.kind === "bill" && r.key === billId);
     return row?.kind === "bill" ? row.ask : undefined;
@@ -1008,17 +1008,19 @@ describe("r2 1: Different bills, for your own pair and one with another person, 
     expect(await askOf(mickey, mine.ref, mine.billId)).toBeNull();
   }, 15_000); // two page reads and a run: past CI's 5 s default on a loaded runner
 
-  it("a pair with another person: Different bills is offered, never Nothing for you to do.", async () => {
+  it("r3 1: a pair with another person offers no Different bills (it would end their warning too), and the page refuses it", async () => {
     const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
     const rupees = 100_000 + Math.floor(Math.random() * 1e6);
-    await paid(dexter, rupees);
+    const theirs = await paid(dexter, rupees);
     const mine = await paid(mickey, rupees);
     const billId = (await state(mickey, mine.id)).bills[0]!.id;
     const ask = await askOf(mickey, mine.ref, billId);
-    expect(W.plain(ask!.text)).toMatch(/^Dexter has a bill like B-\d+\.$/);
-    expect(ask?.answers.map((x) => [x.label, W.plain(x.line)])).toEqual([DIFFERENT]);
-    expect(await run(mickey, mine.ref, ask!.answers[0]!.command)).toMatchObject({ ok: true, state: "done", undo: null });
-  });
+    expect(W.plain(ask!.text)).toMatch(/^Dexter has a bill like B-\d+\. Nothing for you to do\.$/);
+    expect(ask?.answers).toEqual([]);
+    const otherId = (await state(dexter, theirs.id)).bills[0]!.id;
+    expect(await run(mickey, mine.ref, { type: "ResolveDuplicate", billId, otherId, as: "different" })).toEqual({ ok: false });
+    expect(await askOf(mickey, mine.ref, billId)).toEqual(ask); // Dexter's warning, and Mickey's, still stand
+  }, 15_000);
 });
 
 describe("r2 2: I paid them back has its Undo; the next step names them", () => {

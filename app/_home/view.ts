@@ -109,6 +109,8 @@ export const duplicateOf = (i: Extract<Item, { rule: "possible_duplicate" }>) =>
   by: "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {},
   other: "otherReference" in i ? (i.otherReference ?? null) : null,
 });
+/** A Same bill twice between the person's own two sides (no other person named): the only pair Different bills is offered on. */
+export const isOwnPair = (i: Extract<Item, { rule: "possible_duplicate" }>) => !("claimedBy" in i) && !("heldBy" in i);
 /** The next steps the payment's page answers: their rows open it. */
 const PAGED: ReadonlySet<Next> = new Set(["mark_payback", "say_share", "share_or_pick", "shares_too_much"]);
 
@@ -168,9 +170,11 @@ export function homeView(raw: Raw): HomeView {
           });
         }
         case "possible_duplicate": {
-          // Answered on the payment's page ("Same" asks which payment stays, KeepWhich): a thing to fix that opens it.
+          // The person's own pair is answered on the payment's page (Keep, Different bills): a thing to fix that opens it.
+          // A pair with another person keeps prod's words and no link until the owner decides who may say Different (r3 1).
           const { by, other } = duplicateOf(i);
-          return row(`${i.billId}:${i.otherId}`, "fix", "low", { title: W.NEED.duplicate(i.reference, other, by).title, text: W.OPEN.duplicate(i.reference, other, by) }, payHref(i.expenseId));
+          const w = W.NEED.duplicate(i.reference, other, by);
+          return isOwnPair(i) ? row(`${i.billId}:${i.otherId}`, "fix", "low", { title: w.title, text: W.OPEN.duplicate(i.reference, other, by) }, payHref(i.expenseId)) : row(`${i.billId}:${i.otherId}`, "fix", "low", w);
         }
         case "link_as_payback": {
           const off = i.takenOffDraft ? [P.offDraft] : [];

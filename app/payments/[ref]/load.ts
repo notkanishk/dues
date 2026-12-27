@@ -1,5 +1,5 @@
 import { takes as mayI } from "@/app/_home/act";
-import { type Books, duplicateOf, type ExpenseRead } from "@/app/_home/view";
+import { type Books, duplicateOf, type ExpenseRead, isOwnPair } from "@/app/_home/view";
 import * as W from "./words";
 import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
 import { refundedOf, todayIn } from "@/src/books/core";
@@ -117,17 +117,22 @@ const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
 async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Date): Promise<Record<string, Question>> {
   const read = await books.items(actor, now, "own");
   if (!read.ok) return {};
+  // A pair with another person has nothing to press (KeepWhich keeps one person's pair; Different bills would end their
+  // warning too, r3 1): asked once per bill, with no preview. Only the person's own pairs are asked of the engine.
   const mine = read.items.filter((i) => "expenseId" in i && i.expenseId === e.id);
+  const across = new Set<string>();
   const asked = await Promise.all(
     mine.map(async (i): Promise<[string, Question][]> => {
       if (i.rule === "possible_duplicate") {
         const { by, other } = duplicateOf(i);
+        if (!isOwnPair(i)) {
+          if (across.has(i.billId)) return [];
+          across.add(i.billId);
+          return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: [], refused: null, different: null }]];
+        }
         const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
-        // ponytail: another person's bill or claim is never one a Same bill twice keeps (KeepWhich: one person's pair), so
-        // only the person's own pair is asked about keeping
-        const pair = "claimedBy" in i || "heldBy" in i ? [] : [i.billId, i.otherId];
         const [keep, differs] = await Promise.all([Promise.all(
-          pair.map(async (k) => {
+          [i.billId, i.otherId].map(async (k) => {
             const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };
             const p = await books.preview(actor, command);
             // refused: the plain reason, and whether keeping the other one works (spec)

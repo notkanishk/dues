@@ -235,8 +235,8 @@ export const SHARES = {
   left: (left: Money | null, of = " of the bill is left."): Line => (left && left.paise > 0 ? [" ", amountPart(left), of] : []),
 };
 /**
- * Home's rows the payment's page answers (owner H3/H4/PS10, 28 Dec): what is wrong, then where to answer it. Every Same
- * bill twice has an answer there (Different bills, for a pair with another person too).
+ * Home's rows the payment's page answers (owner H3/H4/PS10, 28 Dec): what is wrong, then where to answer it. A Same bill
+ * twice only when both sides are the person's own (r3 1).
  */
 export const OPEN = {
   duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }): Line => [...NEED.duplicate(ref, other, by).text, " Open the payment."],
