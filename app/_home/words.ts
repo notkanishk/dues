@@ -78,7 +78,9 @@ export const SHEET = {
   pay: { title: "Payment", sub: "For a payment whose bill comes later.", to: "e.g. Sample Tools", whatFor: "e.g. Solder wire, 2 rolls" },
   nobill: { title: "Payment with no bill", sub: "For cash with no paper, like an auto fare.", to: "e.g. Auto", whatFor: "e.g. Auto to Sample Tools" },
 } as const;
-export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from" };
+export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from", kind: "Kind of payment" };
+/** The sheet's kinds of payment, in the order the chips show. */
+export const KIND = { shop: "Shop", online: "Online order", service: "Service" } as const;
 export const AMOUNT_PLACEHOLDER = "0.00";
 export const AMOUNT_ERROR = "Type what you paid, like 260 or 260.50.";
 export const DATE_ERROR = "Choose the day you paid, today or before.";
