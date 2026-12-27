@@ -3679,9 +3679,10 @@ const movable = (expense: ExpenseState, bill: BillState) => !bill.cancelled && !
  */
 const stays = (expense: ExpenseState, bill: BillState) => !!bill.fromRefundId || refundedOf(expense, bill.id).paise > 0;
 /** The partial Refunds on a Bill (O4), however it is claimed. */
-const partialsOn = (expense: ExpenseState, billId: string) => expense.refunds.filter((r) => r.reason === "partial" && r.billId === billId);
-/** Σ partial Refunds on a Bill: what has come back on it, expected or received. */
-const refundedOf = (expense: ExpenseState, billId: string) => sum(partialsOn(expense, billId).map((r) => r.amount));
+type Refunded = { readonly refunds: readonly { readonly reason: string; readonly billId: string | null; readonly amount: Money }[] };
+const partialsOn = <E extends Refunded>(expense: E, billId: string) => expense.refunds.filter((r) => r.reason === "partial" && r.billId === billId) as E["refunds"];
+/** Σ partial Refunds on a Bill: what has come back on it, expected or received. Exported: the payment page's share probe (one rule). */
+export const refundedOf = (expense: Refunded, billId: string) => sum(partialsOn(expense, billId).map((r) => r.amount));
 /** Some of a Bill of this amount is left after this much back: all of it back is a Return, not a partial Refund. */
 const leaves = (amount: Money, back: Money) => minus(amount, back).paise > 0;
 

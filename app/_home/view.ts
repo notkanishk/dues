@@ -91,11 +91,11 @@ type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
 const P = W.NEED.payback;
 /** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and the
  * shares are answered on the payment's page (owner H3/H4/PS10), so they sit with the things to fix and open it (PAGED). */
-export const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.Line; group: Group }> = {
+export const NEXT: Record<Next, (name: string | null, left: Money | null, draft?: boolean) => { text: W.Line; group: Group }> = {
   offer: (n) => ({ text: P.offer(n), group: "question" }),
   waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
   share_waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
-  mark_payback: () => ({ text: W.OPEN.mark(), group: "fix" }),
+  mark_payback: (_n, _l, draft) => ({ text: draft ? W.OPEN.confirmFirst() : W.OPEN.mark(), group: "fix" }),
   share_or_pick: () => ({ text: W.OPEN.shareOrPick(), group: "fix" }),
   both_paybacks: (n) => ({ text: P.both(n), group: "fix" }),
   fix_expense: (n) => ({ text: P.fix(n), group: "fix" }),
@@ -104,6 +104,11 @@ export const NEXT: Record<Next, (name: string | null, left: Money | null) => { t
   say_share: (_n, left) => ({ text: W.OPEN.sayShare(left), group: "fix" }),
   shares_too_much: () => ({ text: W.OPEN.tooMuch(), group: "fix" }),
 };
+/** A Same bill twice's other side: who claimed or holds it (another person's), else the bill or claim it looks like. */
+export const duplicateOf = (i: Extract<Item, { rule: "possible_duplicate" }>) => ({
+  by: "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {},
+  other: "otherReference" in i ? (i.otherReference ?? null) : null,
+});
 /** The next steps the payment's page answers: their rows open it. */
 const PAGED: ReadonlySet<Next> = new Set(["mark_payback", "say_share", "share_or_pick", "shares_too_much"]);
 
@@ -164,13 +169,12 @@ export function homeView(raw: Raw): HomeView {
         }
         case "possible_duplicate": {
           // Answered on the payment's page ("Same" asks which payment stays, KeepWhich): a thing to fix that opens it.
-          const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
-          const other = "otherReference" in i ? (i.otherReference ?? null) : null;
+          const { by, other } = duplicateOf(i);
           return row(`${i.billId}:${i.otherId}`, "fix", "low", { title: W.NEED.duplicate(i.reference, other, by).title, text: W.OPEN.duplicate(i.reference, other, by) }, payHref(i.expenseId));
         }
         case "link_as_payback": {
           const off = i.takenOffDraft ? [P.offDraft] : [];
-          const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null);
+          const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null, ex(i.expenseId)?.status === "draft");
           return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
             name: i.heldBy,
             answers: i.next === "offer" ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }] : [],

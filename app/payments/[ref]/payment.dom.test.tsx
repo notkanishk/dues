@@ -428,7 +428,7 @@ describe("Home's questions under their bill", () => {
   const frame = () => run(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
 
   it("Same bill twice?: the question and each keep the engine takes, at rest under the bill, no focus taken", async () => {
-    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }, { command: keepOther, kept: false, other: "E-77" }] })} />);
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }, { command: keepOther, kept: false, other: "E-77" }], refused: null, different: null })} />);
     expect(slot(host).querySelector(".l1")!.textContent).toBe("Same bill twice?");
     expect(slot(host).querySelector(".q")!.textContent).toBe("B-431 looks like B-12. If they are one bill, keep one payment and the other closes.");
     expect([...slot(host).querySelectorAll(".ml li")].map((l) => [l.querySelector(".tbtn")!.textContent, l.querySelector(".fine")!.textContent])).toEqual([
@@ -439,7 +439,7 @@ describe("Home's questions under their bill", () => {
   });
 
   it("Keep this payment asks first in the row, runs on Go ahead, and its result and Undo land in the head (the other payment may be this one)", async () => {
-    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }] })} />);
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }], refused: null, different: null })} />);
     queue.push({ ok: true, state: "preview", lines: [[{ m: "E-77" }, " is closed as the same payment as ", { m: "E-213" }, "."]], fingerprint: "fp-k" });
     await click(button(slot(host), "Keep this payment"));
     expect(calls[0]).toMatchObject({ command: keepThis, fingerprint: undefined });
@@ -458,7 +458,7 @@ describe("Home's questions under their bill", () => {
   });
 
   it("Cancel on the preview gives the question back and focus to its first button, never to the page", async () => {
-    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }] })} />);
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }], refused: null, different: null })} />);
     queue.push({ ok: true, state: "preview", lines: [["E-77 is closed."]], fingerprint: "fp" });
     await click(button(slot(host), "Keep this payment"));
     await click(button(slot(host), "Cancel"));
@@ -468,7 +468,7 @@ describe("Home's questions under their bill", () => {
 
   it("I paid Dexter back for it: its line says what it means; asks first, says what ran, no Undo", async () => {
     const mark = { type: "MarkAsPayback", expenseId: "e-1" } as const;
-    const host = await mount(<Payment view={asked({ kind: "payback", name: "Dexter", mark })} />);
+    const host = await mount(<Payment view={asked({ kind: "payback", name: "Dexter", mark, draft: false })} />);
     expect(slot(host).querySelector(".l1")!.textContent).toBe("Dexter has this bill too");
     expect(slot(host).querySelector(".fine")!.textContent).toBe("This payment becomes you paying Dexter back. Then Dexter confirms it.");
     queue.push({ ok: true, state: "preview", lines: [[{ m: "E-213" }, " is marked as you paying them back."]], fingerprint: "fp-m" });
@@ -506,7 +506,7 @@ describe("Home's questions under their bill", () => {
   });
 
   it("nothing to press: the question ends Nothing for you to do., with no button or field", async () => {
-    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: null, by: { held: "Dexter" }, keep: [] })} />);
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: null, by: { held: "Dexter" }, keep: [], refused: null, different: null })} />);
     expect(slot(host).querySelector(".q")!.textContent).toBe("Dexter has a bill like B-431. Nothing for you to do.");
     expect(slot(host).querySelector("button, input")).toBeNull();
   });

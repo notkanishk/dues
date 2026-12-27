@@ -1,6 +1,8 @@
-import type { Books, ExpenseRead } from "@/app/_home/view";
+import { takes as mayI } from "@/app/_home/act";
+import { type Books, duplicateOf, type ExpenseRead } from "@/app/_home/view";
+import * as W from "./words";
 import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
-import { todayIn } from "@/src/books/core";
+import { refundedOf, todayIn } from "@/src/books/core";
 import type { AnyCommand } from "@/src/books/books";
 import { type BillOffer, type CloseAsk, NO_OFFERS, type Offers, type PaymentView, paymentView, type Question } from "./view";
 
@@ -46,6 +48,7 @@ export async function readPaymentView(books: Books, actor: Actor, expense: () =>
 }
 
 const PROBE = { paise: 1, currency: "INR" as const };
+const takes = mayI;
 const CHOICES: readonly CloseChoice[] = ["refund_coming", "claim_without_bill", "not_claiming"];
 /** A bill's More only on a bill that is ready, on a claim or still to come (spec); never cancelled, included or money received. */
 const MORE_ON = new Set(["expected", "ready", "claimed"]);
@@ -57,7 +60,7 @@ const MORE_ON = new Set(["expected", "ready", "claimed"]);
  */
 export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now: Date): Promise<Offers> {
   if (e.status !== "open" && e.status !== "draft") return NO_OFFERS;
-  const takes = async (c: AnyCommand) => (await books.preview(actor, c)).ok;
+  const takes = (c: AnyCommand) => mayI(books, actor, c);
   /** What "Claim it with no bill" adds: the engine's own amount (the part nothing else covers), or null when it is refused. */
   const adds = async (billId: string) => {
     const r = await books.preview(actor, { type: "CloseOrder", billId, choice: "claim_without_bill" });
@@ -107,8 +110,9 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
 const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
 /**
  * Home's questions about this payment's bills (its own items, by the bill's payment), each answer asked of the engine with
- * a preview of its command: Same bill twice? (KeepWhich, keeping either payment), You both have it (MarkAsPayback) and
- * How much of it did you pay? (SetBillShare, probed with a paisa).
+ * a preview of its command: Same bill twice? (KeepWhich, keeping either payment; ResolveDuplicate, Different bills), You
+ * both have it (MarkAsPayback) and How much of it did you pay? (SetBillShare, probed with the smallest part the engine
+ * can take: a paisa more than has come back on the bill).
  */
 async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Date): Promise<Record<string, Question>> {
   const read = await books.items(actor, now, "own");
@@ -117,37 +121,40 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Dat
   const asked = await Promise.all(
     mine.map(async (i): Promise<[string, Question][]> => {
       if (i.rule === "possible_duplicate") {
-        const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
-        // ponytail: another person's bill or claim is never one a Same bill twice names (KeepWhich: one person's pair), so
-        // it is not previewed; only the person's own pair is asked of the engine
+        const { by, other } = duplicateOf(i);
+        const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
+        // ponytail: another person's bill or claim is never one a Same bill twice keeps (KeepWhich: one person's pair), so
+        // only the person's own pair is asked about keeping
         const pair = "claimedBy" in i || "heldBy" in i ? [] : [i.billId, i.otherId];
         const keep = await Promise.all(
           pair.map(async (k) => {
             const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };
             const p = await books.preview(actor, command);
-            const closed = p.ok ? p.events.find((x) => x.type === "ExpenseClosedAsDuplicate") : undefined;
-            if (closed?.type !== "ExpenseClosedAsDuplicate") return [];
+            // refused: the plain reason, and whether keeping the other one works (spec)
+            if (!p.ok) return p.detail ? { refused: W.ASK.duplicate.cant(k !== i.billId, p.detail, "keepOther" in p && !!p.keepOther) } : {};
+            const closed = p.events.find((x) => x.type === "ExpenseClosedAsDuplicate");
+            if (closed?.type !== "ExpenseClosedAsDuplicate") return {};
             // the payment that closes, by its number: this one, or the other one of the pair
-            const other = closed.expenseId === e.id ? closed.keptExpenseId : closed.expenseId;
-            const r = await books.expense(actor, other);
-            return [{ command, kept: closed.keptExpenseId === e.id, other: r.ok ? r.expense.reference : null }];
+            const shut = closed.expenseId === e.id ? closed.keptExpenseId : closed.expenseId;
+            const r = await books.expense(actor, shut);
+            return { keep: { command, kept: closed.keptExpenseId === e.id, other: r.ok ? r.expense.reference : null } };
           }),
         );
-        return [[i.billId, { kind: "duplicate", ref: i.reference, other: "otherReference" in i ? (i.otherReference ?? null) : null, by, keep: keep.flat() }]];
+        return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: keep.flatMap((k) => (k.keep ? [k.keep] : [])), refused: keep.find((k) => k.refused)?.refused ?? null, different: (await takes(books, actor, different)) ? different : null }]];
       }
       if (i.rule !== "link_as_payback") return [];
       if (i.next === "mark_payback") {
         const mark = { type: "MarkAsPayback" as const, expenseId: e.id };
-        return [[i.billId, { kind: "payback", name: i.heldBy, mark: (await books.preview(actor, mark)).ok ? mark : null }]];
+        return [[i.billId, { kind: "payback", name: i.heldBy, mark: (await takes(books, actor, mark)) ? mark : null, draft: e.status === "draft" }]];
       }
       if (!SHARES.has(i.next)) return [];
-      const share = (await books.preview(actor, { type: "SetBillShare", billId: i.billId, share: PROBE })).ok;
+      const share = await takes(books, actor, { type: "SetBillShare", billId: i.billId, share: { paise: refundedOf(e, i.billId).paise + 1, currency: "INR" } });
       return [[i.billId, { kind: "share", next: i.next as "say_share" | "share_or_pick" | "shares_too_much", name: i.heldBy, left: i.left ?? null, share }]];
     }),
   );
-  // one question per bill: the first with something to press, else the first
-  const pressable = (q: Question) => (q.kind === "duplicate" ? q.keep.length > 0 : q.kind === "payback" ? !!q.mark : q.share);
+  // one question per bill: the one with the most to press (a Keep before a Different alone), else the first
+  const presses = (q: Question) => (q.kind === "duplicate" ? q.keep.length + (q.different ? 1 : 0) : q.kind === "payback" ? +!!q.mark : +q.share);
   const asks: Record<string, Question> = {};
-  for (const [billId, q] of asked.flat()) if (!asks[billId] || (!pressable(asks[billId]) && pressable(q))) asks[billId] = q;
+  for (const [billId, q] of asked.flat()) if (!asks[billId] || presses(q) > presses(asks[billId])) asks[billId] = q;
   return asks;
 }

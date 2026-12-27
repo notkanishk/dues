@@ -5,6 +5,7 @@ import type { Books, ExpenseRead, HomeRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import { formatRupees, type Money } from "@/src/money/money";
 import type { CloseChoice, KeepWhich, MarkAsPayback } from "@/src/books/core";
+import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { BILL_LIMIT } from "@/src/review/state";
 import * as W from "./words";
 
@@ -51,11 +52,21 @@ export type CloseAsk = {
  * share: whether a part can be said now, and what is left of the bill.
  */
 export type Question =
-  | { readonly kind: "duplicate"; readonly ref: string; readonly other: string | null; readonly by: { readonly claimed?: string | null; readonly held?: string | null }; readonly keep: readonly { readonly command: KeepWhich; readonly kept: boolean; readonly other: string | null }[] }
-  | { readonly kind: "payback"; readonly name: string | null; readonly mark: MarkAsPayback | null }
+  | {
+      readonly kind: "duplicate";
+      readonly ref: string;
+      readonly other: string | null;
+      readonly by: { readonly claimed?: string | null; readonly held?: string | null };
+      readonly keep: readonly { readonly command: KeepWhich; readonly kept: boolean; readonly other: string | null }[];
+      /** the engine's words for a Keep it refuses (a reason, and whether the other works); null: none refused */
+      readonly refused: string | null;
+      /** "Different bills", when the engine takes it */
+      readonly different: ResolveDuplicate | null;
+    }
+  | { readonly kind: "payback"; readonly name: string | null; readonly mark: MarkAsPayback | null; readonly draft: boolean }
   | { readonly kind: "share"; readonly next: "say_share" | "share_or_pick" | "shares_too_much"; readonly name: string | null; readonly left: Money | null; readonly share: boolean };
 /** A bill's question in words: each answer's button and its line, the part field (share), or "Nothing for you to do." at its end. */
-export type BillAsk = { readonly title: string; readonly text: HW.Line; readonly answers: readonly { readonly label: string; readonly line: HW.Line; readonly command: KeepWhich | MarkAsPayback }[]; readonly share: boolean };
+export type BillAsk = { readonly title: string; readonly text: HW.Line; readonly answers: readonly { readonly label: string; readonly line: HW.Line; readonly command: KeepWhich | MarkAsPayback | ResolveDuplicate }[]; readonly share: boolean };
 export type Offers = {
   readonly bills: Readonly<Record<string, BillOffer>>;
   /** Refunds received short whose shortfall the engine would take as a claim now. */
@@ -311,22 +322,28 @@ export function paymentView(raw: Raw): PaymentView {
   };
 }
 
-/** A Home question in the page's words; with nothing to press, it ends "Nothing for you to do.". */
+/** A Home question in the page's words; with nothing to press and no way out to say, it ends "Nothing for you to do.". */
 function askOf(q: Question): BillAsk {
   const A = W.ASK;
   const ask = (title: string, text: HW.Line, answers: BillAsk["answers"], share = false): BillAsk => ({ title, text: answers.length || share ? text : [...text, ` ${W.NOTHING}`], answers, share });
   switch (q.kind) {
     case "duplicate": {
-      // across people the engine has no answer: Home's own sentence (Dexter has a bill like B-12.)
+      // across people: Home's own sentence (Dexter has a bill like B-12.); Different bills is theirs to say too
       const across = q.by.claimed !== undefined || q.by.held !== undefined;
-      const text = across ? HW.NEED.duplicate(q.ref, q.other, q.by).text : A.duplicate.text(q.ref, q.other);
-      return ask(A.duplicate.title, text, q.keep.map((k) => (k.kept ? { label: A.duplicate.keepThis, line: A.duplicate.otherCloses(k.other), command: k.command } : { label: A.duplicate.keepOther(k.other), line: [A.duplicate.thisCloses], command: k.command })));
+      const text: HW.Line = [...(across ? HW.NEED.duplicate(q.ref, q.other, q.by).text : A.duplicate.text(q.ref, q.other)), ...(q.refused ? [` ${q.refused}`] : [])];
+      const keep = q.keep.map((k) => (k.kept ? { label: A.duplicate.keepThis, line: A.duplicate.otherCloses(k.other), command: k.command } : { label: A.duplicate.keepOther(k.other), line: [A.duplicate.thisCloses], command: k.command }));
+      return ask(A.duplicate.title, text, [...keep, ...(q.different ? [{ label: A.duplicate.different, line: [A.duplicate.differentLine], command: q.different }] : [])]);
     }
     case "payback":
+      // a draft is confirmed first (the engine refuses to mark it): said, never "Nothing for you to do."
+      if (q.draft) return { title: HW.NEED.payback.title(q.name), text: HW.OPEN.confirmFirst(), answers: [], share: false };
       return ask(HW.NEED.payback.title(q.name), HW.NEED.payback.mark(), q.mark ? [{ label: A.payback.mark(q.name), line: A.payback.line(q.name), command: q.mark }] : []);
     case "share": {
-      const text = q.next === "say_share" ? A.share.sayShare(q.left) : q.next === "share_or_pick" ? A.share.shareOrPick() : A.share.tooMuchNow(q.left);
-      return ask(HW.NEED.payback.title(q.name), text, [], q.share);
+      const title = HW.NEED.payback.title(q.name);
+      if (q.next === "shares_too_much") return { title, text: A.share.tooMuchNow(q.name, q.share, q.left), answers: [], share: q.share };
+      if (q.next === "share_or_pick") return { title, text: A.share.shareOrPick(), answers: [], share: q.share };
+      // no part of yours would be taken: the others' parts take the rest, so they lower theirs
+      return { title, text: q.share ? HW.NEED.payback.sayShare(q.left) : [...HW.NEED.payback.sayShare(q.left), A.share.askThem(q.name)], answers: [], share: q.share };
     }
   }
 }

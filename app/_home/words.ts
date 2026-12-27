@@ -155,7 +155,7 @@ export const NEED = {
     fix: (name: string | null): Line => [`${someone(name)} says they paid you back, but your payment has other bills on it. Move them to another payment first.`], // #45
     notOpen: (name: string | null): Line => [`${someone(name)} can't confirm it while your payment is closed or not confirmed.`], // #46
     picked: (): Line => ["An admin chose who claims this bill. To change that, ask an admin."], // #48
-    sayShare: (left: Money | null): Line => ["How much of it did you pay?", ...(left ? [" ", amountPart(left), " of the bill is left."] : [])], // #91
+    sayShare: (left: Money | null): Line => ["How much of it did you pay?", ...SHARES.left(left)], // #91
     tooMuch: (): Line => ["Your parts add up to more than the bill. One of you changes yours."], // #93
     offDraft: " It came off your next claim until this is sorted.", // #47
   },
@@ -224,18 +224,25 @@ export type ChangeEvent = Extract<Result, { ok: true }>["events"][number];
  */
 /** Word sheet B3 (27 Dec): a bill three or more people hold, by how many when known. */
 const MANY = ["Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
-const peopleHave = (count: number | null) => `${(count && MANY[count - 3]) || "More than two"} people have this bill.`;
+export const peopleHave = (count: number | null) => `${(count && MANY[count - 3]) || "More than two"} people have this bill.`;
 export const heldByMany = (count: number | null) => `${peopleHave(count)} Ask an admin to choose who claims it.`;
+/** Shares' sentences, Home's and the payment page's: parts over the bill, and what is left of it (only above nothing). */
+export const SHARES = {
+  tooMuch: "Your parts add up to more than the bill.",
+  left: (left: Money | null, of = " of the bill is left."): Line => (left && left.paise > 0 ? [" ", amountPart(left), of] : []),
+};
 /**
- * Home's rows the payment's page answers (owner H3/H4/PS10, 28 Dec): what is wrong, then where to answer it. A duplicate
- * across people has no answer in Dues: it says so.
+ * Home's rows the payment's page answers (owner H3/H4/PS10, 28 Dec): what is wrong, then where to answer it. Every Same
+ * bill twice has an answer there (Different bills, for a pair with another person too).
  */
 export const OPEN = {
-  duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }): Line => [...NEED.duplicate(ref, other, by).text, by.claimed !== undefined || by.held !== undefined ? ` ${NOTHING}` : " Open the payment."],
+  duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }): Line => [...NEED.duplicate(ref, other, by).text, " Open the payment."],
   mark: (): Line => [...NEED.payback.mark(), " Open the payment if you paid them back."],
-  sayShare: (left: Money | null): Line => ["Open the payment to say how much of it you paid.", ...(left ? [" ", amountPart(left), " of the bill is left."] : [])],
+  /** a draft payment can't be marked yet (the engine refuses it) */
+  confirmFirst: (): Line => [...NEED.payback.mark(), " Confirm this payment first."],
+  sayShare: (left: Money | null): Line => ["Open the payment to say how much of it you paid.", ...SHARES.left(left)],
   shareOrPick: (count: number | null = null): Line => [`${peopleHave(count)} Open the payment to say how much of it you paid, or ask an admin to choose who claims it.`],
-  tooMuch: (): Line => ["Your parts add up to more than the bill. Open the payment to change yours, or ask the others to change theirs."],
+  tooMuch: (): Line => [`${SHARES.tooMuch} Open the payment to lower yours, or ask the others to lower theirs.`],
 };
 /** A refund Dues now waits for (word sheet B9), here and on the payment's page. */
 export const refundAwaited = (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."];
