@@ -864,17 +864,39 @@ export function useSheet(opener: HTMLElement | null, onCancel: () => void) {
   };
 }
 
+/** One choice as a row of chips: a labelled radiogroup, each chip with its tick seat. */
+function Chips({ id, name, label, options, value, onPick }: { id: string; name: string; label: string; options: readonly { id: string; chip: string }[]; value: string | undefined; onPick(id: string): void }) {
+  return (
+    <>
+      <div className="lbl" id={id}>
+        {label}
+      </div>
+      <div className="chips" role="radiogroup" aria-labelledby={id}>
+        {options.map((x) => (
+          <label className="chip" key={x.id}>
+            <input type="radio" name={name} value={x.id} checked={value === x.id} onChange={() => onPick(x.id)} />
+            <span className="seat">
+              <G n="tick" c="g10" />
+            </span>
+            {x.chip}
+          </label>
+        ))}
+      </div>
+    </>
+  );
+}
+
 /**
  * What was typed, kept for this page visit so reopening restores it (spec), with the draft's one idempotency key: every
  * retry of this draft sends it, so a save that went through but whose answer was lost is never saved twice. A new key
  * comes only with a new draft, after a save succeeds.
  */
-type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; key: string };
+type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; kind: keyof typeof W.KIND; key: string };
 const drafts: Record<string, Draft> = {};
 
 export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobill"; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(lines?: readonly W.Line[]): void }) {
   const words = W.SHEET[mode];
-  const [f, setF] = useState<Draft>(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, key: key() });
+  const [f, setF] = useState<Draft>(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, kind: "shop", key: key() });
   const [err, setErr] = useState<{ amount?: boolean; on?: boolean; failed?: string }>({});
   /** The engine's preview of this exact command, shown under This also happens until anything is changed. */
   const [pending, setPending] = useState<{ lines: readonly W.Line[]; fingerprint: string } | null>(null);
@@ -889,9 +911,12 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
   const amount = parseAmount(f.amount);
   const valid = amount && amount.paise > 0 ? amount : null;
   const fund: SheetFund | undefined = s.funds.find((x) => x.id === f.fundId) ?? s.funds[0];
-  const set = (k: Exclude<keyof Draft, "key">) => (e: React.ChangeEvent<HTMLInputElement>) => {
-    setF({ ...f, [k]: e.target.value });
+  const pick = (x: Partial<Draft>) => {
+    setF({ ...f, ...x });
     setPending(null); // a changed command is previewed again
+  };
+  const set = (k: "amount" | "to" | "on" | "whatFor") => (e: React.ChangeEvent<HTMLInputElement>) => {
+    pick({ [k]: e.target.value });
     if (k === "amount" || k === "on") setErr((x) => ({ ...x, [k]: false })); // a changed field is judged again on save
   };
 
@@ -911,7 +936,7 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
     setBusy(true);
     const command: HomeCommand = {
       type: mode === "nobill" ? "LogNoBillEntry" : "LogExpense",
-      kind: "shop", // ponytail: no kind on the sheet; "shop" (Fulfilled when paid). Owner question: which kind the sheets log.
+      kind: f.kind,
       amount: valid,
       paidOn: f.on,
       ...(f.to.trim() && { payee: f.to.trim() }),
@@ -998,33 +1023,8 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
         <div className="fld">
           <input id="wf" name="what-for" autoComplete="off" placeholder={words.whatFor} value={f.whatFor} onChange={set("whatFor")} />
         </div>
-        {s.funds.length > 0 && (
-          <>
-            <div className="lbl" id="cf">
-              {W.FIELD.fund}
-            </div>
-            <div className="chips" role="radiogroup" aria-labelledby="cf">
-              {s.funds.map((x) => (
-                <label className="chip" key={x.id}>
-                  <input
-                    type="radio"
-                    name="fund"
-                    value={x.id}
-                    checked={fund?.id === x.id}
-                    onChange={() => {
-                      setF({ ...f, fundId: x.id });
-                      setPending(null);
-                    }}
-                  />
-                  <span className="seat">
-                    <G n="tick" c="g10" />
-                  </span>
-                  {x.chip}
-                </label>
-              ))}
-            </div>
-          </>
-        )}
+        <Chips id="ck" name="kind" label={W.FIELD.kind} options={Object.entries(W.KIND).map(([id, chip]) => ({ id, chip }))} value={f.kind} onPick={(kind) => pick({ kind: kind as Draft["kind"] })} />
+        {s.funds.length > 0 && <Chips id="cf" name="fund" label={W.FIELD.fund} options={s.funds} value={fund?.id} onPick={(fundId) => pick({ fundId })} />}
       </form>
       <div className="sh-foot">
         <div className="sh-also" aria-live="polite">

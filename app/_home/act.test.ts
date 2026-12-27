@@ -210,6 +210,8 @@ describe("the two sheets", () => {
       "Payment added: ₹260.50 to Auto.",
       "Your later change to what you paid and paid on was not saved.",
     ]);
+    const kind = (await save(courage, { ...nb, kind: "online" }, key)).done;
+    expect(kind.ok && kind.state === "done" && kind.replay?.notSaved && W.plain(kind.replay.notSaved)).toBe("Your later change to kind of payment was not saved.");
     const home = await books.home(courage);
     expect(home.ok && home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1);
   });
