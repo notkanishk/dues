@@ -85,7 +85,7 @@ describe("Unlinked shared Bill blocks both Claimants", () => {
   it("Other Claimant's details hidden: the item says only that another Claimant holds the Bill, and who (PB4)", async () => {
     const { mickey, payback } = await sharedBill();
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([
-      { rule: "link_as_payback", title: "Link as payback?", billId: payback.billId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), heldBy: "Dexter", next: "offer" },
+      { rule: "link_as_payback", title: "Link as payback?", billId: payback.billId, expenseId: payback.expenseId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), heldBy: "Dexter", next: "offer" },
     ]);
   });
 
@@ -419,7 +419,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
     expect(JSON.stringify(await books.items(mickey, NOW))).not.toMatch(new RegExp(`${theirs.billId}|${theirs.expenseId}`));
     expect(await expenseRead(dexter, theirs.expenseId)).toMatchObject({ status: "open", paidBackBy: null, bills: [expect.objectContaining({ id: theirs.billId })] });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([
-      { rule: "link_as_payback", title: "Link as payback?", billId: payback.billId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), heldBy: "Dexter", next: "waiting" },
+      { rule: "link_as_payback", title: "Link as payback?", billId: payback.billId, expenseId: payback.expenseId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), heldBy: "Dexter", next: "waiting" },
     ]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([]);
     expect(await itemsOf(dexter, "paid_you_back")).toEqual([

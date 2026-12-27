@@ -2,7 +2,7 @@ import type { Books, ExpenseRead } from "@/app/_home/view";
 import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
 import { todayIn } from "@/src/books/core";
 import type { AnyCommand } from "@/src/books/books";
-import { type BillOffer, type CloseAsk, NO_OFFERS, type Offers, type PaymentView, paymentView } from "./view";
+import { type BillOffer, type CloseAsk, NO_OFFERS, type Offers, type PaymentView, paymentView, type Question } from "./view";
 
 const must = <T extends { ok: boolean }>(r: T) => {
   if (!r.ok) throw new Error(`payment: a read was refused: ${JSON.stringify(r)}`);
@@ -19,7 +19,7 @@ export async function readPayment(books: Books, actor: Actor, ref: string, profi
   if (!id.ok) return null;
   const read = await books.expense(actor, id.id);
   if (!read.ok) return null;
-  return readPaymentView(books, actor, async () => read.expense, actor.claimantId, profile, now, null, opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense));
+  return readPaymentView(books, actor, async () => read.expense, actor.claimantId, profile, now, null, opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense, now));
 }
 
 /**
@@ -55,7 +55,7 @@ const MORE_ON = new Set(["expected", "ready", "claimed"]);
  * asked about cancelling, part of it coming back and closing it out; an arrived one about returning, part of it coming back
  * (claimed less the refund, or in full) and becoming its own payment. The Close sheet asks closeChoices for each reason.
  */
-export async function offersFor(books: Books, actor: Actor, e: ExpenseRead): Promise<Offers> {
+export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now: Date): Promise<Offers> {
   if (e.status !== "open" && e.status !== "draft") return NO_OFFERS;
   const takes = async (c: AnyCommand) => (await books.preview(actor, c)).ok;
   /** What "Claim it with no bill" adds: the engine's own amount (the part nothing else covers), or null when it is refused. */
@@ -98,5 +98,56 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead): Pro
     close("written_off"),
     close("duplicate"),
   ]);
-  return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null };
+  // after the bills' previews, not beside them: its own previews would wait on the same few pool clients
+  const asks = await questionsFor(books, actor, e, now);
+  return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null, asks };
+}
+
+/** link_as_payback's next steps this page answers (owner H3/H4/PS10); the rest stay on Home. */
+const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
+/**
+ * Home's questions about this payment's bills (its own items, by the bill's payment), each answer asked of the engine with
+ * a preview of its command: Same bill twice? (KeepWhich, keeping either payment), You both have it (MarkAsPayback) and
+ * How much of it did you pay? (SetBillShare, probed with a paisa).
+ */
+async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Date): Promise<Record<string, Question>> {
+  const read = await books.items(actor, now, "own");
+  if (!read.ok) return {};
+  const mine = read.items.filter((i) => "expenseId" in i && i.expenseId === e.id);
+  const asked = await Promise.all(
+    mine.map(async (i): Promise<[string, Question][]> => {
+      if (i.rule === "possible_duplicate") {
+        const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
+        // ponytail: another person's bill or claim is never one a Same bill twice names (KeepWhich: one person's pair), so
+        // it is not previewed; only the person's own pair is asked of the engine
+        const pair = "claimedBy" in i || "heldBy" in i ? [] : [i.billId, i.otherId];
+        const keep = await Promise.all(
+          pair.map(async (k) => {
+            const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };
+            const p = await books.preview(actor, command);
+            const closed = p.ok ? p.events.find((x) => x.type === "ExpenseClosedAsDuplicate") : undefined;
+            if (closed?.type !== "ExpenseClosedAsDuplicate") return [];
+            // the payment that closes, by its number: this one, or the other one of the pair
+            const other = closed.expenseId === e.id ? closed.keptExpenseId : closed.expenseId;
+            const r = await books.expense(actor, other);
+            return [{ command, kept: closed.keptExpenseId === e.id, other: r.ok ? r.expense.reference : null }];
+          }),
+        );
+        return [[i.billId, { kind: "duplicate", ref: i.reference, other: "otherReference" in i ? (i.otherReference ?? null) : null, by, keep: keep.flat() }]];
+      }
+      if (i.rule !== "link_as_payback") return [];
+      if (i.next === "mark_payback") {
+        const mark = { type: "MarkAsPayback" as const, expenseId: e.id };
+        return [[i.billId, { kind: "payback", name: i.heldBy, mark: (await books.preview(actor, mark)).ok ? mark : null }]];
+      }
+      if (!SHARES.has(i.next)) return [];
+      const share = (await books.preview(actor, { type: "SetBillShare", billId: i.billId, share: PROBE })).ok;
+      return [[i.billId, { kind: "share", next: i.next as "say_share" | "share_or_pick" | "shares_too_much", name: i.heldBy, left: i.left ?? null, share }]];
+    }),
+  );
+  // one question per bill: the first with something to press, else the first
+  const pressable = (q: Question) => (q.kind === "duplicate" ? q.keep.length > 0 : q.kind === "payback" ? !!q.mark : q.share);
+  const asks: Record<string, Question> = {};
+  for (const [billId, q] of asked.flat()) if (!asks[billId] || (!pressable(asks[billId]) && pressable(q))) asks[billId] = q;
+  return asks;
 }

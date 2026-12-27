@@ -77,6 +77,8 @@ describe("Possible duplicate in items(actor, now)", () => {
         rule: "possible_duplicate",
         title: "Possible duplicate",
         billId: second,
+        // the bill's own payment, so Home can open its page
+        expenseId: await expenseOf(second),
         otherId: first,
         otherClaimantId: mickey.claimantId,
         claimantId: mickey.claimantId,
@@ -129,9 +131,10 @@ describe("Possible duplicate in items(actor, now)", () => {
     const billId = await shop(mickey, paise, "2026-11-25");
     const items = await duplicatesOf(mickey);
     expect(items).toEqual([
-      { rule: "possible_duplicate", title: "Possible duplicate", billId, otherId: line.id, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), claimedBy: "Dexter" },
+      { rule: "possible_duplicate", title: "Possible duplicate", billId, expenseId: await expenseOf(billId), otherId: line.id, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), claimedBy: "Dexter" },
     ]);
-    expect(Object.keys(items[0]!).sort()).toEqual(["billId", "claimantId", "claimedBy", "otherId", "reference", "rule", "title"]);
+    // the person's own payment only: nothing of Dexter's
+    expect(Object.keys(items[0]!).sort()).toEqual(["billId", "claimantId", "claimedBy", "expenseId", "otherId", "reference", "rule", "title"]);
     expect(JSON.stringify(items)).not.toMatch(/Solder|November|Gizmo/);
   });
 

@@ -89,21 +89,23 @@ export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRe
 
 type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
 const P = W.NEED.payback;
-/** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and
- * share_or_pick wait for their buttons (owner and designer), so they sit with the things to fix and say what is wrong. */
+/** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and the
+ * shares are answered on the payment's page (owner H3/H4/PS10), so they sit with the things to fix and open it (PAGED). */
 export const NEXT: Record<Next, (name: string | null, left: Money | null) => { text: W.Line; group: Group }> = {
   offer: (n) => ({ text: P.offer(n), group: "question" }),
   waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
   share_waiting: (n) => ({ text: P.waiting(n), group: "waiting" }),
-  mark_payback: () => ({ text: P.mark(), group: "fix" }),
-  share_or_pick: () => ({ text: P.shareOrPick(), group: "fix" }),
+  mark_payback: () => ({ text: W.OPEN.mark(), group: "fix" }),
+  share_or_pick: () => ({ text: W.OPEN.shareOrPick(), group: "fix" }),
   both_paybacks: (n) => ({ text: P.both(n), group: "fix" }),
   fix_expense: (n) => ({ text: P.fix(n), group: "fix" }),
   payback_not_open: (n) => ({ text: P.notOpen(n), group: "fix" }),
   picked: () => ({ text: P.picked(), group: "fix" }),
-  say_share: (_n, left) => ({ text: P.sayShare(left), group: "fix" }),
-  shares_too_much: () => ({ text: P.tooMuch(), group: "fix" }),
+  say_share: (_n, left) => ({ text: W.OPEN.sayShare(left), group: "fix" }),
+  shares_too_much: () => ({ text: W.OPEN.tooMuch(), group: "fix" }),
 };
+/** The next steps the payment's page answers: their rows open it. */
+const PAGED: ReadonlySet<Next> = new Set(["mark_payback", "say_share", "share_or_pick", "shares_too_much"]);
 
 export function homeView(raw: Raw): HomeView {
   const ex = (id: string) => raw.expenses.get(id) ?? null;
@@ -161,9 +163,10 @@ export function homeView(raw: Raw): HomeView {
           });
         }
         case "possible_duplicate": {
-          // Not answered on Home yet ("Same" asks which payment stays, KeepWhich): a thing to fix, words only.
+          // Answered on the payment's page ("Same" asks which payment stays, KeepWhich): a thing to fix that opens it.
           const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
-          return row(`${i.billId}:${i.otherId}`, "fix", "low", W.NEED.duplicate(i.reference, "otherReference" in i ? (i.otherReference ?? null) : null, by));
+          const other = "otherReference" in i ? (i.otherReference ?? null) : null;
+          return row(`${i.billId}:${i.otherId}`, "fix", "low", { title: W.NEED.duplicate(i.reference, other, by).title, text: W.OPEN.duplicate(i.reference, other, by) }, payHref(i.expenseId));
         }
         case "link_as_payback": {
           const off = i.takenOffDraft ? [P.offDraft] : [];
@@ -171,6 +174,7 @@ export function homeView(raw: Raw): HomeView {
           return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
             name: i.heldBy,
             answers: i.next === "offer" ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }] : [],
+            ...(PAGED.has(i.next) ? payHref(i.expenseId) : {}),
           });
         }
         case "mismatch":

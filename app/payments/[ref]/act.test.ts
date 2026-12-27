@@ -42,7 +42,7 @@ const run = async (actor: Actor, ref: string, command: unknown, key = randomUUID
   if (!p.ok || p.state !== "preview") return p;
   return act(actor, ref, command, p.fingerprint, key);
 };
-const said = (r: Awaited<ReturnType<typeof act>>) => (r.ok ? r.lines.map(W.plain) : r);
+const said = (r: Awaited<ReturnType<typeof act>>): string[] => (r.ok ? r.lines.map(W.plain) : [JSON.stringify(r)]);
 /** A shop payment whose bill has its document (an invoice, ready to claim): its id, number and bill. */
 const billed = async (actor: Actor, rupees = 900) => {
   const p = await paid(actor, rupees);
@@ -812,5 +812,179 @@ describe("r2 money 5: Claim the shortfall is retry-safe", () => {
     expect(first).toMatchObject({ ok: true, state: "done" });
     expect(await run(mickey, ref, { type: "ClaimRefundShortfall", refundId }, key)).toEqual(first);
     expect((await state(mickey, id)).bills.filter((b) => b.kind === "no_bill" && b.status !== "cancelled")).toHaveLength(1);
+  });
+});
+
+// ---------- Pay buttons (owner H3/H4/PS10, 28 Dec): three Home questions answered on the payment's page ----------
+
+/** Two shop payments of the person's, one amount on one day to one shop: a Possible duplicate on the newer one's bill. */
+const twice = async (actor: Actor) => {
+  const rupees = 100_000 + Math.floor(Math.random() * 1e6);
+  const [first, second] = [await paid(actor, rupees), await paid(actor, rupees)];
+  const [a, b] = [(await state(actor, first.id)).bills[0]!, (await state(actor, second.id)).bills[0]!];
+  const items = await books.items(actor, NOW);
+  const dup = items.ok ? items.items.find((i) => i.rule === "possible_duplicate") : undefined;
+  if (dup?.rule !== "possible_duplicate") throw new Error("expected a possible duplicate");
+  const [mine, other] = dup.billId === a.id ? [{ ...first, billId: a.id }, { ...second, billId: b.id }] : [{ ...second, billId: b.id }, { ...first, billId: a.id }];
+  return { mine, other };
+};
+/** One invoice two people each hold on a payment of their own, neither said to be a payback: each one's payment and bill. */
+const sharedInvoice = async (one: Actor, two: Actor, rupees = 6000) => {
+  const billNo = `ST-${randomUUID().slice(0, 8)}`;
+  const hold = async (actor: Actor) => {
+    const p = await paid(actor, rupees);
+    const bill = (await state(actor, p.id)).bills[0]!;
+    await db.update(bills).set({ kind: "invoice", billNo, amountPaise: rupees * 100, paperlessId: 7, fulfilledOn: "2026-12-15" }).where(eq(bills.id, bill.id));
+    return { ...p, billId: bill.id, billRef: bill.reference };
+  };
+  return [await hold(one), await hold(two)] as const;
+};
+
+describe("Same bill twice? (KeepWhich): kept on this page, Undo from here", () => {
+  it("keeping this payment lists what moves and closes first, runs on Go ahead, says it in the past, and Undo restores both exactly", async () => {
+    const mickey = await person("Mickey");
+    const { mine, other } = await twice(mickey);
+    const [before, otherBefore] = [await state(mickey, mine.id), await state(mickey, other.id)];
+    const keep = { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: mine.billId };
+    const pre = await act(mickey, mine.ref, keep);
+    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([`${other.ref} is closed as the same payment as ${mine.ref}.`]);
+    const done = await run(mickey, mine.ref, keep);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoKeepWhich", expenseId: other.id } });
+    expect(said(done)[0]).toBe(`${other.ref} was closed as the same payment as ${mine.ref}.`);
+    expect((await state(mickey, other.id)).status).toBe("closed");
+    const back = await run(mickey, mine.ref, { type: "UndoKeepWhich", expenseId: other.id });
+    expect(back).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(back)[0]).toMatch(/^Undone\./);
+    expect([await state(mickey, mine.id), await state(mickey, other.id)]).toEqual([before, otherBefore]);
+  });
+
+  it("keeping the other one closes this payment; its Undo still runs from this (closed) page", async () => {
+    const mickey = await person("Mickey");
+    const { mine, other } = await twice(mickey);
+    const done = await run(mickey, mine.ref, { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: other.billId });
+    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoKeepWhich", expenseId: mine.id } });
+    expect((await state(mickey, mine.id)).status).toBe("closed");
+    expect(await run(mickey, mine.ref, { type: "UndoKeepWhich", expenseId: mine.id })).toMatchObject({ ok: true, state: "done" });
+    expect((await state(mickey, mine.id)).status).not.toBe("closed");
+  });
+
+  it("refused where the engine refuses it: no warning between them, another person's bill, or an Undo of a pair this payment is not in", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [a, b] = [await billed(mickey, 910), await billed(mickey, 3333)];
+    expect(await run(mickey, a.ref, { type: "KeepWhich", billId: a.billId, otherId: b.billId, keep: a.billId })).toEqual({ ok: false });
+    const theirs = await billed(dexter, 910);
+    expect(await run(mickey, a.ref, { type: "KeepWhich", billId: a.billId, otherId: theirs.billId, keep: theirs.billId })).toEqual({ ok: false });
+    const { mine, other } = await twice(mickey);
+    ok(await books.execute(mickey, { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: mine.billId }));
+    // the Undo is this pair's, named from a payment outside it
+    expect(await run(mickey, a.ref, { type: "UndoKeepWhich", expenseId: other.id })).toEqual({ ok: false });
+    expect((await state(mickey, other.id)).status).toBe("closed");
+  });
+});
+
+describe("I paid them back (MarkAsPayback)", () => {
+  it("says first that this payment becomes paying them back, runs on Go ahead, says what to do next, no Undo", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mine] = await sharedInvoice(mickey, dexter);
+    const mark = { type: "MarkAsPayback", expenseId: mine.id };
+    const pre = await act(mickey, mine.ref, mark);
+    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([`${mine.ref} is marked as you paying them back.`]);
+    const done = await run(mickey, mine.ref, mark);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, ask them to confirm it, from Home."]);
+    expect((await state(mickey, mine.id)).payback).toBe(true);
+  });
+
+  it("refused where the engine refuses it: a bill nobody else has", async () => {
+    const mickey = await person("Mickey");
+    const alone = await billed(mickey);
+    expect(await run(mickey, alone.ref, { type: "MarkAsPayback", expenseId: alone.id })).toEqual({ ok: false });
+    expect((await state(mickey, alone.id)).payback).toBe(false);
+  });
+});
+
+describe("How much of it did you pay? (SetBillShare)", () => {
+  it("your part is listed first, runs on Go ahead, and Undo puts it back to none", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mine] = await sharedInvoice(mickey, dexter);
+    const before = await state(mickey, mine.id);
+    const part = { type: "SetBillShare", billId: mine.billId, share: rs(2500) };
+    const pre = await act(mickey, mine.ref, part);
+    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([`Your part of ${mine.billRef} is ₹2,500.00.`]);
+    const done = await run(mickey, mine.ref, part);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "SetBillShare", billId: mine.billId, share: null } });
+    expect(said(done)[0]).toBe(`Your part of ${mine.billRef} is now ₹2,500.00.`);
+    expect(await run(mickey, mine.ref, { type: "SetBillShare", billId: mine.billId, share: null })).toMatchObject({ ok: true, state: "done" });
+    expect(await state(mickey, mine.id)).toEqual(before);
+  });
+
+  it("refused where the engine refuses it, in words: more than is left, the whole bill or more, a bill nobody else has", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mine, theirs] = await sharedInvoice(mickey, dexter);
+    ok(await books.execute(dexter, { type: "SetBillShare", billId: theirs.billId, share: rs(4000) }));
+    expect(await run(mickey, mine.ref, { type: "SetBillShare", billId: mine.billId, share: rs(2500) })).toEqual({ ok: false, said: "That's more than is left of the bill." });
+    expect(await run(mickey, mine.ref, { type: "SetBillShare", billId: mine.billId, share: rs(6000) })).toEqual({ ok: false, said: "Your part must be less than the bill, and more than any refund on it." });
+    const alone = await billed(mickey);
+    expect(await run(mickey, alone.ref, { type: "SetBillShare", billId: alone.billId, share: rs(100) })).toEqual({ ok: false });
+  });
+});
+
+describe("the page's data: each Home question under its bill, a button only where the engine takes it", () => {
+  const askOf = async (actor: Actor, ref: string, billId: string) => {
+    const row = (await read(actor, ref))?.rows.find((r) => r.kind === "bill" && r.key === billId);
+    return row?.kind === "bill" ? row.ask : undefined;
+  };
+  const plainAsk = (a: Awaited<ReturnType<typeof askOf>>) => a && { title: a.title, text: W.plain(a.text), answers: a.answers.map((x) => [x.label, W.plain(x.line), x.command]), share: a.share };
+
+  it("Same bill twice?: keep this payment or the other, each as the engine takes it", async () => {
+    const mickey = await person("Mickey");
+    const { mine, other } = await twice(mickey);
+    expect(plainAsk(await askOf(mickey, mine.ref, mine.billId))).toEqual({
+      title: "Same bill twice?",
+      text: `${(await state(mickey, mine.id)).bills[0]!.reference} looks like ${(await state(mickey, other.id)).bills[0]!.reference}. If they are one bill, keep one payment and the other closes.`,
+      answers: [
+        ["Keep this payment", `${other.ref} closes as the same payment.`, { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: mine.billId }],
+        [`Keep ${other.ref}`, "This payment closes as the same payment.", { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: other.billId }],
+      ],
+      share: false,
+    });
+    expect(await askOf(mickey, other.ref, other.billId)).toBeNull(); // asked once, where Home opens it
+  });
+
+  it("You both have it: I paid Dexter back for it; then, once Dexter says his part, How much of it did you pay? with what is left", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mine, theirs] = await sharedInvoice(mickey, dexter);
+    expect(plainAsk(await askOf(mickey, mine.ref, mine.billId))).toEqual({
+      title: "Dexter has this bill too",
+      text: "You both have it, and neither of you has said who paid the other back.",
+      answers: [["I paid Dexter back for it", "This payment becomes you paying Dexter back. Then Dexter confirms it.", { type: "MarkAsPayback", expenseId: mine.id }]],
+      share: false,
+    });
+    ok(await books.execute(dexter, { type: "SetBillShare", billId: theirs.billId, share: rs(3500) }));
+    expect(plainAsk(await askOf(mickey, mine.ref, mine.billId))).toEqual({ title: "Dexter has this bill too", text: "How much of it did you pay? ₹2,500.00 of the bill is left.", answers: [], share: true });
+  });
+
+  it("a bill like both another of yours and someone else's: one question, the one with something to press", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const rupees = 100_000 + Math.floor(Math.random() * 1e6);
+    await paid(dexter, rupees);
+    const [first, second] = [await paid(mickey, rupees), await paid(mickey, rupees)];
+    const asks = await Promise.all([first, second].map(async (p) => askOf(mickey, p.ref, (await state(mickey, p.id)).bills[0]!.id)));
+    const kept = asks.filter((a) => a?.answers.length);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.answers.map((x) => x.label)).toContain("Keep this payment");
+  });
+
+  it("where nothing can be pressed (another person's bill like yours) the question ends Nothing for you to do.; a bill with no question has none", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const rupees = 100_000 + Math.floor(Math.random() * 1e6);
+    await paid(dexter, rupees);
+    const mine = await paid(mickey, rupees);
+    const billId = (await state(mickey, mine.id)).bills[0]!.id;
+    const a = plainAsk(await askOf(mickey, mine.ref, billId));
+    expect(a).toMatchObject({ title: "Same bill twice?", answers: [], share: false });
+    expect(a?.text).toMatch(/^Dexter has a bill like B-\d+\. Nothing for you to do\.$/);
+    const alone = await billed(mickey, 100_000 + Math.floor(Math.random() * 1e6)); // an amount nobody else has
+    expect(await askOf(mickey, alone.ref, alone.billId)).toBeNull();
   });
 });

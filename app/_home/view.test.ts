@@ -95,6 +95,27 @@ describe("Needs you", () => {
     expect(JSON.stringify(view)).not.toMatch(/\/expenses\/|\/claims\//);
   });
 
+  it("pay buttons (owner H3/H4/PS10): Same bill twice? and the shared-bill rows open the bill's payment, in their place and group, saying so", () => {
+    const at = (i: Record<string, unknown>) => it_({ expenseId: "e-2", ...i });
+    const dup = at({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-3", otherId: "b-4", reference: "B-12", otherReference: "B-9" });
+    const theirs = at({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-5", otherId: "l-1", reference: "B-13", claimedBy: "Dexter" });
+    const held = at({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-6", otherId: "b-7", reference: "B-14", heldBy: "Dexter" });
+    const link = (next: string, more = {}) => at({ rule: "link_as_payback", title: "Link as payback?", billId: `b-${next}`, heldBy: "Dexter", next, ...more });
+    const rows = homeView(raw([dup, theirs, held, link("mark_payback"), link("say_share", { left: rs(3500) }), link("share_or_pick"), link("shares_too_much", { left: rs(2000) }), waitingOn])).needs;
+    const said = Object.fromEntries(rows.map((r) => [r.key, [r.group, r.href ?? null, W.plain(r.text)]]));
+    expect(said).toEqual({
+      "possible_duplicate:b-3:b-4": ["fix", "/payments/E-2", "B-12 looks like B-9. Open the payment."],
+      "possible_duplicate:b-5:l-1": ["fix", "/payments/E-2", "Dexter already claimed a bill like B-13. Nothing for you to do."],
+      "possible_duplicate:b-6:b-7": ["fix", "/payments/E-2", "Dexter has a bill like B-14. Nothing for you to do."],
+      "link_as_payback:b-mark_payback": ["fix", "/payments/E-2", "You both have it, and neither of you has said who paid the other back. Open the payment if you paid them back."],
+      "link_as_payback:b-say_share": ["fix", "/payments/E-2", "Open the payment to say how much of it you paid. ₹3,500.00 of the bill is left."],
+      "link_as_payback:b-share_or_pick": ["fix", "/payments/E-2", "More than two people have this bill. Open the payment to say how much of it you paid, or ask an admin to choose who claims it."],
+      "link_as_payback:b-shares_too_much": ["fix", "/payments/E-2", "Your parts add up to more than the bill. Open the payment to change yours, or ask the others to change theirs."],
+      // waiting on someone else: nothing on the payment to press, no link
+      "link_as_payback:b-9": ["waiting", null, "Waiting for Dexter's answer. Nothing for you to do."],
+    });
+  });
+
   it("8: no Check N bills row when nothing is to check (bill review now reads real bills)", () => {
     expect(JSON.stringify(homeView(raw([payback, mismatch])))).not.toMatch(/Check \d+ bills?/);
   });
@@ -135,7 +156,7 @@ describe("word sheet 22 Dec on Home", () => {
     expect(W.heldByMany(4)).toBe("Four people have this bill. Ask an admin to choose who claims it.");
     expect(W.heldByMany(null)).toBe("More than two people have this bill. Ask an admin to choose who claims it.");
     const pick = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-6", heldBy: "Dexter", next: "share_or_pick" });
-    expect(W.plain(homeView(raw([pick])).needs[0]!.text)).toBe("More than two people have this bill. Ask an admin to choose who claims it.");
+    expect(W.plain(homeView(raw([pick])).needs[0]!.text)).toBe("More than two people have this bill. Open the payment to say how much of it you paid, or ask an admin to choose who claims it.");
   });
   it("B9: an order waits for a bill's amount again, when nothing later in the step moves it", () => {
     const again = { type: "ExpectedBillReopened", billId: "b-1", expenseId: "e-1" } as const;

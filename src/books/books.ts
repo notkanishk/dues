@@ -2167,6 +2167,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
     const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
     const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
     const names = new Map(others.length ? (await db.select({ id: claimantsTable.id, name: claimantsTable.name }).from(claimantsTable).where(inArray(claimantsTable.id, others))).map((r) => [r.id, r.name]) : []);
+    // A shared or duplicate Bill's own payment (its Claimant's), so a page can open it; nothing of the other side's.
+    const payOf = new Map(snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => [b.id, e.id] as const))));
     const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
       // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
       attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
@@ -2174,12 +2176,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
           ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
           : item.rule === "possible_duplicate"
             ? item.otherClaimantId === claimantId
-              ? { ...item, claimantId, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
+              ? { ...item, claimantId, expenseId: payOf.get(item.billId)!, reference: referenceOf(item.billId), otherReference: claimNames.get(item.otherId) ?? referenceOf(item.otherId) }
               : // Another Claimant's side, named only by whom (duplicate-guard "Cross-Claimant disclosure"), not even by their id.
                 {
                   rule: item.rule,
                   title: item.title,
                   billId: item.billId,
+                  expenseId: payOf.get(item.billId)!,
                   otherId: item.otherId,
                   claimantId,
                   reference: referenceOf(item.billId),
@@ -2188,7 +2191,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             : item.rule === "link_as_payback"
               ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                 // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
+                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
               : item.rule === "paid_you_back"
                 ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                   // because they offered; the vendor is this Claimant's own.

@@ -14,7 +14,7 @@ import type { CloseChoice } from "@/src/books/core";
 import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
 import { act } from "./actions";
 import type { PayCommand, PayResult } from "./act";
-import { amountText, type BillRow, type CloseAsk, type More, type PaymentView, type RefundRow } from "./view";
+import { amountText, type BillAsk, type BillRow, type CloseAsk, type More, type PaymentView, type RefundRow } from "./view";
 import { LookPlate } from "@/app/everyone/look";
 import * as EW from "@/app/everyone/words";
 import * as W from "./words";
@@ -84,11 +84,16 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   }, [open, step, ask, held, rowHeld, sheet, closing, router, look]);
 
   const close = useCallback(() => {
+    // a question's answer is drawn again when its preview closes: focus goes to the slot's first control, never the page
+    const at = document.activeElement?.closest("[data-at]")?.getAttribute("data-at");
     setOpen(null);
     setStep(null);
     setAsk(null);
     setError(null);
-    requestAnimationFrame(() => opener.current?.isConnected && opener.current.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+      else if (at) document.querySelector<HTMLElement>(`[data-at="${at}"] :is(button, input)`)?.focus({ preventScroll: true });
+    });
   }, []);
   // Esc closes the open block and gives focus back to what opened it (the sheets close themselves).
   useEffect(() => {
@@ -248,6 +253,15 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   const rowBlock = (r: BillRow): ReactNode => {
     const at = r.key;
     const err = error?.at === at ? <Err text={error.text} /> : null;
+    // an Undo Books previews asks over its own result; Cancel gives the result back
+    if (ask?.at === at)
+      return (
+        <div className="ask">
+          <p className="l1 at">{ask.title}</p>
+          <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />
+          {err}
+        </div>
+      );
     if (rowHeld?.at === at)
       return (
         <div className="also res" data-res tabIndex={-1} style={{ minHeight: rowHeld.height || undefined }}>
@@ -271,15 +285,26 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
           {err}
         </div>
       );
-    if (ask?.at === at)
-      return (
-        <div className="ask">
-          <p className="l1 at">{ask.title}</p>
-          <Also lines={ask.lines} busy={busy} onGo={go} onCancel={close} />
+    if (step?.at !== at)
+      return r.ask ? (
+        <>
+          <Question
+            a={r.ask}
+            at={at}
+            busy={busy}
+            onAnswer={(c, el) => {
+              opener.current = el;
+              // Same bill twice may close this payment itself: its result and Undo stay in the head, which outlives the row
+              if (c.type === "KeepWhich") run(c, W.ASK.duplicate.done, (x) => { land({ title: W.ASK.duplicate.done, lines: x.lines, undo: x.undo, deleted: false }); router.refresh(); }, undefined, at);
+              else runRow(at, c, r.ask!.title);
+            }}
+            onShare={(share) => runRow(at, { type: "SetBillShare", billId: at, share }, r.ask!.title)}
+          />
           {err}
-        </div>
+        </>
+      ) : (
+        err
       );
-    if (step?.at !== at) return err;
     const refund = r.more.find((m) => m.kind === "refund");
     const noMore = r.more.find((m) => m.kind === "noMore");
     if (step.step === "refund" && refund?.kind === "refund")
@@ -700,6 +725,75 @@ function RefundComing({ m, busy, onGo, onCancel }: { m: Extract<More, { kind: "r
         </button>
       </div>
     </form>
+  );
+}
+
+/**
+ * A Home question under its bill (owner H3/H4/PS10): at rest, never taking focus. Each answer the engine takes, NoMore's
+ * markup; How much of it did you pay? as Refund coming's field. Nothing to press: its sentence ends "Nothing for you to do.".
+ */
+function Question({ a, at, busy, onAnswer, onShare }: { a: BillAsk; at: string; busy: boolean; onAnswer(c: BillAsk["answers"][number]["command"], el: HTMLElement): void; onShare(share: Money): void }) {
+  const [amount, setAmount] = useState("");
+  const [bad, setBad] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const parsed = parseAmount(amount);
+  const part = parsed && parsed.paise > 0 ? parsed : null;
+  // the preview's own frame (title over its block), so "This also happens" takes its place without a jump
+  return (
+    <div className="ask">
+      <p className="l1 at">{a.title}</p>
+      <form
+        className="also"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (busy) return;
+          if (!part) {
+            setBad(true);
+            input.current?.focus();
+            return;
+          }
+          onShare(part);
+        }}
+      >
+        <p className="q">
+          <Say l={a.text} />
+        </p>
+        {a.answers.length > 0 && (
+          <ul className="ml">
+            {a.answers.map((x) => (
+              <li key={x.label}>
+                <button type="button" className="tbtn" aria-disabled={busy || undefined} onClick={(e) => !busy && onAnswer(x.command, e.currentTarget)}>
+                  {x.label}
+                </button>
+                <span className="fine">
+                  <Say l={x.line} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {a.share && (
+          <>
+            <label className="lbl" htmlFor={`sh-${at}`}>
+              {W.ASK.share.label}
+            </label>
+            <div className={`fld${bad ? " bad" : ""}`}>
+              <span className="r" aria-hidden="true">
+                ₹
+              </span>
+              <input ref={input} id={`sh-${at}`} name="part" inputMode="decimal" autoComplete="off" spellCheck={false} aria-invalid={bad || undefined} aria-describedby={`sh-${at}-m`} value={amount} onChange={(e) => { setAmount(e.target.value); setBad(false); }} />
+            </div>
+            <div id={`sh-${at}-m`}>{bad && <Err text={W.ASK.share.error} />}</div>
+            <div className="acts">
+              <button type="submit" className="btn acc sm" aria-disabled={busy || undefined}>
+                {HW.GO_AHEAD}
+              </button>
+            </div>
+          </>
+        )}
+      </form>
+    </div>
   );
 }
 

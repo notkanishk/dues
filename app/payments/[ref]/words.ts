@@ -268,3 +268,32 @@ export const PART2 = {
     ".",
   ],
 };
+
+// ---- Home's questions answered on this page, under their bill (owner H3/H4/PS10, 28 Dec; proposed words) ----
+export const ASK = {
+  duplicate: {
+    title: "Same bill twice?",
+    /** other: the bill (or claim) it looks like; the person keeps one payment and the other closes. */
+    text: (ref: string, other: string | null): Line => [refPart(ref), " looks like ", ...(other ? [refPart(other)] : ["another bill"]), ". If they are one bill, keep one payment and the other closes."],
+    keepThis: "Keep this payment",
+    keepOther: (ref: string | null) => (ref ? `Keep ${ref}` : "Keep the other payment"),
+    otherCloses: (ref: string | null): Line => [...(ref ? [refPart(ref)] : ["The other payment"]), " closes as the same payment."],
+    thisCloses: "This payment closes as the same payment.",
+    done: "Same bill",
+  },
+  payback: {
+    mark: (name: string | null) => `I paid ${name ?? "them"} back for it`,
+    line: (name: string | null): Line => [`This payment becomes you paying ${name ?? "them"} back. Then ${name ?? "they"} ${name ? "confirms" : "confirm"} it.`],
+    marked: (ref: string | null, past: boolean): Line => [...(ref ? [refPart(ref)] : ["This payment"]), past ? " was marked as you paying them back." : " is marked as you paying them back."],
+    next: "Next, ask them to confirm it, from Home.",
+  },
+  share: {
+    sayShare: (left: Money | null): Line => ["How much of it did you pay?", ...(left ? [" ", amountPart(left), " of the bill is left."] : [])],
+    shareOrPick: (): Line => ["More than two people have this bill. Say how much of it you paid, or ask an admin to choose who claims it."],
+    tooMuchNow: (left: Money | null): Line => ["Your parts add up to more than the bill. Change yours, or ask the others to change theirs.", ...(left ? [" ", amountPart(left), " is left for yours."] : [])],
+    label: "Your part",
+    error: "Type how much of it you paid first.",
+    tooMuch: "That's more than is left of the bill.",
+    bad: "Your part must be less than the bill, and more than any refund on it.",
+  },
+};

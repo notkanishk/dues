@@ -120,7 +120,7 @@ describe("items(actor, now)", () => {
     const mine = await shop(mickey);
     const theirs = await shop(donald);
     const later = new Date(LOGGED.getTime() + 15 * DAY);
-    const ofThese = (items: Awaited<ReturnType<typeof itemsOf>>) => items.filter((i) => "expenseId" in i && [mine.expenseId, theirs.expenseId].includes(i.expenseId));
+    const ofThese = (items: Awaited<ReturnType<typeof itemsOf>>) => items.filter((i) => "expenseId" in i && typeof i.expenseId === "string" && [mine.expenseId, theirs.expenseId].includes(i.expenseId));
     expect(ofThese(await itemsOf(mickey, later)).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
     expect(ofThese(await itemsOf(mickey, later, "everyone")).map((i) => "expenseId" in i && i.expenseId)).toEqual([mine.expenseId]);
     const admin: Actor = { ...mickey, roles: ["claimant", "admin"] };

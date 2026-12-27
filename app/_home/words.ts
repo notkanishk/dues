@@ -222,7 +222,19 @@ export type ChangeEvent = Extract<Result, { ok: true }>["events"][number];
  */
 /** Word sheet B3 (27 Dec): a bill three or more people hold, by how many when known. */
 const MANY = ["Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
-export const heldByMany = (count: number | null) => `${(count && MANY[count - 3]) || "More than two"} people have this bill. Ask an admin to choose who claims it.`;
+const peopleHave = (count: number | null) => `${(count && MANY[count - 3]) || "More than two"} people have this bill.`;
+export const heldByMany = (count: number | null) => `${peopleHave(count)} Ask an admin to choose who claims it.`;
+/**
+ * Home's rows the payment's page answers (owner H3/H4/PS10, 28 Dec): what is wrong, then where to answer it. A duplicate
+ * across people has no answer in Dues: it says so.
+ */
+export const OPEN = {
+  duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }): Line => [...NEED.duplicate(ref, other, by).text, by.claimed !== undefined || by.held !== undefined ? ` ${NOTHING}` : " Open the payment."],
+  mark: (): Line => [...NEED.payback.mark(), " Open the payment if you paid them back."],
+  sayShare: (left: Money | null): Line => ["Open the payment to say how much of it you paid.", ...(left ? [" ", amountPart(left), " of the bill is left."] : [])],
+  shareOrPick: (count: number | null = null): Line => [`${peopleHave(count)} Open the payment to say how much of it you paid, or ask an admin to choose who claims it.`],
+  tooMuch: (): Line => ["Your parts add up to more than the bill. Open the payment to change yours, or ask the others to change theirs."],
+};
 /** A refund Dues now waits for (word sheet B9), here and on the payment's page. */
 export const refundAwaited = (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."];
 /** again: the amount a reopened bill waits for, when nothing later in the same step moves it (word sheet B9). */
