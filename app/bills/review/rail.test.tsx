@@ -117,7 +117,7 @@ describe("still reading (round 3)", () => {
     const bs = await bills();
     const b = { ...bs[0], reading: "reading" as const };
     const html = renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false, { focus: "total" }) }} ed={ed} canUndo={false} />);
-    const names = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]).filter((n) => n !== "Invoices in this file");
+    const names = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]).filter((n) => n !== "Bills in this file");
     expect(names).toEqual(["Vendor, reading the bill", "Total, reading the bill", "Date, reading the bill", "Bill number, reading the bill", "GSTIN, reading the bill"]);
   });
 });

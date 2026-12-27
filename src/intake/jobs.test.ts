@@ -127,7 +127,7 @@ describe("intake-resend: an operator sends a document Dues could not take to Int
 
   it("sends a noted document's first job, as the webhook would", async () => {
     const { sent, boss: b } = boss();
-    expect(await resendIntake(books({ 12: "paperless_unavailable" }), b, 12)).toEqual({ sent: true, message: "Paperless document #12 is sent to Dues again; the worker takes it in shortly." });
+    expect(await resendIntake(books({ 12: "paperless_unavailable" }), b, 12)).toEqual({ sent: true, message: "Paperless document #12 is sent to Dues again; the worker adds it shortly." });
     expect(sent).toEqual([{ name: INTAKE_QUEUE, data: { paperlessId: 12, attempt: 1, priority: NEW_BILL_PRIORITY }, options: { singletonKey: "document:12", priority: NEW_BILL_PRIORITY } }]);
   });
 
@@ -145,7 +145,7 @@ describe("intake-resend: an operator sends a document Dues could not take to Int
 
   it("says so when a job for it already waits: nothing doubled", async () => {
     const { boss: b } = boss(true);
-    expect(await resendIntake(books({ 12: "queued" }), b, 12)).toEqual({ sent: false, message: "Paperless document #12 is already waiting to be taken in, so nothing more was sent." });
+    expect(await resendIntake(books({ 12: "queued" }), b, 12)).toEqual({ sent: false, message: "Paperless document #12 is already being added, so nothing more was sent." });
   });
 
   it("reads only a whole positive number as the document", () => {

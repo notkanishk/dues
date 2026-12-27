@@ -15,11 +15,11 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 #### Scenario: Unknown owner
 - **WHEN** a webhook announces a document whose owner is not a Claimant
 - **THEN** the system creates nothing from it
-- **AND** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it (never a code), until it is taken: no owner in Paperless, an owner with no email, an email no one in Dues has (the owner signs in to Dues once), or one several people in Dues share (each gets their own email) each have their own sentence
+- **AND** an admin sees "Couldn't add Paperless document #N" for it, with one plain sentence saying why and what fixes it (never a code), until it is taken: no owner in Paperless, an owner with no email, an email no one in Dues has (the owner signs in to Dues once), or one several people in Dues share (each gets their own email) each have their own sentence
 
 #### Scenario: Never dropped
 - **WHEN** a document cannot be taken: Books refuses it, paperless-ngx stays unavailable past a bounded number of tries, or its job fails past its retries
-- **THEN** an admin sees "Couldn't take in Paperless document #N" for it, with one plain sentence saying why and what fixes it, or that nothing is needed; a reason with no words of its own gets a safe generic sentence, never its code (owner N1, 15 Dec 2026)
+- **THEN** an admin sees "Couldn't add Paperless document #N" for it, with one plain sentence saying why and what fixes it, or that nothing is needed; a reason with no words of its own gets a safe generic sentence, never its code (owner N1, 15 Dec 2026)
 - **AND** a job that failed past its retries has its error logged by the worker on a line naming the document, and its sentence says so
 
 #### Scenario: Sent again
@@ -162,7 +162,7 @@ The system SHALL consult duplicate-guard before attaching a Bill, and a file alr
 - **WHEN** a document with the checksum of a file already linked to a Bill of the same Claimant arrives
 - **THEN** it is not attached to a second Bill and the Claimant is told which Bill holds it
 - **AND** an admin sees "Same file as bill R", saying nothing is needed
-- **AND** once the Expense holding that Bill is deleted, the admin sees "Waiting to be taken in" until Dues takes the document in
+- **AND** once the Expense holding that Bill is deleted, the admin sees "Being added" until Dues takes the document in
 
 #### Scenario: Same file from two people
 - **WHEN** a document with the checksum of a file already linked to another Claimant's Bill arrives

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { documentNote, NAMED_NOT_MINE, RESEND_COMMAND, WHOEVER_RUNS_DUES } from "@/src/books/books";
 
 const note = (reason: string, heldBy?: { reference: string; released: boolean }) => documentNote({ paperlessId: 12, reason, heldBy: heldBy ?? null });
-const COULDNT = "Couldn't take in Paperless document #12";
+const COULDNT = "Couldn't add Paperless document #12";
 const resend = `${WHOEVER_RUNS_DUES} sends it again with: ${RESEND_COMMAND} 12`;
 
 describe("documentNote: an admin's words for a document Dues could not take", () => {
@@ -16,7 +16,7 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
   });
 
   it.each(["signed_out", "queued"])("%s: waiting to be read, nothing to do", (reason) => {
-    expect(note(reason)).toEqual({ title: "Waiting to be read", text: "Paperless document #12 is waiting for the bill reader; nothing to do, Dues takes it in once it is read." });
+    expect(note(reason)).toEqual({ title: "Waiting to be read", text: "Paperless document #12 is waiting for the bill reader; nothing to do, Dues adds it once it is read." });
   });
 
   it("no_owner: no owner in Paperless; set one, then it is sent again", () => {
@@ -55,10 +55,14 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
     expect(note("paperless_unavailable")).toEqual({ title: COULDNT, text: `Dues couldn't reach Paperless for about 10 hours and stopped trying. Once Paperless works, ${resend}` });
   });
 
+  it("too_big: word sheet B11, add for take in, also in the remedy (Q5)", () => {
+    expect(note("too_big").text).toBe(`Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Its owner adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, ${resend}. This note goes once Dues adds it.`);
+  });
+
   it("failed: the error is kept with the failed job, read with the resend command's why", () => {
     expect(note("failed")).toEqual({
       title: COULDNT,
-      text: `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} 12 why, fixes its cause, then sends it again with: ${RESEND_COMMAND} 12`,
+      text: `Dues hit an error adding it, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} 12 why, fixes its cause, then sends it again with: ${RESEND_COMMAND} 12`,
     });
   });
 
@@ -106,8 +110,8 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
 
   it("the same file, the expense holding its bill deleted: being taken in now", () => {
     expect(note("same_file", { reference: "B-431", released: true })).toEqual({
-      title: "Waiting to be taken in",
-      text: "The expense holding bill B-431, the same file, was deleted (its owner can still undo that), so Dues is taking Paperless document #12 in now; nothing to do.",
+      title: "Being added",
+      text: "The expense holding bill B-431, the same file, was deleted (its owner can still undo that), so Dues is adding Paperless document #12 now; nothing to do.",
     });
   });
 
@@ -119,6 +123,6 @@ describe("documentNote: an admin's words for a document Dues could not take", ()
   });
 
   it.each(["validation: checksum", "forbidden", "blocked_duplicate", "locked", "some_future_code"])("%s: a safe generic sentence", (reason) => {
-    expect(note(reason)).toEqual({ title: COULDNT, text: `Dues couldn't take it in: ${WHOEVER_RUNS_DUES} looks into it.` });
+    expect(note(reason)).toEqual({ title: COULDNT, text: `Dues couldn't add it: ${WHOEVER_RUNS_DUES} looks into it.` });
   });
 });

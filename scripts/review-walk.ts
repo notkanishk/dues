@@ -187,7 +187,7 @@ const PHONE: Look = { w: 390, h: 844, theme: "dark" };
       const r = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; };
       return { ref: document.querySelector(".bar .ids").textContent, page: r(".B-page"), scroll: r(".B-scroll"), vendor: r(".B-ven")[0], chip: document.querySelector(".B-page .vw-chip")?.textContent ?? "" };
     })()`);
-    ok("R3-3", "390, confirmed into B-433 (no text layer): the page card at the top of the column, above the name, \"No text layer here.\"", p.ref.startsWith("B-433") && p.page[0] >= p.scroll[0] && p.page[0] <= p.scroll[0] + 24 && p.page[1] < p.vendor && p.chip === "No text layer here.", p);
+    ok("R3-3", "390, confirmed into B-433 (no text layer): the page card at the top of the column, above the name, \"Dues can’t read text here.\"", p.ref.startsWith("B-433") && p.page[0] >= p.scroll[0] && p.page[0] <= p.scroll[0] + 24 && p.page[1] < p.vendor && p.chip === "Dues can’t read text here.", p);
   }
   // 5: the peek at the next Bill is a picture: a tap changes nothing, nothing in it takes focus
   await fresh(PHONE);

@@ -83,8 +83,9 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     const before = await audits();
     const preview = await choose(books, daisy, dexters);
     if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
+    const dref = await refOf(dexters);
     const told = `Dues tells ${[m, d].sort((a, b) => a.localeCompare(b)).join(" and ")} under Done for you.`;
-    expect(preview.lines.map(plain)).toEqual([`${d} claims the whole bill, ₹6,000.00.`, `${m} does not claim it.`, told]);
+    expect(preview.lines.map(plain)).toEqual([`${d} claims all of ${dref}.`, `${m} does not claim it.`, told]);
     expect(await audits()).toBe(before); // a preview writes nothing, and reads nobody's payment
     expect(await pickedOf(mine)).toBeNull();
 
@@ -95,7 +96,7 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
 
     const done = await choose(books, daisy, dexters, preview.fingerprint);
     if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
-    expect(done.lines.map(plain)).toEqual([`You chose ${d} to claim the whole bill, ₹6,000.00.`, `${m} does not claim it.`, told.replace("tells", "told"), "Nothing for you to do."]);
+    expect(done.lines.map(plain)).toEqual([`You chose ${d} to claim all of ${dref}.`, `${m} does not claim it.`, told.replace("tells", "told"), "Nothing for you to do."]);
     expect(await pickedOf(mine)).toBe(dexters);
     // no Read row: the words came from no audited read
     expect((await db.select({ e: auditLog.event }).from(auditLog)).slice(before).map((r) => r.e)).not.toContain("Read");
@@ -119,10 +120,11 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     await db.update(bills).set({ claimId: draft!.id }).where(eq(bills.id, mine));
     const [m, d] = [(await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, mickey.claimantId)))[0]!.n, (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, dexter.claimantId)))[0]!.n];
     const ref = await refOf(mine);
+    const dref = await refOf(dexters);
     const preview = await choose(books, daisy, dexters);
     if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
     const now = preview.lines.map(plain);
-    expect(now[0]).toBe(`${d} claims the whole bill, ₹6,000.00.`);
+    expect(now[0]).toBe(`${d} claims all of ${dref}.`);
     expect(now).toContain(`${d}'s part of ₹2,500.00 no longer counts.`);
     expect(now).toContain(`${m} does not claim it.`);
     expect(now).toContain(`${ref} comes off ${m}'s next claim.`);
@@ -135,7 +137,7 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     const past = done.lines.map(plain);
     // the same events, line by line, in the past tense, then the next step
     expect(past).toEqual([
-      `You chose ${d} to claim the whole bill, ₹6,000.00.`,
+      `You chose ${d} to claim all of ${dref}.`,
       `${d}'s part of ₹2,500.00 no longer counts.`,
       `${m} does not claim it.`,
       `${ref} came off ${m}'s next claim.`,
@@ -143,7 +145,7 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
       now.at(-1)!.replace("Dues tells", "Dues told"),
       "Nothing for you to do.",
     ]);
-    expect(now).toEqual([`${d} claims the whole bill, ₹6,000.00.`, past[1], past[2], `${ref} comes off ${m}'s next claim.`, `${m}'s next claim has no bills left, so it goes.`, now.at(-1)]);
+    expect(now).toEqual([`${d} claims all of ${dref}.`, past[1], past[2], `${ref} comes off ${m}'s next claim.`, `${m}'s next claim has no bills left, so it goes.`, now.at(-1)]);
   });
 
   it("the chosen copy on that person's next claim, its part cleared: the line names them, never 'your'; the audit names the admin and each owner", async () => {

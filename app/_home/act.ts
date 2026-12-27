@@ -75,8 +75,10 @@ const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
  *  move it, from what it was before; a step's commands share one, so the second move of a Bill starts where the first left it. */
 export function changesBeyond(command: AnyCommand, events: Events, refs: W.Refs, tense: W.Tense, name?: string | null, every = false, amounts = new Map<string, Money | null>()): W.Line[] {
   const itself = every ? [] : (ITSELF[command.type] ?? []);
-  return events.flatMap((e) => {
+  return events.flatMap((e, i) => {
     let was: Money | null = null;
+    // a reopened bill waits for its own amount, unless a later move in the step says the amount itself
+    const again = e.type === "ExpectedBillReopened" && !events.slice(i + 1).some((x) => (x.type === "ExpectedBillReduced" || x.type === "ExpectedBillIncreased") && x.billId === e.billId) ? (refs.billAmount?.(e.billId) ?? null) : null;
     // A bill that waits again waits from nothing: its next move says how much it now waits for.
     if (e.type === "ExpectedBillReopened") amounts.set(e.billId, { paise: 0, currency: "INR" });
     if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
@@ -84,7 +86,7 @@ export function changesBeyond(command: AnyCommand, events: Events, refs: W.Refs,
       amounts.set(e.billId, e.amount);
     }
     if (itself.includes(e.type)) return [];
-    const l = W.changeLine(e, refs, tense, { name, was, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
+    const l = W.changeLine(e, refs, tense, { name, was, again, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
     return l ? [l] : [];
   });
 }

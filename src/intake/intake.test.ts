@@ -192,7 +192,7 @@ describe("Intake: payment confirmations (3.7)", () => {
   it("an owner who is not a Claimant: nothing is created, and an admin sees the document", async () => {
     const id = arrives("mandark-not-a-claimant@lab.example.org", read({ grand_total: "10" }));
     expect(await handle(id)).toEqual({ kind: "parked", reason: "unknown_owner" });
-    expect(await notTaken(id)).toMatchObject([{ title: `Couldn't take in Paperless document #${id}`, text: expect.stringContaining("matches no one in Dues"), claimantId: null }]);
+    expect(await notTaken(id)).toMatchObject([{ title: `Couldn't add Paperless document #${id}`, text: expect.stringContaining("matches no one in Dues"), claimantId: null }]);
     expect(await notTaken(id)).toHaveLength(1); // the same document again is one item
     const ownerless = arrives(null, read({ grand_total: "10" }));
     expect(await handle(ownerless)).toEqual({ kind: "parked", reason: "no_owner" });
@@ -393,7 +393,7 @@ describe("Intake: what a reader leaves for review", () => {
     expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
     // The parked document is sent to Intake again, as paperless's webhook would, in the delete's own transaction.
     expect((ok(await books.execute(actor, { type: "DeleteExpense", expenseId: holder.expenseId })) as { jobs: readonly unknown[] }).jobs).toContainEqual({ name: "intake", data: { paperlessId: again, attempt: 1 } });
-    expect(await notTaken(again)).toMatchObject([{ title: "Waiting to be taken in", text: expect.stringContaining(`The expense holding bill ${reference}, the same file, was deleted`) }]);
+    expect(await notTaken(again)).toMatchObject([{ title: "Being added", text: expect.stringContaining(`The expense holding bill ${reference}, the same file, was deleted`) }]);
     const taken = await handle(again);
     if (taken.kind !== "logged") throw new Error(`expected it taken, got ${JSON.stringify(taken)}`);
     expect(await notTaken(again)).toEqual([]);
@@ -771,9 +771,9 @@ describe("Intake: the reader signed out (PR #56; owner H3, H4, 14 Dec 2026)", ()
     expect(await readerItems()).toHaveLength(1);
     await books.setReaderSignedOut(false); // the worker starts (dues-claude-login recreates it)
     expect(await readerItems()).toEqual([]);
-    expect(await notTaken(id)).toMatchObject([{ title: "Waiting to be read", text: `Paperless document #${id} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` }]); // no longer covered by the reader's item
+    expect(await notTaken(id)).toMatchObject([{ title: "Waiting to be read", text: `Paperless document #${id} is waiting for the bill reader; nothing to do, Dues adds it once it is read.` }]); // no longer covered by the reader's item
     await books.queueAwaitingReader(); // the sweep queues it
-    expect(await notTaken(id)).toMatchObject([{ title: "Waiting to be read", text: `Paperless document #${id} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` }]); // never the raw "queued"
+    expect(await notTaken(id)).toMatchObject([{ title: "Waiting to be read", text: `Paperless document #${id} is waiting for the bill reader; nothing to do, Dues adds it once it is read.` }]); // never the raw "queued"
   });
 
   it("a Claim form is never deferred for the reader: it is not read", async () => {
@@ -1372,8 +1372,8 @@ describe("Intake: a file too big to read (22 Dec 2026)", () => {
     expect(await problemOf(id)).toBe("too_big");
     expect(await notTaken(id)).toEqual([
       expect.objectContaining({
-        title: `Couldn't take in Paperless document #${id}`,
-        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't taken it in within a few minutes, whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js ${id}. This note goes once Dues takes it in.`,
+        title: `Couldn't add Paperless document #${id}`,
+        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js ${id}. This note goes once Dues adds it in.`,
       }),
     ]);
   });

@@ -241,6 +241,12 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
     run(command, title, at, el, () => {});
   };
   const sendIt = (el: HTMLElement) => step("send", { type: "SubmitClaim", claimId: view.id, submittedOn: view.today }, W.SENT.title, el);
+  /** Not yet: the question closes, nothing changes; focus stays on the button pressed. */
+  const notYet = (el: HTMLElement) => {
+    el.focus({ preventScroll: true }); // the block it closes may hold focus (Safari never focuses a pressed button)
+    if (ask?.at === "send") setAsk(null);
+    if (error?.at === "send") setError(null);
+  };
   const takeBack = (el: HTMLElement) => step("back", { type: "RecallClaim", claimId: view.id }, W.takeBackTitle(view.claimName ?? ""), el);
   const moneyIn = (el: HTMLElement) => step("money", { type: "MarkReimbursed", claimId: view.id, reimbursedOn: view.today, amount: view.total }, W.MONEY_BLOCK.button, el);
   /** What came, as typed, or null when it isn't an amount above nothing. */
@@ -409,11 +415,18 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
   /** "Did you send it?" and its button, which turns accent once the files are saved (or on a later visit). */
   const question = (accent: boolean) => (
     <>
-      <div className="sent">
-        <div className="lbl">{W.SENT.label}</div>
-        <button type="button" className={`btn ${accent ? "acc" : "out"}`} aria-expanded={ask?.at === "send"} onClick={(e) => sendIt(e.currentTarget)}>
-          {W.SENT.yes}
-        </button>
+      <div className="sent" role="group" aria-labelledby="sent-q">
+        <div className="lbl" id="sent-q">
+          {W.SENT.label}
+        </div>
+        <div className="yn">
+          <button type="button" className="btn out" onClick={(e) => notYet(e.currentTarget)}>
+            {W.SENT.notYet}
+          </button>
+          <button type="button" className={`btn ${accent ? "acc" : "out"}`} aria-expanded={ask?.at === "send"} onClick={(e) => sendIt(e.currentTarget)}>
+            {W.SENT.yes}
+          </button>
+        </div>
       </div>
       {slot("send")}
     </>

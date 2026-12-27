@@ -148,7 +148,7 @@ export const NEED = {
     ask: (name: string | null) => `Ask ${name ?? "them"} to confirm`,
     waiting: (name: string | null): Line => [`Waiting for ${name ? `${name}'s` : "their"} answer. ${NOTHING}`], // #41, #92
     mark: (): Line => ["You both have it, and neither of you has said who paid the other back."], // #42, said as what is wrong until Home has its buttons
-    shareOrPick: (): Line => ["More than two people have it, and nobody has said how much of it they paid."], // #90, said as what is wrong until Home has its buttons
+    shareOrPick: (count: number | null = null): Line => [heldByMany(count)], // #90 (word sheet B3, 27 Dec)
     both: (name: string | null): Line => [name ? `You and ${name} both say you paid the other back. One of you changes it.` : "You both say you paid the other back. One of you changes it."], // #44
     fix: (name: string | null): Line => [`${someone(name)} says they paid you back, but your payment has other bills on it. Move them to another payment first.`], // #45
     notOpen: (name: string | null): Line => [`${someone(name)} can't confirm it while your payment is closed or not confirmed.`], // #46
@@ -204,9 +204,9 @@ export const DONE = {
   cut: (amount: Money, ref: string | null): Line => ["Undo also takes ", amountPart(amount), " off what you claim with no bill", ...(ref ? [" on ", refPart(ref)] : []), ": later bills include it."],
   sameFile: (ref: string) => ({ title: "You sent this file twice", text: ["It is already bill ", refPart(ref), `, so Dues kept one. ${NOTHING}`] as Line }), // #61
   pickedOther: (name: string | null, ref: string, offDraft: boolean) => ({ title: `${someone(name)} claims bill ${ref}`, text: [`An admin chose ${name ?? "someone else"} to claim the whole bill.${offDraft ? " It came off your next claim." : ""} ${NOTHING}`] as Line }), // #62, #63
-  pickedYou: (by: string | null, ref: string, cleared: Money | null) => ({
+  pickedYou: (by: string | null, ref: string, cleared: Money | null, amount: Money | null = null) => ({
     title: `You claim all of bill ${ref}`, // #64
-    text: [`${by ? `${by} (admin)` : "An admin"} chose you to claim the whole bill.`, ...(cleared ? [" Your part of ", amountPart(cleared), " no longer counts."] : [])] as Line, // #65
+    text: [`${by ? `${by} (admin)` : "An admin"} chose you to claim the whole `, ...(amount ? [amountPart(amount), "."] : ["bill."]), ...(cleared ? [" Your part of ", amountPart(cleared), " no longer counts."] : [])] as Line, // #65
   }),
   pickEnded: (ref: string) => ({ title: `The admin's choice for ${ref} no longer stands`, text: ["Say how much you paid, or ask an admin to choose again."] as Line }), // #66
 };
@@ -220,7 +220,13 @@ export type ChangeEvent = Extract<Result, { ok: true }>["events"][number];
  * One event as a line, or null for the answer's own event. Ids are named by their Dues number where it is known.
  * logged: the event is a sheet's own new payment, so its only line is the Purpose it goes under, if any.
  */
-export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name?: string | null; logged?: boolean; was?: Money | null } = {}): Line | null {
+/** Word sheet B3 (27 Dec): a bill three or more people hold, by how many when known. */
+const MANY = ["Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
+export const heldByMany = (count: number | null) => `${(count && MANY[count - 3]) || "More than two"} people have this bill. Ask an admin to choose who claims it.`;
+/** A refund Dues now waits for (word sheet B9), here and on the payment's page. */
+export const refundAwaited = (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."];
+/** again: the amount a reopened bill waits for, when nothing later in the same step moves it (word sheet B9). */
+export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name?: string | null; logged?: boolean; was?: Money | null; again?: Money | null } = {}): Line | null {
   const B = (id: string): Part => (refs.bill(id) ? refPart(refs.bill(id)!) : "a bill");
   const E = (id: string | null | undefined): Part => (id && refs.expense(id) ? refPart(refs.expense(id)!) : "a payment");
   const line = (l: Part[]): Line => cap(l);
@@ -233,11 +239,16 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "PickedToClaim": {
       const amount = refs.billAmount?.(e.billId);
       const who = whose(e.expenseId) ?? "Someone";
-      const tail: Part[] = amount ? [", ", amountPart(amount), "."] : ["."];
-      return tense === "now" ? [`${who} claims the whole bill`, ...tail] : [`You chose ${who} to claim the whole bill`, ...tail]; // #52, #60
+      // word sheet B9 (27 Dec): the bill by its number; with none read, the whole bill by its amount
+      const tail: Part[] = refs.bill(e.billId) ? [" all of ", B(e.billId), "."] : [" the whole bill", ...(amount ? [", ", amountPart(amount)] : []), "."];
+      return tense === "now" ? [`${who} claims`, ...tail] : [`You chose ${who} to claim`, ...tail]; // #52, #60
     }
-    case "BillShareSet": // a part cleared (#53); a part said is its own page's to word
-      return e.share || !e.was ? line([E(e.expenseId), t(tense, " changes too.", " changed too.")]) : line([`${yours(e.expenseId)} part of `, amountPart(e.was), " no longer counts."]);
+    case "BillShareSet": { // a part cleared (#53); a part set (word sheet B9), all of the bill when it is the whole
+      if (!e.share) return e.was ? line([`${yours(e.expenseId)} part of `, amountPart(e.was), " no longer counts."]) : line([E(e.expenseId), t(tense, " changes too.", " changed too.")]);
+      const who = whose(e.expenseId);
+      if (refs.billAmount?.(e.billId)?.paise === e.share.paise) return [`${who ?? "You"} ${t(tense, "", "now ")}${who ? "claims" : "claim"} all of `, B(e.billId), "."];
+      return line([`${yours(e.expenseId)} part of `, B(e.billId), t(tense, " is ", " is now "), amountPart(e.share), "."]);
+    }
     case "BillPassedOver": return [`${whose(e.expenseId) ?? "Someone"} does not claim it.`]; // #55
     case "ClaimedOnSentLine": return [amountPart(e.amount), ` of it stays on a claim ${whose(e.expenseId) ?? "you"} already sent, claimed with no bill.`]; // #58
     case "DraftLineChanged": return line([B(e.billId), t(tense, ` on ${yours(e.expenseId)} next claim changes from `, ` on ${yours(e.expenseId)} next claim changed from `), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110; everyone: the person by name
@@ -247,7 +258,11 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       const tail: Part[] = by === null ? [amountPart(e.amount), " for its bill."] : [amountPart({ ...e.amount, paise: by }), e.type === "ExpectedBillReduced" ? " less." : " more."];
       return line([E(e.expenseId), t(tense, " waits for ", " now waits for "), ...tail]); // #111, #112
     }
-    case "ExpectedBillReopened": return line([E(e.expenseId), t(tense, " waits for its bill again.", " now waits for its bill again.")]); // #112
+    case "ExpectedBillReopened": return line([E(e.expenseId), t(tense, " waits for ", " now waits for "), ...(ctx.again ? [amountPart(ctx.again), " again."] : ["its bill again."])]); // #112; word sheet B9
+    case "RefundExpected": // claimed in full (O4): Dues does not wait for it, so the generic line stays
+      return e.reason === "partial" && e.claimAs === "full" ? line([E(e.expenseId), t(tense, " changes too.", " changed too.")]) : refundAwaited(e.amount, tense === "past");
+    case "PaymentLeftWithoutBill": // word sheet B8
+      return line([E(e.expenseId), t(tense, " keeps the ", " kept the "), amountPart(e.amount), ` ${whose(e.expenseId) ?? "you"} paid, now with no bill. Add a bill, or claim it with no bill.`]);
     case "BillCancelled": return line([B(e.billId), t(tense, " is cancelled.", " was cancelled.")]); // #114
     case "BillMoved": case "BillMovedFromDuplicate": return line([B(e.billId), t(tense, " moves to ", " moved to "), E(e.toExpenseId), "."]); // #117
     case "ExpenseClosed": return line([E(e.expenseId), t(tense, " is closed.", " was closed.")]); // #118

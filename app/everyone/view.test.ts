@@ -104,6 +104,18 @@ describe("7: words for another person", () => {
     expect(rows).toContain("Dexter has this bill too · Bill B-431, ₹2,100.00 from Sample Electronics. Mickey Mouse has not said how much of it they paid. ₹900.00 of the bill is left. It came off Mickey Mouse's next claim until this is sorted.");
   });
 
+  it("word sheet B3 and B7: how many have the bill when the holders are read, and the bill's amount in the parts line", () => {
+    const three = need({ rule: "link_as_payback", billId: "b-7", reference: "B-431", heldBy: "Dexter", next: "share_or_pick", pay, billAmount: rs(6000), choose: { chosen: null, holders: ["c-1", "c-2", "c-3"].map((c, i) => ({ billId: `b-${i}`, claimantId: c, name: c })) } });
+    const unread = need({ rule: "link_as_payback", billId: "b-8", reference: "B-432", heldBy: "Dexter", next: "share_or_pick", pay, billAmount: rs(6000) });
+    const much = need({ rule: "link_as_payback", billId: "b-9", reference: "B-433", heldBy: "Dexter", next: "shares_too_much", pay, billAmount: rs(6000) });
+    const said = everyoneView(raw([person("Mickey Mouse", { needs: [three, unread, much] })])).people[0]!.needs.map((n) => plain(n.text));
+    expect(said).toEqual([
+      "Bill B-431, ₹6,000.00 from Sample Electronics. Three people have this bill. Ask an admin to choose who claims it.",
+      "Bill B-432, ₹6,000.00 from Sample Electronics. More than two people have this bill. Ask an admin to choose who claims it.",
+      "Bill B-433, ₹6,000.00 from Sample Electronics. Their parts add up to more than the ₹6,000.00 bill.",
+    ]);
+  });
+
   it("keeps Home's order: questions, things to fix, late (longest first), waiting on someone", () => {
     const titles = v.people[0]!.needs.map((n) => n.title);
     expect(titles[0]).toBe("Did Dexter pay Mickey Mouse back?");
@@ -131,7 +143,7 @@ describe("states", () => {
         [
           { rule: "document_not_taken", title: "Same file as bill B-431", text: "Paperless document #415 is the same file…", paperlessId: 415, since: new Date("2026-12-22T05:00:00Z"), claimantId: null },
           { rule: "newer_file_kept", title: "Newer file for Mickey Mouse's bill B-418", text: "…", billId: "b-418", paperlessId: 420, claimantId: null },
-          { rule: "document_not_taken", title: "Couldn't take in Paperless document #412", text: "It has no owner in Paperless.", paperlessId: 412, since: new Date("2026-12-19T05:00:00Z"), claimantId: null },
+          { rule: "document_not_taken", title: "Couldn't add Paperless document #412", text: "It has no owner in Paperless.", paperlessId: 412, since: new Date("2026-12-19T05:00:00Z"), claimantId: null },
           { rule: "reader_signed_out", title: "The bill reader is signed out", text: "No documents are read…", claimantId: null },
         ] as Read["nobody"],
       ),
@@ -139,7 +151,7 @@ describe("states", () => {
     expect(v.empty).toBe(false);
     expect(v.nobody.map((d) => [d.title, d.since, d.low])).toEqual([
       ["The bill reader is signed out", null, true],
-      ["Couldn't take in Paperless document #412", "Since 19 Dec", false],
+      ["Couldn't add Paperless document #412", "Since 19 Dec", false],
       ["Same file as bill B-431", "Since 22 Dec", false],
       ["Newer file for Mickey Mouse's bill B-418", null, false],
     ]);
@@ -161,7 +173,7 @@ describe("the admin's two jobs (slice 3)", () => {
   });
 
   it("16 (row 16): only a document refused as a bill its owner already claimed offers 'It's a different bill'", () => {
-    const doc = (paperlessId: number, claimedBefore: boolean, adding = false) => ({ rule: "document_not_taken", title: `Couldn't take in Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), claimedBefore, adding, claimantId: null });
+    const doc = (paperlessId: number, claimedBefore: boolean, adding = false) => ({ rule: "document_not_taken", title: `Couldn't add Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), claimedBefore, adding, claimantId: null });
     const v = everyoneView(raw([mickey], [doc(41, true), doc(42, false), doc(43, true, true)] as Read["nobody"]));
     expect(v.nobody.map((d) => [d.different, d.adding])).toEqual([[41, false], [null, false], [null, true]]);
     // Books' sentence tells the admin to choose the button; once said, the button is gone, so the sentence goes too.

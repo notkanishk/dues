@@ -174,7 +174,7 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
       case "BillLeftOnClaim":
         return [W.PART2.leftOnClaim(refs.bill(e.billId), past)];
       case "ClaimedOnSentLine":
-        return [W.PART2.sentAlready(e.amount, refs.bill(e.billId), e.sentLine)];
+        return [W.PART2.sentAlready(e.amount, e.sentLine)];
       case "SharedBillReturned":
         return [W.PART2.sharedReturned(refs.bill(e.billId), past)];
       case "ExpenseLogged":

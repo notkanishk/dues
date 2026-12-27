@@ -1,7 +1,7 @@
 // Every string of the Everyone page and its looks (everyone spec 25 Dec, section 7, by row). Existing words are imported from
 // where they live; the rest are new and pending the owner's yes. Third person, by name: "you" is always the admin. Plain
 // words: "bill", never "invoice"; "choose", never "pick"; "part", never "share".
-import { amountPart, type Line, NOTHING, type Part, refPart } from "../_home/words";
+import { amountPart, heldByMany, type Line, NOTHING, type Part, refPart } from "../_home/words";
 import type { Money } from "@/src/money/money";
 
 export { DUES, ACCOUNT, SIGN_OUT, EVERYONE, NOTHING, FAILED, OFFLINE, GO_AHEAD, CANCEL, WAITING, READY, SENT, DAY, DAYS, BILL_MISSING, sentOn, sentFrom, hasItsBill, readyLine, lead } from "../_home/words";
@@ -48,13 +48,13 @@ export const NEED = {
     offer: (n: string, o: string | null) => `${n} paid ${someone(o)} back for it, and has not asked ${o ?? "them"} to confirm.`,
     waiting: (o: string | null) => `Waiting for ${o ? `${o}'s` : "their"} answer.`,
     mark: () => "Neither of them has said who paid the other back.",
-    shareOrPick: () => "More than two people have it, and nobody has said how much of it they paid.",
+    shareOrPick: (count: number | null) => heldByMany(count), // word sheet B3 (27 Dec): by how many, when the holders are read
     both: (n: string, o: string | null) => `${n} and ${someone(o)} both say they paid the other back.`,
     fix: (n: string, o: string | null) => `${someone(o)} says they paid ${n} back, but ${n}'s payment has other bills on it.`,
     notOpen: (n: string, o: string | null) => `${someone(o)} can't confirm it while ${n}'s payment is closed or not confirmed.`,
     picked: (n: string, o: string | null) => `An admin chose ${o ?? "someone else"} to claim it. ${n} does not claim it.`,
     sayShare: (n: string, left: Money | null): Part[] => [`${n} has not said how much of it they paid.`, ...(left ? [" ", amountPart(left), " of the bill is left."] : [])],
-    tooMuch: () => "Their parts add up to more than the bill.",
+    tooMuch: (bill: Money | null): Part[] => ["Their parts add up to more than the ", ...(bill ? [amountPart(bill), " bill."] : ["bill."])], // word sheet B7
     offDraft: (n: string) => ` It came off ${n}'s next claim until this is sorted.`,
   },
   mismatch: (n: string, amount: Money, payee: string | null) => ({

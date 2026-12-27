@@ -353,6 +353,26 @@ describe("Yes, I sent it", () => {
     expect(live(host)).toContain("Claim MS/1 is sent, waiting for money.");
     expect(host.querySelector("#files-h")).toBeNull();
   });
+  it("word sheet B6: Did you send it? Yes / Not yet; Not yet closes the question and changes nothing", async () => {
+    expect([W.SENT.label, W.SENT.yes, W.SENT.notYet]).toEqual(["Did you send it?", "Yes", "Not yet"]);
+    const host = await mount(view());
+    await makeFiles(host);
+    const group = host.querySelector<HTMLElement>("#s2 [role=group]")!;
+    expect(host.querySelector(`#${group.getAttribute("aria-labelledby")}`)!.textContent).toBe(W.SENT.label);
+    answers.push({ ok: true, state: "preview", lines: sentLines, fingerprint: "fp" });
+    const before = calls.length;
+    const notYet = button(host, W.SENT.notYet)!;
+    const box = notYet.getBoundingClientRect();
+    await click(button(host, W.SENT.yes)!);
+    expect(host.querySelector('[data-at="send"]')).not.toBeNull();
+    await click(notYet);
+    expect(host.querySelector('[data-at="send"]')).toBeNull();
+    expect(calls.length - before).toBe(1); // the preview only: nothing sent
+    expect(document.activeElement).toBe(notYet);
+    expect(notYet.getBoundingClientRect()).toEqual(box);
+    await click(notYet); // with the question closed it changes nothing either
+    expect(calls.length - before).toBe(1);
+  });
   it("a later visit (named, no files made on this one): step 1 is next with the accent Make the files; no Yes, I sent it until the files are made", async () => {
     const host = await mount({ ...view(), claimName: "MS/1" });
     const s1 = host.querySelector("#s1")!;

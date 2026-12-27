@@ -3,6 +3,7 @@ import { bounds, segments } from "./tube";
 import { type ExpenseRead, homeView, type Item, needsCount, type NoticeRead, type Raw, UNDO_COMMANDS } from "./view";
 import { toCheckIn } from "@/src/books/reminders";
 import * as W from "./words";
+import { changesBeyond } from "./act";
 
 // Home spec tests 1, 2, 6, 7 (at three and four), 8, 9 and 15, on Home as data. Fictional people, shops and money.
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
@@ -123,6 +124,58 @@ describe("words", () => {
     const line = { type: "DraftLineChanged", billId: "b-1", expenseId: "e-1", claimId: "c-1", from: rs(2500), to: rs(6000) } as const;
     expect(W.plain(W.changeLine(line, refs, "now")!)).toBe("B-12 on your next claim changes from ₹2,500.00 to ₹6,000.00.");
     expect(W.plain(W.changeLine(line, refs, "past")!)).toBe("B-12 on your next claim changed from ₹2,500.00 to ₹6,000.00.");
+  });
+});
+
+// Word sheet 22 Dec (owner: all yes, 27 Dec): B3, B4, B8 and B9 lines Home now says in full, where the read gives the data.
+describe("word sheet 22 Dec on Home", () => {
+  const refs = { bill: () => "B-12", expense: () => "E-12", purpose: () => null, whose: () => null, billAmount: () => rs(6000) };
+  it("B3: a bill three or more people have says how many, else more than two, and the next step", () => {
+    expect(W.heldByMany(3)).toBe("Three people have this bill. Ask an admin to choose who claims it.");
+    expect(W.heldByMany(4)).toBe("Four people have this bill. Ask an admin to choose who claims it.");
+    expect(W.heldByMany(null)).toBe("More than two people have this bill. Ask an admin to choose who claims it.");
+    const pick = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-6", heldBy: "Dexter", next: "share_or_pick" });
+    expect(W.plain(homeView(raw([pick])).needs[0]!.text)).toBe("More than two people have this bill. Ask an admin to choose who claims it.");
+  });
+  it("B9: an order waits for a bill's amount again, when nothing later in the step moves it", () => {
+    const again = { type: "ExpectedBillReopened", billId: "b-1", expenseId: "e-1" } as const;
+    expect(W.plain(W.changeLine(again, refs, "now", { again: rs(50) })!)).toBe("E-12 waits for ₹50.00 again.");
+    expect(W.plain(W.changeLine(again, refs, "past", { again: rs(50) })!)).toBe("E-12 now waits for ₹50.00 again.");
+    expect(W.plain(W.changeLine(again, refs, "now")!)).toBe("E-12 waits for its bill again.");
+    const at = refs.billAmount;
+    expect(changesBeyond({ type: "UndoCloseOrder", billId: "b-1" } as never, [again], { ...refs, billAmount: () => rs(50) }, "now").map(W.plain)).toEqual(["E-12 waits for ₹50.00 again."]);
+    // a later move of the same bill says the amount itself: the reopen keeps its plain words
+    const up = { type: "ExpectedBillIncreased", billId: "b-1", expenseId: "e-1", amount: rs(50) } as const;
+    expect(changesBeyond({ type: "MoveBill", billId: "b-9" } as never, [again, up], { ...refs, billAmount: at }, "now").map(W.plain)).toEqual(["E-12 waits for its bill again.", "E-12 waits for ₹50.00 more."]);
+  });
+  it("B9: your part set, by its bill; all of it when it is the whole bill", () => {
+    const set = (paise: number) => ({ type: "BillShareSet", billId: "b-1", expenseId: "e-1", share: { paise, currency: "INR" }, was: null }) as never;
+    expect(W.plain(W.changeLine(set(200000), refs, "now")!)).toBe("Your part of B-12 is ₹2,000.00.");
+    expect(W.plain(W.changeLine(set(200000), refs, "past")!)).toBe("Your part of B-12 is now ₹2,000.00.");
+    expect(W.plain(W.changeLine(set(600000), refs, "now")!)).toBe("You claim all of B-12.");
+    expect(W.plain(W.changeLine(set(200000), { ...refs, whose: () => "Dexter" }, "now")!)).toBe("Dexter's part of B-12 is ₹2,000.00.");
+    expect(W.plain(W.changeLine(set(600000), { ...refs, whose: () => "Dexter" }, "now")!)).toBe("Dexter claims all of B-12.");
+  });
+  it("B9: an admin's choice names the bill", () => {
+    const picked = { type: "PickedToClaim", billId: "b-1", expenseId: "e-1" } as const;
+    const named = { ...refs, whose: () => "Dexter" };
+    expect(W.plain(W.changeLine(picked, named, "now")!)).toBe("Dexter claims all of B-12.");
+    expect(W.plain(W.changeLine(picked, named, "past")!)).toBe("You chose Dexter to claim all of B-12.");
+  });
+  it("B9 and B8: a refund waited for, and money left with no bill, are said, never 'changes too'", () => {
+    const refund = { type: "RefundExpected", refundId: "r-1", expenseId: "e-1", billId: "b-1", amount: rs(870), reason: "returned" } as const;
+    expect(W.plain(W.changeLine(refund, refs, "now")!)).toBe("Dues waits for a ₹870.00 refund.");
+    expect(W.plain(W.changeLine(refund, refs, "past")!)).toBe("Dues now waits for a ₹870.00 refund.");
+    const left = { type: "PaymentLeftWithoutBill", expenseId: "e-1", amount: rs(870) } as const;
+    expect(W.plain(W.changeLine(left, refs, "now")!)).toBe("E-12 keeps the ₹870.00 you paid, now with no bill. Add a bill, or claim it with no bill.");
+    expect(W.plain(W.changeLine(left, refs, "past")!)).toBe("E-12 kept the ₹870.00 you paid, now with no bill. Add a bill, or claim it with no bill.");
+  });
+  it("B4: you claim the whole bill, by its amount when Home has read it", () => {
+    const n = { notice: "picked_you", title: "You claim this bill", billId: "b-1", expenseId: "e-1", reference: "B-12", pickedBy: "Mickey" } as unknown as NoticeRead;
+    const withBill = new Map([["e-1", expense("e-1", "E-1", { bills: [{ id: "b-1", amount: rs(6000) }] } as never)]]);
+    const [d] = homeView(raw([], { notices: [n], expenses: withBill })).done;
+    expect([d!.title, d!.text.map(W.plain)]).toEqual(["You claim all of bill B-12", ["Mickey (admin) chose you to claim the whole ₹6,000.00."]]);
+    expect(homeView(raw([], { notices: [n] })).done[0]!.text.map(W.plain)).toEqual(["Mickey (admin) chose you to claim the whole bill."]);
   });
 });
 

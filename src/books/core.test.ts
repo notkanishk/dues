@@ -5097,7 +5097,7 @@ describe("Money answers, 15 Dec 2026", () => {
 
     it("the ₹400.00 invoice joins the Order and claims ₹100.00, saying it covers the ₹300.00 sent; the ₹300.00 stays as sent", () => {
       const { slice } = arrives(40000);
-      expect(claimable(slice.expenses["e-1"]!, "i-1")).toEqual({ amount: rupees(10000), remark: "Bill ₹400.00; ₹300.00 already claimed without a bill" });
+      expect(claimable(slice.expenses["e-1"]!, "i-1")).toEqual({ amount: rupees(10000), remark: "Bill ₹400.00; ₹300.00 claimed earlier without a bill" });
       expect(claimable(slice.expenses["e-1"]!, "n-1").amount).toEqual(rupees(30000));
       expect(fileBlock(slice, "i-1")).toBeNull();
       // Bills ₹1,100.00 against a ₹1,000.00 Payment: the higher is claimed, once; ₹100.00 shows as a Mismatch.
@@ -5230,8 +5230,8 @@ describe("Money answers, 15 Dec 2026", () => {
       const first = send(leftoverOrder(100000, 70000), ["b-2", "n-1"], "c-1").slice;
       const slice = arrive(arrive(first, 5000, "j-1"), 40000, "k-1");
       const e = slice.expenses["e-1"]!;
-      expect(claimable(e, "j-1")).toEqual({ amount: rupees(0), remark: "Bill ₹50.00; ₹50.00 already claimed without a bill" });
-      expect(claimable(e, "k-1")).toEqual({ amount: rupees(15000), remark: "Bill ₹400.00; ₹250.00 already claimed without a bill" });
+      expect(claimable(e, "j-1")).toEqual({ amount: rupees(0), remark: "Bill ₹50.00; ₹50.00 claimed earlier without a bill" });
+      expect(claimable(e, "k-1")).toEqual({ amount: rupees(15000), remark: "Bill ₹400.00; ₹250.00 claimed earlier without a bill" });
       expect(fileBlock(slice, "j-1")).toEqual({ reason: "over_payment", expenseId: "e-1", billIds: ["j-1"] });
       expect(fileBlock(slice, "k-1")).toBeNull();
       // ₹700.00 + ₹50.00 + ₹400.00 in bills: ₹1,150.00 claimed in all once the ₹150.00 is sent.
@@ -5327,7 +5327,7 @@ describe("Money answers, 15 Dec 2026", () => {
       it("N17: the unsent ₹50.00 bill corrected to ₹500.00 claims ₹450.00: only ₹50.00 of the ₹300.00 is left once the ₹250.00 the ₹400.00 was sent less comes off; ₹1,600.00 in bills claimed once", () => {
         const { decision, slice } = run(jUnsentKSent(), { type: "CorrectBill", billId: "j-1", amount: rupees(50000) });
         expect(decision.ok).toBe(true);
-        expect(claimable(slice.expenses["e-1"]!, "j-1")).toEqual({ amount: rupees(45000), remark: "Bill ₹500.00; ₹50.00 already claimed without a bill" });
+        expect(claimable(slice.expenses["e-1"]!, "j-1")).toEqual({ amount: rupees(45000), remark: "Bill ₹500.00; ₹50.00 claimed earlier without a bill" });
         expect(claimView(slice, "c-2")!.total).toEqual(rupees(15000));
         expect(claimed(slice, "e-1")).toBe(160000); // ₹700.00 + ₹300.00 + ₹150.00 + ₹450.00 = ₹700.00 + ₹500.00 + ₹400.00
       });
@@ -5344,7 +5344,7 @@ describe("Money answers, 15 Dec 2026", () => {
         expect(claimable(slice.expenses["e-1"]!, "m-1").amount).toEqual(rupees(10000));
         const { decision, slice: after } = run(slice, { type: "MoveBill", billId: "j-1", toExpenseId: "e-5" });
         expect(decision.ok && decision.events.map((e) => e.type)).not.toContain("SentLineDiffers");
-        expect(claimable(after.expenses["e-1"]!, "m-1")).toEqual({ amount: rupees(5000), remark: "Bill ₹100.00; ₹50.00 already claimed without a bill" });
+        expect(claimable(after.expenses["e-1"]!, "m-1")).toEqual({ amount: rupees(5000), remark: "Bill ₹100.00; ₹50.00 claimed earlier without a bill" });
         expect(claimView(after, "c-2")!.total).toEqual(rupees(15000));
         expect(claimed(after, "e-1")).toBe(120000); // ₹700.00 + ₹400.00 + ₹100.00 in bills, each claimed once
       });
@@ -5865,7 +5865,7 @@ describe("Money answers, 15 Dec 2026", () => {
 
     it("(a) ₹4,000.00 sent without a bill, then Mickey's ₹3,000.00 share of the ₹6,000.00 bill: it adds nothing, never a line below ₹0.00; the ₹5,000.00 Payment is claimed once", () => {
       const slice = sharedOnOrder({ paise: 500000, billed: 100000, share: 300000 });
-      expect(line(slice, "i-1")).toEqual({ amount: rupees(0), remark: "Part of bill ₹6,000.00; ₹3,000.00 already claimed without a bill" });
+      expect(line(slice, "i-1")).toEqual({ amount: rupees(0), remark: "Part of bill ₹6,000.00; ₹3,000.00 claimed earlier without a bill" });
       expect(claimed(slice, "e-1")).toBe(500000);
       expect(openOf(slice, "e-1")).toEqual(rupees(0));
       // Nothing more to claim: filing it would be that money again.
@@ -5874,7 +5874,7 @@ describe("Money answers, 15 Dec 2026", () => {
 
     it("(a) ₹2,000.00 sent without a bill on a ₹3,000.00 Order, then a ₹3,000.00 share: the bill claims ₹1,000.00, never more than the share; the higher of Payment and own bills (₹4,000.00) is claimed once", () => {
       const slice = sharedOnOrder({ paise: 300000, billed: 100000, share: 300000 });
-      expect(line(slice, "i-1")).toEqual({ amount: rupees(100000), remark: "Part of bill ₹6,000.00; ₹2,000.00 already claimed without a bill" });
+      expect(line(slice, "i-1")).toEqual({ amount: rupees(100000), remark: "Part of bill ₹6,000.00; ₹2,000.00 claimed earlier without a bill" });
       expect(claimed(slice, "e-1")).toBe(400000);
     });
 
@@ -5932,7 +5932,7 @@ describe("Money answers, 15 Dec 2026", () => {
         { type: "BillPassedOver", billId: "x-9", expenseId: "e-d", pickedBillId: "i-1" },
         { type: "DraftLineChanged", billId: "i-1", expenseId: "e-1", claimId: "c-2", from: rupees(0), to: rupees(200000) },
       ]);
-      expect(line(after, "i-1")).toEqual({ amount: rupees(200000), remark: "Bill ₹6,000.00; ₹4,000.00 already claimed without a bill" });
+      expect(line(after, "i-1")).toEqual({ amount: rupees(200000), remark: "Bill ₹6,000.00; ₹4,000.00 claimed earlier without a bill" });
       // ₹1,000.00 + ₹4,000.00 sent and ₹2,000.00: the ₹1,000.00 bill and the whole ₹6,000.00 bill, each once.
       expect(claimed(after, "e-1")).toBe(700000);
     });

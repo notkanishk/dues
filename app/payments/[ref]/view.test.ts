@@ -23,6 +23,21 @@ const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): R
 const status = (e: ExpenseRead, toCheck: string[] = []) => paymentView(raw(e, toCheck)).status;
 const bills = (e: ExpenseRead, toCheck: string[] = []) => paymentView(raw(e, toCheck)).rows.filter((r): r is BillRow => r.kind === "bill");
 
+describe("word sheet 22 Dec on a payment (owner: all yes, 27 Dec)", () => {
+  it("B2: a bill on a sent claim says so", () => {
+    const [b] = bills(expense({ bills: [bill("431", { status: "claimed" })] }));
+    expect(b!.state).toBe("On a sent claim.");
+  });
+  it("Q4: Don't claim it on a bill the sent money with no bill included: this bill, and nothing for you to do", async () => {
+    const W = await import("./words");
+    expect(HW.plain(W.PART2.sentAlready(rs(50), rs(300)))).toBe("₹50.00 of this bill already went to the university inside the ₹300.00 you sent with no bill. Nothing for you to do.");
+  });
+  it("B9: a refund Dues waits for is Home's own line", async () => {
+    const W = await import("./words");
+    expect(W.PART2.refundExpected(rs(870), true)).toEqual(HW.refundAwaited(rs(870), true));
+  });
+});
+
 describe("the status", () => {
   it("1: picks the first true row: closed, settled, a bill to check, mismatch, refund, waiting, ready, on a claim", () => {
     const toCheck = [bill("436", { confirmed: false })];
@@ -35,7 +50,7 @@ describe("the status", () => {
     expect(status(expense({ reason: { code: "bill_missing" } })).title).toBe("Needs a bill");
     expect(status(expense({ reason: { code: "awaiting_goods" } })).title).toBe("Not arrived yet");
     expect(status(expense()).title).toBe("Ready to claim");
-    expect(status(expense({ reason: { code: "in_claim" } })).title).toBe("On a claim");
+    expect(status(expense({ reason: { code: "in_claim" } })).title).toBe("On a claim, waiting for money"); // word sheet B2
   });
 
   it("settled with every bill cancelled and the refund back: the university paid nothing, so it never says it did (brief 23 Dec)", () => {

@@ -3698,7 +3698,7 @@ export const moneyWords = {
   /** The claim remark of a bill a line Claimed without a bill already claims part of (N17). */
   coverRemark: (bill: Money, covered: Money) => `Bill ${formatRupees(bill)}; ${moneyWords.claimedWithoutBill(covered)}`,
   /** The part of a bill a line Claimed without a bill already claims (N17): said alone beside "Part of bill" (N18). */
-  claimedWithoutBill: (covered: Money) => `${formatRupees(covered)} already claimed without a bill`,
+  claimedWithoutBill: (covered: Money) => `${formatRupees(covered)} claimed earlier without a bill`,
   /** ClaimedOnSentLine: "Don't claim it" on a bill the sent line covers (P15). */
   claimedOnSentLine: (e: { readonly amount: Money; readonly sentLine: Money }) => `${formatRupees(e.amount)} of this bill was already claimed on the ${formatRupees(e.sentLine)} sent`,
   /**

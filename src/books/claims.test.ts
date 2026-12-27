@@ -1359,7 +1359,7 @@ describe("Money answers, 15 Dec 2026", () => {
     const added = ok(await books.execute(intake(mickey), { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read, billKind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}` })).events[0];
     if (added?.type !== "BillAdded" || added.expenseId !== order.expenseId) throw new Error(`expected the invoice on the Order, got ${JSON.stringify(added)}`);
     const page = await books.order(mickey, order.expenseId);
-    expect(page).toMatchObject({ ok: true, order: { openAmount: rupees(-10000), bills: expect.arrayContaining([expect.objectContaining({ id: added.billId, amount: rupees(40000), claimable: rupees(10000), claimRemark: "Bill ₹400.00; ₹300.00 already claimed without a bill" })]) } });
+    expect(page).toMatchObject({ ok: true, order: { openAmount: rupees(-10000), bills: expect.arrayContaining([expect.objectContaining({ id: added.billId, amount: rupees(40000), claimable: rupees(10000), claimRemark: "Bill ₹400.00; ₹300.00 claimed earlier without a bill" })]) } });
     const claimId = await sentClaim(mickey, added.billId);
     expect(await books.claim(mickey, claimId)).toMatchObject({ ok: true, claim: { lines: [{ billId: added.billId, amount: rupees(10000) }] } });
     expect((await expenseOf(mickey, order.expenseId)).bills.find((b) => b.id === order.leftoverId)).toMatchObject({ claimable: rupees(30000), status: "claimed" });

@@ -102,8 +102,8 @@ export async function resendIntake(books: { documentTaken(paperlessId: number): 
   const doc = `Paperless document #${paperlessId}`;
   if (await books.documentTaken(paperlessId)) return { sent: false, message: `${doc} is already in Dues, so nothing was sent.` };
   if ((await books.documentProblem(paperlessId)) === null) return { sent: false, message: `Dues has no note on ${doc}, so nothing was sent. Check the number: it is the one in the admin's item.` };
-  if ((await sendIntake(boss, paperlessId)) === null) return { sent: false, message: `${doc} is already waiting to be taken in, so nothing more was sent.` };
-  return { sent: true, message: `${doc} is sent to Dues again; the worker takes it in shortly.` };
+  if ((await sendIntake(boss, paperlessId)) === null) return { sent: false, message: `${doc} is already being added, so nothing more was sent.` };
+  return { sent: true, message: `${doc} is sent to Dues again; the worker adds it shortly.` };
 }
 
 /** The header paperless's webhook workflow sends the shared secret in (task 3.13 sets it up). */

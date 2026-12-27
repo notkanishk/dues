@@ -17,16 +17,16 @@ describe("the five bills at rest", () => {
     const b = bills[0];
     expect(stops(b, { bills })).toEqual([]);
     expect(primaryInfo(b, { bills }, { focus: "confirm", locating: null, done: false }).label).toBe("Confirm bill · ₹18,643.42");
-    expect(evText(b, bills)).toBe("On the page · equals Payment 14 Nov, UPI");
+    expect(evText(b, bills)).toBe("On the page · same as you paid 14 Nov, UPI");
     expect(payRel(b, bills).k).toBe("eq");
   });
-  it("B-432: a stop on the date; Take 1", async () => {
+  it("B-432: a stop on the date; Use 1", async () => {
     const bills = await batch();
     const b = bills[1];
     expect(stops(b, { bills })).toEqual(["date"]);
     expect(isStop(b, "gstin", { bills })).toBe(false); // optional, nothing read
     expect(stateText(b, "date", bills)).toBe("Check this");
-    expect(primaryInfo(b, { bills }, { focus: "date", locating: null, done: false }).label).toBe("Take 1 · 6 Nov 2026");
+    expect(primaryInfo(b, { bills }, { focus: "date", locating: null, done: false }).label).toBe("Use 1 · 6 Nov 2026");
   });
   it("B-433: no position for its total (no location words, item 8), and paid more (S4): its own stop first", async () => {
     const bills = await batch();
@@ -36,11 +36,11 @@ describe("the five bills at rest", () => {
     expect(stops(b, { bills })).toEqual(["total", "date"]);
     expect(primaryInfo(b, { bills }, { focus: "total", locating: null, done: false }).label).toBe("Confirm total · ₹1,150.00");
   });
-  it("B-434 and B-435: part of Payment", async () => {
+  it("B-434 and B-435: part of what you paid", async () => {
     const bills = await batch();
-    expect(evText(bills[3], bills)).toBe("On the page · part of Payment");
-    expect(evText(bills[4], bills)).toBe("On the page · part of Payment");
-    expect(primaryInfo(bills[4], { bills }, { focus: "billNo", locating: null, done: false }).label).toBe("Take 1 · DRS-2611-0419");
+    expect(evText(bills[3], bills)).toBe("On the page · part of what you paid");
+    expect(evText(bills[4], bills)).toBe("On the page · part of what you paid");
+    expect(primaryInfo(bills[4], { bills }, { focus: "billNo", locating: null, done: false }).label).toBe("Use 1 · DRS-2611-0419");
   });
   it("an open choice is a stop, and the primary uses the page value", async () => {
     const bills = await batch();
@@ -123,7 +123,7 @@ describe("S4: paid more than the bill, in words", () => {
     expect(stops(b, { bills })).toEqual([]);
     expect(arrival(b, { bills })).toBe("Bill B-431, ready to confirm");
     expect(markName(b, bills)).toBe("B-431, to review");
-    expect(primaryInfo(b, { bills }, ui("confirm"))).toEqual({ label: "Confirm bill · ₹350.00 · ≠ Payment" });
+    expect(primaryInfo(b, { bills }, ui("confirm"))).toEqual({ label: "Confirm bill · ₹350.00 · not what you paid" });
   });
   it("confirmed: the second line says it plainly", async () => {
     const { confirmedSecond } = await import("./text");
@@ -143,7 +143,58 @@ describe("S4: paid more than the bill, in words", () => {
 describe("a real Payment with no method recorded (23 Dec)", () => {
   it("says only its day: no dangling comma or separator", async () => {
     const W = await import("./words");
-    expect(W.equalsPayment("14 Dec", "")).toBe("equals Payment 14 Dec");
-    expect(W.payLine("₹1,180.00", "14 Dec 2026", "")).toBe(`Payment${W.J}₹1,180.00${W.J}14 Dec 2026`);
+    expect(W.equalsPayment("14 Dec", "")).toBe("same as you paid 14 Dec");
+    expect(W.payLine("₹1,180.00", "14 Dec 2026", "")).toBe(`Paid ₹1,180.00${W.J}14 Dec 2026`);
+  });
+});
+
+// Word sheet 22 Dec, B10 (owner: all yes, 27 Dec): bill review's plainer words, each pinned where it is built.
+describe("word sheet B10: what you paid, plainly", () => {
+  it("names the Payment as what you paid, never \"Payment\" as a noun", async () => {
+    const W = await import("./words");
+    expect(W.STATE.conflict).toBe("Not what you paid");
+    expect(W.NOTE.part).toBe("part of what you paid");
+    expect(W.daysFrom(12)).toBe("12 days from when you paid");
+    expect(W.differsBy("₹1,180.00", W.gap("₹30.00", true))).toBe("₹30.00 less than the ₹1,180.00 you paid");
+    expect(W.notPayment("₹10,000.00")).toBe("not the ₹10,000.00 you paid");
+    expect(W.PRIMARY.bill(false, "₹1,150.00", true)).toBe("Confirm bill · ₹1,150.00 · not what you paid");
+    expect(W.PRIMARY.take("₹1,180.00")).toBe("Use 1 · ₹1,180.00");
+    expect(W.payLine("₹1,180.00", "14 Nov", "UPI")).toBe("Paid ₹1,180.00 · 14 Nov · UPI");
+    expect(W.ARIA.payDiff("₹1,180.00", "₹30.00 less")).toBe("not what you paid ₹1,180.00 · ₹30.00 less");
+  });
+  it("says what Dues read, not what a reader said", async () => {
+    const W = await import("./words");
+    expect(W.STATUS.marked).toBe("Marked on the page. The value is unchanged.");
+    expect(W.STATUS.disagree).toBe("The page says something else here. The value is unchanged.");
+    expect(W.STATUS.locked).toBe("This bill is on a claim you’ve sent. Nothing for you to do.");
+    expect(W.NO_TEXT_CHIP).toBe("Dues can’t read text here.");
+    expect(W.caption.noText("total", false)).toMatch(/^Dues can’t read text here\. /);
+    const p = W.pageSays("₹1,180.00", "₹1,130.00");
+    expect(p.a + p.page + p.b + p.reader).toBe("Page says ₹1,180.00 · Dues read ₹1,130.00");
+    expect(W.KEEP_READER).toBe("Keep what Dues read");
+  });
+  it("an undone reopen is said as going back to review", async () => {
+    const W = await import("./words");
+    expect(W.undone(W.stepName({ kind: "reopen", ref: "B-432" } as Parameters<typeof W.stepName>[0]))).toBe("Undone: back to review, B-432");
+  });
+  it("bills in one file are bills", async () => {
+    const W = await import("./words");
+    expect(W.INVOICES).toBe("Bills in this file");
+    expect(W.invoiceChip(1, 2, "p.1")).toBe("Bill 1 of 2 · p.1");
+  });
+  it("the end says what is not what you paid, and the next step in Home's phrase", async () => {
+    const W = await import("./words");
+    expect(W.END.differs(2, "B-1, B-4")).toBe("2 aren’t what you paid: B-1, B-4");
+    expect(W.END.differs(1, "B-1")).toBe("1 isn’t what you paid: B-1");
+    expect(W.END.claim).toBe("Prepare claim");
+    expect(W.END.ready(2)).toBe("2 bills are ready to claim");
+    expect(W.END.ready(1)).toBe("1 bill is ready to claim");
+  });
+  it("the keys dialog in plain words", async () => {
+    const W = await import("./words");
+    const row = (k: string) => W.KEY_ROWS.find(([key]) => key === k)?.[1];
+    expect(row("1 2 3")).toBe("Use a numbered value");
+    expect(row("Z")).toBe("Whole page / zoom to the field");
+    expect(row("Esc")).toBe("Cancel edit, stop pointing, zoom out");
   });
 });

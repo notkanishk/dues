@@ -1359,11 +1359,11 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${
   // It ends when a smaller file is taken in: one added to this document as a new version is downloaded (the newest) and
   // read on the next call, which Paperless makes by itself once its "Document Updated" trigger is on (owner P4).
   too_big: (id, name) =>
-    `Its file is over ${MAX_MB} MB, the most Dues reads, so Dues didn't read it. ${name ?? "Its owner"} adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't taken it in within a few minutes, ${resend(id)}. This note goes once Dues takes it in.`,
+    `Its file is over ${MAX_MB} MB, the most Dues reads, so Dues didn't read it. ${name ?? "Its owner"} adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, ${resend(id)}. This note goes once Dues adds it.`,
   paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${resend(id)}`,
   // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>
-    `Dues hit an error taking it in, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} ${id} why, fixes its cause, then sends it again with: ${RESEND_COMMAND} ${id}`,
+    `Dues hit an error adding it, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} ${id} why, fixes its cause, then sends it again with: ${RESEND_COMMAND} ${id}`,
   // isPayment refused what was read. ponytail: Intake passes only a rupee total above zero (valuesOf, parseRupees), so
   // these come only if that changes; a second read that differs logs the bill with its amount blank, for its owner.
   "validation: amount": BAD_AMOUNT,
@@ -1440,16 +1440,16 @@ const CLAIMED_BEFORE: DocumentReason = "blocked_duplicate: ledger";
  */
 export function documentNote({ paperlessId, reason, heldBy, name = null }: { paperlessId: number; reason: string; heldBy: { reference: string; released: boolean } | null; name?: string | null }) {
   const doc = `Paperless document #${paperlessId}`;
-  if (reason === SIGNED_OUT || reason === QUEUED) return { title: WAITING_TO_BE_READ, text: `${doc} is waiting for the bill reader; nothing to do, Dues takes it in once it is read.` };
+  if (reason === SIGNED_OUT || reason === QUEUED) return { title: WAITING_TO_BE_READ, text: `${doc} is waiting for the bill reader; nothing to do, Dues adds it once it is read.` };
   // DeleteExpense queued its intake job (core.ts "held no longer"): the document is taken on that job. Until then the delete
   // can be undone (UndoDeleteExpense), and the file is held again.
   if (heldBy?.released)
-    return { title: "Waiting to be taken in", text: `The expense holding bill ${heldBy.reference}, the same file, was deleted (its owner can still undo that), so Dues is taking ${doc} in now; nothing to do.` };
+    return { title: "Being added", text: `The expense holding bill ${heldBy.reference}, the same file, was deleted (its owner can still undo that), so Dues is adding ${doc} now; nothing to do.` };
   if (heldBy) return { title: `Same file as bill ${heldBy.reference}`, text: `${doc} is the same file as bill ${heldBy.reference}, already in Dues, so it wasn't added twice; nothing to do, its owner was told in Dues.` };
   if (reason === NAMED_NOT_MINE)
     return { title: `Check ${doc}`, text: "Dues took it in, but its Expense ID field names no expense of its owner's, so Dues ignored that field and matched it as usual; check it went to the right expense." };
-  const words = Object.hasOwn(DOCUMENT_WORDS, reason) ? DOCUMENT_WORDS[reason as keyof typeof DOCUMENT_WORDS](paperlessId, name) : `Dues couldn't take it in: ${WHOEVER_RUNS_DUES} looks into it.`;
-  return { title: `Couldn't take in ${doc}`, text: words };
+  const words = Object.hasOwn(DOCUMENT_WORDS, reason) ? DOCUMENT_WORDS[reason as keyof typeof DOCUMENT_WORDS](paperlessId, name) : `Dues couldn't add it: ${WHOEVER_RUNS_DUES} looks into it.`;
+  return { title: `Couldn't add ${doc}`, text: words };
 }
 
 /**

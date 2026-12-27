@@ -253,7 +253,7 @@ function groupLabel(v: FieldView, k: FieldKey) {
   const t = f.candidates && !f.confirmed ? W.ARIA.chooseCandidates : (valueText(v.b, k) ?? W.ARIA.nothingRead);
   const r = k === "total" && conflict(v.b, k, v.ctx.bills) ? payRel(v.b, v.ctx.bills) : null;
   const pay = r?.k === "diff" ? W.ARIA.payDiff(formatRupees(v.b.payment.amount), W.gap(formatRupees(r.by), r.less)) : k === "total" ? gapWords(v.b, v.ctx.bills, "spoken") : "";
-  // the gap line says "differs from Payment" itself, so the state words do not say it again
+  // the gap line says "not what you paid" itself, so the state words do not say it again
   const state = pay && disp(v.b, k, v.ctx.bills) === "conflict" ? "" : stateText(v.b, k, v.ctx.bills);
   return [W.NAMES[k], t, state, pay, k === "total" && overWords(v.b)].filter(Boolean).join(", ");
 }

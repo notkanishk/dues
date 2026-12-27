@@ -15,7 +15,7 @@ export const dayMonth = (iso: string) => {
   return `${d} ${MONTHS[m - 1]}`;
 };
 
-/** How the total stands to the Payment, in words: "part of Payment", "equals Payment 14 Nov, UPI", "≠ Payment ₹1,180.00 · ₹30.00 less". */
+/** How the total stands to the Payment, in words: "part of what you paid", "same as you paid 14 Nov, UPI", "₹30.00 less than the ₹1,180.00 you paid". */
 export function payText(b: ReviewBill, bills: readonly ReviewBill[]): string {
   const r = payRel(b, bills);
   if (r.k === "part") return W.NOTE.part;
