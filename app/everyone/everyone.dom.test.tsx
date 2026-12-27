@@ -130,6 +130,34 @@ describe("the Everyone page", () => {
       expect(host.querySelector("[data-choose]")).toBeNull();
     });
 
+    it("ES15: a chosen bill says who claims it; 'Choose again' opens the same chooser, who claims now marked and not choosable, the admin's own copy named You", async () => {
+      const chosen = person("Mickey Mouse", {
+        needs: [
+          {
+            rule: "chosen", billId: "b-431", reference: "B-431", claimantId: "c-mickey", pay: null, billAmount: rs(2100), could: [],
+            choose: { holders: [{ claimantId: "c-mickey", name: "Mickey Mouse", billId: "b-431", you: false }, { claimantId: "c-dexter", name: "Dexter", billId: "b-dex", you: false }, { claimantId: "c-daisy", name: "Daisy Duck", billId: "b-dd", you: true }], chosen: "b-dex" },
+          } as unknown as PersonRead["needs"][number],
+        ],
+      });
+      const host = await mount(["c-mickey"], everyoneView({ name: "Daisy Duck", today: "2026-12-25", zone: "Asia/Kolkata", read: { people: [chosen], nobody: [], funds: [] } }));
+      const row = host.querySelector<HTMLElement>(".nr[data-row]")!;
+      expect(row.querySelector(".l2")!.textContent).toBe("Bill B-431, ₹2,100.00. Dexter claims this bill.");
+      // the same seat and action line as a row to choose
+      expect(row.querySelector(":scope > svg + .nb > .acts > [data-choose]")).not.toBeNull();
+      expect(btn(host).textContent).toBe("Choose again");
+      await click(btn(host));
+      const chips = [...host.querySelectorAll<HTMLInputElement>('.chip input[type="radio"]')];
+      expect(chips.map((c) => [c.closest("label")!.textContent, c.checked, c.disabled])).toEqual([
+        ["Dexter, claims now", true, true],
+        ["Mickey Mouse", false, false],
+        ["You", false, false],
+      ]);
+      expect(document.activeElement).toBe(chips[1]);
+      await click(chips[2]!);
+      expect(calls.choose).toEqual([["b-dd"]]);
+      expect(chips.map((c) => c.checked)).toEqual([false, false, true]);
+    });
+
     it("Cancel and Esc close the chooser and run nothing; focus returns to the button", async () => {
       const host = await mount(["c-mickey"], v());
       await click(btn(host));

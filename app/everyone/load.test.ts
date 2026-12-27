@@ -55,6 +55,19 @@ describe("readEveryone: the chooser, asked of the engine", () => {
     expect(v!.people.map((p) => p.name)).toEqual(["Dexter", "Mickey Mouse"]);
   });
 
+  it("ES15: a chosen bill's row stays, 'Choose again', while the engine takes another holder; gone when it takes none", async () => {
+    const chosen = { rule: "chosen", billId: "b-431", reference: "B-431", claimantId: "c-m", pay: null, billAmount: null, could: [], choose: { holders, chosen: "b-dex" } };
+    const everyone = async () => ({ ok: true as const, people: [{ ...person("c-m", "Mickey Mouse", "b-431"), needs: [chosen] }], nobody: [], funds: [] });
+    for (const [takesMickey, shown] of [[true, ["Dexter claims this bill."]], [false, []]] as const) {
+      const { books, asked } = booksTaking((id) => takesMickey && id === "b-431");
+      const v = await readEveryone({ ...books, everyone } as unknown as typeof books, admin, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, new Date("2026-12-25T06:30:00Z"));
+      expect(asked.sort()).toEqual(["PickWhoClaims:b-431", "PickWhoClaims:b-dex"]);
+      const rows = v!.people.flatMap((p) => p.needs);
+      expect(rows.map((r) => r.text.at(-1))).toEqual(shown);
+      expect(rows.map((r) => r.choose?.chosen)).toEqual(shown.map(() => "b-dex"));
+    }
+  });
+
   it("'It's a different bill' only where Books' dry-run takes it (never confirmed); said already: no dry-run, a line instead", async () => {
     const { books, asked } = booksTaking(() => true, (id) => (id === 41 ? true : id === 42 ? false : "throws"), [doc(41), doc(42), doc(43), doc(44, { adding: true })]);
     const v = await readEveryone(books, admin, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, new Date("2026-12-25T06:30:00Z"));

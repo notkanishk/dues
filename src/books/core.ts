@@ -3265,9 +3265,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Two or more people (owner N19; two too, P9, 22 Dec 2026): a pair a Payback link settled has no other live holder.
       const holders = slice.holders ?? [];
       if (picked.draft || picked.closedReason || bill.cancelled || new Set([picked.claimantId, ...holders.map((h) => h.claimantId)]).size < 2) return reject("invalid_transition");
-      if (!isAdmin(actor)) return reject("forbidden"); // an admin decides, never a holder
-      // nor an admin who holds it (as "different bill" never acts on one's own document): another admin decides.
-      if ([picked.claimantId, ...holders.map((h) => h.claimantId)].includes(actor.claimantId)) return reject("forbidden");
+      // An admin decides, one who holds a copy too, either copy (owner E2, 28 Dec 2026); a holder who is not an admin never.
+      if (!isAdmin(actor)) return reject("forbidden");
       const others = holders.flatMap(({ billId }) => {
         const expense = holderOf(slice, billId);
         const copy = expense?.bills.find((b) => b.id === billId);

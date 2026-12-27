@@ -18,10 +18,20 @@ export type ChooseResult =
 type Held = Extract<Awaited<ReturnType<Books["holders"]>>, { ok: true }>;
 type Events = readonly HW.ChangeEvent[];
 
-/** Every Dues number, amount and name the pick's events can name: the holders' payments and their bills. */
+/** A Books answer that may throw (preview throws when owners move under it, books.ts preview): a throw is a refusal. */
+export const takes = async (p: () => Promise<{ ok: boolean }>) => {
+  try {
+    return (await p()).ok;
+  } catch {
+    return false;
+  }
+};
+
+/** Every Dues number, amount and name the pick's events can name: the holders' payments and their bills. The admin's own
+ * copy has no name, so the words say "you" (owner E2, 28 Dec 2026). */
 function refsOf(holders: Held["holders"]): HW.Refs {
   const bills = new Map(holders.flatMap((h) => h.bills.map((b) => [b.id, b] as const)));
-  const names = new Map(holders.flatMap((h) => [[h.expenseId, h.name] as const, [h.claimantId, h.name] as const]));
+  const names = new Map(holders.filter((h) => !h.you).flatMap((h) => [[h.expenseId, h.name] as const, [h.claimantId, h.name] as const]));
   const payments = new Map(holders.map((h) => [h.expenseId, h.payment] as const));
   return { bill: (id) => bills.get(id)?.reference ?? null, expense: (id) => payments.get(id) ?? null, purpose: () => null, billAmount: (id) => bills.get(id)?.amount ?? null, whose: (id) => names.get(id) ?? null };
 }
@@ -73,5 +83,7 @@ export async function choose(books: Books, actor: Actor, billId: string, fingerp
   if (fingerprint !== now) return { ok: true, state: "preview", lines, fingerprint: now };
   const r = await books.executeAll(actor, [command]);
   if (!r.ok) return { ok: false, line: refusal(r, billId, held) };
-  return { ok: true, state: "done", lines: [...words(r.each[0]!.events, refs, "past"), [W.NOTHING]] };
+  // While the engine would give the bill to another holder, the way to change it (owner ES15); else nothing to do.
+  const again = await Promise.all((held?.holders ?? []).filter((h) => h.billId !== billId).map((h) => takes(() => books.preview(actor, { type: "PickWhoClaims", billId: h.billId }))));
+  return { ok: true, state: "done", lines: [...words(r.each[0]!.events, refs, "past"), [again.some(Boolean) ? W.CHOOSE.changeIt : W.NOTHING]] };
 }

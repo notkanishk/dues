@@ -84,8 +84,16 @@ export const NOT_ARRIVED = "Not arrived yet";
 const and = (names: readonly string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 export const CHOOSE = {
   button: "Choose who claims",
+  /** A bill already chosen, while it can still go to another holder (owner ES15, 28 Dec 2026). */
+  again: "Choose again",
   question: "Who claims this bill?",
-  chosenNow: (name: string) => `${name}, chosen now`,
+  /** The admin's own copy, in the chooser and the result (owner E2, 28 Dec 2026). */
+  you: "You",
+  claimsNow: (name: string) => `${name}, claims now`,
+  /** A chosen bill's row: who claims it. */
+  claims: (name: string | null) => (name ? `${name} claims this bill.` : "You claim this bill."),
+  /** A result's last line while the bill can still go to another holder. */
+  changeIt: "To change it, choose again.",
   told: (names: readonly string[], tense: "now" | "past") => `Dues ${tense === "now" ? "tells" : "told"} ${and(names)} under Done for you.`,
   onSent: (o: string) => `Can't choose yet: ${o}'s copy is on a claim already sent. Nothing changed. ${o} takes that claim back first.`,
   fit: "Nothing to choose: each of them said their part, and the parts fit the bill. Nothing changed.",

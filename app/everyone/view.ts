@@ -62,6 +62,13 @@ const byName = (a: { name: string; email: string }, b: { name: string; email: st
 export const lookPayment = (ref: string) => `/everyone/payments/${encodeURIComponent(ref)}`;
 export const lookClaim = (id: string) => `/everyone/claims/${encodeURIComponent(id)}`;
 
+type ChooseRead = { readonly holders: readonly { readonly billId: string; readonly name: string; readonly you: boolean }[]; readonly chosen: string | null };
+/** The chooser's holders A to Z as they read, the admin's own copy named You (owner E2). */
+const chooseOf = (c: ChooseRead): Choose => ({
+  holders: c.holders.map((h) => ({ billId: h.billId, name: h.you ? W.CHOOSE.you : h.name })).sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })),
+  chosen: c.chosen,
+});
+
 function needsOf(p: PersonRead): NeedRow[] {
   const n = p.name;
   const waits = new Map(p.waiting.map((w) => [w.expenseId, w.waits]));
@@ -105,8 +112,14 @@ function needsOf(p: PersonRead): NeedRow[] {
           };
           const group = NEXT[i.next](null, null).group; // Home's order for the same step
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), ...said[i.next], ...(i.takenOffDraft ? [P.offDraft(n)] : [])];
-          const choose = i.choose ? { holders: i.choose.holders.map((h) => ({ billId: h.billId, name: h.name })).sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })), chosen: i.choose.chosen } : null;
-          return row(i.billId, group, group === "question" ? "check" : "low", { title: W.NEED.heldToo(o), text }, null, 0, choose);
+          return row(i.billId, group, group === "question" ? "check" : "low", { title: W.NEED.heldToo(o), text }, null, 0, i.choose ? chooseOf(i.choose) : null);
+        }
+        case "chosen": {
+          // A bill an admin chose who claims (owner ES15): who claims it now, "Choose again" while the engine would change it.
+          const now = i.choose.holders.find((h) => h.billId === i.choose.chosen);
+          const other = i.choose.holders.find((h) => h.claimantId !== i.claimantId)?.name ?? null;
+          const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), W.CHOOSE.claims(now && !now.you ? now.name : null)];
+          return row(i.billId, NEXT.picked(null, null).group, "low", { title: W.NEED.heldToo(other), text }, null, 0, chooseOf(i.choose));
         }
         case "mismatch":
           return row(i.expenseId, "fix", "low", W.NEED.mismatch(n, i.amount, pay?.payee ?? null), payHref);

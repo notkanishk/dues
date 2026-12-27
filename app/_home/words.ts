@@ -238,9 +238,10 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     // An admin's pick (everyone word sheet 52 to 58): the people by name.
     case "PickedToClaim": {
       const amount = refs.billAmount?.(e.billId);
-      const who = whose(e.expenseId) ?? "Someone";
+      const who = whose(e.expenseId);
       // word sheet B9 (27 Dec): the bill by its number; with none read, the whole bill by its amount
       const tail: Part[] = refs.bill(e.billId) ? [" all of ", B(e.billId), "."] : [" the whole bill", ...(amount ? [", ", amountPart(amount)] : []), "."];
+      if (!who) return [t(tense, "You claim", "You now claim"), ...tail]; // the admin's own copy (owner E2, 28 Dec 2026)
       return tense === "now" ? [`${who} claims`, ...tail] : [`You chose ${who} to claim`, ...tail]; // #52, #60
     }
     case "BillShareSet": { // a part cleared (#53); a part set (word sheet B9), all of the bill when it is the whole
@@ -249,7 +250,7 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       if (refs.billAmount?.(e.billId)?.paise === e.share.paise) return [`${who ?? "You"} ${t(tense, "", "now ")}${who ? "claims" : "claim"} all of `, B(e.billId), "."];
       return line([`${yours(e.expenseId)} part of `, B(e.billId), t(tense, " is ", " is now "), amountPart(e.share), "."]);
     }
-    case "BillPassedOver": return [`${whose(e.expenseId) ?? "Someone"} does not claim it.`]; // #55
+    case "BillPassedOver": return [whose(e.expenseId) ? `${whose(e.expenseId)} does not claim it.` : "You do not claim it."]; // #55; the admin's own (E2)
     case "ClaimedOnSentLine": return [amountPart(e.amount), ` of it stays on a claim ${whose(e.expenseId) ?? "you"} already sent, claimed with no bill.`]; // #58
     case "DraftLineChanged": return line([B(e.billId), t(tense, ` on ${yours(e.expenseId)} next claim changes from `, ` on ${yours(e.expenseId)} next claim changed from `), amountPart(e.from), " to ", amountPart(e.to), "."]); // #110; everyone: the person by name
     case "ExpectedBillReduced": case "ExpectedBillIncreased": {
