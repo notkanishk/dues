@@ -31,14 +31,13 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
   const [held, setHeld] = useState<ReadonlySet<string>>(new Set());
   /** Results let go: each row's job starts again (gen), and the page is read again. */
   const [gen, setGen] = useState(0);
+  // never inside a state updater: React runs those while rendering, and the refresh updates the Router then
   const release = useCallback(() => {
-    setHeld((h) => {
-      if (!h.size) return h;
-      setGen((g) => g + 1);
-      router.refresh();
-      return new Set();
-    });
-  }, [router]);
+    if (!held.size) return;
+    setHeld(new Set());
+    setGen((g) => g + 1);
+    router.refresh();
+  }, [held, router]);
   const page: Page = {
     say: (text) => {
       const el = live.current;
@@ -188,10 +187,11 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
   );
 }
 
-const Label = ({ text, n }: { text: string; n: number }) => (
+/** A group's heading; n: its count, none on a quiet group. */
+const Label = ({ text, n }: { text: string; n?: number }) => (
   <h4 className="gl2">
     <span>{text}</span>
-    <span className="cnt">{n}</span>
+    {n !== undefined && <span className="cnt">{n}</span>}
   </h4>
 );
 
@@ -205,6 +205,14 @@ function Rows({ p, gen }: { p: Person; gen: number }) {
           <p className="fine gnote">{W.answersOwn(p.name)}</p>
           {p.needs.map((n) => (
             <Need n={n} key={n.key} gen={gen} rowKey={`${p.key}|${n.key}`} />
+          ))}
+        </>
+      )}
+      {p.chosen.length > 0 && (
+        <>
+          <Label text={W.CHOSEN} />
+          {p.chosen.map((n) => (
+            <Need n={n} key={n.key} gen={gen} rowKey={`${p.key}|${n.key}`} tone="c-i2" />
           ))}
         </>
       )}
@@ -313,8 +321,9 @@ const Result = ({ lines, rowKey }: { lines: readonly Line[]; rowKey: string }) =
   </div>
 );
 
-/** A needs-row; on a bill several people hold, "Choose who claims" on its action line and the chooser under it. */
-function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
+/** A needs-row; on a bill several people hold, "Choose who claims" ("Choose again" once chosen) on its action line and the
+ * chooser under it. */
+function Need({ n, rowKey, gen, tone = "c-low" }: { n: NeedRow; rowKey: string; gen: number; tone?: string }) {
   const page = useContext(PageCtx);
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -342,7 +351,7 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
     setOpen(true);
     page.asking(rowKey, true);
   };
-  // the first chip takes focus when the chooser opens (spec Keyboard)
+  // the first chip that can be chosen takes focus when the chooser opens (spec Keyboard)
   const first = useCallback((el: HTMLInputElement | null) => el?.focus(), []);
   /** A refusal: nothing stands, so no name stays ticked and the same one can be tried again; focus stays on that name. */
   const refuse = (billId: string, t: string) => {
@@ -380,7 +389,7 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
   if (done) return <Result lines={done} rowKey={rowKey} />;
   return (
     <div className={n.href ? "nr go" : "nr"} data-row={rowKey}>
-      <G n={n.glyph} c="c-low" />
+      <G n={n.glyph} c={tone} />
       <div className="nb">
         <p className="l1">{n.href ? <a href={n.href}>{n.title}</a> : n.title}</p>
         {n.text.length > 0 && (
@@ -392,7 +401,7 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
           <>
             <div className="acts">
               <button type="button" className="btn out" data-choose ref={button} aria-expanded={open} aria-controls={`ch-${rowKey}`} onClick={toggle}>
-                {W.CHOOSE.button}
+                {c.chosen ? W.CHOOSE.again : W.CHOOSE.button}
               </button>
             </div>
             {open && (
@@ -400,13 +409,15 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
                 <fieldset>
                   <legend className="lbl">{W.CHOOSE.question}</legend>
                   <div className="chips">
-                    {c.holders.map((h, i) => (
+                    {c.holders.map((h) => (
                       <label className="chip" key={h.billId}>
                         <input
                           type="radio"
                           name={`ch-${rowKey}`}
                           value={h.billId}
-                          ref={i === 0 ? first : undefined}
+                          ref={h.billId === c.holders.find((x) => x.billId !== c.chosen)?.billId ? first : undefined}
+                          // who claims now is marked, never the change (owner ES15)
+                          disabled={c.chosen === h.billId}
                           checked={pick ? pick === h.billId : c.chosen === h.billId}
                           onChange={() => {
                             if (busy) return;
@@ -419,7 +430,7 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
                         <span className="seat" aria-hidden="true">
                           <G n="tick" />
                         </span>
-                        {c.chosen === h.billId ? W.CHOOSE.chosenNow(h.name) : h.name}
+                        {c.chosen === h.billId ? W.CHOOSE.claimsNow(h.name) : h.name}
                       </label>
                     ))}
                   </div>

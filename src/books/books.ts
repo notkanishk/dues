@@ -45,6 +45,7 @@ import {
   type Event,
   isAdmin,
   isClaimEvent,
+  locked,
   type ExpenseState,
   type ExpenseStatus,
   fileBlock,
@@ -1134,9 +1135,10 @@ async function holdersOf(tx: Tx, billId: string) {
 /**
  * Who holds a bill, for "Choose who claims" (everyone spec 25 Dec): the copy named and every other holder's (holdersOf), A to Z
  * by name, each with its payment's Reference and that payment's bills (the words of a pick name them), and the copy chosen now.
- * Null with fewer than two people. Unscoped and writes no Read row: only an admin's read reaches it.
+ * you: the copy is the asking admin's own (owner E2, 28 Dec 2026). Null with fewer than two people. Unscoped and writes no
+ * Read row: only an admin's read reaches it.
  */
-async function holdersWith(tx: Tx, billId: string) {
+async function holdersWith(tx: Tx, billId: string, me: string) {
   if (!isUuid(billId)) return null;
   const ids = [billId, ...(await holdersOf(tx, billId)).map((h) => h.id)];
   const copies = await tx
@@ -1154,7 +1156,7 @@ async function holdersWith(tx: Tx, billId: string) {
     chosen: copies.find((c) => copies.some((o) => o.pickedInstead === c.billId))?.billId ?? null,
     holders: copies
       .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.email.localeCompare(b.email))
-      .map(({ pickedInstead: _p, email: _e, ...c }) => ({ ...c, bills: all.filter((b) => b.expenseId === c.expenseId).map((b) => ({ id: b.id, reference: b.reference, amount: money(b.paise, b.currency) })) })),
+      .map(({ pickedInstead: _p, email: _e, ...c }) => ({ ...c, you: c.claimantId === me, bills: all.filter((b) => b.expenseId === c.expenseId).map((b) => ({ id: b.id, reference: b.reference, amount: money(b.paise, b.currency) })) })),
   };
 }
 
@@ -1827,7 +1829,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "picked" }).where(eq(bills.id, event.billId));
       return;
     case "BillPassedOver":
-      await tx.update(bills).set({ pickedInstead: event.pickedBillId, pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ pickedInstead: event.pickedBillId, ...(!event.again && { pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" }) }).where(eq(bills.id, event.billId));
       return;
     case "PickEnded":
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "pick_ended" }).where(eq(bills.id, event.billId));
@@ -2183,16 +2185,17 @@ export function createBooks({ db, now, enqueue }: Deps) {
                   otherId: item.otherId,
                   claimantId,
                   reference: referenceOf(item.billId),
-                  [claimNames.has(item.otherId) || onClaim.has(item.otherId) ? "claimedBy" : "heldBy"]: names.get(item.otherClaimantId) ?? null,
+                  ...(item.otherClaimantId === actor.claimantId && { you: true as const }), // holdersWith's marker: the other is the one reading (owner E2)
+                  ...(claimNames.has(item.otherId) || onClaim.has(item.otherId) ? { claimedBy: names.get(item.otherClaimantId) ?? null } : { heldBy: names.get(item.otherClaimantId) ?? null }),
                 }
             : item.rule === "link_as_payback"
               ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                 // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
+                { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
               : item.rule === "paid_you_back"
                 ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                   // because they offered; the vendor is this Claimant's own.
-                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, amount: item.amount, vendor: item.vendor }
+                  { rule: item.rule, title: item.title, billId: item.billId, claimantId, reference: referenceOf(item.billId), paidBackBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), amount: item.amount, vendor: item.vendor }
                 : item.rule === "same_payment"
                   ? { ...item, claimantId, reference: referenceOf(item.expenseId), otherReference: referenceOf(item.otherId) }
                   : item.rule === "newer_file"
@@ -2689,9 +2692,35 @@ export function createBooks({ db, now, enqueue }: Deps) {
         return e ? { draft: e.draft, reference: snap.referenceOf(e.id), amount: e.amount, whatFor: e.whatFor, payee: e.vendor ?? e.payee, paidOn: e.paidOn } : null;
       };
       const who = new Map(people.map((p) => [p.id, p]));
-      // A bill another person holds too: its holders, for "Choose who claims" (the page asks the engine whether it may).
+      // A bill another person holds too: its holders, for "Choose who claims" (the page asks the engine whether it may). A
+      // bill an admin chose who claims (a copy passed over for it, read from the snapshot) stays listed, "Choose again"
+      // (owner ES15, 28 Dec 2026), unless another person's item lists it already (the same items as shared).
       const shared = [...new Set(items.flatMap((i) => (i.rule === "link_as_payback" && i.claimantId !== actor.claimantId ? [i.billId] : [])))];
-      const choose = new Map(shared.length ? await db.transaction(async (tx) => Promise.all(shared.map(async (id) => [id, await holdersWith(tx, id)] as const))) : []);
+      const listed = new Set(shared);
+      // Only a pick that can still change, by the snapshot: the copy chosen and every copy passed over for it read, none on a
+      // sent claim, reimbursed, cancelled or on a finished payment. The page asks the engine of those alone (load.ts).
+      const copies = [...expenseOf.values()].flatMap((e) => e.bills.map((b) => ({ id: b.id, pickedInstead: b.pickedInstead ?? null, open: !locked(b) && !b.cancelled && !e.closedReason })));
+      const picks = [...new Set(copies.flatMap((c) => c.pickedInstead ?? []))].filter((x) => copies.some((c) => c.id === x) && copies.every((c) => (c.id !== x && c.pickedInstead !== x) || c.open));
+      const [choose, chosen] = shared.length || picks.length
+        ? await db.transaction(async (tx) => {
+            const of = (ids: string[]) => Promise.all(ids.map(async (id) => [id, await holdersWith(tx, id, actor.claimantId)] as const));
+            return [new Map(await of(shared)), (await of(picks)).flatMap(([, h]) => (h ? [h] : []))] as const;
+          })
+        : [new Map<string, never>(), []];
+      const needsOf = (claimantId: string) =>
+        items.flatMap((i) => {
+          if (i.claimantId !== claimantId) return [];
+          const bill = "billId" in i && typeof i.billId === "string" ? billOf.get(i.billId) : undefined;
+          const could = i.rule === "check_match" ? i.couldAlsoBe.map(snap.referenceOf) : [];
+          return [{ ...i, pay: pay("expenseId" in i && typeof i.expenseId === "string" ? i.expenseId : bill?.expenseId), billAmount: bill?.amount ?? null, could, ...(i.rule === "link_as_payback" && { choose: choose.get(i.billId) ?? null }) }];
+        });
+      // A bill chosen already, on each other holder's row: their copy, its holders and who claims it now.
+      const chosenOf = (claimantId: string) =>
+        chosen.flatMap((c) => {
+          const own = c.holders.find((h) => h.claimantId === claimantId);
+          if (!own || c.holders.some((h) => listed.has(h.billId))) return [];
+          return [{ rule: "chosen" as const, billId: own.billId, claimantId, reference: own.reference, pay: pay(own.expenseId), billAmount: billOf.get(own.billId)?.amount ?? null, could: [] as string[], choose: c }];
+        });
       return {
         ok: true as const,
         people: others.map(({ claimantId, snapshot }) => {
@@ -2701,12 +2730,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             claimantId,
             name: who.get(claimantId)?.name ?? "",
             email: who.get(claimantId)?.email ?? "",
-            needs: items.flatMap((i) => {
-              if (i.claimantId !== claimantId) return [];
-              const bill = "billId" in i && typeof i.billId === "string" ? billOf.get(i.billId) : undefined;
-              const could = i.rule === "check_match" ? i.couldAlsoBe.map(snap.referenceOf) : [];
-              return [{ ...i, pay: pay("expenseId" in i && typeof i.expenseId === "string" ? i.expenseId : bill?.expenseId), billAmount: bill?.amount ?? null, could, ...(i.rule === "link_as_payback" && { choose: choose.get(i.billId) ?? null }) }];
-            }),
+            needs: [needsOf(claimantId), chosenOf(claimantId)].flat(),
             toCheck: l.toCheck.length,
             waiting: l.waitingForInvoice.map((w) => {
               const e = expenseOf.get(w.expenseId)!;
@@ -2729,7 +2753,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     /** Who holds a bill, for "Choose who claims" (holdersWith): an admin by session only; writes no Read row. */
     async holders(actor: Actor, billId: string) {
       if (!mayEnter(actor) || !isAdmin(actor)) return forbidden;
-      const held = await db.transaction((tx) => holdersWith(tx, billId));
+      const held = await db.transaction((tx) => holdersWith(tx, billId, actor.claimantId));
       return held ? { ok: true as const, ...held } : notFound;
     },
 

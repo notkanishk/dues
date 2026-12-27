@@ -878,7 +878,8 @@ export type Event =
    * An admin picked pickedBillId, another holder's copy, to claim this bill: never claimed while that copy is live, and its
    * Claimant is told; offDraft: it was taken off its Draft Claim for it.
    */
-  | { readonly type: "BillPassedOver"; readonly billId: string; readonly expenseId: string; readonly pickedBillId: string; readonly offDraft?: true }
+  /** again: passed over before, now for the new pick of a choice made again (owner ES15): it points there, nobody is told again. */
+  | { readonly type: "BillPassedOver"; readonly billId: string; readonly expenseId: string; readonly pickedBillId: string; readonly offDraft?: true; readonly again?: true }
   /**
    * The copy picked instead (pickedBillId) is no longer live (its Expense deleted, the Bill cancelled, merged or gone) or
    * changed, so the pick ends for this passed-over copy: held again under the usual rules, and its Claimant (claimantId)
@@ -3270,9 +3271,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Two or more people (owner N19; two too, P9, 22 Dec 2026): a pair a Payback link settled has no other live holder.
       const holders = slice.holders ?? [];
       if (picked.draft || picked.closedReason || bill.cancelled || new Set([picked.claimantId, ...holders.map((h) => h.claimantId)]).size < 2) return reject("invalid_transition");
-      if (!isAdmin(actor)) return reject("forbidden"); // an admin decides, never a holder
-      // nor an admin who holds it (as "different bill" never acts on one's own document): another admin decides.
-      if ([picked.claimantId, ...holders.map((h) => h.claimantId)].includes(actor.claimantId)) return reject("forbidden");
+      // An admin decides, one who holds a copy too, either copy (owner E2, 28 Dec 2026); a holder who is not an admin never.
+      if (!isAdmin(actor)) return reject("forbidden");
       const others = holders.flatMap(({ billId }) => {
         const expense = holderOf(slice, billId);
         const copy = expense?.bills.find((b) => b.id === billId);
@@ -3290,7 +3290,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // Cleared as SetBillShare(null) clears it: what the Payment covers moves by as much (shareMoves), listed.
         ...(bill.share ? [{ type: "BillShareSet" as const, billId: bill.id, expenseId: picked.id, share: null, was: bill.share }, ...shareMoves(picked, bill, null)] : []),
         { type: "PickedToClaim", billId: bill.id, expenseId: picked.id, ...(bill.share && { shareCleared: bill.share }) },
-        ...passing.flatMap(({ expense, copy }): Event[] => [
+        ...passing.flatMap(({ expense, copy }): Event[] => copy.pickedInstead ? [{ type: "BillPassedOver", billId: copy.id, expenseId: expense.id, pickedBillId: bill.id, again: true }] : [
           ...(copy.claim === "draft" ? offDraft(expense.id, [copy]) : []),
           { type: "BillPassedOver", billId: copy.id, expenseId: expense.id, pickedBillId: bill.id, ...(copy.claim === "draft" && { offDraft: true as const }) },
           // What of it the copy's sent lines Claimed without a bill already claim stays claimed there, listed as Don't claim it
@@ -3852,7 +3852,7 @@ function sentLinesDiffer(prior: Slice, after: Slice): Event[] {
  * checked for a gap it opens between sent lines and the Bills (sentLinesDiffer), in one place.
  */
 const takesBillOff = (e: Event) =>
-  e.type === "BillPassedOver" || e.type === "BillMoved" || e.type === "BillMoveFromDuplicateUndone" || e.type === "DocumentUnlinked" || (e.type === "BillCancelled" && e.reason === "returned");
+  (e.type === "BillPassedOver" && !e.again) || e.type === "BillMoved" || e.type === "BillMoveFromDuplicateUndone" || e.type === "DocumentUnlinked" || (e.type === "BillCancelled" && e.reason === "returned");
 /**
  * What of a bill not claimed ("Don't claim it") the sent lines Claimed without a bill already claim (owner P15, 22 Dec
  * 2026), listed so the person knows that money stays claimed on them; nothing when no sent line covers it.
@@ -4133,7 +4133,7 @@ export function apply(slice: Slice, event: Event): Slice {
     case "PickedToClaim":
       return updateBill(slice, event.expenseId, event.billId, { pickedInstead: null, pickNotice: "picked" });
     case "BillPassedOver":
-      return updateBill(slice, event.expenseId, event.billId, { pickedInstead: event.pickedBillId, pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" });
+      return updateBill(slice, event.expenseId, event.billId, { pickedInstead: event.pickedBillId, ...(!event.again && { pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" }) });
     case "PickEnded": // another Claimant's copy, not in the slice: written, not read again
       return slice.expenses[event.expenseId] ? updateBill(slice, event.expenseId, event.billId, { pickedInstead: null, pickNotice: "pick_ended" }) : slice;
     case "NoticeAcknowledged": {
