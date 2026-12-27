@@ -62,7 +62,7 @@ describe("readEveryone: the chooser, asked of the engine", () => {
       const { books, asked } = booksTaking((id) => takesMickey && id === "b-431");
       const v = await readEveryone({ ...books, everyone } as unknown as typeof books, admin, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, new Date("2026-12-25T06:30:00Z"));
       expect(asked.sort()).toEqual(["PickWhoClaims:b-431", "PickWhoClaims:b-dex"]);
-      const rows = v!.people.flatMap((p) => p.needs);
+      const rows = v!.people.flatMap((p) => p.chosen);
       expect(rows.map((r) => r.text.at(-1))).toEqual(shown);
       expect(rows.map((r) => r.choose?.chosen)).toEqual(shown.map(() => "b-dex"));
     }

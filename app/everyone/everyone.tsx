@@ -187,10 +187,11 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
   );
 }
 
-const Label = ({ text, n }: { text: string; n: number }) => (
+/** A group's heading; n: its count, none on a quiet group. */
+const Label = ({ text, n }: { text: string; n?: number }) => (
   <h4 className="gl2">
     <span>{text}</span>
-    <span className="cnt">{n}</span>
+    {n !== undefined && <span className="cnt">{n}</span>}
   </h4>
 );
 
@@ -204,6 +205,14 @@ function Rows({ p, gen }: { p: Person; gen: number }) {
           <p className="fine gnote">{W.answersOwn(p.name)}</p>
           {p.needs.map((n) => (
             <Need n={n} key={n.key} gen={gen} rowKey={`${p.key}|${n.key}`} />
+          ))}
+        </>
+      )}
+      {p.chosen.length > 0 && (
+        <>
+          <Label text={W.CHOSEN} />
+          {p.chosen.map((n) => (
+            <Need n={n} key={n.key} gen={gen} rowKey={`${p.key}|${n.key}`} tone="c-i2" />
           ))}
         </>
       )}
@@ -314,7 +323,7 @@ const Result = ({ lines, rowKey }: { lines: readonly Line[]; rowKey: string }) =
 
 /** A needs-row; on a bill several people hold, "Choose who claims" ("Choose again" once chosen) on its action line and the
  * chooser under it. */
-function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
+function Need({ n, rowKey, gen, tone = "c-low" }: { n: NeedRow; rowKey: string; gen: number; tone?: string }) {
   const page = useContext(PageCtx);
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -380,7 +389,7 @@ function Need({ n, rowKey, gen }: { n: NeedRow; rowKey: string; gen: number }) {
   if (done) return <Result lines={done} rowKey={rowKey} />;
   return (
     <div className={n.href ? "nr go" : "nr"} data-row={rowKey}>
-      <G n={n.glyph} c="c-low" />
+      <G n={n.glyph} c={tone} />
       <div className="nb">
         <p className="l1">{n.href ? <a href={n.href}>{n.title}</a> : n.title}</p>
         {n.text.length > 0 && (

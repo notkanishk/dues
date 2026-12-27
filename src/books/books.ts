@@ -45,6 +45,7 @@ import {
   type Event,
   isAdmin,
   isClaimEvent,
+  locked,
   type ExpenseState,
   type ExpenseStatus,
   fileBlock,
@@ -1828,7 +1829,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "picked" }).where(eq(bills.id, event.billId));
       return;
     case "BillPassedOver":
-      await tx.update(bills).set({ pickedInstead: event.pickedBillId, pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" }).where(eq(bills.id, event.billId));
+      await tx.update(bills).set({ pickedInstead: event.pickedBillId, ...(!event.again && { pickNotice: event.offDraft ? "passed_over_off_draft" : "passed_over" }) }).where(eq(bills.id, event.billId));
       return;
     case "PickEnded":
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "pick_ended" }).where(eq(bills.id, event.billId));
@@ -2692,18 +2693,19 @@ export function createBooks({ db, now, enqueue }: Deps) {
       const who = new Map(people.map((p) => [p.id, p]));
       // A bill another person holds too: its holders, for "Choose who claims" (the page asks the engine whether it may). A
       // bill an admin chose who claims (a copy passed over for it, read from the snapshot) stays listed, "Choose again"
-      // (owner ES15, 28 Dec 2026), unless a holder's item lists it already.
-      // ponytail: every pick ever made is read here; the page drops those the engine won't change (load.ts). Skip a bill
-      // whose copies are all reimbursed if this read slows.
+      // (owner ES15, 28 Dec 2026), unless another person's item lists it already (the same items as shared).
       const shared = [...new Set(items.flatMap((i) => (i.rule === "link_as_payback" && i.claimantId !== actor.claimantId ? [i.billId] : [])))];
-      const picks = [...new Set([...expenseOf.values()].flatMap((e) => e.bills.flatMap((b) => b.pickedInstead ?? [])))];
+      const listed = new Set(shared);
+      // Only a pick that can still change, by the snapshot: the copy chosen and every copy passed over for it read, none on a
+      // sent claim, reimbursed, cancelled or on a finished payment. The page asks the engine of those alone (load.ts).
+      const copies = [...expenseOf.values()].flatMap((e) => e.bills.map((b) => ({ id: b.id, pickedInstead: b.pickedInstead ?? null, open: !locked(b) && !b.cancelled && !e.closedReason })));
+      const picks = [...new Set(copies.flatMap((c) => c.pickedInstead ?? []))].filter((x) => copies.some((c) => c.id === x) && copies.every((c) => (c.id !== x && c.pickedInstead !== x) || c.open));
       const [choose, chosen] = shared.length || picks.length
         ? await db.transaction(async (tx) => {
             const of = (ids: string[]) => Promise.all(ids.map(async (id) => [id, await holdersWith(tx, id, actor.claimantId)] as const));
             return [new Map(await of(shared)), (await of(picks)).flatMap(([, h]) => (h ? [h] : []))] as const;
           })
         : [new Map<string, never>(), []];
-      const listed = new Set(items.flatMap((i) => (i.rule === "link_as_payback" ? [i.billId] : [])));
       const needsOf = (claimantId: string) =>
         items.flatMap((i) => {
           if (i.claimantId !== claimantId) return [];

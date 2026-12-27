@@ -7,7 +7,9 @@ import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
 import { changesBeyond } from "@/app/_home/act";
+import * as HW from "@/app/_home/words";
 import { choose } from "./act";
+import { readEveryone } from "./load";
 import * as W from "./words";
 
 // "Choose who claims" (everyone spec 25 Dec, tests 16 to 21) through the Everyone page's one action, against a real
@@ -264,6 +266,68 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     const done = await choose(books, daisy, dexters, preview.fingerprint);
     expect(done.ok && done.state === "done" && done.lines.map(plain).at(-1)).toBe("Nothing for you to do.");
     expect(await pickedOf(mine)).toBe(dexters);
+  });
+
+  it("the admin's own copy is You by the read's marker; a name not read is Someone, never You; a copy passed over again says nothing", () => {
+    const refs = { bill: () => "B-447", expense: () => "E-213", purpose: () => null, whose: () => null };
+    const picked = { type: "PickedToClaim", billId: "b-1", expenseId: "e-1" } as const;
+    const over = { type: "BillPassedOver", billId: "b-1", expenseId: "e-1", pickedBillId: "b-2" } as const;
+    expect([picked, over].map((e) => plain(HW.changeLine(e, refs, "now")!))).toEqual(["Someone claims all of B-447.", "Someone does not claim it."]);
+    const mine = { ...refs, mine: () => true };
+    expect([picked, over].map((e) => plain(HW.changeLine(e, mine, "now")!))).toEqual(["You claim all of B-447.", "You do not claim it."]);
+    expect(HW.changeLine({ ...over, again: true }, { ...refs, whose: () => "Courage" }, "now")).toBeNull();
+  });
+
+  it("E2: the admin's own copy on a sent claim: the refusal says your copy, and You take it back", async () => {
+    const [mickey, daisy] = [await named(`Mickey ${randomInt(10 ** 6)}`), await named(`Daisy ${randomInt(10 ** 6)}`, ["claimant", "admin"])];
+    const checksum = aFile();
+    const [mine, hers] = [await paidTowards(mickey, 600000, checksum), await paidTowards(daisy, 600000, checksum)];
+    const [sent] = await db.insert(claimsTable).values({ claimantId: daisy.claimantId, fundId: MAKERSPACE, status: "submitted", name: `2026/December${randomInt(10 ** 6)}`, nameMonth: "2026-12", submittedOn: "2026-12-20", totalPaise: 600000 }).returning();
+    await db.update(bills).set({ claimId: sent!.id }).where(eq(bills.id, hers));
+    expect(linesOf(await choose(books, daisy, mine))).toEqual(["Can't choose yet: your copy is on a claim already sent. Nothing changed. You take that claim back first."]);
+  });
+
+  it("ES15: Dexter chosen, then Daisy, an admin, holds a copy too: Dexter's row stays and she can choose again", async () => {
+    const { dexter, daisy, dexters } = await twoHold();
+    await choose(books, daisy, dexters, ((await choose(books, daisy, dexters)) as { fingerprint: string }).fingerprint);
+    const checksum = (await db.select({ c: documents.checksum }).from(documents).innerJoin(bills, eq(bills.paperlessId, documents.paperlessId)).where(eq(bills.id, dexters)))[0]!.c!;
+    const hers = await paidTowards(daisy, 600000, checksum);
+    const r = await books.everyone(daisy, NOW);
+    if (!r.ok) throw new Error("expected everyone");
+    const row = r.people.find((p) => p.claimantId === dexter.claimantId)!.needs.find((n) => n.rule === "chosen") as unknown as { choose: { chosen: string; holders: { billId: string }[] } } | undefined;
+    expect(row?.choose.chosen).toBe(dexters);
+    expect(row?.choose.holders.map((h) => h.billId)).toContain(hers);
+    const again = await choose(books, daisy, hers);
+    expect(again.ok && again.state).toBe("preview");
+  });
+
+  it("ES15: a pick whose chosen copy is reimbursed is not read as a choice: no row, no preview", async () => {
+    const { mickey, dexter, daisy, dexters } = await twoHold();
+    await choose(books, daisy, dexters, ((await choose(books, daisy, dexters)) as { fingerprint: string }).fingerprint);
+    const [paid] = await db.insert(claimsTable).values({ claimantId: dexter.claimantId, fundId: MAKERSPACE, status: "reimbursed", name: `2026/December${randomInt(10 ** 6)}`, nameMonth: "2026-12", submittedOn: "2026-12-20", totalPaise: 600000, reimbursedOn: "2026-12-22", receivedPaise: 600000 }).returning();
+    await db.update(bills).set({ claimId: paid!.id }).where(eq(bills.id, dexters));
+    const asked: string[] = [];
+    const spy = { ...books, preview: async (a: Actor, c: { type: string; billId?: string }) => (asked.push(c.billId ?? ""), books.preview(a, c as never)) };
+    const v = await readEveryone(spy as typeof books, daisy, { name: "Daisy Duck", timeZone: "Asia/Kolkata" }, NOW);
+    expect(asked).not.toContain(dexters);
+    const theirs = v!.people.filter((p) => p.key === mickey.claimantId || p.key === dexter.claimantId);
+    expect(theirs.flatMap((p) => [...p.needs, ...p.chosen]).filter((n) => n.key.startsWith("chosen:"))).toEqual([]);
+  });
+
+  it("ES15: chosen again with a third holder passed over already: Courage is neither told nor listed again", async () => {
+    const { mickey, dexter, daisy, mine, dexters } = await twoHold();
+    const checksum = (await db.select({ c: documents.checksum }).from(documents).innerJoin(bills, eq(bills.paperlessId, documents.paperlessId)).where(eq(bills.id, dexters)))[0]!.c!;
+    const courage = await named(`Courage ${randomInt(10 ** 6)}`);
+    const theirs = await paidTowards(courage, 600000, checksum);
+    await choose(books, daisy, mine, ((await choose(books, daisy, mine)) as { fingerprint: string }).fingerprint);
+    expect(await pickedOf(theirs)).toBe(mine);
+    const [m, d, c] = await Promise.all([mickey, dexter, courage].map(async (a) => (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, a.claimantId)))[0]!.n));
+    const preview = await choose(books, daisy, dexters);
+    if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
+    expect(preview.lines.map(plain).join(" ")).not.toContain(c!);
+    expect(preview.lines.map(plain).at(-1)).toBe(`Dues tells ${[m!, d!].sort((a, b) => a.localeCompare(b)).join(" and ")} under Done for you.`);
+    await choose(books, daisy, dexters, preview.fingerprint);
+    expect(await pickedOf(theirs)).toBe(dexters);
   });
 
   it("word sheet rows 54 and 58, both tenses: what the pick moves, and what stays on a sent claim, by name", () => {

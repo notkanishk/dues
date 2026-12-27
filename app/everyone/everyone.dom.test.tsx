@@ -142,6 +142,12 @@ describe("the Everyone page", () => {
       const host = await mount(["c-mickey"], everyoneView({ name: "Daisy Duck", today: "2026-12-25", zone: "Asia/Kolkata", read: { people: [chosen], nobody: [], funds: [] } }));
       const row = host.querySelector<HTMLElement>(".nr[data-row]")!;
       expect(row.querySelector(".l2")!.textContent).toBe("Bill B-431, ₹2,100.00. Dexter claims this bill.");
+      // not a need: its own quiet group, no count and no "answers these" note; the plain document glyph; the count line has no need
+      const heads = [...host.querySelectorAll(".gb .gl2")].map((h) => [h.textContent, h.querySelector(".cnt")]);
+      expect(heads).toEqual([["Chosen by an admin", null]]);
+      expect(host.querySelector(".gnote")).toBeNull();
+      expect(host.querySelector(".pr .l2")!.textContent).not.toMatch(/need/);
+      expect(row.querySelector(":scope > svg")!.outerHTML).toContain("c-i2");
       // the same seat and action line as a row to choose
       expect(row.querySelector(":scope > svg + .nb > .acts > [data-choose]")).not.toBeNull();
       expect(btn(host).textContent).toBe("Choose again");

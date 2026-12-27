@@ -30,18 +30,23 @@ export const countLine = (needs: number, waiting: number, ready: number, sent: n
   `${[needs && `${count(needs, "thing needs", "things need")} them`, waiting && `${waiting} waiting for a bill`, ready && `${ready} ready to claim`, sent && `${sent} sent`].filter(Boolean).join(", ")}.`;
 export const nothingOpen = (names: readonly string[]) => `Nothing open: ${names.join(", ")}.`;
 export const needsName = (name: string) => `Needs ${name}`;
+/** A person's bills an admin chose who claims (owner ES15): a quiet group, no count. */
+export const CHOSEN = "Chosen by an admin";
 export const answersOwn = (name: string) => `${name} answers these on their own Home.`;
 export const PAYMENT_SPOKEN = (ref: string) => `Payment ${ref}, `;
 export const CLAIM_SPOKEN = "Claim ";
 
 // ---- Needs rows for another person (rows 24 to 44): the title is Home's when it has no "you"; the sentence is the fact ----
-const someone = (name: string | null) => name ?? "Someone";
+export const SOMEONE = "Someone";
+const someone = (name: string | null) => name ?? SOMEONE;
 export const NEED = {
   paidBack: (n: string, o: string | null, amount: Money | null, vendor: string | null) => ({
     title: `Did ${someone(o)} pay ${n} back?`,
     text: [...(amount ? [amountPart(amount)] : ["What they paid"]), vendor ? ` for ${vendor}.` : ".", ` Only ${n} can answer.`] as Line,
   }),
   heldToo: (o: string | null) => `${someone(o)} has this bill too`,
+  /** The admin's own copy, by the read's marker (owner E2, 28 Dec 2026). */
+  heldTooYou: "You have this bill too",
   /** Every such row's lead-in: "Bill B-431, ₹2,100.00 from Sample Tools." */
   billLead: (ref: string, amount: Money | null, shop: string | null): Part[] => ["Bill ", refPart(ref), ...(amount ? [", ", amountPart(amount)] : []), shop ? ` from ${shop}. ` : ". "],
   payback: {
@@ -95,9 +100,10 @@ export const CHOOSE = {
   /** A result's last line while the bill can still go to another holder. */
   changeIt: "To change it, choose again.",
   told: (names: readonly string[], tense: "now" | "past") => `Dues ${tense === "now" ? "tells" : "told"} ${and(names)} under Done for you.`,
-  onSent: (o: string) => `Can't choose yet: ${o}'s copy is on a claim already sent. Nothing changed. ${o} takes that claim back first.`,
+  /** o null: the admin's own copy (owner E2). */
+  onSent: (o: string | null) => (o ? `Can't choose yet: ${o}'s copy is on a claim already sent. Nothing changed. ${o} takes that claim back first.` : "Can't choose yet: your copy is on a claim already sent. Nothing changed. You take that claim back first."),
   fit: "Nothing to choose: each of them said their part, and the parts fit the bill. Nothing changed.",
-  already: (p: string) => `${p} already claims this bill. Nothing changed.`,
+  already: (p: string | null) => (p ? `${p} already claims this bill. Nothing changed.` : "You already claim this bill. Nothing changed."),
 };
 
 // ---- It's a different bill: add it (row 16; Books' own words) ----

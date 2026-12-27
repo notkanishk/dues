@@ -28,12 +28,13 @@ export const takes = async (p: () => Promise<{ ok: boolean }>) => {
 };
 
 /** Every Dues number, amount and name the pick's events can name: the holders' payments and their bills. The admin's own
- * copy has no name, so the words say "you" (owner E2, 28 Dec 2026). */
+ * copy, by the read's marker (you), is "you", never by name (owner E2, 28 Dec 2026). */
 function refsOf(holders: Held["holders"]): HW.Refs {
   const bills = new Map(holders.flatMap((h) => h.bills.map((b) => [b.id, b] as const)));
   const names = new Map(holders.filter((h) => !h.you).flatMap((h) => [[h.expenseId, h.name] as const, [h.claimantId, h.name] as const]));
+  const mine = new Set(holders.filter((h) => h.you).flatMap((h) => [h.expenseId, h.claimantId]));
   const payments = new Map(holders.map((h) => [h.expenseId, h.payment] as const));
-  return { bill: (id) => bills.get(id)?.reference ?? null, expense: (id) => payments.get(id) ?? null, purpose: () => null, billAmount: (id) => bills.get(id)?.amount ?? null, whose: (id) => names.get(id) ?? null };
+  return { bill: (id) => bills.get(id)?.reference ?? null, expense: (id) => payments.get(id) ?? null, purpose: () => null, billAmount: (id) => bills.get(id)?.amount ?? null, whose: (id) => names.get(id) ?? null, mine: (id) => mine.has(id) };
 }
 
 /**
@@ -50,19 +51,21 @@ function words(events: Events, refs: HW.Refs, tense: HW.Tense): Line[] {
     if (e.type === "BillPassedOver" && before?.type === "BillRemovedFromClaim" && before.billId === e.billId) return [];
     return [e];
   });
-  const told = [...new Set(events.flatMap((e) => (e.type === "PickedToClaim" || e.type === "BillPassedOver" ? [refs.whose?.(e.expenseId) ?? ""] : [])))].filter(Boolean);
+  // told: every other holder the pick changes; never the admin, nor a copy passed over again (its notice stands, ES15)
+  const told = [...new Set(events.flatMap((e) => (e.type === "PickedToClaim" || (e.type === "BillPassedOver" && !e.again) ? [refs.whose?.(e.expenseId) ?? ""] : [])))].filter(Boolean);
   return [...changesBeyond({ type: "PickWhoClaims", billId: "" }, [...picked, ...ordered], refs, tense), [W.CHOOSE.told(told.sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })), tense)]];
 }
 
 /** A refusal in the sheet's words (rows 61 to 63); one the sheet has no row for: Home's "That didn't go through". */
 function refusal(r: { reason: string; detail?: string; billIds?: readonly string[] }, billId: string, held: Held | null): Line {
-  const name = (id: string) => held?.holders.find((h) => h.billId === id)?.name;
+  const holder = (id: string) => held?.holders.find((h) => h.billId === id);
   if (r.reason === "locked" && r.detail === "claimed") {
-    const o = name(r.billIds?.find((id) => id !== billId) ?? r.billIds?.[0] ?? "");
-    if (o) return [W.CHOOSE.onSent(o)];
+    const o = holder(r.billIds?.find((id) => id !== billId) ?? r.billIds?.[0] ?? "");
+    if (o) return [W.CHOOSE.onSent(o.you ? null : o.name)];
   }
   if (r.detail === "shares_fit") return [W.CHOOSE.fit];
-  if (r.reason === "invalid_transition" && !r.detail && held?.chosen === billId && name(billId)) return [W.CHOOSE.already(name(billId)!)];
+  const chosen = held?.chosen === billId ? holder(billId) : undefined;
+  if (r.reason === "invalid_transition" && !r.detail && chosen) return [W.CHOOSE.already(chosen.you ? null : chosen.name)];
   return [W.FAILED];
 }
 

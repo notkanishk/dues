@@ -5946,6 +5946,19 @@ describe("Money answers, 15 Dec 2026", () => {
       expect(run({ ...after, holders: [{ billId: "i-1", claimantId: mickey.claimantId }] }, { type: "PickWhoClaims", billId: "x-9" }, [], minnie).decision).toEqual({ ok: false, reason: "invalid_transition" });
     });
 
+    it("ES15: chosen again with a third holder passed over already: Courage now points at the new pick, with no new notice and no new line", () => {
+      const courage = expense({ id: "e-c", claimantId: "courage", amount: rupees(600000), bills: [bill({ id: "y-7", kind: "invoice", amount: rupees(600000), billNo: "SI-60", billDate: "2026-11-20", fulfilledOn: "2026-11-20", paperlessId: 62 })] });
+      const base = withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" }));
+      const three = { ...base, expenses: { ...base.expenses, "e-c": courage } };
+      const first = run({ ...three, holders: [{ billId: "x-9", claimantId: "dexter" }, { billId: "y-7", claimantId: "courage" }] }, { type: "PickWhoClaims", billId: "i-1" }, [], minnie).slice;
+      const told = { ...first, expenses: { ...first.expenses, "e-c": { ...first.expenses["e-c"]!, bills: first.expenses["e-c"]!.bills.map((b) => ({ ...b, pickNotice: null })) } } }; // Courage read it
+      const { decision, slice: after } = run({ ...told, holders: [{ billId: "i-1", claimantId: mickey.claimantId }, { billId: "y-7", claimantId: "courage" }] }, { type: "PickWhoClaims", billId: "x-9" }, [], minnie);
+      if (!decision.ok) throw new Error("expected the pick");
+      const ofCourage = decision.events.filter((e) => "expenseId" in e && e.expenseId === "e-c");
+      expect(ofCourage).toEqual([{ type: "BillPassedOver", billId: "y-7", expenseId: "e-c", pickedBillId: "x-9", again: true }]);
+      expect(after.expenses["e-c"]!.bills[0]).toMatchObject({ pickedInstead: "x-9", pickNotice: null });
+    });
+
     it("(b, d) an admin picks Mickey's copy on a Draft Claim, his ₹3,000.00 share cleared: he claims the whole bill once, ₹6,000.00 less the ₹4,000.00 sent without a bill; the move ₹0.00 to ₹2,000.00 is listed", () => {
       const slice = { ...withDexter(sharedOnOrder({ paise: 500000, billed: 100000, share: 300000, status: "draft" })), holders: [{ billId: "x-9", claimantId: "dexter" }] };
       const { decision, slice: after } = run(slice, { type: "PickWhoClaims", billId: "i-1" }, [], minnie);

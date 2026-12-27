@@ -33,6 +33,8 @@ export type Person = {
   readonly email: string | null;
   readonly line: string;
   readonly needs: readonly NeedRow[];
+  /** Bills an admin chose who claims (owner ES15): nothing for the person to do, so a quiet group outside the count. */
+  readonly chosen: readonly NeedRow[];
   readonly waiting: readonly WaitRow[];
   readonly ready: readonly ReadyRow[];
   readonly sent: readonly SentRow[];
@@ -62,12 +64,15 @@ const byName = (a: { name: string; email: string }, b: { name: string; email: st
 export const lookPayment = (ref: string) => `/everyone/payments/${encodeURIComponent(ref)}`;
 export const lookClaim = (id: string) => `/everyone/claims/${encodeURIComponent(id)}`;
 
-type ChooseRead = { readonly holders: readonly { readonly billId: string; readonly name: string; readonly you: boolean }[]; readonly chosen: string | null };
+type ChooseRead = { readonly holders: readonly { readonly billId: string; readonly claimantId: string; readonly name: string; readonly you: boolean }[]; readonly chosen: string | null };
 /** The chooser's holders A to Z as they read, the admin's own copy named You (owner E2). */
 const chooseOf = (c: ChooseRead): Choose => ({
   holders: c.holders.map((h) => ({ billId: h.billId, name: h.you ? W.CHOOSE.you : h.name })).sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" })),
   chosen: c.chosen,
 });
+
+/** A shared bill's title: You when the read marks another holder's copy as the admin's own (owner E2), else o by name. */
+const heldToo = (claimantId: string, o: string | null, c: ChooseRead | null) => (c?.holders.some((h) => h.you && h.claimantId !== claimantId) ? W.NEED.heldTooYou : W.NEED.heldToo(o));
 
 function needsOf(p: PersonRead): NeedRow[] {
   const n = p.name;
@@ -112,14 +117,15 @@ function needsOf(p: PersonRead): NeedRow[] {
           };
           const group = NEXT[i.next](null, null).group; // Home's order for the same step
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), ...said[i.next], ...(i.takenOffDraft ? [P.offDraft(n)] : [])];
-          return row(i.billId, group, group === "question" ? "check" : "low", { title: W.NEED.heldToo(o), text }, null, 0, i.choose ? chooseOf(i.choose) : null);
+          return row(i.billId, group, group === "question" ? "check" : "low", { title: heldToo(i.claimantId, o, i.choose ?? null), text }, null, 0, i.choose ? chooseOf(i.choose) : null);
         }
         case "chosen": {
           // A bill an admin chose who claims (owner ES15): who claims it now, "Choose again" while the engine would change it.
           const now = i.choose.holders.find((h) => h.billId === i.choose.chosen);
-          const other = i.choose.holders.find((h) => h.claimantId !== i.claimantId)?.name ?? null;
-          const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), W.CHOOSE.claims(now && !now.you ? now.name : null)];
-          return row(i.billId, NEXT.picked(null, null).group, "low", { title: W.NEED.heldToo(other), text }, null, 0, chooseOf(i.choose));
+          if (!now) return []; // nothing chosen: no row
+          const other = i.choose.holders.find((h) => h.claimantId !== i.claimantId)?.name || null;
+          const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), W.CHOOSE.claims(now.you ? null : now.name || W.SOMEONE)];
+          return row(i.billId, NEXT.picked(null, null).group, "file", { title: heldToo(i.claimantId, other, i.choose), text }, null, 0, chooseOf(i.choose));
         }
         case "mismatch":
           return row(i.expenseId, "fix", "low", W.NEED.mismatch(n, i.amount, pay?.payee ?? null), payHref);
@@ -157,7 +163,9 @@ export function everyoneView(raw: Raw): EveryoneView {
   const fundOf = (id: string) => fund.get(id) ?? "";
   const twice = new Set(raw.read.people.map((p) => p.name.toLowerCase()).filter((n, i, all) => all.indexOf(n) !== i));
   const all = [...raw.read.people].sort(byName).map((p): Person => {
-    const needs = needsOf(p);
+    const rows = needsOf(p);
+    const needs = rows.filter((r) => !r.key.startsWith("chosen:"));
+    const chosen = rows.filter((r) => r.key.startsWith("chosen:"));
     const waiting = p.waiting
       .map((w): WaitRow => {
         const amount = w.waits.paise ? w.waits : w.paid;
@@ -189,12 +197,13 @@ export function everyoneView(raw: Raw): EveryoneView {
       email: twice.has(p.name.toLowerCase()) ? p.email : null,
       line: W.countLine(needs.length, waiting.length, ready.length, sent.length),
       needs,
+      chosen,
       waiting,
       ready,
       sent,
     };
   });
-  const people = all.filter((p) => p.needs.length || p.waiting.length || p.ready.length || p.sent.length);
+  const people = all.filter((p) => p.needs.length || p.chosen.length || p.waiting.length || p.ready.length || p.sent.length);
   const rest = all.filter((p) => !people.includes(p)).map((p) => p.name);
 
   const day = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: raw.zone });

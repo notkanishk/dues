@@ -172,6 +172,30 @@ describe("the admin's two jobs (slice 3)", () => {
     expect(everyoneView(raw([mickey])).people[0]!.needs.every((n) => n.choose === null)).toBe(true);
   });
 
+  it("ES15: a chosen bill is no need: its own quiet group, the document glyph, outside the count; who claims by the read's marker", () => {
+    const you = { claimantId: "c-a", name: "Daisy Duck", billId: "b-day", reference: "B-432", expenseId: "e-a", payment: "E-91", bills: [], you: true };
+    const named = holders.map((h) => ({ ...h, you: false }));
+    const chosen = (h: unknown[], c: string | null) => need({ rule: "chosen", claimantId: "c-Mickey Mouse", billId: "b-431", reference: "B-431", billAmount: rs(2100), choose: { holders: h, chosen: c } });
+    const at = (n: ReturnType<typeof need>) => everyoneView(raw([person("Mickey Mouse", { needs: [n] })])).people[0];
+    const dex = at(chosen(named, "b-dex"))!;
+    expect(dex.needs).toEqual([]);
+    expect(dex.line).not.toMatch(/need/); // the count line names no need
+    expect(dex.chosen.map((r) => [r.glyph, r.title, plain(r.text)])).toEqual([["file", "Dexter has this bill too", "Bill B-431, ₹2,100.00. Dexter claims this bill."]]);
+    // the admin's own copy, by its marker: You, in the title and the line
+    const mine = at(chosen([named[1]!, you], "b-day"))!;
+    expect(mine.chosen.map((r) => [r.title, plain(r.text)])).toEqual([["You have this bill too", "Bill B-431, ₹2,100.00. You claim this bill."]]);
+    // a name not read is never You; nothing chosen: no row at all
+    expect(plain(at(chosen([{ ...named[0]!, name: "" }, named[1]], "b-dex"))!.chosen[0]!.text)).not.toContain("You");
+    expect(at(chosen(named, null))).toBeUndefined();
+  });
+
+  it("E2: a shared bill's title names the admin's own copy You, by the read's marker", () => {
+    const you = { claimantId: "c-a", name: "Daisy Duck", billId: "b-day", reference: "B-432", expenseId: "e-a", payment: "E-91", bills: [], you: true };
+    const row = everyoneView(raw([person("Mickey Mouse", { needs: [need({ rule: "link_as_payback", title: "Link as payback?", claimantId: "c-Mickey Mouse", billId: "b-431", reference: "B-431", heldBy: "Daisy Duck", next: "share_or_pick", choose: { holders: [you, { ...holders[1]!, claimantId: "c-Mickey Mouse", you: false }], chosen: null } })] })])).people[0]!.needs[0]!;
+    expect(row.title).toBe("You have this bill too");
+    expect(row.choose?.holders.map((h) => h.name)).toEqual(["Mickey Mouse", "You"]);
+  });
+
   it("16 (row 16): only a document refused as a bill its owner already claimed offers 'It's a different bill'", () => {
     const doc = (paperlessId: number, claimedBefore: boolean, adding = false) => ({ rule: "document_not_taken", title: `Couldn't add Paperless document #${paperlessId}`, text: "…", paperlessId, since: new Date("2026-12-20T05:00:00Z"), claimedBefore, adding, claimantId: null });
     const v = everyoneView(raw([mickey], [doc(41, true), doc(42, false), doc(43, true, true)] as Read["nobody"]));
