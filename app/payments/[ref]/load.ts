@@ -126,7 +126,7 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Dat
         // ponytail: another person's bill or claim is never one a Same bill twice keeps (KeepWhich: one person's pair), so
         // only the person's own pair is asked about keeping
         const pair = "claimedBy" in i || "heldBy" in i ? [] : [i.billId, i.otherId];
-        const keep = await Promise.all(
+        const [keep, differs] = await Promise.all([Promise.all(
           pair.map(async (k) => {
             const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };
             const p = await books.preview(actor, command);
@@ -139,8 +139,8 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Dat
             const r = await books.expense(actor, shut);
             return { keep: { command, kept: closed.keptExpenseId === e.id, other: r.ok ? r.expense.reference : null } };
           }),
-        );
-        return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: keep.flatMap((k) => (k.keep ? [k.keep] : [])), refused: keep.find((k) => k.refused)?.refused ?? null, different: (await takes(books, actor, different)) ? different : null }]];
+        ), takes(books, actor, different)]);
+        return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: keep.flatMap((k) => (k.keep ? [k.keep] : [])), refused: keep.find((k) => k.refused)?.refused ?? null, different: differs ? different : null }]];
       }
       if (i.rule !== "link_as_payback") return [];
       if (i.next === "mark_payback") {

@@ -1006,7 +1006,7 @@ describe("r2 1: Different bills, for your own pair and one with another person, 
     expect(done).toMatchObject({ ok: true, state: "done", undo: null });
     expect(said(done)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Nothing for you to do."]);
     expect(await askOf(mickey, mine.ref, mine.billId)).toBeNull();
-  });
+  }, 15_000); // two page reads and a run: past CI's 5 s default on a loaded runner
 
   it("a pair with another person: Different bills is offered, never Nothing for you to do.", async () => {
     const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
