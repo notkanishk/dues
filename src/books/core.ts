@@ -1419,7 +1419,12 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
     // (slice.lifted, the shell's guard read); every other block stands. Never the same file (refused above).
     const duplicate = entry.claim ? duplicateOf(slice, entry.id) : undefined;
     const another = duplicate && ("heldBy" in duplicate || "claimedBy" in duplicate);
-    if (duplicate && !another) return duplicate.blocker === "ledger" && slice.refusedFor ? { ...duplicate, differentFor: slice.refusedFor } : duplicate;
+    // The say-so is offered for a Ledger match alone (P5a); with another block too it could never finish, so the refusal
+    // names that block (the first after the Ledger's), with no say-so. A bill reimbursed in Dues is both.
+    if (duplicate && !another) {
+      const rest = duplicate.blocker === "ledger" ? duplicateOf(slice, entry.id, "ledger") : undefined;
+      return rest ?? (duplicate.blocker === "ledger" && slice.refusedFor ? { ...duplicate, differentFor: slice.refusedFor } : duplicate);
+    }
     const attached = ontoEntry(namedOpen, entry, read.total, doc);
     const off: Event[] = another ? [{ type: "BillRemovedFromClaim", billId: entry.id, expenseId: namedOpen.id, sameFile: true }] : [];
     const addedAsDifferent: Event[] = entry.claim && slice.lifted && slice.differentBy ? [{ type: "DifferentBillAdded", billId: entry.id, expenseId: namedOpen.id, paperlessId, by: slice.differentBy, for: slice.lifted }] : [];
@@ -3437,12 +3442,12 @@ function claimedPast(expense: ExpenseState, filing: (b: BillState) => boolean) {
   return claimed > Math.max(expense.amount.paise, own);
 }
 
-/** The first match the duplicate guard found for this Bill, in the spec's order, as a refusal naming it. */
-function duplicateOf(slice: Slice, billId: string) {
+/** The first match the duplicate guard found for this Bill, in the spec's order (passing over `except`), as a refusal naming it. */
+function duplicateOf(slice: Slice, billId: string, except?: "ledger") {
   const duplicates = own(slice.duplicates ?? {}, billId) ?? [];
   const whose = own(slice.whose ?? {}, billId);
   for (const blocker of ["picked", "ledger", "shared", "on_claim"] as const)
-    if (duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker !== "on_claim" && whose) };
+    if (blocker !== except && duplicates.includes(blocker)) return { ok: false as const, reason: "blocked_duplicate" as const, blocker, ...(blocker !== "on_claim" && whose) };
   return undefined;
 }
 
