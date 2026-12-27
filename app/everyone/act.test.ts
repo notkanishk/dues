@@ -244,6 +244,7 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     if (!r.ok) throw new Error("expected everyone");
     const row = r.people.find((p) => p.claimantId === mickey.claimantId)!.needs.find((n) => n.rule === "link_as_payback") as unknown as { choose: { holders: { billId: string; you: boolean }[] } };
     expect(row.choose.holders.map((h) => [h.billId, h.you])).toEqual(expect.arrayContaining([[mine, false], [hers, true]]));
+    expect((row as { you?: true }).you).toBe(true); // the other holder named on the row is the admin looking: the same marker
     const href = await refOf(hers);
     const preview = await choose(books, daisy, hers);
     if (!preview.ok || preview.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(preview)}`);
@@ -255,6 +256,20 @@ describe("Choose who claims (everyone spec 25 Dec)", { timeout: 30_000 }, () => 
     // and back to Mickey: the admin's own copy is passed over, named You
     const back = await choose(books, daisy, mine);
     expect(linesOf(back)).toContain("You do not claim it.");
+  });
+
+  it("E2: 'Same bill twice?' with the admin's own bill says You, by the read's marker; another holder keeps their name", async () => {
+    const [mickey, dexter, daisy] = [await named(`Mickey ${randomInt(10 ** 6)}`), await named(`Dexter ${randomInt(10 ** 6)}`), await named(`Daisy ${randomInt(10 ** 6)}`, ["claimant", "admin"])];
+    const [mine, hers] = [await paidTowards(mickey, 600000, aFile()), await paidTowards(daisy, 600000, aFile())];
+    const amountPaise = randomInt(10 ** 6, 10 ** 8); // the same amount and day, no number: alike only to each other
+    for (const id of [mine, hers]) await db.update(bills).set({ amountPaise }).where(eq(bills.id, id));
+    const said = async (admin: Actor) => {
+      const v = await readEveryone(books, admin, { name: "", timeZone: "Asia/Kolkata" }, NOW);
+      return v!.people.find((p) => p.key === mickey.claimantId)!.needs.filter((n) => n.title === HW.NEED.duplicate("", null, {}).title).map((n) => plain(n.text));
+    };
+    const d = (await db.select({ n: claimants.name }).from(claimants).where(eq(claimants.id, daisy.claimantId)))[0]!.n;
+    expect(await said(daisy)).toEqual([`You have a bill like ${await refOf(mine)}.`]);
+    expect(await said({ ...dexter, roles: ["claimant", "admin"] })).toEqual([`${d} has a bill like ${await refOf(mine)}.`]);
   });
 
   it("ES15: once the copy chosen is on a sent claim, it can't change: the result says there is nothing to do", async () => {

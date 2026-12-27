@@ -179,7 +179,7 @@ describe("the admin's two jobs (slice 3)", () => {
     const at = (n: ReturnType<typeof need>) => everyoneView(raw([person("Mickey Mouse", { needs: [n] })])).people[0];
     const dex = at(chosen(named, "b-dex"))!;
     expect(dex.needs).toEqual([]);
-    expect(dex.line).not.toMatch(/need/); // the count line names no need
+    expect(dex.line).toBe("Nothing for them to do."); // the count line names no need, and is never a bare full stop
     expect(dex.chosen.map((r) => [r.glyph, r.title, plain(r.text)])).toEqual([["file", "Dexter has this bill too", "Bill B-431, ₹2,100.00. Dexter claims this bill."]]);
     // the admin's own copy, by its marker: You, in the title and the line
     const mine = at(chosen([named[1]!, you], "b-day"))!;
@@ -191,9 +191,28 @@ describe("the admin's two jobs (slice 3)", () => {
 
   it("E2: a shared bill's title names the admin's own copy You, by the read's marker", () => {
     const you = { claimantId: "c-a", name: "Daisy Duck", billId: "b-day", reference: "B-432", expenseId: "e-a", payment: "E-91", bills: [], you: true };
-    const row = everyoneView(raw([person("Mickey Mouse", { needs: [need({ rule: "link_as_payback", title: "Link as payback?", claimantId: "c-Mickey Mouse", billId: "b-431", reference: "B-431", heldBy: "Daisy Duck", next: "share_or_pick", choose: { holders: [you, { ...holders[1]!, claimantId: "c-Mickey Mouse", you: false }], chosen: null } })] })])).people[0]!.needs[0]!;
+    const row = everyoneView(raw([person("Mickey Mouse", { needs: [need({ rule: "link_as_payback", title: "Link as payback?", claimantId: "c-Mickey Mouse", billId: "b-431", reference: "B-431", heldBy: "Daisy Duck", you: true, next: "share_or_pick", choose: { holders: [you, { ...holders[1]!, claimantId: "c-Mickey Mouse", you: false }], chosen: null } })] })])).people[0]!.needs[0]!;
     expect(row.title).toBe("You have this bill too");
     expect(row.choose?.holders.map((h) => h.name)).toEqual(["Mickey Mouse", "You"]);
+  });
+
+  it("E2: every row naming another holder names the admin's own copy You, by the read's marker, never by name", () => {
+    const P = { claimantId: "c-Mickey Mouse", billId: "b-431", reference: "B-431", you: true };
+    const rows = (needs: Need[]) => everyoneView(raw([person("Mickey Mouse", { needs })])).people[0]!.needs.map((n) => `${n.title} · ${plain(n.text)}`);
+    expect(rows([need({ rule: "possible_duplicate", ...P, otherId: "b-1", heldBy: "Daisy Duck" })])).toEqual(["Same bill twice? · You have a bill like B-431."]);
+    expect(rows([need({ rule: "possible_duplicate", ...P, otherId: "b-1", claimedBy: "Daisy Duck" })])).toEqual(["Same bill twice? · You already claimed a bill like B-431."]);
+    const nexts = ["offer", "waiting", "both_paybacks", "fix_expense", "payback_not_open", "picked"];
+    const said = rows(nexts.map((next) => need({ rule: "link_as_payback", ...P, billId: `b-${next}`, heldBy: "Daisy Duck", next })));
+    expect(said).toEqual([
+      "You have this bill too · Bill B-431. Mickey Mouse paid you back for it, and has not asked you to confirm.",
+      "You have this bill too · Bill B-431. Mickey Mouse and you both say you paid the other back.",
+      "You have this bill too · Bill B-431. You say you paid Mickey Mouse back, but Mickey Mouse's payment has other bills on it.",
+      "You have this bill too · Bill B-431. You can't confirm it while Mickey Mouse's payment is closed or not confirmed.",
+      "You have this bill too · Bill B-431. An admin chose you to claim it. Mickey Mouse does not claim it.",
+      "You have this bill too · Bill B-431. Waiting for your answer.",
+    ]);
+    // the same rows of another holder keep that holder's name
+    expect(rows([need({ rule: "possible_duplicate", ...P, you: undefined, otherId: "b-1", heldBy: "Dexter" })])).toEqual(["Same bill twice? · Dexter has a bill like B-431."]);
   });
 
   it("16 (row 16): only a document refused as a bill its owner already claimed offers 'It's a different bill'", () => {

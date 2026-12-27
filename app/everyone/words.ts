@@ -26,8 +26,12 @@ export const since = (day: string) => `Since ${day}`;
 // ---- People (rows 17 to 23) ----
 export const PEOPLE = "People";
 export const A_TO_Z = "A to Z";
-export const countLine = (needs: number, waiting: number, ready: number, sent: number) =>
-  `${[needs && `${count(needs, "thing needs", "things need")} them`, waiting && `${waiting} waiting for a bill`, ready && `${ready} ready to claim`, sent && `${sent} sent`].filter(Boolean).join(", ")}.`;
+/** Nothing counted (only a chosen bill open, owner ES15): what is true, never a bare full stop. */
+export const NOTHING_FOR_THEM = "Nothing for them to do.";
+export const countLine = (needs: number, waiting: number, ready: number, sent: number) => {
+  const parts = [needs && `${count(needs, "thing needs", "things need")} them`, waiting && `${waiting} waiting for a bill`, ready && `${ready} ready to claim`, sent && `${sent} sent`].filter(Boolean);
+  return parts.length ? `${parts.join(", ")}.` : NOTHING_FOR_THEM;
+};
 export const nothingOpen = (names: readonly string[]) => `Nothing open: ${names.join(", ")}.`;
 export const needsName = (name: string) => `Needs ${name}`;
 /** A person's bills an admin chose who claims (owner ES15): a quiet group, no count. */
@@ -47,6 +51,8 @@ export const NEED = {
   heldToo: (o: string | null) => `${someone(o)} has this bill too`,
   /** The admin's own copy, by the read's marker (owner E2, 28 Dec 2026). */
   heldTooYou: "You have this bill too",
+  /** "Same bill twice?" when the other copy is the admin's own (the read's marker, owner E2). */
+  duplicateYou: (ref: string, claimed: boolean): Line => [claimed ? "You already claimed a bill like " : "You have a bill like ", refPart(ref), "."],
   /** Every such row's lead-in: "Bill B-431, ₹2,100.00 from Sample Tools." */
   billLead: (ref: string, amount: Money | null, shop: string | null): Part[] => ["Bill ", refPart(ref), ...(amount ? [", ", amountPart(amount)] : []), shop ? ` from ${shop}. ` : ". "],
   payback: {
@@ -58,6 +64,15 @@ export const NEED = {
     fix: (n: string, o: string | null) => `${someone(o)} says they paid ${n} back, but ${n}'s payment has other bills on it.`,
     notOpen: (n: string, o: string | null) => `${someone(o)} can't confirm it while ${n}'s payment is closed or not confirmed.`,
     picked: (n: string, o: string | null) => `An admin chose ${o ?? "someone else"} to claim it. ${n} does not claim it.`,
+    /** The other holder is the admin looking (the read's marker, owner E2): the same lines with you. */
+    you: {
+      offer: (n: string) => `${n} paid you back for it, and has not asked you to confirm.`,
+      waiting: () => "Waiting for your answer.",
+      both: (n: string) => `${n} and you both say you paid the other back.`,
+      fix: (n: string) => `You say you paid ${n} back, but ${n}'s payment has other bills on it.`,
+      notOpen: (n: string) => `You can't confirm it while ${n}'s payment is closed or not confirmed.`,
+      picked: (n: string) => `An admin chose you to claim it. ${n} does not claim it.`,
+    },
     sayShare: (n: string, left: Money | null): Part[] => [`${n} has not said how much of it they paid.`, ...(left ? [" ", amountPart(left), " of the bill is left."] : [])],
     tooMuch: (bill: Money | null): Part[] => ["Their parts add up to more than the ", ...(bill ? [amountPart(bill), " bill."] : ["bill."])], // word sheet B7
     offDraft: (n: string) => ` It came off ${n}'s next claim until this is sorted.`,

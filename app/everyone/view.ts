@@ -71,8 +71,8 @@ const chooseOf = (c: ChooseRead): Choose => ({
   chosen: c.chosen,
 });
 
-/** A shared bill's title: You when the read marks another holder's copy as the admin's own (owner E2), else o by name. */
-const heldToo = (claimantId: string, o: string | null, c: ChooseRead | null) => (c?.holders.some((h) => h.you && h.claimantId !== claimantId) ? W.NEED.heldTooYou : W.NEED.heldToo(o));
+/** A shared bill's title: You when the read marks the other holder as the admin looking (owner E2), else o by name. */
+const heldToo = (you: boolean | undefined, o: string | null) => (you ? W.NEED.heldTooYou : W.NEED.heldToo(o));
 
 function needsOf(p: PersonRead): NeedRow[] {
   const n = p.name;
@@ -95,37 +95,39 @@ function needsOf(p: PersonRead): NeedRow[] {
           return row(i.billId, "question", "check", { title: h.title, text: h.text });
         }
         case "possible_duplicate": {
-          const named = i as { claimedBy?: string | null; heldBy?: string | null }; // a computed key: by whom it is claimed or held
-          const by = "claimedBy" in named ? { claimed: named.claimedBy } : "heldBy" in named ? { held: named.heldBy } : {};
-          return row(`${i.billId}:${i.otherId}`, "fix", "low", HW.NEED.duplicate(i.reference, "otherReference" in i ? (i.otherReference ?? null) : null, by));
+          const by = "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {};
+          const w = HW.NEED.duplicate(i.reference, "otherReference" in i ? (i.otherReference ?? null) : null, by);
+          return row(`${i.billId}:${i.otherId}`, "fix", "low", "you" in i && i.you ? { ...w, text: W.NEED.duplicateYou(i.reference, "claimed" in by) } : w);
         }
         case "link_as_payback": {
           const o = i.heldBy;
           const P = W.NEED.payback;
+          const Y = i.you ? P.you : null; // the other holder is the admin looking, by the read's marker
           const said: Record<typeof i.next, HW.Part[]> = {
-            offer: [P.offer(n, o)],
-            waiting: [P.waiting(o)],
-            share_waiting: [P.waiting(o)],
+            offer: [Y ? Y.offer(n) : P.offer(n, o)],
+            waiting: [Y ? Y.waiting() : P.waiting(o)],
+            share_waiting: [Y ? Y.waiting() : P.waiting(o)],
             mark_payback: [P.mark()],
             share_or_pick: [P.shareOrPick(i.choose ? new Set(i.choose.holders.map((h) => h.claimantId)).size : null)],
-            both_paybacks: [P.both(n, o)],
-            fix_expense: [P.fix(n, o)],
-            payback_not_open: [P.notOpen(n, o)],
-            picked: [P.picked(n, o)],
+            both_paybacks: [Y ? Y.both(n) : P.both(n, o)],
+            fix_expense: [Y ? Y.fix(n) : P.fix(n, o)],
+            payback_not_open: [Y ? Y.notOpen(n) : P.notOpen(n, o)],
+            picked: [Y ? Y.picked(n) : P.picked(n, o)],
             say_share: P.sayShare(n, i.left ?? null),
             shares_too_much: P.tooMuch(i.billAmount ?? null),
           };
           const group = NEXT[i.next](null, null).group; // Home's order for the same step
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), ...said[i.next], ...(i.takenOffDraft ? [P.offDraft(n)] : [])];
-          return row(i.billId, group, group === "question" ? "check" : "low", { title: heldToo(i.claimantId, o, i.choose ?? null), text }, null, 0, i.choose ? chooseOf(i.choose) : null);
+          return row(i.billId, group, group === "question" ? "check" : "low", { title: heldToo(i.you, o), text }, null, 0, i.choose ? chooseOf(i.choose) : null);
         }
         case "chosen": {
           // A bill an admin chose who claims (owner ES15): who claims it now, "Choose again" while the engine would change it.
           const now = i.choose.holders.find((h) => h.billId === i.choose.chosen);
           if (!now) return []; // nothing chosen: no row
-          const other = i.choose.holders.find((h) => h.claimantId !== i.claimantId)?.name || null;
+          const others = i.choose.holders.filter((h) => h.claimantId !== i.claimantId);
+          const other = others.find((h) => h.you) ?? others[0];
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), W.CHOOSE.claims(now.you ? null : now.name || W.SOMEONE)];
-          return row(i.billId, NEXT.picked(null, null).group, "file", { title: heldToo(i.claimantId, other, i.choose), text }, null, 0, chooseOf(i.choose));
+          return row(i.billId, NEXT.picked(null, null).group, "file", { title: heldToo(other?.you, other?.name || null), text }, null, 0, chooseOf(i.choose));
         }
         case "mismatch":
           return row(i.expenseId, "fix", "low", W.NEED.mismatch(n, i.amount, pay?.payee ?? null), payHref);
