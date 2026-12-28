@@ -60,8 +60,9 @@ export type CandidateExpense = {
   readonly invoiceOnly: boolean; // logged from an invoice; no Payment proof yet
   readonly upiRefs: readonly string[]; // UPI references, UTRs or transaction IDs of its Payment proofs
   readonly proofReceivedAt: string | null; // ISO instant its confirmation without a UPI ref arrived
-  /** Its added Payment parts still waiting for a screenshot (partsOf, D4); absent: none. */
-  readonly waitingParts?: readonly { readonly id: string; readonly amount: Money; readonly paidOn: string }[];
+  /** Its added Payment parts still waiting for a screenshot (partsOf, D4); absent: none. A part that was a joined payment
+   * carries that payment's shops: a screenshot paid to one is paid for that part only, never another part or a bill. */
+  readonly waitingParts?: readonly { readonly id: string; readonly amount: Money; readonly paidOn: string; readonly shops?: readonly string[] }[];
 };
 
 export type Proposal =
@@ -137,9 +138,11 @@ function proposeForPayment(facts: PaymentFacts, candidates: readonly CandidateEx
     const near = (pay: Money) => Math.abs(minus(amount, pay).paise);
     const payeeRead = (e: CandidateExpense) => readable(facts.payee) !== null && (shopMatches(facts.payee, e) || payeeMatches(facts, e));
     type Waiting = { expenseId: string; partId?: string; off: number; days: number };
-    const waiting: Waiting[] = sorted.filter(payeeRead).flatMap((e) => [
-      ...(e.invoiceOnly && e.payment ? [{ expenseId: e.id, off: near(e.payment), days: daysApart(e.paidOn, paidOn) }] : []),
-      ...(e.waitingParts ?? []).map((p) => ({ expenseId: e.id, partId: p.id, off: near(p.amount), days: daysApart(p.paidOn, paidOn) })),
+    const waiting: Waiting[] = sorted.flatMap((e) => [
+      ...(e.invoiceOnly && e.payment && payeeRead(e) ? [{ expenseId: e.id, off: near(e.payment), days: daysApart(e.paidOn, paidOn) }] : []),
+      ...(e.waitingParts ?? [])
+        .filter((p) => payeeRead(e) || (p.shops ?? []).some((shop) => sameName(shop, facts.payee)))
+        .map((p) => ({ expenseId: e.id, partId: p.id, off: near(p.amount), days: daysApart(p.paidOn, paidOn) })),
     ]);
     const fit = (a: Waiting, b: Waiting) => a.off - b.off || a.days - b.days;
     const proof = waiting.filter((w) => w.off <= (w.partId ? 0 : config.proofTolerancePaise) && w.days <= config.proofWindowDays).sort(fit);

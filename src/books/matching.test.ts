@@ -330,6 +330,25 @@ describe("An unnamed screenshot goes to the one part waiting for it", () => {
   });
 });
 
+// Joined goes (owner, 28 Dec): E-214, an Amazon order 402-… paid to Sample Tools, was joined into E-213 as one of its goes.
+// Books hands E-213 over with E-214's order number (when the document names it) and E-214's shop on the part it became,
+// which counts only while that part waits for its screenshot (r2 P2).
+describe("A joined go's order number and shop count for the payment it joined", () => {
+  const part = { id: "p1", amount: rs(3000), paidOn: "2026-03-08" };
+  const joinedPart = { ...part, shops: ["Sample Tools"] };
+  const typedPart = { id: "p2", amount: rs(1200), paidOn: "2026-03-08" };
+  const e213 = (over: Partial<CandidateExpense> = {}) => expense("E-213", { payment: rs(6000), openAmount: rs(6000), payee: "Fizzy Hardware", waitingParts: [part], ...over });
+  it.each<[string, BillFacts | PaymentFacts, CandidateExpense[], Proposal]>([
+    ["a bill naming the joined go's order number goes to E-213, whatever its amount", bill({ total: rs(2100), orderRef: "402-7788" }), [e213({ orderRef: "402-7788" })], { type: "attachWithCheck", expenseId: "E-213", others: [] }],
+    ["a screenshot paid to the joined go's shop goes to the part it became", payment({ amount: rs(3000), upiRef: null, payee: "Sample Tools" }), [e213({ waitingParts: [joinedPart] })], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    ["that shop never counts for E-213's other part: a new payment", payment({ amount: rs(1200), upiRef: null, payee: "Sample Tools" }), [e213({ waitingParts: [joinedPart, typedPart] })], NEW_EXPENSE],
+    ["without a joined go, that screenshot is a new payment, as before", payment({ amount: rs(3000), upiRef: null, payee: "Sample Tools" }), [e213()], NEW_EXPENSE],
+    ["without a joined go, that bill is a new payment, as before", bill({ total: rs(2100), orderRef: "402-7788" }), [e213()], { type: "newExpense", askVendor: false }],
+  ])("%s", (_, facts, candidates, expected) => {
+    expect(propose(facts, candidates)).toEqual(expected);
+  });
+});
+
 describe("Same UPI ref means same Payment", () => {
   it("a second confirmation with the same UPI reference attaches as Payment proof, whatever it reads", () => {
     const candidates = [expense("E-801", { upiRefs: ["612345678901"], payee: "Fizzy Hardware" })];
