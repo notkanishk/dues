@@ -76,7 +76,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .fine { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; }
 .home .adv .gap { margin: 12px 0 0; text-wrap: balance; }
 .home .lbl { font: 600 12.5px/1.4 var(--f-t); color: var(--ink-2); }
-.home .m { font-family: var(--f-m); font-stretch: 87.5%; font-size: .86em; font-weight: 500; letter-spacing: 0; }
+.home .m { font-family: var(--f-m); font-stretch: 87.5%; font-size: .86em; font-weight: 500; letter-spacing: 0; white-space: nowrap; }
 .home .g { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; display: block; }
 .home .g14 { width: 14px; height: 14px; } .home .g12 { width: 12px; height: 12px; } .home .g10 { width: 10px; height: 10px; } .home .g18 { width: 18px; height: 18px; }
 .home .c-low { color: var(--low); } .home .c-ok { color: var(--ok); } .home .c-over { color: var(--over); }
