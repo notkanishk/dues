@@ -70,6 +70,7 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
   // Every candidate is asked of every bill with a More: the engine, not the bill's look, says which apply.
   const bill = async (b: ExpenseRead["bills"][number]): Promise<[string, BillOffer]> => {
     const billId = b.id;
+    // claim_without_bill is previewed once, by adds: taken when it adds an amount
     const [noBill, cancel, ret, cancelPart, net, full, detach, ...noMore] = await Promise.all([
       adds(billId),
       takes({ type: "CancelBill", billId }),
@@ -78,12 +79,12 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
       takes({ type: "ExpectRefund", billId, amount: PROBE, reason: "partial", claimAs: "net" }),
       takes({ type: "ExpectRefund", billId, amount: PROBE, reason: "partial", claimAs: "full" }),
       takes({ type: "DetachBill", billId }),
-      ...CHOICES.map((choice) => takes({ type: "CloseOrder", billId, choice })),
+      ...CHOICES.map((choice) => choice !== "claim_without_bill" && takes({ type: "CloseOrder", billId, choice })),
     ]);
     const claimAs = [...(net ? (["net"] as const) : []), ...(full ? (["full"] as const) : [])];
     // money back on an arrived bill is a part refund; on a bill to come, part of it cancelled (claimAs is refused there)
     const refund = claimAs.length ? { reason: "partial" as const, claimAs } : cancelPart ? { reason: "cancelled" as const, claimAs: [] } : null;
-    return [billId, { cancel, return: ret, refund, detach, noMore: CHOICES.filter((_, i) => noMore[i] && (CHOICES[i] !== "claim_without_bill" || noBill)), noBill }];
+    return [billId, { cancel, return: ret, refund, detach, noMore: CHOICES.filter((c, i) => (c === "claim_without_bill" ? !!noBill : noMore[i])), noBill }];
   };
   const close = async (reason: CloseReason): Promise<CloseAsk | null> => {
     const r = await books.closeChoices(actor, e.id, reason);
@@ -94,6 +95,8 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
       refunds: r.refunds.map((x) => ({ refundId: x.refundId, amount: x.amount })),
     };
   };
+  // the questions' own read runs beside the bills' previews; their previews after them (the same few pool clients)
+  const items = books.items(actor, now, "own");
   const short = e.refunds.filter((r) => r.status === "received" && r.receivedAmount && r.receivedAmount.paise < r.amount.paise);
   const [bills, shorts, writtenOff, duplicate] = await Promise.all([
     Promise.all(e.bills.filter((b) => MORE_ON.has(b.status)).map(bill)),
@@ -101,8 +104,7 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
     close("written_off"),
     close("duplicate"),
   ]);
-  // after the bills' previews, not beside them: its own previews would wait on the same few pool clients
-  const asks = await questionsFor(books, actor, e, now);
+  const asks = await questionsFor(books, actor, e, await items);
   return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null, asks };
 }
 
@@ -114,8 +116,7 @@ const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
  * both have it (MarkAsPayback) and How much of it did you pay? (SetBillShare, probed with the smallest part the engine
  * can take: a paisa more than has come back on the bill).
  */
-async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, now: Date): Promise<Record<string, Question>> {
-  const read = await books.items(actor, now, "own");
+async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Awaited<ReturnType<Books["items"]>>): Promise<Record<string, Question>> {
   if (!read.ok) return {};
   // A pair with another person has nothing to press (KeepWhich keeps one person's pair; Different bills would end their
   // warning too, r3 1): asked once per bill, with no preview. Only the person's own pairs are asked of the engine.
