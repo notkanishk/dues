@@ -115,7 +115,7 @@ export const TRY_AGAIN = "Try again";
  * mine: the read marks that payment as the acting admin's own copy (owner E2), so a pick's lines say "You"; never inferred.
  */
 export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null; readonly whose?: (id: string) => string | null; readonly mine?: (id: string) => boolean };
-const someone = (name: string | null) => name ?? "Someone";
+export const someone = (name: string | null) => name ?? "Someone";
 /** Lead-in (owner question 5): the payment named first, "₹6,400.00 for Soldering stations" or "₹2,500.00 to Sample Tools". */
 export const lead = (p: { amount: Money | null; whatFor: string | null; payee: string | null } | null): Part[] =>
   !p?.amount ? [] : p.whatFor ? [amountPart(p.amount), ` for ${p.whatFor}`] : p.payee ? [amountPart(p.amount), ` to ${p.payee}`] : [amountPart(p.amount)];
@@ -243,9 +243,11 @@ export const SHARES = {
   tooMuch: "Your parts add up to more than the bill.",
   left: (left: Money | null, of = " of the bill is left."): Line => (left && left.paise > 0 ? [" ", amountPart(left), of] : []),
 };
+/** A Same bill twice with a bill someone already claimed: saying Different there is an admin's step (P5a). */
+export const ASK_ADMIN_DIFFERENT = "Ask an admin if these are different bills.";
 /**
  * Home's rows the payment's page answers (owner H3/H4/PS10, 28 Dec): what is wrong, then where to answer it. A Same bill
- * twice only when both sides are the person's own (r3 1).
+ * twice unless the other side is already claimed.
  */
 export const OPEN = {
   duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }): Line => [...NEED.duplicate(ref, other, by).text, " Open the payment."],

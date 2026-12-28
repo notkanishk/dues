@@ -1,5 +1,5 @@
 import { takes as mayI } from "@/app/_home/act";
-import { type Books, duplicateOf, type ExpenseRead, isOwnPair } from "@/app/_home/view";
+import { answerable, type Books, duplicateOf, type ExpenseRead } from "@/app/_home/view";
 import * as W from "./words";
 import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
@@ -173,20 +173,21 @@ const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
  */
 async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Awaited<ReturnType<Books["items"]>>): Promise<Record<string, Question>> {
   if (!read.ok) return {};
-  // A pair with another person has nothing to press (KeepWhich keeps one person's pair; Different bills would end their
-  // warning too, r3 1): asked once per bill, with no preview. Only the person's own pairs are asked of the engine.
+  // A pair with another person is asked once per bill (KeepWhich keeps one person's pair): Different bills only, previewed
+  // for its first such pair (owner, 28 Dec; not every look-alike, r3); one already claimed has nothing to press (P5a).
   const mine = read.items.filter((i) => "expenseId" in i && i.expenseId === e.id);
   const across = new Set<string>();
   const asked = await Promise.all(
     mine.map(async (i): Promise<[string, Question][]> => {
       if (i.rule === "possible_duplicate") {
         const { by, other } = duplicateOf(i);
-        if (!isOwnPair(i)) {
+        const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
+        if ("claimedBy" in i || "heldBy" in i) {
           if (across.has(i.billId)) return [];
           across.add(i.billId);
-          return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: [], refused: null, different: null }]];
+          const differs = answerable(i) && (await takes(books, actor, different));
+          return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: [], refused: null, different: differs ? different : null }]];
         }
-        const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
         const [keep, differs] = await Promise.all([Promise.all(
           [i.billId, i.otherId].map(async (k) => {
             const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };

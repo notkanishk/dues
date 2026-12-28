@@ -141,8 +141,11 @@ export function possibleDuplicates(seen: readonly Seen[], different: ReadonlySet
  */
 export type ResolveDuplicate = { readonly type: "ResolveDuplicate"; readonly billId: string; readonly otherId: string; readonly as: "different" };
 export const isDuplicateCommand = (command: { type: string }): command is ResolveDuplicate => command.type === "ResolveDuplicate";
-/** claimantId: the Bill's, whoever resolved it. */
-export type DuplicateEvent = { readonly type: "DuplicateResolved"; readonly as: "different"; readonly billId: string; readonly otherId: string; readonly claimantId: string };
+/**
+ * claimantId: the Bill's, whoever resolved it. by: who said it. told: the other side's Claimant when it is another
+ * Claimant's Bill, whose warning ends too: told by a Notice (owner, 28 Dec).
+ */
+export type DuplicateEvent = { readonly type: "DuplicateResolved"; readonly as: "different"; readonly billId: string; readonly otherId: string; readonly claimantId: string; readonly by: string; readonly told?: string };
 /** The Bill named, if the Actor reaches it (absent = not_found, so existence does not leak), and whether its pair warns now. */
 export type DuplicateSlice = {
   readonly bill: { readonly id: string; readonly claimantId: string } | null;
@@ -152,11 +155,12 @@ export type DuplicateSlice = {
 };
 
 /** Pure: refusals first, so a refused command writes nothing. */
-export function decideDuplicate(slice: DuplicateSlice, command: ResolveDuplicate): { readonly ok: true; readonly events: readonly DuplicateEvent[] } | Rejected {
+export function decideDuplicate(slice: DuplicateSlice, command: ResolveDuplicate, actor: Actor): { readonly ok: true; readonly events: readonly DuplicateEvent[] } | Rejected {
   if (!slice.bill) return reject("not_found");
   if (command.as !== "different") return rejectField("as");
   if (!slice.warned) return reject("invalid_transition"); // no warning, or one already resolved
-  return { ok: true, events: [{ type: "DuplicateResolved", as: "different", billId: slice.bill.id, otherId: command.otherId, claimantId: slice.bill.claimantId }] };
+  const told = slice.other?.entity === "bill" && slice.other.claimantId !== slice.bill.claimantId ? slice.other.claimantId : undefined;
+  return { ok: true, events: [{ type: "DuplicateResolved", as: "different", billId: slice.bill.id, otherId: command.otherId, claimantId: slice.bill.claimantId, by: actor.claimantId, ...(told && { told }) }] };
 }
 
 // ---- Shell ---------------------------------------------------------------------------------------------------------
@@ -521,7 +525,31 @@ export const duplicateEntries = (events: readonly DuplicateEvent[], other: Dupli
     ];
   });
 
+/**
+ * The "different bills" Notices to this Claimant still standing (owner, 28 Dec): each pair another Claimant said is different,
+ * on a live Bill of theirs, with no OK on that Bill since (NoticeAcknowledged saidDifferent). duplicate_pairs is append-only
+ * (0024), so the OK is read from the audit log (D2). Who said it by name only (PB4); oldest first per Bill.
+ */
+export async function saidDifferentTo(q: Q, claimantId: string, billId?: string) {
+  return q
+    .select({ billId: bills.id, expenseId: bills.expenseId, reference: bills.reference, by: claimants.name })
+    .from(duplicatePairs)
+    .innerJoin(bills, or(eq(bills.id, duplicatePairs.a), eq(bills.id, duplicatePairs.b)))
+    .innerJoin(expenses, eq(expenses.id, bills.expenseId))
+    .leftJoin(claimants, eq(claimants.id, duplicatePairs.saidBy))
+    .where(
+      and(
+        eq(duplicatePairs.told, claimantId),
+        eq(expenses.claimantId, claimantId),
+        live,
+        billId ? eq(bills.id, billId) : undefined,
+        sql`not exists (select 1 from ${auditLog} where ${auditLog.entityId} = ${bills.id} and ${auditLog.event} = 'NoticeAcknowledged' and (${auditLog.payload} ->> 'saidDifferent')::boolean and ${auditLog.at} >= ${duplicatePairs.createdAt})`,
+      ),
+    )
+    .orderBy(bills.reference, duplicatePairs.createdAt);
+}
+
 export async function writeDuplicate(tx: Tx, event: DuplicateEvent, at: Date) {
   const [a, b] = [event.billId, event.otherId].sort() as [string, string];
-  await tx.insert(duplicatePairs).values({ a, b, createdAt: at });
+  await tx.insert(duplicatePairs).values({ a, b, createdAt: at, saidBy: event.by, told: event.told ?? null });
 }

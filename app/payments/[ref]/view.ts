@@ -385,9 +385,10 @@ function askOf(q: Question): BillAsk {
   const ask = (title: string, text: HW.Line, answers: BillAsk["answers"], share = false): BillAsk => ({ title, text: answers.length || share ? text : [...text, ` ${W.NOTHING}`], answers, share });
   switch (q.kind) {
     case "duplicate": {
-      // across people: Home's own sentence (Dexter has a bill like B-12.), nothing to press (r3 1)
+      // across people: Home's own sentence (Dexter has a bill like B-12.); one already claimed, ask an admin (P5a)
       const across = q.by.claimed !== undefined || q.by.held !== undefined;
       const text: HW.Line = [...(across ? HW.NEED.duplicate(q.ref, q.other, q.by).text : A.duplicate.text(q.ref, q.other)), ...(q.refused ? [` ${q.refused}`] : [])];
+      if (q.by.claimed !== undefined) return { title: A.duplicate.title, text: [...text, ` ${HW.ASK_ADMIN_DIFFERENT}`], answers: [], share: false };
       const keep = q.keep.map((k) => (k.kept ? { label: A.duplicate.keepThis, line: A.duplicate.otherCloses(k.other), command: k.command } : { label: A.duplicate.keepOther(k.other), line: [A.duplicate.thisCloses], command: k.command }));
       return ask(A.duplicate.title, text, [...keep, ...(q.different ? [{ label: A.duplicate.different, line: [A.duplicate.differentLine], command: q.different }] : [])]);
     }

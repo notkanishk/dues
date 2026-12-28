@@ -110,8 +110,11 @@ export const duplicateOf = (i: Extract<Item, { rule: "possible_duplicate" }>) =>
   by: "claimedBy" in i ? { claimed: i.claimedBy } : "heldBy" in i ? { held: i.heldBy } : {},
   other: "otherReference" in i ? (i.otherReference ?? null) : null,
 });
-/** A Same bill twice between the person's own two sides (no other person named): the only pair Different bills is offered on. */
-export const isOwnPair = (i: Extract<Item, { rule: "possible_duplicate" }>) => !("claimedBy" in i) && !("heldBy" in i);
+/**
+ * A Same bill twice the person can answer on the payment's page: their own pair, or one with another person's live bill (owner,
+ * 28 Dec: Different bills, and that person is told). One already claimed stays an admin's step (P5a).
+ */
+export const answerable = (i: Extract<Item, { rule: "possible_duplicate" }>) => !("claimedBy" in i);
 /** The next steps the payment's page answers: their rows open it. */
 const PAGED: ReadonlySet<Next> = new Set(["mark_payback", "say_share", "share_or_pick", "shares_too_much"]);
 
@@ -171,11 +174,10 @@ export function homeView(raw: Raw): HomeView {
           });
         }
         case "possible_duplicate": {
-          // The person's own pair is answered on the payment's page (Keep, Different bills): a thing to fix that opens it.
-          // A pair with another person keeps prod's words and no link until the owner decides who may say Different (r3 1).
+          // Answered on the payment's page (Keep, Different bills): a thing to fix that opens it. Already claimed: ask an admin.
           const { by, other } = duplicateOf(i);
           const w = W.NEED.duplicate(i.reference, other, by);
-          return isOwnPair(i) ? row(`${i.billId}:${i.otherId}`, "fix", "low", { title: w.title, text: W.OPEN.duplicate(i.reference, other, by) }, payHref(i.expenseId)) : row(`${i.billId}:${i.otherId}`, "fix", "low", w);
+          return answerable(i) ? row(`${i.billId}:${i.otherId}`, "fix", "low", { title: w.title, text: W.OPEN.duplicate(i.reference, other, by) }, payHref(i.expenseId)) : row(`${i.billId}:${i.otherId}`, "fix", "low", { title: w.title, text: [...w.text, ` ${W.ASK_ADMIN_DIFFERENT}`] });
         }
         case "link_as_payback": {
           const off = i.takenOffDraft ? [P.offDraft] : [];
@@ -229,7 +231,8 @@ export function homeView(raw: Raw): HomeView {
     .map(({ r: { days: _d, ...r } }) => r);
 
   const done = raw.notices.map((n): DoneRow => {
-    const ok: AcknowledgeNotice = n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : { type: "AcknowledgeNotice", billId: n.billId };
+    const ok: AcknowledgeNotice =
+      n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : n.notice === "said_different" ? { type: "AcknowledgeNotice", billId: n.billId, saidDifferent: true } : { type: "AcknowledgeNotice", billId: n.billId };
     const key = `${n.notice}:${n.billId}:${"paperlessId" in n ? n.paperlessId : ""}`;
     switch (n.notice) {
       case "invoice_added":
@@ -239,6 +242,7 @@ export function homeView(raw: Raw): HomeView {
         return { key, title: w.title, text: [w.text], ok, undo: null };
       }
       case "different_bill":
+      case "said_different":
         return { key, title: n.title, text: [[n.text]], ok, undo: null };
       case "picked_you": {
         const w = W.DONE.pickedYou(n.pickedBy, n.reference, ("shareCleared" in n && n.shareCleared) || null, ex(n.expenseId)?.bills.find((b) => b.id === n.billId)?.amount ?? null);

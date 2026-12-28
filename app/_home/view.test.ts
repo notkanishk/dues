@@ -60,14 +60,14 @@ describe("Needs you", () => {
     }
   });
 
-  it("r2 3c, r3 1: a draft's mark_payback says confirm it first; a duplicate across people keeps prod's row, with no link", () => {
+  it("r2 3c, 28 Dec: a draft's mark_payback says confirm it first; a duplicate with another person's bill opens the payment", () => {
     const mark = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-5", expenseId: "e-1", heldBy: "Dexter", next: "mark_payback" });
     const across = it_({ rule: "possible_duplicate", title: "Possible duplicate", billId: "b-3", expenseId: "e-2", otherId: "b-4", reference: "B-12", heldBy: "Dexter" });
     const rows = homeView(raw([mark, across], { expenses: new Map([["e-1", expense("e-1", "E-1", { status: "draft" } as Partial<ExpenseRead>)], ["e-2", expense("e-2", "E-2")]]) })).needs;
     expect(rows.map((r) => [W.plain(r.text), r.href ?? null])).toEqual([
       ["You both have it, and neither of you has said who paid the other back. Confirm this payment first.", "/payments/E-1"],
-      // a pair with another person: prod's words, no link (r3 1: Different bills is not theirs to say yet)
-      ["Dexter has a bill like B-12.", null],
+      // a pair with another person's bill: Different bills is answered on the payment (owner, 28 Dec)
+      ["Dexter has a bill like B-12. Open the payment.", "/payments/E-2"],
     ]);
   });
 
@@ -116,8 +116,9 @@ describe("Needs you", () => {
     const said = Object.fromEntries(rows.map((r) => [r.key, [r.group, r.href ?? null, W.plain(r.text)]]));
     expect(said).toEqual({
       "possible_duplicate:b-3:b-4": ["fix", "/payments/E-2", "B-12 looks like B-9. Open the payment."],
-      "possible_duplicate:b-5:l-1": ["fix", null, "Dexter already claimed a bill like B-13."],
-      "possible_duplicate:b-6:b-7": ["fix", null, "Dexter has a bill like B-14."],
+      // already claimed: saying Different there stays an admin's step (P5a), so the row says to ask one
+      "possible_duplicate:b-5:l-1": ["fix", null, "Dexter already claimed a bill like B-13. Ask an admin if these are different bills."],
+      "possible_duplicate:b-6:b-7": ["fix", "/payments/E-2", "Dexter has a bill like B-14. Open the payment."],
       "link_as_payback:b-mark_payback": ["fix", "/payments/E-2", "You both have it, and neither of you has said who paid the other back. Open the payment if you paid them back."],
       "link_as_payback:b-say_share": ["fix", "/payments/E-2", "Open the payment to say how much of it you paid. ₹3,500.00 of the bill is left."],
       "link_as_payback:b-share_or_pick": ["fix", "/payments/E-2", "More than two people have this bill. Open the payment to say how much of it you paid, or ask an admin to choose who claims it."],
@@ -252,6 +253,12 @@ describe("Done for you", () => {
       { type: "AcknowledgeNotice", billId: "b-2", paperlessId: 12 },
     ]);
     expect(done.map((d) => d.undo?.type ?? null)).toEqual(["UndoAttach", null]);
+  });
+
+  it("28 Dec: another person said Different bills: the Notice's words, OK on the bill (by name only), no Undo", () => {
+    const said = { notice: "said_different", title: "Different bills", text: "Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin.", billId: "b-3", expenseId: "e-1", reference: "B-40" } as unknown as NoticeRead;
+    const [d] = homeView(raw([], { notices: [said] })).done;
+    expect([d!.title, d!.text.map(W.plain), d!.ok, d!.undo]).toEqual(["Different bills", ["Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin."], { type: "AcknowledgeNotice", billId: "b-3", saidDifferent: true }, null]);
   });
 
   it("6: every Undo Home can offer is one of the six undo commands", () => {

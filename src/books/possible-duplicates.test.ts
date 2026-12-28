@@ -184,7 +184,7 @@ describe("Resolving a warning", () => {
     const first = await shop(mickey, paise, "2026-11-19");
     const second = await shop(mickey, paise, "2026-11-21");
     expect(ok(await books.execute(mickey, different(second, first))).events).toEqual([
-      { type: "DuplicateResolved", as: "different", billId: second, otherId: first, claimantId: mickey.claimantId },
+      { type: "DuplicateResolved", as: "different", billId: second, otherId: first, claimantId: mickey.claimantId, by: mickey.claimantId }, // own pair: nobody else told
     ]);
     expect(await duplicatesOf(mickey)).toEqual([]);
     const [a, b] = [first, second].sort();

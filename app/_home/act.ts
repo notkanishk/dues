@@ -32,7 +32,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("OfferPaybackLink"), billId: id }),
   z.object({ type: z.literal("WithdrawPaybackOffer"), billId: id }),
   z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500) }),
-  z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional() }),
+  z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional(), saidDifferent: z.literal(true).optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
   UNDO_KEEP_WHICH,
