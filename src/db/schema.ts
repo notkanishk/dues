@@ -586,11 +586,31 @@ export const claimants = pgTable("claimants", {
   name: text("name").notNull(),
   email: text("email").notNull(),
   timeZone: text("time_zone").notNull().default(DEFAULT_TIME_ZONE),
+  // The daily nudge's time, HH:MM in time_zone (identity-access "Notification preferences").
+  nudgeAt: text("nudge_at").notNull().default("09:00"),
+  // The Claimant's own date (in time_zone) of the last daily nudge claimed for them: at most one a day.
+  nudgedOn: date("nudged_on"),
   fullName: text("full_name"),
   employeeCode: text("employee_code"),
   designation: text("designation"),
   createdAt: createdAt(),
-});
+}, (t) => [check("claimants_nudge_at", sql`${t.nudgeAt} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`)]);
+
+// Web Push subscriptions (design §9 Notifier): one row per device that turned reminders on, keyed by the push service's
+// endpoint. A Claimant has push on while any row is theirs; a row the push service says is gone (404/410) is deleted.
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    endpoint: text("endpoint").primaryKey(),
+    claimantId: uuid("claimant_id")
+      .notNull()
+      .references(() => claimants.id, { onDelete: "cascade" }),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("push_subscriptions_claimant_id_idx").on(t.claimantId)],
+);
 
 // Server-side sessions (ADR 0010): the cookie holds a random token, this table only its SHA-256 (hex). Roles are read
 // once at sign-in. A session ends 7 days after last use, 30 days after sign-in, or when the Zitadel token's lifetime

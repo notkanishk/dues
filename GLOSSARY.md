@@ -237,6 +237,10 @@ _Avoid_: Notification, alert, task, to-do
 A one-time message telling a Claimant what Dues, an admin, or another Claimant did to their books without them, such as "Invoice added" after an automatic attach, or "Someone else claims this bill" after an admin's pick. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
 _Avoid_: Attention item, toast, notification
 
+**Nudge**:
+A reminder Dues sends to a Claimant's devices outside the app: "What was it for?" right after a payment is logged, and once a day, at the time the Claimant chose, when they have Attention items. Only devices where the Claimant turned reminders on get it; ignoring it changes nothing, and everything it says is also in the app.
+_Avoid_: Notification, alert, push (for the reminder itself)
+
 **Same thing**:
 The answer to a Possible duplicate that says two Expenses of one Claimant are one. The Claimant is asked "Keep which?"; the other Expense closes as a duplicate of the kept one. Its Bills with a document join the kept Expense, except one whose document the kept Expense already has, which is merged into that Bill so one invoice never shows twice; a Bill still waiting for its document stays behind. Its notes are not moved: the kept Expense shows them, marked as the duplicate's. Undo puts everything back as it was. Across two Claimants the same answer is a Payback instead.
 _Avoid_: Merge Expenses, delete the duplicate

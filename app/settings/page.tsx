@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { claimants } from "@/src/claimants";
+import { vapidKeys } from "@/src/notify/notifier";
 import { homeActor, homeBooks } from "../_home/load";
 import { readSettings } from "./load";
 import { Settings } from "./settings";
@@ -24,7 +25,7 @@ export default async function SettingsPage() {
     console.error("settings: load failed", e);
     return null;
   });
-  if (view) return <Settings view={view} />;
+  if (view) return <Settings view={view} pushKey={vapidKeys(process.env)?.publicKey ?? null} />;
   return (
     <div className="home set">
       <main className="page">

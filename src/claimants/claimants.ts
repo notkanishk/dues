@@ -1,12 +1,12 @@
 // Claimants (design §7, identity-access): who is asking. One deep Module behind `authenticate(request)`; it hides
 // Zitadel, the session table, token hashing (HMAC under SESSION_KEY) and first-sign-in Claimant creation. Session model: ADR 0010.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, isNull, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
+import { type Actor, clockIn, isAdmin, type Rejected } from "@/src/books/core";
 import { isUuid } from "@/src/books/funds";
 import { PROFILE_FIELDS, plainLine, profileComplete } from "@/src/claims/claims";
-import { auditLog, claimants, sessions } from "@/src/db/schema";
+import { auditLog, claimants, pushSubscriptions, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
 import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
 
@@ -45,6 +45,8 @@ export type Profile = {
   readonly employeeCode: string;
   readonly designation: string;
   readonly timeZone: string;
+  /** The daily nudge's time, HH:MM in timeZone (identity-access "Notification preferences"). */
+  readonly nudgeAt: string;
   readonly complete: boolean;
 };
 /** What updateProfile changes: only the fields given. Text is trimmed; blank or null clears a form field. A time zone is an IANA name. */
@@ -53,8 +55,11 @@ export type ProfileChanges = {
   readonly employeeCode?: string | null;
   readonly designation?: string | null;
   readonly timeZone?: string;
+  readonly nudgeAt?: string;
 };
 const TEXT_MAX = 120;
+/** A daily time, as `<input type="time">` gives it. */
+const isNudgeAt = (v: unknown): v is string => typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 
 const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
@@ -111,6 +116,28 @@ export async function claimantsForPaperlessUser(db: NodePgDatabase, email: strin
   if (!wanted) return [];
   const rows = await db.select({ id: claimants.id }).from(claimants).where(sql`lower(${claimants.email}) = ${wanted}`).limit(2);
   return rows.map((r) => r.id);
+}
+
+/**
+ * Claims today's daily nudge (identity-access "Daily time"): every Claimant with a device whose time has passed today in
+ * their own zone (`clockIn`) and who has had none today. nudged_on is set in the statement that claims them, so a late
+ * run still sends and a replay, or a second worker, claims no one twice.
+ * ponytail: reads every Claimant with a device each minute; fine at a lab's size.
+ */
+export async function claimDailyNudges(db: NodePgDatabase, now: Date): Promise<string[]> {
+  const rows = await db
+    .select({ id: claimants.id, timeZone: claimants.timeZone, nudgeAt: claimants.nudgeAt })
+    .from(claimants)
+    .where(exists(db.select({ one: sql`1` }).from(pushSubscriptions).where(eq(pushSubscriptions.claimantId, claimants.id))));
+  const due = rows.flatMap((r) => {
+    const { day, time } = clockIn(r.timeZone, now);
+    return time >= r.nudgeAt ? [sql`(${r.id}::uuid, ${day}::date)`] : [];
+  });
+  if (!due.length) return [];
+  const claimed = await db.execute<{ id: string }>(
+    sql`update claimants c set nudged_on = v.day from (values ${sql.join(due, sql`, `)}) v(id, day) where c.id = v.id and (c.nudged_on is null or c.nudged_on < v.day) returning c.id`,
+  );
+  return claimed.rows.map((r) => r.id);
 }
 
 /** The dev demo login's people: fictional, one per access outcome. */
@@ -206,7 +233,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       return { ok: false, reason: "not_found" };
     }
     const form = { fullName: row.fullName ?? "", employeeCode: row.employeeCode ?? "", designation: row.designation ?? "" };
-    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, complete: profileComplete(form) };
+    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, nudgeAt: row.nudgeAt, complete: profileComplete(form) };
   }
 
   return {
@@ -242,7 +269,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
      */
     async updateProfile(actor: Actor, changes: ProfileChanges, claimantId = actor.claimantId): Promise<{ readonly ok: true } | Rejected> {
       if (claimantId !== actor.claimantId && !isAdmin(actor)) return { ok: false, reason: "not_found" };
-      const set: Partial<Record<(typeof PROFILE_FIELDS)[number] | "timeZone", string | null>> = {};
+      const set: Partial<Record<(typeof PROFILE_FIELDS)[number] | "timeZone" | "nudgeAt", string | null>> = {};
       for (const field of PROFILE_FIELDS) {
         const value = changes[field];
         if (value === undefined) continue;
@@ -254,6 +281,10 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       if (changes.timeZone !== undefined) {
         if (!isTimeZone(changes.timeZone)) return { ok: false, reason: "validation", field: "timeZone" };
         set.timeZone = canonicalZone(changes.timeZone);
+      }
+      if (changes.nudgeAt !== undefined) {
+        if (!isNudgeAt(changes.nudgeAt)) return { ok: false, reason: "validation", field: "nudgeAt" };
+        set.nudgeAt = changes.nudgeAt;
       }
       return db.transaction(async (tx) => {
         const [was] = await tx.select().from(claimants).where(eq(claimants.id, claimantId)).for("update");

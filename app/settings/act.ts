@@ -40,7 +40,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("CreatePurpose"), name: text, fundId: id }).strict(),
   z.object({ type: z.literal("EndPurpose"), purposeId: id }).strict(),
 ]);
-const PROFILE = z.object({ type: z.literal("UpdateProfile"), fullName: text.nullable().optional(), employeeCode: text.nullable().optional(), designation: text.nullable().optional(), timeZone: z.string().max(100).optional() }).strict();
+const PROFILE = z.object({ type: z.literal("UpdateProfile"), fullName: text.nullable().optional(), employeeCode: text.nullable().optional(), designation: text.nullable().optional(), timeZone: z.string().max(100).optional(), nudgeAt: z.string().max(5).optional() }).strict();
 const STEP = z.array(COMMAND).min(1).max(8);
 
 /** Own only: every id a command names is one the person's own Settings lists. */
@@ -56,7 +56,7 @@ function own(v: SettingsView, c: z.infer<typeof COMMAND>) {
 }
 
 /** A refusal in true words; a refused field is said under that field. */
-const FIELD_WORDS: Record<string, string> = { label: W.NEEDS_NAME, name: W.NEEDS_NAME, fullName: W.TOO_LONG, employeeCode: W.TOO_LONG, designation: W.TOO_LONG, timeZone: W.BAD_ZONE, mail: W.BAD_MAIL, total: W.BAD_ADVANCE };
+const FIELD_WORDS: Record<string, string> = { label: W.NEEDS_NAME, name: W.NEEDS_NAME, fullName: W.TOO_LONG, employeeCode: W.TOO_LONG, designation: W.TOO_LONG, timeZone: W.BAD_ZONE, nudgeAt: W.BAD_TIME, mail: W.BAD_MAIL, total: W.BAD_ADVANCE };
 const refused = (r: { reason: string; field?: string }): SettingsResult => {
   if (r.reason === "validation" && r.field && FIELD_WORDS[r.field]) return { ok: false, said: FIELD_WORDS[r.field]!, field: r.field };
   return { ok: false, said: W.REFUSED[r.reason as keyof typeof W.REFUSED] ?? FAILED };

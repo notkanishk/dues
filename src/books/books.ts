@@ -1057,6 +1057,7 @@ async function heldElsewhere(tx: Tx, expense: ExpenseState) {
 /** The jobs on this Claimant's own documents (each SetTags' Expense, Bill or Claim, as the state has it): what a colleague is shown. */
 export function ownJobs(state: Slice, jobs: readonly Job[], claimantId: string): Job[] {
   const ownerOf = (job: Job) => {
+    if (job.name === "nudge.logged") return job.data.claimantId;
     if (job.name !== "paperless.setTags") return undefined;
     const data = job.data;
     if ("claimId" in data) return state.claims?.[data.claimId]?.claimantId;

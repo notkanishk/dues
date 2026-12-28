@@ -30,7 +30,7 @@ const signIn = async (who: string): Promise<Actor> => {
   if (typeof actor === "string") throw new Error(`expected an Actor, got ${actor}`);
   return actor;
 };
-const EMPTY = { fullName: null, employeeCode: null, designation: null, timeZone: "Asia/Kolkata" };
+const EMPTY = { fullName: null, employeeCode: null, designation: null, timeZone: "Asia/Kolkata", nudgeAt: "09:00" };
 let dexter: Actor;
 let mickey: Actor;
 
@@ -56,8 +56,18 @@ describe("Claimant profile", () => {
       employeeCode: "EMP 42",
       designation: "Research Scholar",
       timeZone: "Asia/Kolkata",
+      nudgeAt: "09:00",
       complete: true,
     });
+  });
+
+  it("Daily time: the daily nudge's time is HH:MM, 09:00 until set; anything else is refused before any write", async () => {
+    expect(await claimants.updateProfile(dexter, { nudgeAt: "18:30" })).toEqual({ ok: true });
+    expect((await claimants.profile(dexter)).nudgeAt).toBe("18:30");
+    for (const nudgeAt of ["24:00", "9:00", "18:60", "6pm", "", null, 900]) {
+      expect(await claimants.updateProfile(dexter, { fullName: "Never stored", nudgeAt } as never)).toEqual({ ok: false, reason: "validation", field: "nudgeAt" });
+    }
+    expect(await claimants.profile(dexter)).toMatchObject({ fullName: "", nudgeAt: "18:30" });
   });
 
   it("only the fields given change; blank or null clears one, and the profile is incomplete again", async () => {
