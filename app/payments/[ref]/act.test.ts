@@ -1337,8 +1337,8 @@ describe("Add the bill", () => {
     const minnie = await person("Minnie");
     const hers = await paid(minnie);
     const colleagues = dup(other);
-    expect(sentWords(await add(minnie, hers.ref, pdf(), colleagues.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.someoneElse]);
-    expect(W2.ADD_BILL.someoneElse).not.toContain(String(other));
+    expect(sentWords(await add(minnie, hers.ref, pdf(), colleagues.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.notThisPayment]);
+    expect(W2.ADD_BILL.notThisPayment).not.toContain(String(other));
     expect([...own.seen, ...elsewhere.seen, ...colleagues.seen].filter((x) => x.method === "PATCH" || x.path === "/api/users/")).toEqual([]);
     expect(await waitingJobs(other)).toEqual([]);
   });
@@ -1350,7 +1350,7 @@ describe("Add the bill", () => {
     const file = pdf();
     const sum = createHash("sha256").update(new Uint8Array(await file.arrayBuffer())).digest("hex");
     const held = paperlessAt(other, { "GET /api/documents/": ({ query }) => ({ json: { count: 1, next: null, previous: null, results: query.get("checksum__iexact") === sum ? [{ id: other }] : [] } }) });
-    expect(sentWords(await add(mickey, ref, file, held.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.someoneElse]);
+    expect(sentWords(await add(mickey, ref, file, held.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.notThisPayment]);
     expect(held.seen.filter((x) => x.method !== "GET")).toEqual([]);
   });
 
@@ -1380,7 +1380,7 @@ describe("Add the bill", () => {
     t2.results[0].result_data.duplicate_of = third;
     await db.insert(documentProblems).values({ paperlessId: third, reason: "handover_refused", updatedAt: NOW, claimantId: mickey.claimantId });
     const theirs = paperlessAt(third, { "GET /api/tasks/": { json: t2 }, [`GET /api/documents/${third}/`]: carrying(third, ref) });
-    expect(sentWords(await add(minnie, hers.ref, pdf(), theirs.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.someoneElse]);
+    expect(sentWords(await add(minnie, hers.ref, pdf(), theirs.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.notThisPayment]);
     expect(theirs.seen.filter((x) => x.method === "PATCH")).toEqual([]);
   });
 
@@ -1412,6 +1412,17 @@ describe("Add the bill", () => {
     expect(retry.seen.some((x) => x.path === "/api/documents/post_document/")).toBe(false);
     expect(retry.seen.filter((x) => x.method === "PATCH").map((x) => x.json)).toEqual([{ owner: 7 }]);
     expect(await waitingJobs(doc)).toHaveLength(1);
+  });
+
+  it("a colleague's document carrying this payment's Expense ID is never handed over or queued: someone else's", async () => {
+    const minnie = await person("Minnie");
+    const { ref } = await paid(minnie);
+    const doc = docId();
+    // Mickey (user 7) owns it in Paperless; it carries Minnie's payment as its Expense ID
+    const his = paperlessAt(doc, { "GET /api/documents/": holding(doc), [`GET /api/documents/${doc}/`]: carrying(doc, ref) });
+    expect(sentWords(await add(minnie, ref, pdf(), his.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.notThisPayment]);
+    expect(his.seen.filter((x) => x.method !== "GET")).toEqual([]);
+    expect(await waitingJobs(doc)).toEqual([]);
   });
 
   it("a payment no longer waiting for a bill (a stale page) is refused, by the read that shows the button, and nothing is sent", async () => {

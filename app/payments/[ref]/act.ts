@@ -32,6 +32,7 @@ import type {
 } from "@/src/books/core";
 import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { minus, type Money } from "@/src/money/money";
+import { same } from "@/src/paperless/http";
 import type { Paperless } from "@/src/paperless/paperless";
 import { sha256Of } from "@/src/books/funds";
 import { checkBillFile } from "./bill-file";
@@ -494,11 +495,12 @@ export async function addBill(books: Books, actor: Actor, ctx: PayCtx & { readon
     const got = await paperless.getDocument(up.duplicateOf);
     if (got.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
     const doc = got.status === "ok" ? got.value : null;
-    if (doc?.fields["Expense ID"] !== ref) {
+    // goes on only as this person's earlier upload: this payment's Expense ID, and Dues' own or already theirs in Paperless
+    if (!(doc && doc.fields["Expense ID"] === ref && (doc.ownedByDues || same(doc.ownerEmail, ctx.profile.email)))) {
       // the number only for the person's own: their Paperless owner's, or their bill's in Dues
       const bill = await books.ownDocumentBill(actor, up.duplicateOf);
-      const theirs = bill || (doc?.ownerEmail && doc.ownerEmail.toLowerCase() === ctx.profile.email.trim().toLowerCase());
-      return { ok: false, said: theirs ? W.ADD_BILL.duplicate(up.duplicateOf, bill) : W.ADD_BILL.someoneElse };
+      const theirs = bill || same(doc?.ownerEmail, ctx.profile.email);
+      return { ok: false, said: theirs ? W.ADD_BILL.duplicate(up.duplicateOf, bill) : W.ADD_BILL.notThisPayment };
     }
   }
   const doc = up.status === "ok" ? up.value : up.status === "rejected" ? up.duplicateOf : undefined;

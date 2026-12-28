@@ -66,7 +66,7 @@ type Send = { query?: Record<string, string | number>; json?: unknown; form?: Fo
 type Sent = Result<{ res: Response; signal: AbortSignal }>;
 
 /** Two emails are one, any case and spaces around; an empty one is no one's. */
-const same = (a: string | null | undefined, b: string) => !!a?.trim() && a.trim().toLowerCase() === b.trim().toLowerCase();
+export const same = (a: string | null | undefined, b: string) => !!a?.trim() && a.trim().toLowerCase() === b.trim().toLowerCase();
 const ok = <T>(value: T) => ({ status: "ok", value }) as const;
 const mismatch = (detail: string): Failure => ({ status: "contract_mismatch", detail });
 const lost = (signal: AbortSignal): Failure => ({ status: "unavailable", reason: signal.aborted ? "timeout" : "network" });
