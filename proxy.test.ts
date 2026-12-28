@@ -27,7 +27,7 @@ const passes = (response: Response) => response.headers.get("x-middleware-next")
 
 describe("proxy", () => {
   it("lets the login, the sign-in routes and the health check through without a session", async () => {
-    for (const path of ["/login", "/login?refused=1", "/auth/sign-in", "/auth/callback?code=x", "/auth/demo", "/auth/sign-out", "/api/health", "/api/paperless/webhook", "/favicon.svg", "/favicon-16.svg"]) {
+    for (const path of ["/login", "/login?refused=1", "/auth/sign-in", "/auth/callback?code=x", "/auth/demo", "/auth/sign-out", "/api/health", "/api/paperless/webhook", "/favicon.svg", "/favicon-16.svg", "/manifest.webmanifest", "/sw.js"]) {
       expect(passes(await proxy(request(path))), path).toBe(true);
     }
   });

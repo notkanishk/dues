@@ -6,7 +6,7 @@ import { appConfig, claimants } from "@/src/claimants";
 // checks the session in Postgres, not just the cookie's presence.
 // Next runs it before every route, prerendered ones included; it ships only because .dockerignore lists it.
 // ponytail: one session lookup per request, prefetches included; fine at this scale.
-const PUBLIC = new Set(["/login", "/auth/sign-in", "/auth/callback", "/auth/demo", "/auth/sign-out", "/api/health", "/api/paperless/webhook", "/favicon.svg", "/favicon-16.svg"]);
+const PUBLIC = new Set(["/login", "/auth/sign-in", "/auth/callback", "/auth/demo", "/auth/sign-out", "/api/health", "/api/paperless/webhook", "/favicon.svg", "/favicon-16.svg", "/manifest.webmanifest", "/sw.js"]);
 const isPublic = (path: string) => PUBLIC.has(path);
 
 export async function proxy(request: NextRequest) {

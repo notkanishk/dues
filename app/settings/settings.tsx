@@ -16,6 +16,7 @@ import { BACK_HOME } from "../payments/[ref]/words";
 import { amountText } from "../payments/[ref]/view";
 import type { SettingsResult } from "./act";
 import { act } from "./actions";
+import { Reminders } from "./reminders";
 import type { FundRow, SettingsView } from "./view";
 import * as W from "./words";
 
@@ -35,7 +36,8 @@ type Sheet =
   | { readonly kind: "trip"; readonly opener: HTMLElement };
 type Opening = Sheet extends infer S ? (S extends Sheet ? Omit<S, "opener"> : never) : never;
 
-export function Settings({ view }: { view: SettingsView }) {
+/** pushKey: the VAPID public key; null while push is off on this server, and Reminders is not shown. */
+export function Settings({ view, pushKey = null }: { view: SettingsView; pushKey?: string | null }) {
   const router = useRouter();
   const [asking, setAsking] = useState<Asking | null>(null);
   const [held, setHeld] = useState<Record<string, Held>>({});
@@ -247,6 +249,8 @@ export function Settings({ view }: { view: SettingsView }) {
             <p className="empty">{W.METHODS_EMPTY}</p>
           )}
         </section>
+
+        {pushKey && <Reminders pushKey={pushKey} nudgeAt={you.nudgeAt} say={say} />}
 
         <div className="c2">
           <section className="region" id="claim-from" aria-labelledby="claim-from-h">

@@ -98,8 +98,9 @@ export const enqueueTo = (boss: PgBoss) => async (tx: Tx, job: Job) => {
   // pg-boss sends positional SQL ($1, $2…); drizzle runs it on the transaction's connection.
   const executeSql = (text: string, values: unknown[] = []) =>
     tx.execute(sql.join(text.split(/\$(\d+)/).map((part, i) => (i % 2 ? sql.param(values[Number(part) - 1]) : sql.raw(part)))));
-  // A document's intake job is keyed by the document, as sendIntake keys it (the intake queue must exist: createIntakeQueues).
-  const singletonKey = job.name === "intake" ? intakeKey(job.data.paperlessId) : await claimantOf(tx, job.data);
+  // A document's intake job is keyed by the document, as sendIntake keys it (the intake queue must exist: createIntakeQueues);
+  // a nudge needs no key (its queue: createNudgeQueues).
+  const singletonKey = job.name === "intake" ? intakeKey(job.data.paperlessId) : job.name === "nudge.logged" ? undefined : await claimantOf(tx, job.data);
   await boss.send(job.name, job.data, { singletonKey, db: { executeSql } });
 };
 

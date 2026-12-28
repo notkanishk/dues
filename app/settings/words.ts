@@ -25,6 +25,7 @@ export const TOO_LONG = "Keep it under 120 characters.";
 export const BAD_ZONE = "Choose a time zone from the list, like Asia/Kolkata.";
 export const BAD_MAIL = "Write each address in full, separated by commas.";
 export const BAD_ADVANCE = "Type the amount Finance gave you, like 50000.";
+export const BAD_TIME = "Choose a time, like 09:00.";
 
 // ---- You ----
 export const YOU = "You";
@@ -139,3 +140,16 @@ export const TRIP = {
   chooseIt: "Choose it on your next payment.",
   ended: (t: string) => `Ended ${t}.`,
 };
+
+// ---- Reminders (reminders "Web Push delivery"; draft) ----
+export const REMINDERS = "Reminders";
+export const REMINDERS_FINE = "Dues can remind you on this device: when it logs a payment, and once a day when something needs you.";
+export const ON_THIS_DEVICE = "Reminders on this device";
+export const DAILY_AT = "Daily reminder at";
+export const REMINDERS_ON = "Reminders are on for this device.";
+export const REMINDERS_OFF = "Reminders are off for this device.";
+export const dailyAt = (time: string) => `Daily reminder set for ${time}.`;
+/** The browser said no (or was told no before): how to allow it. */
+export const BLOCKED = "Your browser blocks notifications from Dues. Allow them in this site's settings in your browser, then turn this on again.";
+export const NO_PUSH = "This browser can't show reminders. On an iPhone or iPad, add Dues to your Home Screen and open it from there.";
+export const PUSH_FAILED = "Dues couldn't change reminders on this device. Try again.";

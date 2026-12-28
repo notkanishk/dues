@@ -254,7 +254,7 @@ The system SHALL treat documents from the phone uploader share menu, web upload,
 - **THEN** it follows the same intake steps as a phone share
 
 ### Requirement: Needs-description nudge
-The system SHALL send a Web Push notification to the Claimant after a Payment is logged, reading for example "₹2,500 to Sample Electronics logged. What was it for?", with actions Add details (the "What for?" step) and Later, and ignoring it MUST NOT affect anything. See reminders for push delivery rules.
+The system SHALL send a Web Push notification to the Claimant after Intake logs a Payment from a payment confirmation without a "what for", reading for example "₹2,500 to Sample Electronics logged. What was it for?", with actions Add details (the "What for?" step) and Later, and ignoring it MUST NOT affect anything. See reminders for push delivery rules.
 
 #### Scenario: Nudge after logging
 - **WHEN** a Payment is logged and push is on
