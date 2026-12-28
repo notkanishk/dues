@@ -464,6 +464,10 @@ The system SHALL move a draft Claim to submitted when the Claimant marks it subm
 - **WHEN** a draft Claim's lines would take an Expense's claims (its lines on sent Claims and on this one) above the higher of its Payment and its own Bills (every Bill but a line claimed without a bill)
 - **THEN** it is not submitted, refused with the plain reason "over_payment" naming the Expense and its Bills on this Claim, and nothing changes (owner money rule: never claim the same money twice; the last safety net behind lowering such a line)
 
+#### Scenario: The form sent is the form made
+- **WHEN** a draft Claim's form was made (its lines' digest attached with it) and a line changed since by any path, as a ₹870.00 line claimed without a bill lowered automatically when an invoice was read again
+- **THEN** it is not submitted, refused "stale_form", and nothing changes; once the form is made again from the lines as they are, it is submitted
+
 #### Scenario: Not ready to file when it would claim twice
 - **WHEN** ₹3,000.00 and ₹2,000.00 claimed without a bill of a ₹5,000.00 Order are on a sent Claim and the ₹2,000.00 invoice arrives
 - **THEN** that invoice's Bill is not ready to file, with the reason "over_payment" naming it and its Expense, so it never reaches a Draft, and the Draft's other lines still file

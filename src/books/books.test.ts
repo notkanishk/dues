@@ -1316,6 +1316,7 @@ describe("Authorization at the Actor Seam", () => {
     AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
     RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },
     DiscardClaim: { type: "DiscardClaim", claimId: t.claimId },
+    AttachClaimForm: { type: "AttachClaimForm", claimId: t.claimId, linesDigest: "0".repeat(64) },
     SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },

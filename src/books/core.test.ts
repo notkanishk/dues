@@ -23,6 +23,7 @@ import {
   moneyWords,
   NO_LINKS,
   claimView,
+  linesDigest,
   coverable,
   type ClaimStatus,
   type Slice,
@@ -4584,6 +4585,39 @@ describe("auto-attach Undo and Move", () => {
     const onto = run({ ...attached.after, candidates: undefined, newIds: [] }, { type: "ReviseExtraction", billId: "w-1", total: rupees(440000) } as Command, intake);
     expect(onto.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(47000) });
     expect(notices(Object.values(onto.after.expenses)).find((n) => n.billId === "w-1")!.changed).toEqual([{ billId: "n-1", amount: rupees(40000), change: "less", billIs: "claimed_without_bill" }]);
+  });
+  // The form mailed is the form sent (tasks 4.8m; design §6): AttachClaimForm stores the digest of the lines it was built
+  // from, and SubmitClaim refuses stale_form once the lines no longer give it.
+  describe("stale_form", () => {
+    const filed = () => {
+      const closed = run({ ...waitingParts(false), newIds: ["n-1"] }, { type: "CloseOrder", billId: "b-0", choice: "claim_without_bill" });
+      const draft = { ...closed.after, claims: { "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: "f-1", status: "draft" as const, name: "2026/December1" } } };
+      return run({ ...draft, newIds: [] }, { type: "AddBill", claimId: "c-1", billId: "n-1" } as Command).after;
+    };
+    const attach = (s: Slice) => run({ ...s, newIds: [] }, { type: "AttachClaimForm", claimId: "c-1", linesDigest: linesDigest(s, "c-1")! } as Command).after;
+    const submit = (s: Slice) => decide({ ...s, candidates: undefined, newIds: [] }, { type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-11-25" }, mickey, now);
+    it("a form attached, then sent with its lines unchanged: accepted", () => {
+      expect(submit(attach(filed())).ok).toBe(true);
+    });
+    it("a line changed after the form was attached (its What for): refused stale_form", () => {
+      const changed = run({ ...attach(filed()), newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", whatFor: "Flux" } as Command).after;
+      expect(submit(changed)).toEqual({ ok: false, reason: "stale_form" });
+    });
+    it("the ₹870.00 line claimed without a bill lowered automatically after the form was mailed (an invoice read again as ₹4,400.00): refused stale_form", () => {
+      const attached = invoiceOn({ ...attach(filed()), newIds: [] }, 400000, 41, ["x-1", "b-1"]);
+      const read = run({ ...attached.after, candidates: undefined, newIds: [] }, { type: "ReviseExtraction", billId: "w-1", total: rupees(440000) } as Command, intake);
+      expect(read.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(47000) });
+      expect(submit(read.after)).toEqual({ ok: false, reason: "stale_form" });
+      expect(submit(attach(read.after)).ok).toBe(true); // a new form made from the lines now: sent
+    });
+    it("a form made from other lines than the Claim's now is never attached: stale_form, nothing stored", () => {
+      expect(decide(filed(), { type: "AttachClaimForm", claimId: "c-1", linesDigest: "0".repeat(64) } as Command, mickey, now)).toEqual({ ok: false, reason: "stale_form" });
+    });
+    it("only on a draft: a sent Claim's form is not attached again", () => {
+      const sent = submit(attach(filed()));
+      const after = (sent.ok ? sent.events : []).reduce(apply, attach(filed()));
+      expect(decide(after, { type: "AttachClaimForm", claimId: "c-1", linesDigest: linesDigest(after, "c-1")! } as Command, mickey, now)).toEqual({ ok: false, reason: "invalid_transition" });
+    });
   });
   // Fix round 1 P2 (owner: automatic changes shown before confirm and in the result): a Bill moved into an Order cuts its
   // leftover No bill; the preview (decide) and the result list that cut, the line and its new amount.

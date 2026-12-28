@@ -11,6 +11,8 @@ import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { sha256Of } from "@/src/books/funds";
 import { db, pool } from "@/src/db/index";
 import { bills, claimants, claims, documents } from "@/src/db/schema";
+import * as HW from "@/app/_home/words";
+import { claimAct } from "./act";
 import { type FilesDeps, makeFiles } from "./files";
 import { readClaimPage } from "./load";
 import * as W from "./words";
@@ -112,6 +114,36 @@ describe("Make the files", () => {
     expect(await page()).toBe(made.linesDigest);
     ok(await books.execute(kim, { type: "RemoveBill", billId: b.billId }));
     expect(await page()).not.toBe(made.linesDigest);
+  });
+
+  // 4.8m, the form made is the form sent (design §6). Two tests, each under the 5 s limit over a tunnel.
+  const sentClaim = async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const [a, b] = [await billed(kim, f, 10_000, "Solder wire"), await billed(kim, f, 20_000, "Glue sticks")];
+    const id = await draft(kim, a.billId, b.billId);
+    const send = { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-23" };
+    const sendWith = (made: string, fingerprint?: string) => claimAct(books, kim, id, send, fingerprint, undefined, { today: "2026-12-23", made });
+    return { kim, id, b, sendWith };
+  };
+  it("4.8m: Make the files attaches the form; a line changed since by any path (here its What for) refuses Yes, I sent it in plain words, nothing sent", async () => {
+    const { kim, id, b, sendWith } = await sentClaim();
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    const [{ expenseId }] = (await db.select({ expenseId: bills.expenseId }).from(bills).where(eq(bills.id, b.billId))) as [{ expenseId: string }];
+    ok(await books.execute(kim, { type: "CorrectExpense", expenseId, whatFor: "Hot glue sticks" }));
+    expect(await sendWith(made.linesDigest)).toEqual({ ok: false, said: W.SEND_REFUSED.changed });
+    expect((await db.select({ status: claims.status }).from(claims).where(eq(claims.id, id)))[0]?.status).toBe("draft");
+  });
+  it("4.8m, preview = result: the files made send the claim; what Go ahead lists is what runs", async () => {
+    const { kim, id, sendWith } = await sentClaim();
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    const pre = await sendWith(made.linesDigest);
+    if (!pre.ok || pre.state !== "preview") throw new Error(JSON.stringify(pre));
+    expect(pre.lines.map(HW.plain)).toEqual(["Claim 2026/December1 moves to Sent, waiting for money.", "Its 2 bills can't change until the money comes or you take the claim back.", "Its name is fixed from now on."]);
+    const done = await sendWith(made.linesDigest, pre.fingerprint);
+    expect(done.ok && done.state === "done" && done.lines.map(HW.plain)).toEqual(["Claim 2026/December1 is sent, waiting for money.", "Its 2 bills can't change until the money comes or you take the claim back.", "Its name is fixed from now on.", "Nothing for you to do until it comes."]);
   });
 
   it("a fund with no mail: no mail.txt and no mail", async () => {

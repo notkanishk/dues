@@ -876,6 +876,26 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await books.execute(claimant(), { type: "RecallClaim", claimId })).toEqual({ ok: false, reason: "not_found" });
   });
 
+  it("stale_form (4.8m): the form attached is kept with the Claim; a line changed since refuses SubmitClaim and writes nothing; a new form sends it", async () => {
+    const mickey = claimant();
+    const [a, b] = [await entry(mickey, 50000), await entry(mickey, 30000)];
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    await named(claimId);
+    const digest = async () => {
+      const read = await books.claimForPackage(mickey, claimId);
+      if (!read.ok) throw new Error("expected the Claim");
+      return read.claim.linesDigest;
+    };
+    const send = { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" } as const;
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest() }));
+    // Another Claimant never attaches a form to it.
+    await refusedLeavesNoTrace(claimant(), { type: "AttachClaimForm", claimId, linesDigest: await digest() }, { ok: false, reason: "not_found" });
+    ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
+    await refusedLeavesNoTrace(mickey, send, { ok: false, reason: "stale_form" });
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest() }));
+    expect(ok(await books.execute(mickey, send)).events.map((e) => e.type)).toContain("ClaimSubmitted");
+  });
+
   it("Recall: name kept, documents back to reimb:ready, Bills can be added; resubmitted, submitted-on is the latest; listed before confirming (D1)", async () => {
     const mickey = claimant();
     const a = await entry(mickey, 6000);

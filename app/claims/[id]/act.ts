@@ -11,7 +11,7 @@ import type { AnyCommand } from "@/src/books/books";
 import type { Actor, AddBill, DiscardClaim, MarkReimbursed, RecallClaim, RemoveBill, SubmitClaim } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
 import { fileNow } from "@/src/books/reminders";
-import { currentDigest, ownClaim, ownDraft } from "./load";
+import { ownClaim, ownDraft } from "./load";
 import { checkHref } from "./view";
 import * as W from "./words";
 
@@ -116,7 +116,8 @@ export type Context = { readonly today?: string; readonly made?: string | null }
  * Preview, then (only with the fingerprint of the preview the books give now) execute. claimId: the claim in the address,
  * which must be the person's own and the one the command names; a bill command's claim must be being prepared and every
  * bill it names theirs (a ready bill of the claim's fund, or a bill on it); Take back and Money received need it sent.
- * "Yes, I sent it" needs the files of this visit made from the claim's bills as they are now, and no bill on it to check.
+ * "Yes, I sent it" needs the files of this visit, the form last made, and no bill on it to check; Books refuses it
+ * (stale_form) when the bills changed since that form was made.
  * key: one per action, reused until it succeeds; a key that already ran (its answer lost) says what it did, from what ran,
  * instead of trying again.
  */
@@ -155,7 +156,9 @@ export async function claimAct(books: Books, actor: Actor, claimId: string, raw:
       const toCheck = file.draft.toCheck.map((b) => refOf.get(b.billId) ?? "");
       if (toCheck.length) return { ok: false, said: W.SEND_REFUSED.toCheck(toCheck), href: checkHref(toCheck[0]!), link: W.BLOCK.check.link };
       if (!ctx.made) return { ok: false, said: W.SEND_REFUSED.makeFirst };
-      if ((await currentDigest(books, actor, claimId)) !== ctx.made) return { ok: false, said: W.SEND_REFUSED.changed };
+      // The files in hand are the form last made (another tab may have made newer ones); Books then refuses stale_form when
+      // the lines changed since it was made (design §6), said below.
+      if (ctx.made !== claim.formDigest) return { ok: false, said: W.SEND_REFUSED.changed };
     }
     const ran = await previewThenExecute(books, actor, [command], fingerprint, key, [], null, wordOn(known(claim)));
     if (ran.state === "refused") return refusedSaid(books, actor, ran, adding ?? (command.type === "SubmitClaim" ? claim.lines.find((l) => ran.billIds?.includes(l.billId)) : undefined), command.type === "SubmitClaim");
@@ -173,6 +176,7 @@ export async function claimAct(books: Books, actor: Actor, claimId: string, raw:
 async function refusedSaid(books: Books, actor: Actor, ran: Extract<Ran, { state: "refused" }>, bill: { readonly expenseId: string; readonly reference?: string | null } | undefined, sending: boolean): Promise<ClaimResult> {
   const why = ran.detail ?? ran.reason;
   const ref = bill?.reference ?? "";
+  if (sending && why === "stale_form") return { ok: false, said: W.SEND_REFUSED.changed };
   if (!bill) return { ok: false };
   if (sending && why === "newer_file") return { ok: false, said: W.REFUSED.changed(ref), href: checkHref(ref), link: W.BLOCK.newer_file.link };
   if (!(why in W.TICK_REFUSED)) return { ok: false };

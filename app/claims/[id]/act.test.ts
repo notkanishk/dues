@@ -8,7 +8,7 @@ import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims, expenses } from "@/src/db/schema";
 import { changesBeyond } from "@/app/_home/act";
 import { claimAct, prepareClaim, saveDetails, wordOn } from "./act";
-import { currentDigest, ownClaim, readClaimPage } from "./load";
+import { ownClaim, readClaimPage } from "./load";
 import * as W from "./words";
 
 // One claim's page against a real Postgres (claim spec 23 Dec, part 1; the money checklist: own only, same money once,
@@ -290,11 +290,14 @@ const run2 = async (actor: Actor, id: string, command: unknown, made: string | n
   if (!p.ok || p.state !== "preview") return p;
   return act2(actor, id, command, made, p.fingerprint, key);
 };
-/** A claim with its files made: named, and the digest the page holds for them. */
+/** A claim with its files made, as Make the files leaves it: named, its form attached, and the digest the page holds. */
 const named = async (actor: Actor, ...billIds: string[]) => {
   const id = await draft(actor, ...billIds);
   ok(await books.execute(actor, { type: "NameClaim", claimId: id }));
-  return { id, made: (await currentDigest(books, actor, id))! };
+  const read = await books.claimForPackage(actor, id);
+  if (!read.ok) throw new Error("expected the claim");
+  ok(await books.execute(actor, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest }));
+  return { id, made: read.claim.linesDigest };
 };
 const send = (id: string, on = TODAY) => ({ type: "SubmitClaim", claimId: id, submittedOn: on });
 const money = (id: string, paise: number, on = TODAY) => ({ type: "MarkReimbursed", claimId: id, reimbursedOn: on, amount: ps(paise) });
@@ -608,7 +611,6 @@ describe("part 2, own only (an admin's too)", () => {
     const looks = async () => (await db.select().from(auditLog).where(and(eq(auditLog.actorId, minnie.claimantId), eq(auditLog.event, "Read")))).length;
     expect(await read(minnie, id)).toBeNull();
     expect(await ownClaim(books, minnie, id)).toBeNull();
-    expect(await currentDigest(books, minnie, id)).toBeNull();
     expect(await looks()).toBe(0);
   });
 });
