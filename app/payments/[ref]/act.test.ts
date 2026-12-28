@@ -4,13 +4,13 @@ import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { eq } from "drizzle-orm";
-import { bills, claimants, claims } from "@/src/db/schema";
+import { bills, claimants, claims, documents } from "@/src/db/schema";
 import * as W from "@/app/_home/words";
 import * as W2 from "./words";
 import type { ExpenseRead } from "@/app/_home/view";
 import { pageLines, payAct } from "./act";
 import { nameFor, undoKeepWhich } from "@/app/_home/act";
-import { moveTargets, partSources, readPayment } from "./load";
+import { moveTargets, partSources, readPayment, screenshotOf } from "./load";
 import { editCommand } from "./payment";
 import { parseAmount } from "@/src/money/money";
 
@@ -1345,6 +1345,21 @@ describe("payment parts on the page", () => {
     expect(held.ref).toBeTruthy();
     expect((await partSources(books, mickey, here.ref))?.map((p) => p.ref)).toEqual([nearer, near]);
     expect(await partSources(books, minnie, here.ref)).toBeNull();
+  });
+
+  it("a part's Screenshot link: only the person's own payment's own screenshot is served", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { id, ref } = await paid(mickey);
+    const { partId } = (ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" })).events.find((x) => x.type === "PartAdded") as { partId: string });
+    const paperlessId = Math.floor(Math.random() * 1e9);
+    const checksum = "a".repeat(64);
+    await db.insert(documents).values({ paperlessId, claimantId: mickey.claimantId, expenseId: id, partId, checksum });
+    const images = { pages: async () => ({ mime: "image/png", pages: [{ width: 1, height: 1 }] }), page: async () => ({ bytes: new Uint8Array([1]), mime: "image/png" }) };
+    const deps = { books, db, images };
+    expect(await screenshotOf(deps, mickey, ref, paperlessId)).toEqual({ bytes: new Uint8Array([1]), mime: "image/png" });
+    expect(await screenshotOf(deps, minnie, ref, paperlessId)).toBeNull();
+    expect(await screenshotOf(deps, mickey, ref, paperlessId + 1)).toBeNull();
+    expect(await screenshotOf(deps, mickey, (await paid(mickey)).ref, paperlessId)).toBeNull();
   });
 
   it("Delete lists its parts; Close refused for its parts says to remove them first", async () => {

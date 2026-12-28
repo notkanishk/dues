@@ -5,6 +5,10 @@ import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
 import { refundedOf, todayIn } from "@/src/books/core";
 import type { AnyCommand } from "@/src/books/books";
+import { and, eq } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { documents } from "@/src/db/schema";
+import type { PageImages } from "@/src/review/pages";
 import { type BillOffer, type CloseAsk, NO_OFFERS, type Offers, type PaymentView, paymentView, type Question } from "./view";
 
 const must = <T extends { ok: boolean }>(r: T) => {
@@ -215,4 +219,19 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Aw
   const asks: Record<string, Question> = {};
   for (const [billId, q] of asked.flat()) if (!asks[billId] || presses(q) > presses(asks[billId])) asks[billId] = q;
   return asks;
+}
+
+/**
+ * A part's Screenshot link (payment parts, design section 4): the first page of one of this payment's own screenshots, as
+ * bill review shows a bill's file (read only, rendered once per checksum). null: not the person's own payment, or a file
+ * that is none of its parts' screenshots, or one that can't be shown.
+ */
+export async function screenshotOf(deps: { books: Books; db: NodePgDatabase; images: Pick<PageImages, "pages" | "page"> }, actor: Actor, ref: string, paperlessId: number) {
+  const id = await deps.books.ownExpenseId(actor, ref);
+  if (!id.ok || !Number.isSafeInteger(paperlessId)) return null;
+  const read = await deps.books.expense(actor, id.id);
+  if (!read.ok || !read.expense.parts.some((p) => p.proofs.includes(paperlessId))) return null;
+  const [doc] = await deps.db.select({ checksum: documents.checksum }).from(documents).where(and(eq(documents.paperlessId, paperlessId), eq(documents.expenseId, id.id)));
+  if (!doc?.checksum || !(await deps.images.pages(paperlessId, doc.checksum))) return null;
+  return deps.images.page(doc.checksum, 1);
 }
