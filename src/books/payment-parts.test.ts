@@ -1,0 +1,164 @@
+import { randomInt, randomUUID } from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db, pool } from "@/src/db/index";
+import { auditLog, documents, expenses, paymentMethods, paymentParts } from "@/src/db/schema";
+import { createBooks, type Result } from "./books";
+import { type Actor, type Event, MAKERSPACE } from "./core";
+
+// Payment parts (owner P1, 28 Dec 2026) through Books' Interface on a real Postgres: migration 0048's table, the loader,
+// the writers and the audit. Mickey pays Sample Tools ₹3,000.00 on 15 Dec by UPI and ₹3,000.00 on 19 Dec by card for one
+// ₹6,000.00 bill. Fresh Claimants in every test; invented shops.
+
+const NOW = new Date("2026-12-28T06:30:00.000Z");
+const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
+const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
+const rupees = (paise: number) => ({ paise, currency: "INR" as const });
+const ok = (result: Result): Extract<Result, { ok: true }> => {
+  if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
+  return result;
+};
+const find = <T extends Event["type"]>(events: readonly { readonly type: string }[], type: T) => events.find((e) => e.type === type) as Extract<Event, { type: T }>;
+/** E-213: ₹3,000.00 to Sample Tools on 15 Dec, its bill to come waiting for the whole Payment. */
+const paid = async (actor: Actor, paidOn = "2026-12-15") =>
+  find(ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn, payee: "Sample Tools", whatFor: "Drill bits" })).events, "ExpenseLogged").expenseId;
+const card = async (actor: Actor) => (await db.insert(paymentMethods).values({ claimantId: actor.claimantId, label: "Card" }).returning({ id: paymentMethods.id }))[0]!.id;
+/** A screenshot Intake took in: as its own payment (no Expense ID), or onto the Expense its Expense ID names. */
+const screenshot = async (actor: Actor, amount: number, expenseId: string | null = null) => {
+  const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+  const events = ok(await books.execute({ ...actor, via: "intake" }, { type: "LogDocument", paperlessId, read: { type: "payment", amount: rupees(amount), paidOn: "2026-12-19", payee: "Sample Tools", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString(), expenseId } })).events;
+  return { paperlessId, events };
+};
+const read = async (actor: Actor, id: string) => {
+  const found = await books.expense(actor, id);
+  if (!found.ok) throw new Error(`expected the Expense, got ${JSON.stringify(found)}`);
+  return found.expense;
+};
+
+beforeAll(() => {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+});
+afterAll(() => pool.end());
+
+describe("migration 0048 and the loader", () => {
+  it("a payment of one part reads as before, with that one part: its own amount, day and method, no row in payment_parts", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const expense = await read(mickey, id);
+    expect(expense).toMatchObject({ amount: rupees(300000), paidOn: "2026-12-15" });
+    expect(expense.parts).toEqual([{ id: null, amount: rupees(300000), paidOn: "2026-12-15", paymentMethodId: null, fromExpenseId: null, proofs: [] }]);
+    expect(await db.select().from(paymentParts).where(eq(paymentParts.expenseId, id))).toEqual([]);
+  });
+
+  it("the table refuses a part of nothing and another Claimant's Payment method", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const part = { expenseId: id, claimantId: mickey.claimantId, paidOn: "2026-12-19" };
+    await expect(db.insert(paymentParts).values({ ...part, amountPaise: 0 })).rejects.toMatchObject({ cause: { constraint: "payment_parts_amount" } });
+    await expect(db.insert(paymentParts).values({ ...part, amountPaise: 100, paymentMethodId: await card(claimant()) })).rejects.toMatchObject({ cause: { constraint: "payment_parts_payment_method_fk" } });
+  });
+});
+
+describe("AddPart, CorrectPart and RemovePart, typed", () => {
+  it("adds ₹3,000.00 paid 19 Dec by card: preview = result, the total stored once, audited on the payment, read back in order", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const method = await card(mickey);
+    const add = { type: "AddPart" as const, expenseId: id, amount: rupees(300000), paidOn: "2026-12-19", paymentMethodId: method };
+    const preview = await books.preview(mickey, add);
+    const result = await books.execute(mickey, add);
+    const ids = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/g; // the fresh part key differs between the two
+    expect(JSON.stringify(result).replace(ids, "#")).toBe(JSON.stringify(preview).replace(ids, "#"));
+    const { partId } = find(ok(result).events, "PartAdded");
+    expect((await db.select().from(expenses).where(eq(expenses.id, id)))[0]!.amountPaise).toBe(600000);
+    expect(await db.select().from(paymentParts).where(eq(paymentParts.id, partId))).toMatchObject([{ expenseId: id, claimantId: mickey.claimantId, amountPaise: 300000, paidOn: "2026-12-19", paymentMethodId: method, fromExpenseId: null }]);
+    const expense = await read(mickey, id);
+    expect(expense.parts.map((p) => [p.id, p.amount?.paise, p.paidOn])).toEqual([[null, 300000, "2026-12-15"], [partId, 300000, "2026-12-19"]]);
+    expect(expense.openAmount).toEqual(rupees(0)); // its bill to come followed to ₹6,000.00
+    const audit = await db.select().from(auditLog).where(and(eq(auditLog.entityId, id), eq(auditLog.event, "PartAdded")));
+    expect(audit).toMatchObject([{ command: "AddPart", entity: "expense", actorId: mickey.claimantId, ownerId: mickey.claimantId }]);
+  });
+
+  it("a retry with the same key adds the part once", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const add = { type: "AddPart" as const, expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" };
+    const key = `k-${randomUUID()}`;
+    const first = await books.execute(mickey, add, { idempotencyKey: key });
+    expect(await books.execute(mickey, add, { idempotencyKey: key })).toEqual(first);
+    expect(await db.select().from(paymentParts).where(eq(paymentParts.expenseId, id))).toHaveLength(1);
+  });
+
+  it("CorrectPart then RemovePart: the stored total follows, and the payment is back to one part of ₹3,000.00", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
+    ok(await books.execute(mickey, { type: "CorrectPart", partId, amount: rupees(250000), paidOn: "2026-12-18" }));
+    expect((await read(mickey, id)).parts[1]).toMatchObject({ amount: rupees(250000), paidOn: "2026-12-18" });
+    expect((await db.select().from(expenses).where(eq(expenses.id, id)))[0]!.amountPaise).toBe(550000);
+    ok(await books.execute(mickey, { type: "RemovePart", partId }));
+    expect((await read(mickey, id)).parts).toEqual([{ id: null, amount: rupees(300000), paidOn: "2026-12-15", paymentMethodId: null, fromExpenseId: null, proofs: [] }]);
+    expect(await db.select().from(paymentParts).where(eq(paymentParts.expenseId, id))).toEqual([]);
+  });
+
+  it("another Claimant's payment or part is not_found", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
+    const dexter = claimant();
+    expect(await books.execute(dexter, { type: "AddPart", expenseId: id, amount: rupees(100), paidOn: "2026-12-19" })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(dexter, { type: "CorrectPart", partId, amount: rupees(100) })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(dexter, { type: "RemovePart", partId })).toEqual({ ok: false, reason: "not_found" });
+  });
+});
+
+describe("a payment Dues already has becomes a part", () => {
+  it("E-214, logged from its screenshot, joins E-213: it leaves every list and the Advance counts ₹6,000.00 once; its screenshot is the part's", async () => {
+    const mickey = claimant();
+    ok(await books.execute(mickey, { type: "SetAdvance", fundId: MAKERSPACE, total: rupees(10_000_000) }));
+    const id = await paid(mickey);
+    const shot = await screenshot(mickey, 300000);
+    const other = find(shot.events, "ExpenseLogged").expenseId;
+    const left = async () => {
+      const advances = await books.advances(mickey);
+      if (!advances.ok) throw new Error("expected advances");
+      return advances.advances.find((a) => a.fundId === MAKERSPACE)?.left?.paise;
+    };
+    expect(await left()).toBe(9_400_000);
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other })).events, "PartAdded");
+    expect(await left()).toBe(9_400_000); // ₹6,000.00 once: E-214's ₹3,000.00 left with it
+    expect(await books.expense(mickey, other)).toEqual({ ok: false, reason: "not_found" });
+    expect((await db.select().from(documents).where(eq(documents.paperlessId, shot.paperlessId)))[0]).toMatchObject({ expenseId: id, partId });
+    expect((await read(mickey, id)).parts[1]).toMatchObject({ id: partId, fromExpenseId: other, proofs: [shot.paperlessId] });
+    // Its own Undo would count the money twice: refused, naming the payment it is part of.
+    expect(await books.execute(mickey, { type: "UndoDeleteExpense", expenseId: other })).toEqual({ ok: false, reason: "invalid_transition", detail: "part", expenseId: id });
+    // RemovePart gives E-214 back, same reference, with its screenshot.
+    ok(await books.execute(mickey, { type: "RemovePart", partId }));
+    expect(await read(mickey, other)).toMatchObject({ amount: rupees(300000), status: "open", parts: [{ id: null, proofs: [shot.paperlessId] }] });
+    expect((await db.select().from(documents).where(eq(documents.paperlessId, shot.paperlessId)))[0]).toMatchObject({ expenseId: other, partId: null });
+    expect(await left()).toBe(9_400_000);
+  });
+
+  it("a named upload for a part still waiting goes to that part; removing it then makes a payment of its own with the screenshot", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
+    const [row] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, id));
+    const shot = await screenshot(mickey, 300000, row!.reference);
+    expect(shot.events).toMatchObject([{ type: "PaymentProofAttached", expenseId: id, partId, changes: {} }]);
+    expect((await db.select().from(documents).where(eq(documents.paperlessId, shot.paperlessId)))[0]).toMatchObject({ expenseId: id, partId });
+    const removed = ok(await books.execute(mickey, { type: "RemovePart", partId })).events;
+    const own = find(removed, "ExpenseLogged").expenseId;
+    expect(find(removed, "PartRemoved").toExpenseId).toBe(own);
+    expect(await read(mickey, own)).toMatchObject({ amount: rupees(300000), paidOn: "2026-12-19", source: "document", parts: [{ proofs: [shot.paperlessId] }] });
+  });
+
+  it("DeleteExpense of a payment with parts lists them; its Undo brings it back with them", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
+    expect(find(ok(await books.execute(mickey, { type: "DeleteExpense", expenseId: id })).events, "ExpenseDeleted")).toEqual({ type: "ExpenseDeleted", expenseId: id, parts: [partId] });
+    ok(await books.execute(mickey, { type: "UndoDeleteExpense", expenseId: id }));
+    expect((await read(mickey, id)).parts.map((p) => p.id)).toEqual([null, partId]);
+  });
+});

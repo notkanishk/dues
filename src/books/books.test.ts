@@ -1295,6 +1295,10 @@ describe("Authorization at the Actor Seam", () => {
     ClaimRefundShortfall: { type: "ClaimRefundShortfall", refundId: t.refundId },
     UndoClaimRefundShortfall: { type: "UndoClaimRefundShortfall", refundId: t.refundId },
     CorrectExpense: { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000), purposeId: t.purposeId, whatFor: "PLA filament" },
+    AddPart: { type: "AddPart", expenseId: t.expenseId, amount: rupees(100), paidOn: "2026-11-20" },
+    // No part has this key: a part's is fresh from AddPart (payment-parts.test.ts reaches both).
+    CorrectPart: { type: "CorrectPart", partId: t.expenseId, amount: rupees(200) },
+    RemovePart: { type: "RemovePart", partId: t.expenseId },
     CorrectBill: { type: "CorrectBill", billId: t.fulfilledBillId, remarks: "Edited" },
     ConfirmDiffers: { type: "ConfirmDiffers", billId: t.fulfilledBillId },
     ConfirmFields: { type: "ConfirmFields", billId: t.fulfilledBillId, fields: ["total"] },
@@ -1733,10 +1737,10 @@ describe("Authorization at the Actor Seam", () => {
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and SetBillShare and PickWhoClaims,
     // which need two and three Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
     // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile", "CorrectPart", "RemovePart"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
-  }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41
+  }, 500_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41; three more with payment parts
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
     const mickey = claimant();

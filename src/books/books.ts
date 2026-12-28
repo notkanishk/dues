@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
@@ -47,6 +47,7 @@ import {
   isClaimEvent,
   locked,
   type ExpenseState,
+  partsOf,
   type ExpenseStatus,
   fileBlock,
   type Job,
@@ -177,11 +178,14 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
   // Each Expense's Payment proofs, only for what reads them (NEEDS_DOCUMENTS).
   const proofRows = withDocuments ? await q.select().from(documents).where(inArray(documents.expenseId, found)) : [];
+  // Its added Payment parts, and the payment each was (a deleted one is part of its Expense: partOf).
+  const partRows = await q.select().from(paymentParts).where(or(inArray(paymentParts.expenseId, found), inArray(paymentParts.fromExpenseId, found)));
   // Each row's own, by one lookup: a scan per Expense is Expenses × Bills, seconds on an admin's Everyone view.
   const billsOf = Map.groupBy(billRows, (r) => r.bill.expenseId);
   const refundsOf = Map.groupBy(refundRows, (r) => r.expenseId);
   const writeOffsOf = Map.groupBy(writeOffRows, (w) => w.expenseId);
   const proofsOf = Map.groupBy(proofRows, (d) => d.expenseId);
+  const partsOfRow = Map.groupBy(partRows, (p) => p.expenseId);
   const writtenOffRefunds = new Set(writeOffRows.map((w) => w.refundId));
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
@@ -269,7 +273,11 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       ...(row.source === "document" && { source: "document" as const }),
       vendor: row.vendor,
       orderRef: row.orderRef,
-      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom })),
+      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom, ...(d.partId && { partId: d.partId }) })),
+      ...(partsOfRow.has(row.id) && {
+        parts: partsOfRow.get(row.id)!.map((p) => ({ id: p.id, amount: money(p.amountPaise, p.currency)!, paidOn: p.paidOn, paymentMethodId: p.paymentMethodId, fromExpenseId: p.fromExpenseId })),
+      }),
+      ...(row.deletedAt && partRows.some((p) => p.fromExpenseId === row.id) && { partOf: partRows.find((p) => p.fromExpenseId === row.id)!.expenseId }),
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
@@ -353,6 +361,18 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
       return [0, await expenseOf(tx, refunds, command.refundId)];
     case "CorrectExpense": // into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3)
       return [1, [command.expenseId]];
+    case "AddPart": {
+      // From a payment: it too, and any closed as its duplicate (a Same thing kept it: not bare).
+      if (!("fromExpenseId" in command) || !isUuid(command.fromExpenseId)) return [1, [command.expenseId]];
+      const closed = await tx.select({ id: expenses.id }).from(expenses).where(eq(expenses.duplicateOf, command.fromExpenseId));
+      return [1, [command.expenseId, command.fromExpenseId, ...closed.map((r) => r.id)]];
+    }
+    case "CorrectPart":
+    case "RemovePart": {
+      // Its payment, and the payment it was, which RemovePart gives back (or two new keys, for a payment of its own).
+      const [part] = isUuid(command.partId) ? await tx.select().from(paymentParts).where(eq(paymentParts.id, command.partId)) : [];
+      return [command.type === "RemovePart" ? 2 : 0, part ? [part.expenseId, ...(part.fromExpenseId ? [part.fromExpenseId] : [])] : []];
+    }
     case "MarkAsPayback":
     case "UndoMarkAsPayback":
       return [0, [command.expenseId]];
@@ -548,7 +568,7 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
 /** The commands whose Bills' peers the core reads (Slice.peers): LOCKS_PEERS, and what would take a colleague's copy away. */
 // ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
-const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
+const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "AddPart", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
 const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
@@ -566,13 +586,14 @@ async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Pro
 }
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
 // MoveBill: an Expense Intake made from the moved bill goes with it only while it holds no payment proof (owner N8).
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "UndoDeleteExpense"]);
+// AddPart and RemovePart: a part's screenshots move with it.
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["AddPart", "RemovePart", "UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "UndoDeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = [], picking] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
-  const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: NEEDS_DOCUMENTS.has(command.type), withDeleted: command.type === "UndoDeleteExpense" || command.type === "ReadNewerFile" });
+  const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: NEEDS_DOCUMENTS.has(command.type), withDeleted: command.type === "UndoDeleteExpense" || command.type === "ReadNewerFile" || command.type === "RemovePart" });
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   const side = await paybackSide(tx, actor, command);
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], { everyones: true })) expenses[e.state.id] = e.state;
@@ -657,9 +678,14 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   } else if (command.type === "CorrectExpense") {
     const owner = own(expenses, command.expenseId)?.claimantId;
     if (owner) links = await linksFor(tx, owner, command);
-  } else if (command.type === "UndoAttach") {
-    // The document's own invoice-only Expense goes where Intake would put it: its owner's preselected Fund and Purpose.
-    const owner = Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId;
+  } else if (command.type === "AddPart" || command.type === "CorrectPart") {
+    // A part's method is its payment's Claimant's own, its day up to their today.
+    const owner = command.type === "AddPart" ? own(expenses, command.expenseId)?.claimantId : Object.values(expenses).find((e) => e.parts?.some((p) => p.id === command.partId))?.claimantId;
+    if (owner) links = await linksFor(tx, owner, { paymentMethodId: "paymentMethodId" in command ? command.paymentMethodId : undefined });
+  } else if (command.type === "UndoAttach" || command.type === "RemovePart") {
+    // The document's own invoice-only Expense, or a removed part's payment of its own, goes where Intake would put it: its
+    // owner's preselected Fund and Purpose.
+    const owner = Object.values(expenses).find((e) => (command.type === "UndoAttach" ? e.bills.some((b) => b.id === command.billId) : e.parts?.some((p) => p.id === command.partId)))?.claimantId;
     if (owner) links = { ...NO_LINKS, fallback: await preselectedOf(tx, { claimantId: owner, roles: ["claimant"], via: "intake" }) };
   } else if (command.type === "DetachBill") {
     // The new Expense's paid-on is the Bill's date: judged in its owner's zone, as a Payment is.
@@ -885,7 +911,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
     .where(and(mine, isNull(expenses.closedReason), eq(expenses.draft, false), isNull(expenses.paidBackBy), isNull(expenses.duplicateOf)));
   const namedLive = namedRow?.live ? namedRow : undefined;
   const ids = [...new Set([...openIds, ...referenced, ...(namedLive ? [namedLive] : [])].map((r) => r.id))];
-  const loaded = await loadExpenses(tx, actor, ids);
+  const loaded = await loadExpenses(tx, actor, ids, { withDocuments: true }); // which parts already have a screenshot (goFor)
   const open = new Set(openIds.map((r) => r.id));
   const matchable = loaded.filter((e) => referenced.some((r) => r.id === e.state.id) || (open.has(e.state.id) && deriveExpense(e.state).status === "open"));
   const proofs = matchable.length ? await tx.select().from(documents).where(inArray(documents.expenseId, matchable.map((e) => e.state.id))).orderBy(documents.createdAt) : [];
@@ -1221,6 +1247,9 @@ function entityOf(event: Event): [Entity, string] {
     case "DuplicateReopened":
     case "OrderRefCleared":
     case "SamePaymentDeclined":
+    case "PartAdded":
+    case "PartCorrected":
+    case "PartRemoved":
       return ["expense", event.expenseId];
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone":
@@ -1592,7 +1621,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at, unlinked);
       return;
     case "PaymentProofAttached": {
-      await takeDocument(tx, event.paperlessId, event.expenseId, { expenseId: event.expenseId, upiRef: event.upiRef, couldntRead: event.couldntRead }, at, unlinked);
+      await takeDocument(tx, event.paperlessId, event.expenseId, { expenseId: event.expenseId, upiRef: event.upiRef, couldntRead: event.couldntRead, partId: event.partId ?? null }, at, unlinked);
       const { paidOn, paymentMethodId, payee, upiRef } = event.changes;
       if (paidOn || paymentMethodId || payee || upiRef)
         await tx
@@ -1601,6 +1630,28 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
           .where(eq(expenses.id, event.expenseId));
       return;
     }
+    // Payment parts: the total is decide's (paid.to), never summed here.
+    case "PartAdded": {
+      const [{ claimantId }] = (await tx.select({ claimantId: expenses.claimantId }).from(expenses).where(eq(expenses.id, event.expenseId))) as [{ claimantId: string }];
+      await tx.insert(paymentParts).values({ id: event.partId, expenseId: event.expenseId, claimantId, amountPaise: event.amount.paise, currency: event.amount.currency, paidOn: event.paidOn, paymentMethodId: event.paymentMethodId, fromExpenseId: event.fromExpenseId ?? null, createdAt: at });
+      await tx.update(expenses).set({ amountPaise: event.paid.to.paise }).where(eq(expenses.id, event.expenseId));
+      if (event.fromExpenseId) await tx.update(documents).set({ expenseId: event.expenseId, partId: event.partId }).where(eq(documents.expenseId, event.fromExpenseId));
+      return;
+    }
+    case "PartCorrected": {
+      const { amount, paidOn, paymentMethodId } = event.changes;
+      await tx
+        .update(paymentParts)
+        .set({ ...(amount && { amountPaise: amount.to.paise }), ...(paidOn && { paidOn: paidOn.to }), ...(paymentMethodId && { paymentMethodId: paymentMethodId.to }) })
+        .where(eq(paymentParts.id, event.partId));
+      if (event.paid) await tx.update(expenses).set({ amountPaise: event.paid.to.paise }).where(eq(expenses.id, event.expenseId));
+      return;
+    }
+    case "PartRemoved":
+      if (event.toExpenseId) await tx.update(documents).set({ expenseId: event.toExpenseId, partId: null }).where(eq(documents.partId, event.partId));
+      await tx.delete(paymentParts).where(eq(paymentParts.id, event.partId));
+      await tx.update(expenses).set({ amountPaise: event.paid.to.paise }).where(eq(expenses.id, event.expenseId));
+      return;
     case "OrderRefSaved":
     case "OrderRefCleared":
       await tx.update(expenses).set({ orderRef: event.type === "OrderRefSaved" ? event.orderRef : null }).where(eq(expenses.id, event.expenseId));
@@ -2898,7 +2949,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
      */
     async expense(actor: Actor, id: string, { withDeleted = false } = {}) {
       if (!mayEnter(actor)) return forbidden;
-      const [found] = await loadExpenses(db, actor, [id], { withDeleted });
+      const [found] = await loadExpenses(db, actor, [id], { withDeleted, withDocuments: true });
       if (!found) return notFound;
       const { row, bills: billStates, refunds: refundStates, state } = found;
       const derived = deriveExpense(state);
@@ -2924,6 +2975,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
           openAmount: derived.openAmount,
           reason: derived.reason,
           amount: state.amount,
+          /** Its Payment parts (partsOf): the first, then the added ones by day, each with its screenshots. */
+          parts: partsOf(state),
           kind: row.kind,
           paidOn: row.paidOn,
           payee: row.payee,
