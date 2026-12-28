@@ -157,13 +157,18 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
     return ok(fields);
   }
 
-  /** The one paperless user with this email, any case. users.py's filters have no email, so the list is read whole. */
-  async function userWith(email: string): Promise<Result<number> | { status: "no_user" | "users_share_email" }> {
+  /** The paperless users with this email, any case. users.py's filters have no email, so the list is read whole. */
+  async function usersWith(email: string): Promise<Result<number[]>> {
     // ponytail: one page at paperless's largest; a filter by email if paperless ever serves one.
     const got = await call("GET", "api/users/", page(z.object({ id: z.number(), email: z.string().nullish() })), { query: { page_size: MAX_PAGE } });
-    if (got.status !== "ok") return got;
-    const hits = got.value.results.filter((u) => same(u.email, email));
-    return hits.length === 1 ? ok(hits[0]!.id) : { status: hits.length ? "users_share_email" : "no_user" };
+    return got.status === "ok" ? ok(got.value.results.filter((u) => same(u.email, email)).map((u) => u.id)) : got;
+  }
+
+  /** The one paperless user with this email, any case. */
+  async function userWith(email: string): Promise<Result<number> | { status: "no_user" | "users_share_email" }> {
+    const hits = await usersWith(email);
+    if (hits.status !== "ok") return hits;
+    return hits.value.length === 1 ? ok(hits.value[0]!) : { status: hits.value.length ? "users_share_email" : "no_user" };
   }
 
   /**
@@ -349,9 +354,22 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       return found.status === "ok" ? ok(found.value.results[0]?.id ?? null) : found;
     },
 
-    async listInbox(olderThan) {
+    async listInbox(addedAfter, addedBefore) {
+      // Dues' own uploads (Claim forms) are left out as getDocument's ownedByDues does: every user with Dues' own email.
+      // filters.py owner__id__none excludes each id and keeps a document with no owner.
+      const own = await ownEmail();
+      if (own.status !== "ok") return own;
+      const dues = own.value ? await usersWith(own.value) : ok([]);
+      if (dues.status !== "ok") return dues;
       // One request at paperless's largest page; no `page`, so there is no page to be missing.
-      const query = { tags__name__iexact: INBOX, added__lt: olderThan.toISOString(), fields: "id", page_size: MAX_PAGE };
+      const query = {
+        tags__name__iexact: INBOX,
+        added__gt: addedAfter.toISOString(),
+        added__lt: addedBefore.toISOString(),
+        ...(dues.value.length ? { owner__id__none: dues.value.join(",") } : {}),
+        fields: "id",
+        page_size: MAX_PAGE,
+      };
       const got = await call("GET", "api/documents/", Ids, { query });
       if (got.status === "not_found") return mismatch("GET api/documents/: HTTP 404");
       if (got.status !== "ok") return got;

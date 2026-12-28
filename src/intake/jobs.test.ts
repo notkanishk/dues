@@ -44,7 +44,7 @@ describe("paperless webhook", () => {
 describe("intake job", () => {
   const boss = () => {
     const sent: { name: string; data: unknown; options: unknown }[] = [];
-    return { sent, boss: { createQueue: async () => {}, send: async (name: string, data?: object | null, options?: object) => (sent.push({ name, data, options }), "id") } as never };
+    return { sent, boss: { createQueue: async () => {}, findJobs: async () => [], send: async (name: string, data?: object | null, options?: object) => (sent.push({ name, data, options }), "id") } as never };
   };
   const intakeAnswering = (outcome: IntakeOutcome | Error) =>
     ({ handleDocument: async () => (outcome instanceof Error ? Promise.reject(outcome) : outcome) }) as unknown as ReturnType<typeof createIntake>;
@@ -158,11 +158,14 @@ describe("inbox sweep: a document a lost webhook left in paperless's Inbox (desi
   const now = new Date("2026-12-28T10:00:00.000Z");
   const boss = () => {
     const sent: { name: string; data: unknown; options: unknown }[] = [];
-    return { sent, boss: { createQueue: async () => {}, send: async (name: string, data?: object | null, options?: object) => (sent.push({ name, data, options }), "id") } as never };
+    return { sent, boss: { createQueue: async () => {}, findJobs: async () => [], send: async (name: string, data?: object | null, options?: object) => (sent.push({ name, data, options }), "id") } as never };
   };
-  // paperless's Inbox: each document by when it was added; listInbox gives those added before olderThan.
+  // paperless's Inbox: each document by when it was added; listInbox gives those added between its two moments.
   const inbox = (added: Record<number, string>) => ({
-    listInbox: async (olderThan: Date) => ({ status: "ok" as const, value: Object.entries(added).filter(([, at]) => new Date(at) < olderThan).map(([id]) => Number(id)) }),
+    listInbox: async (after: Date, before: Date) => ({
+      status: "ok" as const,
+      value: Object.entries(added).filter(([, at]) => (!after || new Date(at) > after) && new Date(at) < before).map(([id]) => Number(id)),
+    }),
   });
   const books = (notes: Record<number, string> = {}, taken: number[] = []) => ({
     documentTaken: async (id: number) => taken.includes(id),
@@ -178,9 +181,17 @@ describe("inbox sweep: a document a lost webhook left in paperless's Inbox (desi
     expect(sent).toEqual([job(21)]);
   });
 
+  it("never sends a document added before the window's start (3 days ago): the first sweep is no backlog", async () => {
+    const { sent, boss: b } = boss();
+    const old = new Date(now.getTime() - 3 * 24 * 3600_000).toISOString();
+    const recent = new Date(now.getTime() - 3 * 3600_000).toISOString();
+    await sweepInbox(inbox({ 41: old, 42: recent }), books(), b, () => now);
+    expect(sent).toEqual([job(42)]);
+  });
+
   it("skips a document Dues has taken (a bill waiting in the Inbox until it is ready) or has a note on (an admin's Send again)", async () => {
     const { sent, boss: b } = boss();
-    const old = "2026-12-01T00:00:00.000Z";
+    const old = "2026-12-27T00:00:00.000Z";
     await sweepInbox(inbox({ 31: old, 32: old, 33: old }), books({ 32: "unknown_owner" }, [31]), b, () => now);
     expect(sent).toEqual([job(33)]);
   });
@@ -191,6 +202,18 @@ describe("inbox sweep: a document a lost webhook left in paperless's Inbox (desi
     try {
       await sweepInbox({ listInbox: async () => ({ status: "unavailable" as const, reason: "network" as const }) }, books(), b, () => now);
       expect(warned).toHaveBeenCalledWith("intake: inbox sweep skipped, paperless unavailable");
+    } finally {
+      warned.mockRestore();
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("paperless answers in a shape Dues does not know: the log says what it was", async () => {
+    const { sent, boss: b } = boss();
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await sweepInbox({ listInbox: async () => ({ status: "contract_mismatch" as const, detail: "over 100000 inbox documents" }) }, books(), b, () => now);
+      expect(warned).toHaveBeenCalledWith("intake: inbox sweep skipped, paperless contract_mismatch: over 100000 inbox documents");
     } finally {
       warned.mockRestore();
     }

@@ -23,6 +23,7 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
   const paperless = paperlessFromEnv(env);
   if (!paperless) {
     console.warn("worker: intake off; set PAPERLESS_URL and PAPERLESS_TOKEN to read documents");
+    await boss.unschedule(INBOX_SWEEP); // an earlier start's schedule would send sweep jobs no worker takes
     return null;
   }
   const now = () => new Date();

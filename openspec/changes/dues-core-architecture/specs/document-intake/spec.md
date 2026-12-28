@@ -23,10 +23,10 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 - **AND** a job that failed past its retries has its error logged by the worker on a line naming the document, and its sentence says so
 
 #### Scenario: Webhook lost
-- **WHEN** a document has been in paperless-ngx's Inbox for more than an hour and Dues has neither taken it nor noted why it could not
+- **WHEN** a document has been in paperless-ngx's Inbox for more than an hour and less than two days, Dues' own account does not own it, and Dues has neither taken it nor noted why it could not
 - **THEN** the Inbox sweep, every 30 minutes, sends it to Intake as its webhook would have, below new bills (task 9.6, 28 Dec 2026)
 - **AND** the webhook's job and the sweep's for one document make one Bill, and one read
-- **AND** a document added within the hour waits for its webhook; one Dues has taken (a bill stays in the Inbox until it is ready) or noted (an admin's Send again) is not sent; paperless-ngx unavailable sends nothing until the next sweep
+- **AND** a document added within the hour waits for its webhook; one added more than two days ago is never sent (a lost webhook is always recent, so an old Inbox is no backlog); Dues' own uploads (Claim forms) are not sent; one Dues has taken (a bill stays in the Inbox until it is ready), noted (an admin's Send again), or has a job waiting or running for is not sent; paperless-ngx unavailable sends nothing until the next sweep
 
 #### Scenario: Sent again
 - **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the backup once Paperless also calls on "Document Updated"

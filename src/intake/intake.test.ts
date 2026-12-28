@@ -891,7 +891,7 @@ describe("Intake: the Inbox sweep and the webhook for one document (task 9.6)", 
     const { actor, username } = await claimant();
     const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "910" }), { type: "Invoice" });
     const sent: IntakeJob[] = [];
-    const boss = { createQueue: async () => {}, send: async (_name: string, data: IntakeJob) => (sent.push(data), "id") } as never;
+    const boss = { createQueue: async () => {}, findJobs: async () => [], send: async (_name: string, data: IntakeJob) => (sent.push(data), "id") } as never;
     // The sweep finds it in paperless's Inbox (its webhook's job not run yet), and the webhook's job is queued too.
     await sweepInbox({ listInbox: async () => ({ status: "ok", value: [id] }) }, books, boss, () => clock);
     await sendIntake(boss, id);
