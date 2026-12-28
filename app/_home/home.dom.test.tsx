@@ -124,13 +124,13 @@ describe("a two-way answer", () => {
 describe("Withdraw (28 Dec)", () => {
   it("a quiet text button on the payer's waiting row; it shows This also happens, and Go ahead runs it with that fingerprint", async () => {
     const mine = { ...waitingOn, offered: true } as unknown as Item;
-    answer = preview([["Dexter is no longer asked whether you paid them back."]]);
+    answer = preview([["Dexter won't be asked whether you paid them back."]]);
     const host = await mount(<Home view={homeView(raw([mine]))} />);
     const w = button(host, "Withdraw")!;
     expect(w.className).toBe("tbtn");
     await click(w);
     expect(calls[0]!.command).toEqual({ type: "WithdrawPaybackOffer", billId: "b-9" });
-    expect(host.textContent).toContain("Dexter is no longer asked whether you paid them back.");
+    expect(host.textContent).toContain("Dexter won't be asked whether you paid them back.");
     answer = { ok: true, state: "done", lines: [["You withdrew your question to Dexter."], ["Nothing for you to do."]], undo: { type: "OfferPaybackLink", billId: "b-9" } };
     await click(button(host, W.GO_AHEAD)!);
     expect(calls[1]!.fingerprint).toBe("fp-1");
@@ -144,7 +144,7 @@ describe("Withdraw (28 Dec)", () => {
       const at = (top: number, bottom: number) => ({ top, bottom, height: bottom - top, left: 0, right: 0, width: 0, x: 0, y: top, toJSON() {} }) as DOMRect;
       return this.classList.contains("also") ? at(120, 200) : this.classList.contains("acts") ? at(70, 110) : at(0, 200);
     });
-    answer = preview([["Dexter is no longer asked whether you paid them back."]]);
+    answer = preview([["Dexter won't be asked whether you paid them back."]]);
     const host = await mount(<Home view={homeView(raw([{ ...waitingOn, offered: true } as unknown as Item]))} />);
     await click(button(host, "Withdraw")!);
     answer = { ok: true, state: "done", lines: [["You withdrew your question to Dexter."]], undo: null };

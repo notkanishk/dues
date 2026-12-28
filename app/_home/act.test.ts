@@ -126,7 +126,7 @@ describe("Withdraw an offer (28 Dec)", () => {
     expect(await mine(mickey)).toMatchObject([{ next: "waiting", offered: true }]);
     const p = await act(books, mickey, withdraw);
     if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
-    expect(p.lines.map(W.plain)).toEqual(["Dexter is no longer asked whether you paid them back."]);
+    expect(p.lines.map(W.plain)).toEqual(["Dexter won't be asked whether you paid them back."]);
     expect(await asked(dexter)).toHaveLength(1); // nothing executed
     const done = await act(books, mickey, withdraw, p.fingerprint);
     if (!done.ok || done.state !== "done") throw new Error("expected done");

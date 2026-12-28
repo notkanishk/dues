@@ -332,8 +332,8 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "ExpenseRemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed: its payment is closed."]);
     case "RemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed."]); // #116
     // the answer's own event, or one the line above already says
-    // a withdrawn offer: the other person is no longer asked, a state that holds before and after (28 Dec)
-    case "PaybackOfferCleared": if (e.reason === "withdrawn") return line([`${ctx.name ?? "They"} ${ctx.name ? "is" : "are"} no longer asked whether you paid them back.`]); return null;
+    // a withdrawn offer: true whether or not the other person was being shown the question (their copy may not link), 28 Dec
+    case "PaybackOfferCleared": if (e.reason === "withdrawn") return line([`${ctx.name ?? "They"} won't be asked whether you paid them back.`]); return null;
     case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "ExpenseCorrected": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
       return null;
     default: // never dropped silently: every automatic change is said (Q9)
