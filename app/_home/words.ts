@@ -158,6 +158,8 @@ export const NEED = {
     /** Withdraw refused (28 Dec): each with what to do next. */
     answered: "This question was already answered or withdrawn. Nothing changed. Reload Home to see where it stands.",
     notYours: "Only the person who asked can withdraw this question. Nothing changed. Reload Home to see yours.",
+    /** OfferPaybackLink refused (a withdrawn offer's Undo, or a page from before): r2, 28 Dec. */
+    cantAsk: (name: string | null) => `Couldn't ask ${name ?? "them"}: the bill changed since. Reload Home to see where it stands.`,
     waiting: (name: string | null): Line => [`Waiting for ${name ? `${name}'s` : "their"} answer. ${NOTHING}`], // #41, #92
     mark: (): Line => ["You both have it, and neither of you has said who paid the other back."], // #42, said as what is wrong until Home has its buttons
     shareOrPick: (count: number | null = null): Line => [heldByMany(count)], // #90 (word sheet B3, 27 Dec)

@@ -239,8 +239,12 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       const e = (await readExpenses(books, actor, [command.expenseId])).get(command.expenseId);
       if (e) return { ok: false, said: W.NEED.samePaymentParts(e.reference, e.parts.length) };
     }
-    // Withdraw: the asked side's own copy, or not the Actor's bill at all, is not theirs to withdraw; else it was answered or withdrawn
-    if (command.type === "WithdrawPaybackOffer") return { ok: false, said: ran.reason === "invalid_transition" && !(await isAsked(books, actor, command.billId)) ? W.NEED.payback.answered : W.NEED.payback.notYours };
+    // Withdraw: not the payer's (forbidden), or the asked side's own copy, is not theirs to withdraw; any other refusal, answered or withdrawn
+    if (command.type === "WithdrawPaybackOffer") {
+      const notYours = ran.reason === "forbidden" || (ran.reason === "invalid_transition" && (await isAsked(books, actor, command.billId)));
+      return { ok: false, said: notYours ? W.NEED.payback.notYours : W.NEED.payback.answered };
+    }
+    if (command.type === "OfferPaybackLink") return { ok: false, said: W.NEED.payback.cantAsk(name) };
     return { ok: false };
   }
   if (ran.state === "preview") return { ok: true, ...ran };

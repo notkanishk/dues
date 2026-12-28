@@ -136,6 +136,29 @@ describe("Withdraw (28 Dec)", () => {
     expect(calls[1]!.fingerprint).toBe("fp-1");
     expect(button(host, W.UNDO)).toBeDefined();
   });
+
+  // Layout stubbed: the row 200 tall with its preview block, whose top margin starts at 110 (the row's actions end there).
+  const laidOut = async (hover: boolean) => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: hover && q === "(hover: hover)", addEventListener() {}, removeEventListener() {} }));
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const at = (top: number, bottom: number) => ({ top, bottom, height: bottom - top, left: 0, right: 0, width: 0, x: 0, y: top, toJSON() {} }) as DOMRect;
+      return this.classList.contains("also") ? at(120, 200) : this.classList.contains("acts") ? at(70, 110) : at(0, 200);
+    });
+    answer = preview([["Dexter is no longer asked whether you paid them back."]]);
+    const host = await mount(<Home view={homeView(raw([{ ...waitingOn, offered: true } as unknown as Item]))} />);
+    await click(button(host, "Withdraw")!);
+    answer = { ok: true, state: "done", lines: [["You withdrew your question to Dexter."]], undo: null };
+    await click(button(host, W.GO_AHEAD)!);
+    rect.mockRestore();
+    vi.unstubAllGlobals();
+    return host.querySelector<HTMLElement>(".nr.res")!.style.minHeight;
+  };
+  it("r2: with a pointer, the result holds the row's own height, not its preview block's (no empty space under Undo)", async () => {
+    expect(await laidOut(true)).toBe("110px");
+  });
+  it("r2: on touch, the result holds the whole height it replaced (it closes itself; nothing jumps)", async () => {
+    expect(await laidOut(false)).toBe("200px");
+  });
 });
 
 describe("the + Payment sheet", () => {

@@ -164,7 +164,11 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
   };
   const holdRow = (row: string, lines: readonly W.Line[], undo: HomeCommand | null, gone = false) => {
     const el = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
-    setHeld((h) => ({ ...h, [row]: { lines, undo, height: el?.getBoundingClientRect().height ?? 0, gone } }));
+    // The preview's block goes as the result lands: with a pointer the result holds the row's own height without it; on
+    // touch the whole height, since the result closes itself (touchClose) and nothing should jump before.
+    const also = hoverable() ? el?.querySelector(".also") : null;
+    const cut = also ? also.getBoundingClientRect().bottom - also.previousElementSibling!.getBoundingClientRect().bottom : 0;
+    setHeld((h) => ({ ...h, [row]: { lines, undo, height: (el?.getBoundingClientRect().height ?? 0) - cut, gone } }));
   };
 
   /**

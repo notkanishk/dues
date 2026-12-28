@@ -185,7 +185,7 @@ export function homeView(raw: Raw): HomeView {
             answers:
               i.next === "offer"
                 ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }]
-                : i.offered // the payer's own unanswered offer (28 Dec)
+                : i.next === "waiting" && i.offered // the payer's own unanswered offer, only while it waits (28 Dec)
                   ? [{ label: P.withdraw, command: { type: "WithdrawPaybackOffer", billId: i.billId }, quiet: true }]
                   : [],
             ...(PAGED.has(i.next) ? payHref(i.expenseId) : {}),

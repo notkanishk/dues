@@ -135,6 +135,11 @@ describe("Needs you", () => {
     expect(rows["paid_you_back:b-1"]!.map((a) => a.label)).not.toContain("Withdraw");
   });
 
+  it("Withdraw (r2): none once the payment went back to a draft or closed after the offer (offered, but not waiting)", () => {
+    const back = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-8", heldBy: "Dexter", next: "payback_not_open", offered: true });
+    expect(homeView(raw([back])).needs.flatMap((r) => r.answers)).toEqual([]);
+  });
+
   it("8: no Check N bills row when nothing is to check (bill review now reads real bills)", () => {
     expect(JSON.stringify(homeView(raw([payback, mismatch])))).not.toMatch(/Check \d+ bills?/);
   });

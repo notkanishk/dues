@@ -147,7 +147,8 @@ describe("Withdraw an offer (28 Dec)", () => {
   it("the asked side never withdraws: not Mickey's question, nor his own copy; nothing changes", async () => {
     const { dexter, theirs, withdraw } = await offer();
     const notYours = { ok: false, said: "Only the person who asked can withdraw this question. Nothing changed. Reload Home to see yours." };
-    expect(await act(books, dexter, withdraw)).toEqual(notYours);
+    // Mickey's bill is not found for Dexter (r2: only forbidden, or his own asked copy, is "not yours")
+    expect(await act(books, dexter, withdraw)).toEqual({ ok: false, said: W.NEED.payback.answered });
     expect(await act(books, dexter, { type: "WithdrawPaybackOffer", billId: theirs.billId })).toEqual(notYours);
     expect(await asked(dexter)).toHaveLength(1);
   });
@@ -158,6 +159,20 @@ describe("Withdraw an offer (28 Dec)", () => {
     const p = await act(books, dexter, no);
     await act(books, dexter, no, p.ok && p.state === "preview" ? p.fingerprint : "");
     expect(await act(books, mickey, withdraw)).toEqual({ ok: false, said: "This question was already answered or withdrawn. Nothing changed. Reload Home to see where it stands." });
+  });
+
+  it("r2: an Undo the engine refuses by then says why and what to do next, not the generic failure", async () => {
+    const { mickey, withdraw } = await offer();
+    const p = await act(books, mickey, withdraw);
+    const done = await act(books, mickey, withdraw, p.ok && p.state === "preview" ? p.fingerprint : "");
+    if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected done with Undo");
+    ok(await books.execute(mickey, done.undo)); // asked again elsewhere: the Undo is refused now
+    expect(await act(books, mickey, done.undo)).toEqual({ ok: false, said: "Couldn't ask Dexter: the bill changed since. Reload Home to see where it stands." });
+  });
+
+  it("r2: a bill the payer cannot find (not_found) is not 'not yours': it gets the answered-or-withdrawn words", async () => {
+    const { mickey } = await offer();
+    expect(await act(books, mickey, { type: "WithdrawPaybackOffer", billId: randomUUID() })).toEqual({ ok: false, said: W.NEED.payback.answered });
   });
 });
 
