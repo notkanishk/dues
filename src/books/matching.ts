@@ -89,7 +89,7 @@ const words = (name: string) => {
 
 // ponytail: names match only when equal after case, punctuation and legal suffixes; learned aliases cover gateways.
 // Add fuzzy matching only if confirmed matches show aliases are not enough.
-const sameName = (a: string | null, b: string | null) => a !== null && b !== null && words(a) !== "" && words(a) === words(b);
+export const sameName = (a: string | null, b: string | null) => a !== null && b !== null && words(a) !== "" && words(a) === words(b);
 
 /** The bill's shop is one of the Expense's vendor, its payee, or a vendor its payee has stood for. */
 const shopMatches = (shop: string | null, e: CandidateExpense) => [e.vendor, e.payee, ...e.payeeStandsFor].some((name) => sameName(name, shop));

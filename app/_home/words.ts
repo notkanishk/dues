@@ -365,6 +365,7 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "PersonAdded": return [`${e.name} ${t(tense, "joins", "joined")} the names everyone can pick.`];
     case "PersonLinked": return [`From now on, Dues knows ${e.name} is you.`];
     case "PayeeKindSet": return [`From now on, Dues treats payments to ${e.payee} as ${KIND_AS[e.kind]}.`];
+    case "PayeeAliasLearned": return [`From now on, Dues treats ${e.payee} as ${e.shop}.`]; // SPEC-people §3
     case "ExpenseCorrected": {
       if (!e.changes.kind && !e.changes.payback) return null; // the sheet's own correction
       // another payment to the payee taking the answer (fix round 1, 4): by reference, with what changes, its Orderer too
@@ -390,7 +391,8 @@ export const RESULT = {
   paidBackNo: (name: string | null): Line => [name ? `You said ${name} has not paid you back. Nothing changed. ${NOTHING}` : `You said you were not paid back. Nothing changed. ${NOTHING}`],
   paidBackYes: (name: string | null, amount: Money | null): Line => [`${someone(name)} paid you back`, ...(amount ? [" ", amountPart(amount)] : []), "."],
   different: (a: string, b: string): Line => [refPart(a), " and ", refPart(b), ` stay two payments. ${NOTHING}`],
-  confirmed: (bill: string, on: string): Line => ["Bill ", refPart(bill), " stays on ", refPart(on), `. ${NOTHING}`],
+  /** more: other lines follow (what it taught), the ending after them. */
+  confirmed: (bill: string, on: string, more = false): Line => ["Bill ", refPart(bill), " stays on ", refPart(on), more ? "." : `. ${NOTHING}`],
   withdrawn: (name: string | null): Line => [`You withdrew your question to ${name ?? "them"}.`],
   offered: (name: string | null): Line => [`Dues asked ${name ?? "them"} to confirm. Waiting for ${name ? `${name}'s` : "their"} answer. ${NOTHING}`],
   billOff: (amount: Money, vendor: string | null): Line => ["The ", amountPart(amount), ` bill came off ${vendor ?? "your payment"}.`],

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeAliases, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
@@ -76,6 +76,8 @@ import {
   type People,
   type PayeeKind,
   payeeKey,
+  type Aliases,
+  standsFor,
   type Whose,
   sharesFit,
   shareWords,
@@ -332,6 +334,13 @@ async function peopleOf(tx: NodePgDatabase | Tx, claimantId: string | undefined)
   const kinds = claimantId ? await tx.select().from(payeeKinds).where(eq(payeeKinds.claimantId, claimantId)) : [];
   return { persons: list, kinds: Object.fromEntries(kinds.map((k) => [k.payee, k.kind as PayeeKind])) };
 }
+/** The shops each of this Claimant's payees has stood for (SPEC-people §3), by payeeKey. */
+async function aliasesOf(tx: NodePgDatabase | Tx, claimantId: string): Promise<Aliases> {
+  const rows = await tx.select({ payee: payeeAliases.payee, shop: payeeAliases.shop }).from(payeeAliases).where(eq(payeeAliases.claimantId, claimantId));
+  return Object.fromEntries(Map.groupBy(rows, (r) => r.payee).entries().map(([payee, list]) => [payee, list.map((r) => r.shop)]));
+}
+/** The commands that learn an alias (aliasLearned): the Bill's Claimant's aliases load with them. */
+const LEARNS = new Set<Command["type"]>(["ConfirmMatch", "MoveBill", "MoveAttach"]);
 const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "AnswerPaybackLink"]);
 
 // How many new rows each command may create, which Expenses it names, and which Claims it names.
@@ -711,6 +720,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
       claims: claimStates,
       links,
       ...(people && { people }),
+      aliases: document.aliases,
       candidates: document.candidates,
       linked: document.linked,
       namedExpense: document.namedExpense,
@@ -771,7 +781,9 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // passed over for its Expenses' Bills.
   const passedOver = await passedOverOf(tx, Object.keys(expenses));
   const pointedAt = TAKES_ROWS.has(command.type) ? await pointedAtOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id))) : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(saidDifferent !== undefined && { saidDifferent }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(people && { people }), ...(peers && { peers }), ...(holders && { holders }), ...(passedOver?.length && { passedOver }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
+  const learner = LEARNS.has(command.type) && "billId" in command ? Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId : undefined;
+  const aliases = learner ? await aliasesOf(tx, learner) : undefined;
+  return { ...(aliases && { aliases }), newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(saidDifferent !== undefined && { saidDifferent }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(people && { people }), ...(peers && { peers }), ...(holders && { holders }), ...(passedOver?.length && { passedOver }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -994,6 +1006,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
         .innerJoin(expenses, eq(expenses.id, paymentParts.fromExpenseId))
         .where(and(eq(paymentParts.claimantId, actor.claimantId), eq(expenses.claimantId, actor.claimantId), inArray(paymentParts.expenseId, matchableIds)))
     : [];
+  const aliases = await aliasesOf(tx, actor.claimantId);
   const candidates = matchable.map(({ row, state }): CandidateExpense => {
     const own = proofs.filter((p) => p.expenseId === row.id);
     const noRef = own.filter((p) => !p.upiRef);
@@ -1005,7 +1018,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       openAmount: coverable(state), // what a bill can still cover; a blank amount matches no bill
       payee: row.payee,
       vendor: row.vendor,
-      payeeStandsFor: [], // ponytail: payee aliases arrive with payee memory (3.8b)
+      payeeStandsFor: standsFor(aliases, row.payee),
       orderRef: order && isReferenced(row.id) ? order : row.orderRef, // the joined go's, when the bill names it
       payback: row.payback,
       invoiceOnly: row.source === "document" && own.length === 0,
@@ -1021,7 +1034,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const sameFile = command.read.type === "bill" && command.checksum ? await fileHolder(tx, actor.claimantId, command.checksum) : undefined;
   const [said] = await tx.select({ by: documentProblems.differentBy, for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, command.paperlessId));
   const joinedPart = (ref && referenced.find((r) => r.partId)?.partId) || undefined; // a screenshot's part; a bill goes on the payment
-  return { loaded, candidates, linked: !!taken, joinedPart, namedExpense: namedLive?.id ?? null, namedNotMine: !!named && !namedRow, sameFile, differentBy: said?.by ?? undefined, differentFor: said?.for ?? undefined };
+  return { loaded, aliases, candidates, linked: !!taken, joinedPart, namedExpense: namedLive?.id ?? null, namedNotMine: !!named && !namedRow, sameFile, differentBy: said?.by ?? undefined, differentFor: said?.for ?? undefined };
 }
 
 /**
@@ -1340,6 +1353,7 @@ function entityOf(event: Event): [Entity, string] {
     case "PersonAdded":
     case "PersonLinked":
     case "PayeeKindSet":
+    case "PayeeAliasLearned":
       return ["expense", event.expenseId];
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone":
@@ -1718,6 +1732,11 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "PersonLinked":
       await tx.update(persons).set({ claimantId: event.claimantId }).where(eq(persons.id, event.personId));
       return;
+    case "PayeeAliasLearned": {
+      const claimantId = (await tx.select({ id: expenses.claimantId }).from(expenses).where(eq(expenses.id, event.expenseId)))[0]!.id;
+      await tx.insert(payeeAliases).values({ claimantId, payee: payeeKey(event.payee), shop: event.shop }).onConflictDoNothing();
+      return;
+    }
     case "PayeeKindSet": {
       const claimantId = (await tx.select({ id: expenses.claimantId }).from(expenses).where(eq(expenses.id, event.expenseId)))[0]!.id;
       const row = { claimantId, payee: payeeKey(event.payee), kind: event.kind };

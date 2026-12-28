@@ -300,7 +300,9 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     }
     case "ConfirmMatch": {
       const e = r.events.find((x) => x.type === "CheckCleared");
-      return { ok: true, state: "done", lines: [W.RESULT.confirmed(refs.bill(e && "billId" in e ? e.billId : "") ?? "", refs.expense(e?.expenseId ?? "") ?? "")], undo: null };
+      // what it taught (an alias, SPEC-people §3), as the preview said it, before the result's own ending
+      const stays = W.RESULT.confirmed(refs.bill(e && "billId" in e ? e.billId : "") ?? "", refs.expense(e?.expenseId ?? "") ?? "", past.length > 0);
+      return { ok: true, state: "done", lines: past.length ? [stays, ...past, end] : [stays], undo: null };
     }
     case "OfferPaybackLink":
       return { ok: true, state: "done", lines: [W.RESULT.offered(name), ...past], undo: null };
