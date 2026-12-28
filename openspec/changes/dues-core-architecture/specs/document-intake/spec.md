@@ -215,7 +215,7 @@ The system SHALL let a Claimant add a bill to their own payment that waits for o
 - **THEN** nothing is sent and the limit is said in plain words
 
 #### Scenario: Duplicate
-- **WHEN** paperless-ngx refuses the file as a duplicate of document N
+- **WHEN** paperless-ngx already holds the file as document N (by its checksum), or refuses it as a duplicate of N
 - **THEN** nothing is uploaded twice and the Claimant reads that it is already document #N, naming their own bill and payment when Dues has it
 
 #### Scenario: Handover refused

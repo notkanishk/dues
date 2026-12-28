@@ -33,6 +33,7 @@ import type {
 import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { minus, type Money } from "@/src/money/money";
 import type { Paperless } from "@/src/paperless/paperless";
+import { sha256Of } from "@/src/books/funds";
 import { checkBillFile } from "./bill-file";
 import { readPayment } from "./load";
 import * as W from "./words";
@@ -462,7 +463,7 @@ export type AddDeps = { readonly paperless: Paperless | null; readonly send: (pa
 
 /**
  * "Add the bill" (owner P2 = A, 28 Dec 2026), on the person's OWN waiting payment: the file checked (bill-file.ts), sent
- * to Paperless with this payment's Expense ID (Intake links it here), handed to the person there (their Paperless user,
+ * to Paperless (unless a document already holds it) with this payment's Expense ID (Intake links it here), handed to the person there (their Paperless user,
  * by email: Intake takes the Claimant only from the owner), then queued for Intake. A duplicate is never sent twice; a
  * duplicate that is this person's bill Dues could not hand over before is handed over now. Paperless's own "Document
  * Added" call may come while Dues still owns it: Intake's note then is replaced when the queued take lands, and never
@@ -475,7 +476,15 @@ export async function addBill(books: Books, actor: Actor, who: { readonly email:
   if (kind === "too_big") return { ok: false, said: W.ADD_BILL.tooBig };
   if (kind === "wrong_type" || !file) return { ok: false, said: W.ADD_BILL.wrongType };
   if (!paperless) return { ok: false, said: W.ADD_BILL.down };
-  const up = await paperless.upload(new Uint8Array(await file.arrayBuffer()), { filename: file.name || "bill", mime: kind.mime, title: `Bill for ${ref}`, fields: { "Expense ID": ref } });
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // Paperless keeps a duplicate unless told to refuse it (PAPERLESS_CONSUMER_DELETE_DUPLICATES), so Dues looks first.
+  const held = await paperless.findByChecksum(sha256Of(bytes));
+  if (held.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
+  if (held.status !== "ok") return { ok: false };
+  const up =
+    held.value !== null
+      ? ({ status: "rejected", detail: "", duplicateOf: held.value } as const)
+      : await paperless.upload(bytes, { filename: file.name || "bill", mime: kind.mime, title: `Bill for ${ref}`, fields: { "Expense ID": ref } });
   if (up.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
   if (up.status === "rejected" && up.duplicateOf !== undefined && !(await books.handingOver(actor, up.duplicateOf)))
     return { ok: false, said: W.ADD_BILL.duplicate(up.duplicateOf, await books.ownDocumentBill(actor, up.duplicateOf)) };

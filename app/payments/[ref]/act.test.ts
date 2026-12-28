@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
@@ -1241,6 +1241,7 @@ const paperlessAt = (doc: number, more: Record<string, Route> = {}) => {
   const server = fixtureServer({
     ...library,
     "GET /api/users/": { fixture: "users" },
+    "GET /api/documents/": { fixture: "empty-list" }, // no document holds this file yet (findByChecksum)
     "POST /api/documents/post_document/": { fixture: "post-document" },
     "GET /api/tasks/": { json: done },
     [`GET /api/documents/${doc}/`]: { fixture: "document-101" },
@@ -1328,6 +1329,17 @@ describe("Add the bill", () => {
     expect(sentWords(await add(mickey, ref, pdf(), elsewhere.paperless))).toEqual([W2.ADD_BILL.duplicate(other, null)]);
     expect([...own.seen, ...elsewhere.seen].filter((x) => x.method === "PATCH" || x.path === "/api/users/")).toEqual([]);
     expect(await waitingJobs(other)).toEqual([]);
+  });
+
+  it("a file Paperless already holds is never uploaded again, also where Paperless keeps duplicates: found by its checksum", async () => {
+    const mickey = await person("Mickey");
+    const { ref } = await paid(mickey);
+    const other = docId();
+    const file = pdf();
+    const sum = createHash("sha256").update(new Uint8Array(await file.arrayBuffer())).digest("hex");
+    const held = paperlessAt(other, { "GET /api/documents/": ({ query }) => ({ json: { count: 1, next: null, previous: null, results: query.get("checksum__iexact") === sum ? [{ id: other }] : [] } }) });
+    expect(sentWords(await add(mickey, ref, file, held.paperless))).toEqual([W2.ADD_BILL.duplicate(other, null)]);
+    expect(held.seen.filter((x) => x.method !== "GET")).toEqual([]);
   });
 
   it("handover refused (403): sent, the person told an admin sorts it, the admin's note names the fix; sending the same file again hands it over", async () => {
