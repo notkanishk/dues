@@ -1320,7 +1320,7 @@ describe("Authorization at the Actor Seam", () => {
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
     MarkAsPayback: { type: "MarkAsPayback", expenseId: t.expenseId },
-    UndoMarkAsPayback: { type: "UndoMarkAsPayback", expenseId: t.expenseId },
+    UndoMarkAsPayback: { type: "UndoMarkAsPayback", expenseId: t.expenseId, ordererId: null },
     OfferPaybackLink: { type: "OfferPaybackLink", billId: t.fulfilledBillId },
     WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
     AnswerPaybackLink: { type: "AnswerPaybackLink", billId: t.fulfilledBillId, answer: "yes" },

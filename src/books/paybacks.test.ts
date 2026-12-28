@@ -387,7 +387,7 @@ describe("This was a Payback (PB6)", () => {
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, next: "mark_payback" })]);
     const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }));
     // its Orderer is its payee's Person, joining the names the first time (asPayback)
-    expect(marked.events.filter((e) => e.type !== "PersonAdded")).toEqual([{ type: "MarkedAsPayback", expenseId: payback.expenseId, ordererId: expect.any(String) }]);
+    expect(marked.events.filter((e) => e.type !== "PersonAdded")).toEqual([{ type: "MarkedAsPayback", expenseId: payback.expenseId, ordererId: expect.any(String), was: null }]);
     expect(await expenseRead(mickey, payback.expenseId)).toMatchObject({ payback: true });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "offer" })]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ next: "waiting" })]);
@@ -395,7 +395,7 @@ describe("This was a Payback (PB6)", () => {
 
   it("UndoMarkAsPayback is the one way back: audited, refused while offered or linked, and only on a marked Payback", async () => {
     const { mickey, dexter, payback, theirs } = await sharedBill({ payback: false });
-    const undoMark = { type: "UndoMarkAsPayback" as const, expenseId: payback.expenseId };
+    const undoMark = { type: "UndoMarkAsPayback" as const, expenseId: payback.expenseId, ordererId: null };
     expect(await books.execute(mickey, undoMark)).toEqual({ ok: false, reason: "invalid_transition" });
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }));
     ok(await books.execute(mickey, offer(payback.billId)));
@@ -405,7 +405,7 @@ describe("This was a Payback (PB6)", () => {
     ok(await books.execute(dexter, undo(theirs.billId)));
     expect(await books.execute(dexter, { ...undoMark })).toEqual({ ok: false, reason: "not_found" });
     const before = await auditCount();
-    expect(ok(await books.execute(mickey, undoMark)).events).toEqual([{ type: "PaybackMarkUndone", expenseId: payback.expenseId }]);
+    expect(ok(await books.execute(mickey, undoMark)).events).toEqual([{ type: "PaybackMarkUndone", expenseId: payback.expenseId, ordererId: null }]);
     expect(await auditCount()).toBe(before + 1);
     expect(await expenseRead(mickey, payback.expenseId)).toMatchObject({ payback: false });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "mark_payback" })]);
@@ -426,7 +426,7 @@ describe("This was a Payback (PB6)", () => {
     await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
     ok(await books.execute(mickey, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: toCome.expenseId }));
-    expect(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: toCome.expenseId })).toEqual({ ok: false, reason: "locked", detail: "claimed", billIds: [toCome.billId] });
+    expect(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: toCome.expenseId, ordererId: null })).toEqual({ ok: false, reason: "locked", detail: "claimed", billIds: [toCome.billId] });
     expect(await expenseRead(mickey, toCome.expenseId)).toMatchObject({ payback: true });
   });
 

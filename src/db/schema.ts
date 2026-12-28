@@ -593,8 +593,8 @@ export const claimants = pgTable("claimants", {
   createdAt: createdAt(),
 });
 
-/** A name's key in SQL: trimmed, every run of whitespace one space, in any case. core.ts payeeKey is the same rule in JS. */
-export const nameKey = (name: SQLWrapper) => sql`lower(regexp_replace(btrim(${name}), '\\s+', ' ', 'g'))`;
+/** A name's key in SQL: in any case, every run of whitespace one space, trimmed. core.ts payeeKey is the same rule in JS. */
+export const nameKey = (name: SQLWrapper) => sql`btrim(regexp_replace(lower(${name}), '\\s+', ' ', 'g'))`;
 
 // People (identity-access "People for Orderers and Payback payees", owner 28 Dec): one team list, names visible to all.
 // Filled only by a Claimant's first sign-in (linked), a name typed under "Ordered by", and a payee answered "Paying someone

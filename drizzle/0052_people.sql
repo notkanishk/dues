@@ -19,6 +19,6 @@ CREATE TABLE "persons" (
 --> statement-breakpoint
 ALTER TABLE "expenses" ADD COLUMN "orderer_id" uuid;--> statement-breakpoint
 ALTER TABLE "expenses" ADD COLUMN "payee_is_person" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-CREATE UNIQUE INDEX "persons_name_key" ON "persons" USING btree (lower(regexp_replace(btrim("name"), '\s+', ' ', 'g'))) WHERE "persons"."claimant_id" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX "persons_name_key" ON "persons" USING btree (btrim(regexp_replace(lower("name"), '\s+', ' ', 'g'))) WHERE "persons"."claimant_id" is null;--> statement-breakpoint
 ALTER TABLE "expenses" ADD CONSTRAINT "expenses_orderer_id_persons_id_fk" FOREIGN KEY ("orderer_id") REFERENCES "public"."persons"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 INSERT INTO "persons" ("name", "claimant_id") SELECT "name", "id" FROM "claimants" ORDER BY "created_at", "id";

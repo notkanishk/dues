@@ -976,7 +976,7 @@ describe("I paid them back (MarkAsPayback)", () => {
     const pre = await act(mickey, mine.ref, mark);
     expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([`${mine.ref} is marked as you paying them back.`]);
     const done = await run(mickey, mine.ref, mark);
-    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id } });
+    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: null } });
     expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]);
     expect((await state(mickey, mine.id)).payback).toBe(true);
   });
@@ -1241,15 +1241,15 @@ describe("r2 2: I paid them back has its Undo; the next step names them", () => 
     const [mine] = await sharedInvoice(mickey, dexter);
     const before = await state(mickey, mine.id);
     const done = await run(mickey, mine.ref, { type: "MarkAsPayback", expenseId: mine.id });
-    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id } });
+    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: null } });
     expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]);
-    const back = await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id });
+    const back = await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: null });
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
     expect(said(back)[0]).toMatch(/^Undone\./);
     expect(await state(mickey, mine.id)).toEqual(before);
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine.id }));
     ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
-    expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });
+    expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: null })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });
   });
 });
 
@@ -1276,7 +1276,7 @@ describe("r3 2: the name in I paid them back's next step and its Undo refusal is
     await invoice((await state(dexter, (await paid(dexter, 2000)).id)).bills[0]!.id, y, 2000);
     ok(await run(mickey, mine.ref, { type: "MarkAsPayback", expenseId: mine.id }) as never);
     ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: b2!.id }));
-    expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });
+    expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: null })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });
   }, 30_000);
 });
 
@@ -1284,7 +1284,7 @@ describe("r3 4: Undo of I paid them back, refused on a payment not marked or clo
   it("not marked as a payback; then closed", async () => {
     const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
     const [mine] = await sharedInvoice(mickey, dexter);
-    const undo = { type: "UndoMarkAsPayback", expenseId: mine.id };
+    const undo = { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: null };
     expect(await run(mickey, mine.ref, undo)).toEqual({ ok: false, said: "This payment isn't marked as you paying them back. Nothing for you to do." });
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine.id }));
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId: mine.id, reason: "written_off", refunds: {}, bills: { [mine.billId]: { choice: "drop" } } }));

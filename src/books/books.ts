@@ -331,7 +331,7 @@ async function peopleOf(tx: NodePgDatabase | Tx, claimantId: string | undefined)
   const kinds = claimantId ? await tx.select().from(payeeKinds).where(eq(payeeKinds.claimantId, claimantId)) : [];
   return { persons: list, kinds: Object.fromEntries(kinds.map((k) => [k.payee, k.kind as PayeeKind])) };
 }
-const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "AnswerPaybackLink"]);
+const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "UndoMarkAsPayback", "AnswerPaybackLink"]);
 
 // How many new rows each command may create, which Expenses it names, and which Claims it names.
 async function namedBy(tx: Tx, command: Command): Promise<Touched> {
@@ -635,7 +635,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // The team list for the commands that name or link a Person, with the payment's Claimant's payee kinds.
   // A plain LogExpense or LogNoBillEntry names no Person: only a payback's payee does.
   const needsPeople = PEOPLE.has(command.type) && !((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !command.payback);
-  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" || command.type === "MarkAsPayback" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
+  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" || command.type === "MarkAsPayback" || command.type === "UndoMarkAsPayback" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
     NEEDS_PEERS.has(command.type)
@@ -1981,8 +1981,8 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "MarkedAsPayback":
     case "PaybackMarkUndone":
-      // payback and its Orderer together (asPayback); the mark's Undo makes the Claimant the Orderer again
-      await tx.update(expenses).set({ payback: event.type === "MarkedAsPayback", ordererId: event.type === "MarkedAsPayback" ? (event.ordererId ?? null) : null }).where(eq(expenses.id, event.expenseId));
+      // payback and its Orderer together (asPayback); the mark's Undo gives back the Orderer it had
+      await tx.update(expenses).set({ payback: event.type === "MarkedAsPayback", ordererId: event.ordererId ?? null }).where(eq(expenses.id, event.expenseId));
       return;
     case "ExpenseDeleted":
     case "ExpenseRestored":

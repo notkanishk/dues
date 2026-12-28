@@ -222,24 +222,57 @@ describe("Payback offer by payee (5.5)", () => {
 });
 
 describe("One way to become a Payback (paybacks spec: Orderer the colleague)", () => {
+  /** A bill of its own: each Claimant who holds it logs the same amount and number. */
+  const bill = () => ({ paise: randomInt(10 ** 9, 2 ** 47), billNo: `ST-${randomInt(10 ** 9)}` });
+  const hold = async (actor: Actor, payee: string, { paise, billNo }: ReturnType<typeof bill>) => {
+    const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
+    if (added?.type !== "BillAdded") throw new Error("expected a Bill");
+    await db.update(bills).set({ kind: "invoice", billNo, paperlessId: 7 }).where(eq(bills.id, added.billId));
+    return added.expenseId;
+  };
+  /** The Orderer before the mark, as its result gives the Undo (act.ts). */
+  const was = (r: Extract<Result, { ok: true }>) => {
+    const m = r.events.find((e) => e.type === "MarkedAsPayback");
+    if (m?.type !== "MarkedAsPayback") throw new Error("expected the mark");
+    return m.was ?? null;
+  };
   it("This was a Payback sets its Orderer, the payee's Person, as the Kind chip does; its Undo makes it Me again", async () => {
     const [mickey, dexter] = [await named(`Mickey ${tag()}`), await named(`Dexter ${tag()}`)];
     const dex = `Dex ${tag()}`;
-    const paise = randomInt(10 ** 9, 2 ** 47);
-    const billNo = `ST-${randomInt(10 ** 9)}`;
-    const hold = async (actor: Actor, payee: string) => {
-      const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
-      if (added?.type !== "BillAdded") throw new Error("expected a Bill");
-      await db.update(bills).set({ kind: "invoice", billNo, paperlessId: 7 }).where(eq(bills.id, added.billId));
-      return added.expenseId;
-    };
-    const mine = await hold(mickey, dex);
-    await hold(dexter, "Sample Tools");
+    const b = bill();
+    const mine = await hold(mickey, dex, b);
+    await hold(dexter, "Sample Tools", b);
     const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine }));
     expect(marked.events).toContainEqual(expect.objectContaining({ type: "PersonAdded", name: dex }));
     expect(await read(mickey, mine)).toMatchObject({ payback: true, orderer: dex });
-    ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine }));
+    ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine, ordererId: was(marked) }));
     expect(await read(mickey, mine)).toMatchObject({ payback: false, orderer: null });
+  });
+
+  it("r3 1: its Undo gives back the exact Orderer it had (Goofy), and with no payee the mark clears the Orderer", async () => {
+    const [mickey, dexter] = [await named(`Mickey ${tag()}`), await named(`Dexter ${tag()}`)];
+    const goofy = `Goofy ${tag()}`;
+    for (const payee of [`Dex ${tag()}`, null]) {
+      const b = bill();
+      const mine = await hold(mickey, payee ?? "Sample Tools", b);
+      await hold(dexter, "Sample Tools", b);
+      if (!payee) await db.update(expenses).set({ payee: null }).where(eq(expenses.id, mine));
+      ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: mine, orderedBy: goofy }));
+      const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine }));
+      expect(await read(mickey, mine)).toMatchObject({ payback: true, orderer: payee });
+      ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine, ordererId: was(marked) }));
+      expect(await read(mickey, mine)).toMatchObject({ payback: false, orderer: goofy });
+    }
+  });
+
+  it("r3 3: a Payback to Daisy made a Shop payment ordered by Daisy in one save stores Daisy", async () => {
+    const mickey = await named(`Mickey ${tag()}`);
+    const daisy = `Daisy ${tag()}`;
+    const id = await screenshot(mickey, daisy, 4_200, true);
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: id, kind: "payback" }));
+    expect(await read(mickey, id)).toMatchObject({ payback: true, orderer: daisy });
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: id, kind: "shop", orderedBy: daisy }));
+    expect(await read(mickey, id)).toMatchObject({ payback: false, kind: "shop", orderer: daisy });
   });
 });
 
@@ -267,8 +300,10 @@ describe("Same name, two Claimants (fix round 1, 3)", () => {
     const [x, y] = [await screenshot(mickey, spaced, 350, true), await screenshot(mickey, plain, 360, true)];
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: x, kind: "service" }));
     expect(await read(mickey, y)).toMatchObject({ askKind: false, kind: "service" });
-    const [{ key }] = (await db.execute<{ key: string }>(sql`select ${nameKey(sql`${spaced}::text`)} as key`)).rows as [{ key: string }];
-    expect(key).toBe(payeeKey(spaced));
+    for (const name of [spaced, "Daisy\n", "Daisy\tDuck", "\tDaisy \n Duck\r\n"]) {
+      const [{ key }] = (await db.execute<{ key: string }>(sql`select ${nameKey(sql`${name}::text`)} as key`)).rows as [{ key: string }];
+      expect(key).toBe(payeeKey(name));
+    }
   });
 
   it("two people adding one new name at once both succeed, with one Person", async () => {
