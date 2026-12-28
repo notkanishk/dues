@@ -1,4 +1,7 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
+import { POPPLER_TIMEOUT_MS, poppler } from "@/src/images/jpeg";
 
 // PageText (design §3a, ADR 0007): a document's pages as words with boxes, from whichever source can read them.
 // ponytail: geometry is float page points, and that is safe: a box is a measurement compared only with tolerances
@@ -60,13 +63,36 @@ async function readCached(source: PageTextSource, doc: PageDocument, cache?: Pag
 }
 
 /**
- * The PDF text layer, its WASM loaded on the first read only (the web server: the claim page's sizing, bill review's boxes).
+ * The PDF text layer read in a child process (`argv`: the command that reads a PDF on stdin and writes its pages as JSON),
+ * stopped past `timeoutMs`: a crafted PDF holds only that process, never the web server. Stopped, failed or not JSON: unreadable.
+ */
+export function childTextLayer(argv: readonly string[], timeoutMs = POPPLER_TIMEOUT_MS): PageTextSource & { readonly source: { readonly name: "pdfium-text-layer" } } {
+  const unreadable: Unavailable = { status: "unavailable", reason: "unreadable" };
+  return {
+    source: { name: "pdfium-text-layer", model: "pdfium", version: "lazy" },
+    async read({ bytes, mime }) {
+      if (mime !== "application/pdf") return { status: "unavailable", reason: "unsupported" };
+      if (bytes.length > MAX_BYTES) return unreadable;
+      const out = await poppler([...argv], bytes, timeoutMs); // ponytail: poppler's runner runs any command; one helper for a child with a time limit
+      try {
+        const r = out && JSON.parse(new TextDecoder().decode(out));
+        return Array.isArray(r) || r?.status === "unavailable" ? r : unreadable;
+      } catch {
+        return unreadable;
+      }
+    },
+  };
+}
+
+/**
+ * The PDF text layer as the web server reads it (the claim page's sizing, bill review's boxes): in a child process with a
+ * time limit (scripts/page-text.ts; page-text.js beside the server in the image).
  * ponytail: the version is "lazy", so the claim package's sizing never caches by it; give it pdfium's own if a cache needs it.
  */
-export const lazyTextLayer: PageTextSource & { readonly source: { readonly name: "pdfium-text-layer" } } = {
-  source: { name: "pdfium-text-layer", model: "pdfium", version: "lazy" },
-  read: async (doc) => (await import("./pdfium-text-layer")).pdfiumTextLayer().read(doc),
-};
+export const lazyTextLayer = childTextLayer([
+  process.execPath,
+  existsSync(join(/* turbopackIgnore: true */ process.cwd(), "page-text.js")) ? "page-text.js" : "scripts/page-text.ts",
+]);
 
 /** The fake: answers every read with what it was given. */
 export function cannedPageText(source: Source, result: Page[] | Unavailable): PageTextSource {

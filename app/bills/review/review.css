@@ -224,6 +224,7 @@
 .review .newer-x { margin: 4px 0 0; font: 400 13px/1.45 var(--f-t); color: var(--ink-2); }
 .review .newer-pp { display: flex; gap: 8px; margin-top: 12px; overflow-x: auto; }
 .review .newer-pp img { display: block; width: 96px; height: auto; flex: none; border-radius: 4px; outline: 1px solid var(--line); background: #fff; }
+.review .bill-differs { font: 400 13px/1.45 var(--f-t); color: var(--ink); }
 .review .newer-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .review .ev { text-wrap: balance; display: flex; align-items: flex-start; gap: 12px; font: 500 13px/1.538 var(--f-t); font-variant-numeric: lining-nums tabular-nums; color: var(--ink-2); margin-top: 8px; }
 .review .ev .g { margin-top: 2px; }

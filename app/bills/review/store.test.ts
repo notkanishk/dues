@@ -355,8 +355,8 @@ describe("bill review on real bills", () => {
     ({ visit, bills: [b] } = await review.load(goofy));
     const used = okAct(await send(goofy, { type: "use-newer", ...on(b, visit) }));
     expect([used.bills[0].reading, used.bills[0].newer ?? null, used.step]).toEqual(["reading", null, undefined]);
-    // nothing left to keep while it is read: Books refuses, and the screen says so
-    expect(await send(goofy, { type: "keep-first", ...on(used.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+    // nothing left to keep while it is read: Books refuses, and the screen says the choice was made (fix round 2, item 10)
+    expect(await send(goofy, { type: "keep-first", ...on(used.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "chosen" } });
     // on a sent claim Books refuses Use: the claim goes back first
     const third = await readFile(goofy, 60_000);
     ok(await books.execute(goofy, { type: "ConfirmFields", billId: third.billId, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
@@ -368,5 +368,68 @@ describe("bill review on real bills", () => {
     const sent = batch.bills.find((x) => x.newer)!;
     expect(await send(goofy, { type: "use-newer", ...on(sent, batch.visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "locked" } });
     expect(okAct(await send(goofy, { type: "keep-first", ...on(sent, batch.visit) })).bills[0].newer ?? null).toBeNull();
+  });
+
+  // ---- fix round 2 (28 Dec) ----
+  const plain = (ls: readonly unknown[] | undefined) => (ls ?? []).map((l) => HW.plain(l as HW.Line));
+  const differsOf = async (billId: string) => (await db.select({ d: bills.differsFromDocument }).from(bills).where(eq(bills.id, billId)))[0]!.d;
+
+  it("no Readings: no field is named, the bill says it once; an edit never clears it unseen, and Keep does", async () => {
+    const chip = await named("Chip");
+    const { billId } = await read(chip, 30_000);
+    await db.update(bills).set({ differsFromDocument: true }).where(eq(bills.id, billId));
+    let { visit, bills: [b] } = await review.load(chip);
+    expect([b.differs, Object.values(b.fields).some((f) => f.differs)]).toEqual([true, false]);
+    const r = okAct(await send(chip, { type: "set", field: "billNo", value: "GPB-1", from: "typed", ...on(b, visit) }));
+    expect([r.lines ?? [], await differsOf(billId)]).toEqual([[], true]);
+    b = okAct(await send(chip, { type: "keep-value", ...on(r.bills[0], visit) })).bills[0];
+    expect([b.differs, await differsOf(billId)]).toEqual([false, false]);
+  });
+
+  it("differs held with every value one the bill prints: the bill says it once, and Keep clears it", async () => {
+    const dale = await named("Dale");
+    const { billId } = await readFile(dale, 433_100);
+    await db.update(bills).set({ differsFromDocument: true }).where(eq(bills.id, billId));
+    const { visit, bills: [b] } = await review.load(dale);
+    expect([b.differs, Object.values(b.fields).some((f) => f.differs)]).toEqual([true, false]);
+    expect(okAct(await send(dale, { type: "keep-value", ...on(b, visit) })).bills[0].differs).toBe(false);
+  });
+
+  it("an edit back to what the bill prints lists the cleared difference before and after; Keep and a file choice drop the bill's earlier steps", async () => {
+    const huey = await named("Huey");
+    const { billId, billNo } = await readFile(huey, 433_100);
+    let { visit, bills: [b] } = await review.load(huey);
+    b = okAct(await send(huey, { type: "set", field: "billNo", value: `${billNo}-2`, from: "typed", ...on(b, visit) })).bills[0];
+    const back = { type: "set", field: "billNo", value: billNo, from: "typed", ...on(b, visit) } as const;
+    const ask = okAct(await review.act(huey, back));
+    expect(plain(ask.preview?.lines)).toEqual([`${b.ref} no longer differs from the document.`]);
+    const done = okAct(await review.act(huey, back, ask.preview!.fingerprint));
+    expect([plain(done.lines), await differsOf(billId)]).toEqual([[`${b.ref} no longer differs from the document.`], false]);
+    // two steps now; Keep after a new edit leaves none that Books would refuse as stale
+    b = okAct(await send(huey, { type: "set", field: "billNo", value: `${billNo}-3`, from: "typed", ...on(done.bills[0], visit) })).bills[0];
+    okAct(await send(huey, { type: "keep-value", ...on(b, visit) }));
+    expect(await review.act(huey, { type: "undo-last", visit, steps: 1 })).toMatchObject({ ok: false, refusal: { why: "nothing-to-undo" } });
+  });
+
+  it("a file choice sent again says the choice was made, in newer-file words", async () => {
+    const dewey = await named("Dewey");
+    const f = await readFile(dewey, 433_100);
+    ok(await books.execute({ ...dewey, via: "intake" }, { type: "FindNewerFile", paperlessId: f.paperlessId, checksum: randomUUID().replaceAll("-", "").repeat(2), version: 2 }));
+    const { visit, bills: [b] } = await review.load(dewey);
+    const once = okAct(await send(dewey, { type: "keep-first", ...on(b, visit) })).bills[0];
+    expect(await send(dewey, { type: "keep-first", ...on(once, visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "chosen" } });
+  });
+
+  it("page text past the pages shown draws no box (a value only there is not located), and the pages carry their words", async () => {
+    const mickey = await named("Mickey");
+    const { paperlessId } = await readFile(mickey, 433_100);
+    const [p1] = texts.get(paperlessId)!;
+    texts.set(paperlessId, [{ ...p1, words: p1.words.filter((x) => x.text !== "₹4,331.00") }, { ...p1, words: [w("Grand", 10, 100), w("Total", 50, 100), w("₹4,331.00", 86, 100)] }]);
+    const [b] = (await review.load(mickey)).bills; // the stand-in renders one page
+    expect([b.pages?.length, b.fields.total.box, b.fields.total.printedBox]).toEqual([1, null, null]);
+    expect(b.pages?.[0].words?.find((x) => x.text === "Invoice")).toMatchObject({ id: expect.any(String), rect: [1.67, 7.5, 7, 1.25] });
+    const goofy = await named("Goofy");
+    await read(goofy, 30_000); // no page text: no words, and the screen says it can't read text here
+    expect((await review.load(goofy)).bills[0].pages?.[0].words).toBeNull();
   });
 });

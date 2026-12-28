@@ -2,7 +2,7 @@
 // commands. Nothing changes a Bill until `act` answers. Its outside world comes in as Deps, so a test drives it whole.
 import { parseDateText, validIso } from "@/src/dates/dates";
 import { formatRupees, type Money, parseAmount } from "@/src/money/money";
-import { type ActResult, FIELD_KEYS, type FieldKey, type HistoryStep, type Line, type Place, type Refusal, type ReviewBatch, type ReviewBill, type ReviewCommand } from "@/src/review/bill-review";
+import { type ActResult, ENDS_UNDO, FIELD_KEYS, type FieldKey, type HistoryStep, type Line, type Place, type Refusal, type ReviewBatch, type ReviewBill, type ReviewCommand } from "@/src/review/bill-review";
 import { ALSO, plainAll } from "../../_shared/words";
 import {
   asGstin,
@@ -10,6 +10,7 @@ import {
   clamp,
   type Ctx,
   defaultStart,
+  differsUnnamed,
   hasText,
   nothingLeft,
   type Focus,
@@ -80,7 +81,7 @@ export type Deps = {
   showBill(ref: string): void;
 };
 
-const refusalText = (r: Refusal) => {
+export const refusalText = (r: Refusal) => {
   switch (r.why) {
     case "stops":
       return W.toCheck(r.count);
@@ -102,7 +103,7 @@ const refusalText = (r: Refusal) => {
     case "gone":
       return W.STATUS.locked;
     case "newer-file":
-      return r.because === "locked" ? W.NEWER.locked : W.NEWER.sameFile;
+      return r.because === "locked" ? W.NEWER.locked : r.because === "chosen" ? W.NEWER.chosen : W.NEWER.sameFile;
   }
 };
 
@@ -212,6 +213,8 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     }
     if (r.ok) {
       if (r.step) emit({ steps: [...get().steps, r.step] }, "none");
+      // Books has no way back past it: that Bill's earlier steps, and its toast's Undo, go (as the store drops them)
+      if (ENDS_UNDO.has(cmd.type) && "ref" in cmd) emit({ steps: get().steps.filter((x) => x.entry.ref !== cmd.ref), toast: get().toast?.ref === cmd.ref ? null : get().toast }, "none");
       then(r);
       // what else it changed, in the past tense, after what the step itself says
       if (r.lines?.length) emit({ status: [get().status.replace(/[^.]$/, "$&."), plainAll(r.lines)].filter(Boolean).join(" ") });
@@ -304,7 +307,8 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       if (s.locating) return c.endLocate();
       if (s.done) return;
       const b = cur();
-      if (b.confirmed && !stops(b, ctx()).length) return c.advance();
+      // a newer file waits for its choice: the primary takes focus there (the shell moves it on "newer"), never on past it
+      if (b.confirmed && !stops(b, ctx()).length) return b.newer ? emit({ status: "" }, "newer") : c.advance();
       const why = blockedReason(b);
       if (why) return emit({ status: blockedText(why) });
       const k = s.focus;
@@ -335,8 +339,8 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
     keepValue() {
       const b = cur();
       const off = FIELD_KEYS.filter((k) => b.fields[k].differs);
-      if (!off.length) return;
-      send({ type: "keep-value", ...on(b) }, () => emit({ focus: off[0], status: W.kept(off.map((k) => [valueText(b, k) ?? "", W.NAMES_LOWER[k]] as const)) }));
+      if (off.length) send({ type: "keep-value", ...on(b) }, () => emit({ focus: off[0], status: W.kept(off.map((k) => [valueText(b, k) ?? "", W.NAMES_LOWER[k]] as const)) }));
+      else if (differsUnnamed(b)) send({ type: "keep-value", ...on(b) }, () => emit({ status: W.UNNAMED.kept(b.ref) }));
     },
     /** A newer file (P13): Use it (Dues reads it; the bill waits, so focus goes to its total), or keep the first. */
     useNewer() {

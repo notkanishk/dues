@@ -46,8 +46,8 @@ describe("a real Bill's fields from its Readings", () => {
     const f = readFields({ ...base, values: typed, confirmed: ["billNo"], differs: true });
     expect(f.billNo).toMatchObject({ state: "unlocated", box: null, printedBox: { page: 1 }, differs: true });
     expect(f.total.differs).toBe(false);
-    expect(differsAt(typed, proposal)).toEqual(["billNo"]);
-    expect(differsAt({ ...typed, date: "2026-03-04" }, proposal)).toEqual(["billNo"]); // a date the document could mean is no difference
+    expect(differsAt(typed, proposal, [page])).toEqual(["billNo"]);
+    expect(differsAt({ ...typed, date: "2026-03-04" }, proposal, [page])).toEqual(["billNo"]); // a date the document could mean is no difference
     expect(readFields({ ...base, values: typed }).billNo.differs).toBe(false); // the Bill holds no difference: none drawn
   });
 
@@ -55,6 +55,19 @@ describe("a real Bill's fields from its Readings", () => {
     const f = readFields({ ...base, proposal: undefined, pages: [] });
     expect(f.total).toMatchObject({ state: "unlocated", box: null, printedBox: null, candidates: null });
     expect(readFields({ ...base, values: { ...values, gstin: null } }).gstin).toMatchObject({ state: "missing", value: null });
-    expect(differsAt({ ...values, gstin: null }, undefined)).toEqual(["total", "date", "billNo", "vendor"]); // nothing read to compare with
+  });
+
+  it("fix round 2: nothing read is no field to name, never every filled one; a held difference marks no field", () => {
+    expect(differsAt({ ...values, gstin: null }, undefined, [page])).toBeNull();
+    const f = readFields({ ...base, proposal: undefined, differs: true });
+    expect(Object.values(f).some((x) => x.differs)).toBe(false);
+  });
+
+  it("fix round 2: with page text, only a value found on the page is one the document gives", () => {
+    // the reader gave a bill number the page doesn't print (not located): kept, it still differs from the document
+    const [offPage] = foldFile({ readings: [{ id: "r1", extraction: { invoices: [{ ...invoice, bill_number: "CRG-0099" }] } }], pages: [page], today: "2026-12-28", payment: null });
+    const typed = { ...values, billNo: "CRG-0099" };
+    expect(differsAt(typed, offPage, [page])).toEqual(["billNo"]);
+    expect(differsAt(typed, offPage, [])).toEqual([]); // no page text: the Readings alone say what the document gives
   });
 });

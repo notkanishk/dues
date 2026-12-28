@@ -4,8 +4,8 @@
 import { formatRupees, type Money } from "@/src/money/money";
 import type { FoldField, InvoiceProposal } from "@/src/reading/fold";
 import type { Located } from "@/src/reading/locator";
-import type { Page } from "@/src/reading/page-text";
-import { FIELD_KEYS, type Candidate, type FieldKey, type Place, type ReviewField } from "./bill-review";
+import type { Page, Quad } from "@/src/reading/page-text";
+import { FIELD_KEYS, type Candidate, type FieldKey, type Place, type Rect, type ReviewField } from "./bill-review";
 import { MONTHS, ymd } from "./state";
 
 type Value = Money | string | null;
@@ -21,16 +21,21 @@ const read = (p: InvoiceProposal | undefined, k: FieldKey) => {
   return f && f.status !== "confirmed" ? f : undefined;
 };
 
-/** A Located box as a Place: percent of its page, pages from 1. Null when it was not found, or its page has no size. */
+/** A box on a page as percent of it, [x, y, w, h]. */
+export function rectOf(quad: Quad, p: Page): Rect {
+  const xs = quad.map(([x]) => x), ys = quad.map(([, y]) => y);
+  const [x, y] = [Math.min(...xs), Math.min(...ys)];
+  const pc = (n: number, of: number) => Math.round((n / of) * 10_000) / 100;
+  return [pc(x, p.width), pc(y, p.height), pc(Math.max(...xs) - x, p.width), pc(Math.max(...ys) - y, p.height)];
+}
+
+/** A Located box as a Place: percent of its page, pages from 1. Null when it was not found, or its page has no size or is not shown. */
 function placeOf(l: Located, pages: readonly Page[]): Place | null {
   if (l.status !== "located") return null;
   const { page, quad } = l.boxes[0];
   const p = pages[page];
   if (!p?.width || !p.height) return null;
-  const xs = quad.map(([x]) => x), ys = quad.map(([, y]) => y);
-  const [x, y] = [Math.min(...xs), Math.min(...ys)];
-  const pc = (n: number, of: number) => Math.round((n / of) * 10_000) / 100;
-  return { page: page + 1, rect: [pc(x, p.width), pc(y, p.height), pc(Math.max(...xs) - x, p.width), pc(Math.max(...ys) - y, p.height)] };
+  return { page: page + 1, rect: rectOf(quad, p) };
 }
 
 /** A value as the screen writes it ("4 Mar 2026"). */
@@ -42,12 +47,17 @@ const text = (k: FieldKey, v: Money | string) => {
 };
 
 /**
- * The fields whose value is not one the document gives: what "differs from the document" is about. With nothing read there
- * is nothing to compare with, so every value is.
+ * The fields whose value is not one the document gives: what "differs from the document" is about. With page text, a value
+ * the document gives is one the Locator found on its page (it boxes no vendor name: that one is the Readings').
+ * null: nothing read, so no field can be named (the Bill says it as a whole).
  */
 // ponytail: Books keeps one "differs" per Bill; the field it concerns is found here by comparing with the Readings.
-export const differsAt = (values: Values, p: InvoiceProposal | undefined): FieldKey[] =>
-  FIELD_KEYS.filter((k) => values[k] !== null && !(read(p, k)?.candidates ?? []).some((c) => same(values[k], c.value)));
+export function differsAt(values: Values, p: InvoiceProposal | undefined, pages: readonly Page[]): FieldKey[] | null {
+  if (!p) return null;
+  const onPage = pages.some((x) => x.words.length > 0);
+  const gives = (k: FieldKey) => (read(p, k)?.candidates ?? []).filter((c) => !onPage || k === "vendor" || c.located.status === "located");
+  return FIELD_KEYS.filter((k) => values[k] !== null && !gives(k).some((c) => same(values[k], c.value)));
+}
 
 export type ReadInput = {
   values: Values;
@@ -60,7 +70,7 @@ export type ReadInput = {
 };
 
 export function readFields({ values, confirmed, required, differs, proposal, pages }: ReadInput): Record<FieldKey, ReviewField> {
-  const off = new Set(differs ? differsAt(values, proposal) : []);
+  const off = new Set(differs ? (differsAt(values, proposal, pages) ?? []) : []);
   return Object.fromEntries(
     FIELD_KEYS.map((k): [FieldKey, ReviewField] => {
       const value = values[k];

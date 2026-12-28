@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef } from "react";
 import { type FieldKey, type Line, REASON_MAX, type ReviewBill, VALUE_MAX } from "@/src/review/bill-review";
 import { Also } from "../../_shared/also";
 import { formatRupees, type Money, parseAmount, stripCurrency, sum } from "@/src/money/money";
-import { type Ctx, conflict, disp, type Focus, figures, isStop, paidMore, payRel, pendingOf, reasonOnly, sameExpense, totalOpen } from "@/src/review/state";
+import { type Ctx, conflict, differsUnnamed, disp, type Focus, figures, isStop, paidMore, payRel, pendingOf, reasonOnly, sameExpense, totalOpen } from "@/src/review/state";
 import { Glyph, LimitGlyph } from "./marks";
 import { Crop, cropPlace, Slot } from "./page-view";
 import { confirmedSecond, evText, fmtD, BILL_LIMIT_TEXT, gapWords, overWords, payText, primaryInfo, stateText, valueText } from "./text";
@@ -445,6 +445,19 @@ export function Newer({ v }: { v: FieldView }) {
   );
 }
 
+/** Differs with no field to name (fix round 2): one line for the bill, at rest, and its Keep (Books' ConfirmDiffers). */
+export function Unnamed({ v }: { v: FieldView }) {
+  if (!differsUnnamed(v.b)) return null;
+  return (
+    <p className="newer bill-differs">
+      {W.UNNAMED.line}{" "}
+      <button type="button" className="lnk" data-act="keepvalue" aria-disabled={v.ui.busy || undefined}>
+        {W.UNNAMED.keep}
+      </button>
+    </p>
+  );
+}
+
 /** Laptop rail (comp 1069-1077): a newer file, chips, vendor, hero, tally, date, bill number, GSTIN, Payment line, undo link. */
 export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolean }) {
   const b = v.b;
@@ -452,6 +465,7 @@ export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolea
   return (
     <>
       <Newer v={v} />
+      <Unnamed v={v} />
       <Seg v={v} />
       <Row v={v} k="vendor" title ed={ed} />
       <section className={cls(v, "total", "A-hero")} data-key="total" data-hover="total" tabIndex={0} role="group" aria-label={groupLabel(v, "total")}>
@@ -655,6 +669,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
   return (
     <>
       <Newer v={v} />
+      <Unnamed v={v} />
       <div className={cls(v, "vendor", "B-ven")} data-key="vendor" data-hover="vendor" tabIndex={0} role="group" aria-label={groupLabel(v, "vendor")}>
         <span className="vv B-val">
           <span className="B-vendor">

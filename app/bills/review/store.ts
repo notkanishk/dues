@@ -13,12 +13,14 @@ import { toCheckBills } from "@/src/books/reminders";
 import { validIso } from "@/src/dates/dates";
 import { bills, documents, expenses } from "@/src/db/schema";
 import { foldFile, type InvoiceProposal } from "@/src/reading/fold";
+import type { Page } from "@/src/reading/page-text";
 import type { createReadings } from "@/src/reading/store";
 import { type Money, minus, sum, zero } from "@/src/money/money";
 import {
   type ActResult,
   type BillReview,
   type BillSnap,
+  ENDS_UNDO,
   FIELD_KEYS,
   type FieldKey,
   type HistoryStep,
@@ -33,8 +35,9 @@ import {
   type UndoEntry,
 } from "@/src/review/bill-review";
 import type { PageImages, Rendered } from "@/src/review/pages";
-import { differsAt, readFields } from "@/src/review/reading";
+import { differsAt, readFields, rectOf } from "@/src/review/reading";
 import { asGstin, blockedReason, isMoney, paidMore, reasonOnly, stops } from "@/src/review/state";
+import * as W from "./words";
 
 type Books = ReturnType<typeof createBooks>;
 export type StoreDeps = { readonly db: NodePgDatabase; readonly books: Books; readonly images: PageImages; readonly readings: Pick<ReturnType<typeof createReadings>, "of"> };
@@ -57,13 +60,23 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const MAX_VISITS = 200;
 /** Bill review's own events, which its screen says itself: never "E-12 changed too" (Home's words for an event it doesn't name). */
 const OWN = new Set(["DiffersConfirmed", "NewerFileUsed", "NewerFileKept"]);
-const word: Word = (commands, each, refs, tense, name) => {
+/** cleared: the Bill whose "differs from the document" the step clears beside its edit, said after Home's lines (fix round 2). */
+const wordOf = (cleared: string | null = null): Word => (commands, each, refs, tense, name) => {
   const amounts = new Map<string, Money | null>(); // a step's commands share one, as Home's own words do
-  return commands.flatMap((c, i) => changesBeyond(c, each[i]!.events.filter((e) => !OWN.has(e.type)), refs, tense, name, false, amounts));
+  const lines = commands.flatMap((c, i) => changesBeyond(c, each[i]!.events.filter((e) => !OWN.has(e.type)), refs, tense, name, false, amounts));
+  return cleared ? [...lines, [{ m: cleared }, W.DIFFERS_CLEARED]] : lines;
 };
 /** A file's pages as the screen loads them: this route, by the Bill's reference; f=newer, its newer file's. */
-const pagesOf = (r: Rendered | null, ref: string, checksum: string | null, newer = false) =>
-  r && r.pages.map((p, i) => ({ number: i + 1, src: `/bills/review/file/${encodeURIComponent(ref)}/${i + 1}?c=${(checksum ?? "").slice(0, 16)}${newer ? "&f=newer" : ""}`, width: p.width, height: p.height, words: null }));
+/** text: the page text of the pages shown, whose words can be pointed at; a page without any has none (null). */
+const pagesOf = (r: Rendered | null, ref: string, checksum: string | null, newer = false, text: readonly Page[] = []) =>
+  r &&
+  r.pages.map((p, i) => ({
+    number: i + 1,
+    src: `/bills/review/file/${encodeURIComponent(ref)}/${i + 1}?c=${(checksum ?? "").slice(0, 16)}${newer ? "&f=newer" : ""}`,
+    width: p.width,
+    height: p.height,
+    words: text[i]?.words.length ? text[i]!.words.map((w, j) => ({ id: `${i + 1}-${j}`, text: w.text, rect: rectOf(w.quad, text[i]!) })) : null,
+  }));
 
 export function storeReview({ db, books, images, readings }: StoreDeps): BillReview & { file(actor: Actor, ref: string, page: number, newer?: boolean): Promise<{ bytes: Uint8Array; mime: string } | null> } {
   const visits = new Map<string, Visit>();
@@ -85,7 +98,7 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
    * The Bill as the screen sees it; null when Books no longer has it for this person. Its values and confirms are Books';
    * where each was found, the doubts and the choices come from the fold over its file's stored Readings (proposal).
    */
-  async function view(actor: Actor, row: Row, marks: Map<FieldKey, Place> | undefined, ctx: { methods: Map<string, string>; newer: Map<string, NewerItem> }): Promise<{ bill: ReviewBill; held: Held; billId: string; proposal: InvoiceProposal | undefined } | null> {
+  async function view(actor: Actor, row: Row, marks: Map<FieldKey, Place> | undefined, ctx: { methods: Map<string, string>; newer: Map<string, NewerItem> }): Promise<{ bill: ReviewBill; held: Held; billId: string; proposal: InvoiceProposal | undefined; text: readonly Page[] } | null> {
     const r = await books.expense(actor, row.expenseId);
     if (!r.ok) return null;
     const e = r.expense;
@@ -100,7 +113,7 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
     const part = minus(e.amount ?? zero, sum(e.bills.filter((x) => x.id !== b.id && !x.cancelReason).flatMap((x) => x.amount ?? [])));
     const pid = row.paperlessId;
     const rendered = pid === null ? null : await images.pages(pid, row.checksum, row.version);
-    const text = rendered?.text ?? [];
+    const text = (rendered?.text ?? []).slice(0, rendered?.pages.length); // only the pages shown: no box on a page not drawn
     // ponytail: the first invoice of a file only, as Intake logs it
     const proposal = pid === null ? undefined : foldFile({ readings: await readings.of(pid, actor.claimantId, row.checksum ?? undefined), pages: text, today: todayIn(DEFAULT_TIME_ZONE, new Date()), payment: e.paidOn ? { amount: part, date: e.paidOn } : null })[0];
     const read = readFields({ values, confirmed, required: (k) => !mayBeAbsent({ kind: b.kind }, k), differs: b.differs, proposal, pages: text });
@@ -114,18 +127,19 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
       invoiceOf: null, // ponytail: one Bill per file today; a file holding several Bills shows each whole
       payment: { amount: part, date: e.paidOn ?? "", method: (e.paymentMethodId && ctx.methods.get(e.paymentMethodId)) || "" },
       reading: row.reread ? "reading" : "ready", // the newer file chosen is being read
-      pages: pagesOf(rendered, row.ref, row.checksum),
+      pages: pagesOf(rendered, row.ref, row.checksum, false, text),
       sourceUrl: null,
       fields,
       confirmed: confirmed.length === FIELD_KEYS.length,
       reopened: false,
       reason,
+      differs: b.differs,
       newer:
         item && row.newer && pid !== null
           ? { title: item.title, text: item.text, use: item.choices.length > 1 ? item.choices[0]! : null, keep: item.choices.at(-1)!, pages: pagesOf(await images.pages(pid, row.newer.checksum, row.newer.version), row.ref, row.newer.checksum, true) }
           : null,
     };
-    return { bill, held, billId: row.billId, proposal };
+    return { bill, held, billId: row.billId, proposal, text };
   }
 
   const methodsOf = async (actor: Actor) => {
@@ -190,8 +204,9 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
   }
 
   const refusalOf = (r: { reason: string; field?: string }, field: FieldKey, newer = false): Refusal => {
-    // Books' own refusals of "Use the newer file": a sent claim, or a file another of the person's bills holds
+    // Books' own refusals of a file choice: a sent claim, a file another of the person's bills holds, or a choice already made
     if (newer && (r.reason === "locked" || r.reason === "blocked_duplicate")) return { why: "newer-file", because: r.reason === "locked" ? "locked" : "same_file" };
+    if (newer && r.reason === "invalid_transition") return { why: "newer-file", because: "chosen" };
     if (r.reason === "locked") return { why: "locked" };
     if (r.reason === "not_found") return { why: "gone" };
     if (r.field === "paidMoreReason") return { why: "reason" };
@@ -200,9 +215,9 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
   };
 
   /** Home's path (previewThenExecute) for one step: its commands previewed, then run all or none with the preview's fingerprint. */
-  async function run(actor: Actor, cmds: AnyCommand[], fingerprint: string | undefined, field: FieldKey) {
-    const r = await previewThenExecute(books, actor, cmds, fingerprint, undefined, [], null, word);
-    if (r.state === "refused") return { kind: "refused", refused: refusalOf(r, field, cmds[0]?.type === "UseNewerFile") } as const;
+  async function run(actor: Actor, cmds: AnyCommand[], fingerprint: string | undefined, field: FieldKey, cleared: string | null = null) {
+    const r = await previewThenExecute(books, actor, cmds, fingerprint, undefined, [], null, wordOf(cleared));
+    if (r.state === "refused") return { kind: "refused", refused: refusalOf(r, field, cmds[0]?.type === "UseNewerFile" || cmds[0]?.type === "KeepFirstFile") } as const;
     if (r.state === "preview") return { kind: "preview", preview: { lines: r.lines as Line[], fingerprint: r.fingerprint } } as const;
     return { kind: "done", past: r.past as Line[] } as const;
   }
@@ -242,11 +257,17 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
       let cmds: AnyCommand[];
       let kind: UndoEntry["kind"];
       let undoable = true; // false: Books has no way back from it
-      /** "differs from the document" cleared in the same step when no value is left that the document doesn't give. */
+      let cleared: string | null = null; // the Bill named when a difference it showed is cleared beside the edit
+      /**
+       * "differs from the document" cleared in the same step when no value is left that the document doesn't give; never
+       * when nothing was read to compare with. Listed when the Bill showed it before (an edit's own mark, cleared at once, is no change).
+       */
       const clears = (change: Partial<Values>): AnyCommand[] => {
         const after = { ...now.held.values, ...change };
         const moved = Object.entries(change).some(([k, x]) => !same(now.held.values[k as FieldKey], x));
-        return (now.held.differs || moved) && !differsAt(after, now.proposal).length ? [{ type: "ConfirmDiffers", billId: now.billId }] : [];
+        if (!(now.held.differs || moved) || differsAt(after, now.proposal, now.text)?.length !== 0) return [];
+        if (now.held.differs) cleared = b.ref;
+        return [{ type: "ConfirmDiffers", billId: now.billId }];
       };
       switch (cmd.type) {
         case "set": {
@@ -326,9 +347,11 @@ export function storeReview({ db, books, images, readings }: StoreDeps): BillRev
           break;
         }
       }
-      const r = await run(actor, cmds, fp, field);
+      const r = await run(actor, cmds, fp, field, cleared);
       if (r.kind === "refused") return refuse(r.refused);
       if (r.kind === "preview") return { ok: true, preview: r.preview, bills: [b] };
+      // Books has no way back past it: this Bill's earlier steps go, so no Undo is offered that Books would refuse as stale
+      if (ENDS_UNDO.has(cmd.type)) v.steps = v.steps.filter((x) => x.billId !== now.billId);
       const after = (await views(actor, await rows(actor, { ids: [now.billId] }), v))[0]; // read again: the confirms moved
       if (!after) return { ok: false, refusal: { why: "gone" }, bills: [] };
       const lines = r.past.length ? { lines: r.past } : {};

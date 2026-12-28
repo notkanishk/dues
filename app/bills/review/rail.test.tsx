@@ -241,4 +241,16 @@ describe("brief 28 Dec: differs from the document, and a newer file", () => {
     const refused = renderToStaticMarkup(<Rail v={{ b: { ...b, newer: { ...newer, use: null } }, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />);
     expect(refused).not.toContain("usenewer");
   });
+
+  it("fix round 2: differs with no field to name is one line for the bill, at rest, with its Keep; with a field named, none", async () => {
+    const bs = await bills();
+    const { Rail, Column } = await import("./rail");
+    const b: ReviewBill = { ...bs[0], differs: true };
+    for (const html of [renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />), renderToStaticMarkup(<Column v={{ b, ctx: { bills: bs }, ui: ui(false, { phone: true }) }} ed={ed} canUndo={false} next={null} noText={false} />)]) {
+      expect(html).toMatch(/<p class="newer bill-differs">Not yet checked against the bill <button[^>]*data-act="keepvalue"[^>]*>Keep these values<\/button><\/p>/);
+      expect(html.match(/data-act="keepvalue"/g)).toHaveLength(1);
+    }
+    const named = { ...b, fields: { ...b.fields, billNo: { ...b.fields.billNo, differs: true } } };
+    expect(renderToStaticMarkup(<Rail v={{ b: named, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />)).not.toContain("bill-differs");
+  });
 });

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/src/books/core";
 import type { ActResult, ReviewCommand } from "@/src/review/bill-review";
 import { fixtureReview } from "@/src/review/fixture";
-import { canUndo, controller, initial, type Store, undoList } from "./controller";
+import { canUndo, controller, initial, refusalText, type Store, undoList } from "./controller";
+import { primaryInfo } from "./text";
 import { historyKey } from "./undo-history";
 
 // Spec test 10, at the controller's seam: the undo dialog opens on what this visit did, changes nothing until
@@ -585,5 +586,40 @@ describe("brief 28 Dec: keep a value, and a newer file", () => {
     u.c.useNewer();
     await settle();
     expect(u.get().status).toBe(`Chose the newer file for ${u.bills[0].ref}. Dues is reading it; check this bill again once it’s read.`);
+  });
+
+  // ---- fix round 2 (28 Dec) ----
+  const newer = { title: "t", text: "x", use: "Use the newer file", keep: "Keep the first file", pages: null };
+
+  it("a confirmed bill with a newer file: the primary points at the choice, never Next bill, and sends nothing", async () => {
+    const t = await over(() => ({ ok: true, bills: [] }), { confirmed: true, newer });
+    const b = t.get().bills[0];
+    expect(primaryInfo(b, { bills: t.get().bills }, { focus: "confirm", locating: null, done: false }).label).toBe("Choose which file to use");
+    t.c.doPrimary();
+    expect([t.get().idx, t.get().reason, t.sent]).toEqual([0, "newer", []]);
+  });
+
+  it("no field to name: one line for the bill, and Keep says the bill's values were kept, never fields nobody touched", async () => {
+    const t = await over(() => ({ ok: true, bills: [] }), { differs: true });
+    t.c.keepValue();
+    await settle();
+    expect(t.sent.map((x) => x.type)).toEqual(["keep-value"]);
+    expect(t.get().status).toBe(`Kept the values of ${t.bills[0].ref}. Nothing for you to do.`);
+  });
+
+  it("after Keep or a file choice, that bill's earlier steps and its toast's Undo are gone; another bill's stay", async () => {
+    for (const run of [(c: Awaited<ReturnType<typeof over>>["c"]) => c.keepValue(), (c: Awaited<ReturnType<typeof over>>["c"]) => c.useNewer(), (c: Awaited<ReturnType<typeof over>>["c"]) => c.keepFirst()]) {
+      const t = await over(() => ({ ok: true, bills: [] }), { differs: true, newer });
+      const [a, b] = t.bills;
+      const step = (ref: string) => ({ entry: { kind: "edit" as const, field: "total" as const, ref }, bills: [] });
+      Object.assign(t.get(), { steps: [step(a.ref), step(b.ref), step(a.ref)], toast: { text: "x", t: 1, ref: a.ref } });
+      run(t.c);
+      await settle();
+      expect([t.get().steps.map((s) => s.entry.ref), t.get().toast]).toEqual([[b.ref], null]);
+    }
+  });
+
+  it("a file choice already made: said in newer-file words", () => {
+    expect(refusalText({ why: "newer-file", because: "chosen" })).toBe("The file for this bill was already chosen. Nothing for you to do.");
   });
 });

@@ -91,7 +91,7 @@ export type Primary = { label: string; disabled?: boolean; hint?: string };
 export function primaryInfo(b: ReviewBill, ctx: Ctx, ui: { focus: Focus | null; locating: FieldKey | null; done: boolean }): Primary {
   if (ui.locating) return { label: W.PRIMARY.cancel };
   if (ui.done) return { label: W.PRIMARY.done, disabled: true };
-  if (b.confirmed && !stops(b, ctx).length) return { label: W.PRIMARY.next };
+  if (b.confirmed && !stops(b, ctx).length) return { label: b.newer ? W.PRIMARY.choose : W.PRIMARY.next };
   const why = blockedReason(b);
   if (why) return { label: why === "reading" ? W.READING : W.PRIMARY.confirm, disabled: true, hint: blockedText(why) };
   const k = ui.focus;
