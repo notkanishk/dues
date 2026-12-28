@@ -1330,7 +1330,17 @@ export type RefusedReason = Rejected["reason"] | `${Rejected["reason"]}: ${strin
  * Every reason Intake or Books stores in document_problems (reason is text: no migration). same_file: the same file twice,
  * its holding Bill in bill_id (rows from before 15 Dec 2026 say "same file as <Reference>"; bill_id decides, not the text).
  */
-export type DocumentReason = typeof SIGNED_OUT | typeof QUEUED | ParkedReason | "failed" | "same_file" | typeof NAMED_NOT_MINE | RefusedReason;
+export type DocumentReason = typeof SIGNED_OUT | typeof QUEUED | ParkedReason | HandoverReason | "failed" | "same_file" | typeof NAMED_NOT_MINE | RefusedReason;
+/**
+ * A bill a person added from Dues (owner P2 = A, 28 Dec 2026) that Dues sent to Paperless but could not make theirs there:
+ * Paperless refused the change of owner (refused), no Paperless user has their email (no_user) or several do
+ * (email_shared), or it failed another way (failed). Noted with that person by Add the bill; Intake notes "failed",
+ * with no one, for a document Dues' own account still owns.
+ */
+export type HandoverReason = "handover_refused" | "handover_no_user" | "handover_email_shared" | "handover_failed";
+/** Intake's reasons about a document's owner: while Dues still owns a bill it is handing over, these are not the news. */
+const OWNER_REASONS: readonly ParkedReason[] = ["no_owner", "owner_no_email", "unknown_owner", "owner_email_shared"];
+const HANDOVER_REASONS: readonly HandoverReason[] = ["handover_refused", "handover_no_user", "handover_email_shared", "handover_failed"];
 
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
@@ -1350,7 +1360,15 @@ const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, $
  * always"): what is true now, and what fixes it and who acts, or that nothing is needed. Never the code. Keyed by the
  * stored codes, so a code renamed in DocumentReason fails the typecheck here.
  */
-const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+  // Each fix ends in the resend, which takes it in once its owner is the person (a resend while Dues owns it changes nothing).
+  handover_refused: (id, name) =>
+    `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${resend(id)}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
+  handover_no_user: (id, name) =>
+    `No Paperless user has ${name ? `${name}'s` : "its owner's"} email, so Dues couldn't make it theirs there. Make one with that email, set it as this document's owner, then ${resend(id)}.`,
+  handover_email_shared: (id, name) =>
+    `More than one Paperless user has ${name ? `${name}'s` : "its owner's"} email, so Dues couldn't tell which is theirs. Give each Paperless user their own email, set ${name ? `${name}'s` : "the right one"} as this document's owner, then ${resend(id)}.`,
+  handover_failed: (id, name) => `Dues sent it to Paperless for ${name ?? "its owner"}, but couldn't make it theirs there. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${resend(id)}`,
   no_owner: (id) => `It has no owner in Paperless. Set its owner to the person who paid, then ${resend(id)}`,
   owner_no_email: (id) => `Its owner in Paperless has no email, so Dues can't tell who they are. A Paperless admin adds the email they sign in to Dues with to their Paperless user, then ${resend(id)}`,
   // A Claimant exists only once they sign in with the claimant role (claimants.ts openSession), which sets their email.
@@ -1474,7 +1492,8 @@ async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason:
       claimant_id = excluded.claimant_id,
       different_for = ${judged ? sql`excluded.different_for` : sql`${documentProblems}.different_for`},
       different_by = ${judged ? sql`case when ${documentProblems}.different_for = excluded.different_for then ${documentProblems}.different_by end` : sql`${documentProblems}.different_by`},
-      notice = excluded.notice and (${documentProblems}.notice or ${documentProblems}.bill_id is distinct from excluded.bill_id)`);
+      notice = excluded.notice and (${documentProblems}.notice or ${documentProblems}.bill_id is distinct from excluded.bill_id)
+    where not (${documentProblems}.reason in (${sql.join(HANDOVER_REASONS.map((r) => sql`${r}`), sql`, `)}) and excluded.claimant_id is null and excluded.reason in (${sql.join([...OWNER_REASONS, ...HANDOVER_REASONS].map((r) => sql`${r}`), sql`, `)}))`);
 }
 
 /**
@@ -2660,6 +2679,16 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .select({ claimantId: documents.claimantId, billId: documents.billId, checksum: documents.checksum, version: documents.version, newer: documents.newer, setAside: documents.setAside, reread: documents.reread })
         .from(documents)
         .where(eq(documents.paperlessId, paperlessId));
+      return row ?? null;
+    },
+    /** The person's own Bill holding this paperless document, by its Reference and its payment's; null: none of theirs. */
+    async ownDocumentBill(actor: Actor, paperlessId: number) {
+      const [row] = await db
+        .select({ bill: bills.reference, payment: expenses.reference })
+        .from(documents)
+        .innerJoin(bills, eq(bills.id, documents.billId))
+        .innerJoin(expenses, eq(expenses.id, bills.expenseId))
+        .where(and(eq(documents.paperlessId, paperlessId), ownExpenses(actor), live));
       return row ?? null;
     },
     /** The Claimant's Bill that already holds a file with this checksum (the same-file rule, before the reader is asked). */
