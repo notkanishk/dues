@@ -23,7 +23,10 @@ vi.mock("@/app/claims/[id]/actions", () => ({
 }));
 const targets = { waiting: [{ id: "e-9", ref: "E-9", amount: { paise: 210_000, currency: "INR" }, payee: "Duckburg Components", whatFor: "Wire", paidOn: "2026-11-20" }], open: [] };
 vi.mock("@/app/payments/[ref]/actions", () => ({ moveTargets: async () => targets }));
+/** The What for? step's fresh read of the next payment (actions.whatForPay), by id; absent: as listed. */
+const fresh = new Map<string, unknown>();
 vi.mock("./actions", () => ({
+  whatForPay: async (id: string) => fresh.get(id) ?? null,
   act: async (command: Record<string, unknown>, fingerprint?: string, key?: string) => {
     calls.push({ command, fingerprint, key });
     const a = queue.shift() ?? answer;
@@ -458,6 +461,27 @@ describe("the What for? sheet", () => {
     await step();
     await choose(W.FIELD.kind, "Paying someone back");
     expect(group(W.ORDERED.label)).toBeUndefined();
+  });
+
+  it("fix round 1, 5: after each answer the next payment is read fresh, so its Kind is not asked twice and a Payback has no Ordered by", async () => {
+    const e = (id: string, ref: string) => [id, { id, reference: ref, amount: rs(900), payee: "Daisy", vendor: null, whatFor: null, fundId: "f-1", purposeId: null, paidOn: "2026-12-20", bills: [], askKind: true, payback: false, orderer: null }] as const;
+    const view = homeView({ ...raw([{ claimantId: "c-1", reference: "E-1", rule: "needs_description", title: "Needs description", expenseIds: ["e-1", "e-2"] } as unknown as Item]), expenses: new Map([e("e-1", "E-1"), e("e-2", "E-2")]) as unknown as Raw["expenses"] });
+    const host = await mount(<Home view={view} />);
+    await click(button(host, "What for?")!);
+    await choose(W.FIELD.kind, "Paying someone back");
+    await typeIn(document.querySelector<HTMLInputElement>("#wf-in")!, "Filament");
+    // the first answer made E-2 a Payback too, ordered by Daisy
+    fresh.set("e-2", { expenseId: "e-2", reference: "E-2", amount: rs(900), payee: "Daisy", paidOn: "2026-12-20", askKind: false, payback: true, orderer: "Daisy", fundId: "f-1", purposeId: null });
+    queue.push(preview(), done());
+    await saveIt();
+    expect(document.querySelector("dialog .fine")!.textContent).toBe(W.WHAT_FOR.of(2, 2));
+    expect(group(W.FIELD.kind)).toBeUndefined();
+    expect(group(W.ORDERED.label)).toBeUndefined();
+    await typeIn(document.querySelector<HTMLInputElement>("#wf-in")!, "Filament");
+    queue.push(preview(), done());
+    await saveIt();
+    expect(calls.slice(2).map((c) => c.command)).toEqual([{ type: "CorrectExpense", expenseId: "e-2", whatFor: "Filament" }, { type: "CorrectExpense", expenseId: "e-2", whatFor: "Filament" }]);
+    fresh.clear();
   });
 
   it("1: a retry sends the same key for the same payment; the next payment gets its own", async () => {

@@ -14,7 +14,7 @@ import { moveTargets } from "../payments/[ref]/actions";
 import type { MovePick } from "../payments/[ref]/load";
 import { MOVE } from "../payments/[ref]/words";
 import { PREPARE } from "../claims/[id]/words";
-import { act } from "./actions";
+import { act, whatForPay } from "./actions";
 import type { ActResult } from "./act";
 import { bounds, segments, ticks } from "./tube";
 import type { AdvanceView, DoneRow, HomeCommand, HomeView, NeedRow, SheetFund, WhatForPay } from "./view";
@@ -1211,7 +1211,8 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
  * (only when asked), Ordered by, Claim from and Trip or event (SPEC-people §2). */
 function WhatForSheet({ list, s, opener, onClose }: { list: readonly WhatForPay[]; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(saved: number, notes: readonly W.Line[]): void }) {
   const [i, setI] = useState(0);
-  const p = list[i]!;
+  /** The payment shown: the list's first, then each next one read fresh (fix round 1, 5). */
+  const [p, setP] = useState(list[0]!);
   const start = (x: WhatForPay) => ({ text: "", kind: undefined as PayeeKindChip | undefined, ...orderedFrom(x.orderer, s.people.picked), fundId: x.fundId, purposeId: x.purposeId });
   const [f, setF] = useState(() => start(p));
   const [saved, setSaved] = useState(0);
@@ -1231,11 +1232,14 @@ function WhatForSheet({ list, s, opener, onClose }: { list: readonly WhatForPay[
   };
   const fund = s.funds.find((x) => x.id === f.fundId);
   const payback = p.payback || f.kind === "payback";
-  const next = (n: number) => {
+  const next = async (n: number) => {
     setErr(null);
     setPending(null);
     if (i + 1 >= list.length) return onClose(n, notes.current);
-    setF(start(list[i + 1]!));
+    // An answer may have answered the next one too (its Kind, a Payback and its Orderer): never ask it twice.
+    const q = (await whatForPay(list[i + 1]!.expenseId).catch(() => null)) ?? list[i + 1]!;
+    setF(start(q));
+    setP(q);
     setI(i + 1);
   };
   const orderedBy = orderedName(f);
@@ -1259,13 +1263,14 @@ function WhatForSheet({ list, s, opener, onClose }: { list: readonly WhatForPay[
         ...(f.purposeId !== p.purposeId && { purposeId: f.purposeId }),
       };
       const r = await send(command, pending?.fingerprint, keys.current[p.expenseId]);
-      setBusy(false);
+      if (!r.ok || r.state === "preview") setBusy(false);
       if (!r.ok) return setErr(W.FAILED);
       if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
       if (r.replay?.notSaved) notes.current.push(r.replay.saved, r.replay.notSaved);
       notes.current.push(...r.lines); // what else it changed, said again in the toast (fix round 1, 4)
       setSaved(saved + 1);
-      next(saved + 1);
+      await next(saved + 1); // busy until the next payment is read: a second press never saves this one again
+      setBusy(false);
     } catch {
       setBusy(false);
       setErr(failWords());

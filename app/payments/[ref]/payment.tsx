@@ -1235,8 +1235,8 @@ export function editCommand(view: PaymentView, f: Draft, amount: Money | null): 
     ...(f.fundId !== e.fundId && { fundId: f.fundId }),
     ...(f.purposeOff && f.fundId === e.fundId && { purposeId: null }),
     ...(f.kind !== e.kind && { kind: f.kind }),
-    // a Payback's Orderer is its payee: Ordered by is neither shown nor sent (SPEC-people §2)
-    ...(f.kind !== "payback" && orderedName(f) !== e.orderer && { orderedBy: orderedName(f) }),
+    // a Payback's Orderer is its payee: Ordered by is neither shown nor sent (SPEC-people §2); leaving it, the sheet starts at Me
+    ...(f.kind !== "payback" && orderedName(f) !== (e.kind === "payback" ? null : e.orderer) && { orderedBy: orderedName(f) }),
   };
   return Object.keys(c).length ? { type: "CorrectExpense", expenseId: view.id, ...c } : null;
 }
@@ -1411,7 +1411,7 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
         <div className="fld">
           <input id="wf" name="what-for" autoComplete="off" value={f.whatFor} onChange={set("whatFor")} />
         </div>
-        <Chips id="ek" name="kind" label={HW.FIELD.kind} options={KIND_CHIPS} value={f.kind} onPick={(kind) => setF({ ...f, kind: kind as PayeeKindChip })} />
+        <Chips id="ek" name="kind" label={HW.FIELD.kind} options={KIND_CHIPS} value={f.kind} onPick={(kind) => setF({ ...f, kind: kind as PayeeKindChip, ...(f.kind === "payback" && kind !== "payback" && orderedFrom(null, e.people.picked)) })} />
         {f.kind !== "payback" && <OrderedBy id="ed" people={e.people} value={f} onPick={(x) => setF({ ...f, ...x })} />}
         {e.methods.length > 0 && (
           <>

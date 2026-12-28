@@ -346,6 +346,20 @@ describe("the Edit sheet", () => {
     }
   });
 
+  it("fix round 1, 6: Kind away from Paying someone back shows Ordered by Me, which is what is saved", async () => {
+    const host = await mount(<Payment view={view(expense({ payback: true, payee: "Daisy", orderer: "Daisy" }))} />);
+    await click(button(host, "Edit"));
+    const radios = (name: string) => [...document.querySelectorAll<HTMLInputElement>(`dialog.sheet input[name="${name}"]`)];
+    expect(radios("ed-by")).toEqual([]); // a Payback's Orderer is its payee: not shown
+    await click(radios("kind").find((r) => r.value === "shop"));
+    const by = radios("ed-by").find((r) => r.checked)!;
+    expect(by.parentElement!.textContent).toBe("Me");
+    expect(document.querySelector("#ed-name")).toBeNull();
+    queue.push({ ok: true, state: "preview", lines: [], fingerprint: "fp" });
+    await click(button(document.querySelector("dialog.sheet")!, "Save changes"));
+    expect(calls[0]!.command).toEqual({ type: "CorrectExpense", expenseId: "e-1", kind: "shop" }); // Me: the engine's own when it leaves a Payback
+  });
+
   it("no valid amount: the error line, focus on the amount, nothing sent", async () => {
     const host = await mount(<Payment view={view()} />);
     await click(button(host, "Edit"));

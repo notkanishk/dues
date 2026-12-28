@@ -35,6 +35,8 @@ export const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2
  * orderer, its Orderer's name (null: Me); its Fund and Trip or event as they are.
  */
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null; readonly askKind: boolean; readonly payback: boolean; readonly orderer: string | null; readonly fundId: string; readonly purposeId: string | null };
+/** One payment as the What for? step shows it: Home's list, and its fresh read before each next payment (actions.whatForPay). */
+export const whatForPay = (e: ExpenseRead): WhatForPay => ({ expenseId: e.id, reference: e.reference, amount: e.amount, payee: e.vendor ?? e.payee, paidOn: e.paidOn, askKind: e.askKind, payback: e.payback, orderer: e.orderer, fundId: e.fundId, purposeId: e.purposeId });
 /** A Needs-you row. href: the page it opens: bill review (Check N bills), or the payment's page for the rows it answers (payment spec, "Home rows that open this page"). */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null; readonly move: { readonly billId: string; readonly ref: string } | null };
@@ -221,7 +223,7 @@ export function homeView(raw: Raw): HomeView {
         case "needs_description": {
           const list = i.expenseIds.flatMap((id) => {
             const e = ex(id);
-            return e ? [{ expenseId: id, reference: e.reference, amount: e.amount, payee: e.vendor ?? e.payee, paidOn: e.paidOn, askKind: e.askKind, payback: e.payback, orderer: e.orderer, fundId: e.fundId, purposeId: e.purposeId }] : [];
+            return e ? [whatForPay(e)] : [];
           });
           const w = W.NEED.needsDescription(i.expenseIds.length);
           return row("all", "fix", "low", w, { whatFor: list, whatForLabel: w.open });
