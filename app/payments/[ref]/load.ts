@@ -88,7 +88,9 @@ export async function partSources(books: Books, actor: Actor, ref: string): Prom
   if (!day) return [];
   const apart = (d: string) => Math.abs(Date.parse(d) - Date.parse(day)) / 86_400_000;
   const near = r.payments.filter((p): p is typeof p & { amount: Money; paidOn: string } => p.id !== here.id && !!p.amount && !!p.paidOn && apart(p.paidOn) <= PART_DAYS);
-  const taken = await Promise.all(near.map((p) => mayI(books, actor, { type: "AddPart", expenseId: here.id, fromExpenseId: p.id })));
+  // ponytail: asked 4 at a time, so a long list never takes every pool client at once; one read if lists grow long
+  const taken: boolean[] = [];
+  for (let i = 0; i < near.length; i += 4) taken.push(...(await Promise.all(near.slice(i, i + 4).map((p) => mayI(books, actor, { type: "AddPart", expenseId: here.id, fromExpenseId: p.id })))));
   return near
     .filter((_, i) => taken[i])
     .sort((a, b) => apart(a.paidOn) - apart(b.paidOn) || a.reference.localeCompare(b.reference, "en", { numeric: true }))

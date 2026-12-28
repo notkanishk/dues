@@ -104,20 +104,20 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
       purposes: [],
       methods: [{ id: "m-upi", label: "UPI", archived: false }, { id: "m-card", label: "HDFC card", archived: false }] as never,
     } as Raw);
-  const parts = (host: Element) => [...host.querySelectorAll(".pts li")].map((li) => [...li.querySelectorAll(".pt > span, .ss")].map((x) => x.textContent));
+  const parts = (host: Element) => [...host.querySelectorAll(".pgo li")].map((li) => [...li.querySelectorAll(".pgr > span, .ss")].map((x) => x.textContent));
 
   it("the head says Paid in 2 goes; Details lists each part in columns, with a Screenshot link only where there is one", async () => {
     const host = await mount(<Payment view={twoGoes()} />);
     expect(host.querySelector(".hero .goes")!.textContent).toBe("Paid in 2 goes");
-    expect(host.querySelector(".pts > span")!.textContent).toBe("Paid in 2 goes");
+    expect(host.querySelector(".pgo > span")!.textContent).toBe("Paid in 2 goes");
     expect(parts(host)).toEqual([["₹3,000.00", "15 Dec", "UPI", "Screenshot"], ["₹3,000.00", "19 Dec", "HDFC card"]]);
-    expect(host.querySelector<HTMLAnchorElement>(".pts .ss")!.getAttribute("href")).toBe("/payments/E-213/screenshot/71");
+    expect(host.querySelector<HTMLAnchorElement>(".pgo .ss")!.getAttribute("href")).toBe("/payments/E-213/screenshot/71");
     expect([...host.querySelectorAll("#details .dr > span:first-child")].map((x) => x.textContent)).not.toContain("Paid on");
   });
 
   it("tap a part: its sheet sends CorrectPart; the first part's sends CorrectExpense; Esc closes it and focus goes back", async () => {
     const host = await mount(<Payment view={twoGoes()} />);
-    const second = host.querySelectorAll<HTMLButtonElement>(".pts .pt")[1]!;
+    const second = host.querySelectorAll<HTMLButtonElement>(".pgo .pgr")[1]!;
     await click(second);
     expect(document.querySelector("dialog h2")!.textContent).toBe("Part paid 19 Dec");
     queue.push({ ok: true, state: "done", lines: [["Payment changed."]], undo: null });
@@ -125,7 +125,7 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
     await run(async () => void document.querySelector<HTMLFormElement>("#pt-form")!.requestSubmit());
     expect(calls.at(-1)!.command).toEqual({ type: "CorrectPart", partId: "p-2", amount: rs(3200) });
     expect(document.querySelector("dialog")).toBeNull();
-    const first = host.querySelectorAll<HTMLButtonElement>(".pts .pt")[0]!;
+    const first = host.querySelectorAll<HTMLButtonElement>(".pgo .pgr")[0]!;
     await click(first);
     expect(button(document.querySelector("dialog")!, "Remove this part")).toBeUndefined(); // the first part stays (owner Q2)
     queue.push({ ok: true, state: "done", lines: [["Payment changed."]], undo: null });
@@ -140,7 +140,7 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
 
   it("Remove this part: its preview in the head waits for Go ahead; the result holds Undo", async () => {
     const host = await mount(<Payment view={twoGoes()} />);
-    await click(host.querySelectorAll(".pts .pt")[1]);
+    await click(host.querySelectorAll(".pgo .pgr")[1]);
     queue.push({ ok: true, state: "preview", lines: [[{ a: "₹3,000.00" }, " paid 19 Dec comes off this payment."]], fingerprint: "fp" });
     await click(button(document.querySelector("dialog")!, "Remove this part"));
     expect(calls.at(-1)!.command).toEqual({ type: "RemovePart", partId: "p-2" });

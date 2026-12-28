@@ -590,9 +590,9 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
           </div>
           <div className="plate">
             {view.parts.length > 0 && (
-              <div className="dr pts">
-                <span id="pts-h">{view.goes}</span>
-                <ul aria-labelledby="pts-h">
+              <div className="dr pgo">
+                <span id="pgo-h">{view.goes}</span>
+                <ul aria-labelledby="pgo-h">
                   {view.parts.map((p) => {
                     const cells = (
                       <>
@@ -604,11 +604,11 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                     return (
                       <li key={p.id ?? "first"}>
                         {controls ? (
-                          <button type="button" className="pt" aria-haspopup="dialog" onClick={(e) => setEditing({ part: p, opener: e.currentTarget })}>
+                          <button type="button" className="pgr" aria-haspopup="dialog" onClick={(e) => setEditing({ part: p, opener: e.currentTarget })}>
                             {cells}
                           </button>
                         ) : (
-                          <span className="pt">{cells}</span>
+                          <span className="pgr">{cells}</span>
                         )}
                         {p.screenshot ? (
                           <a className="ss" href={p.screenshot}>
