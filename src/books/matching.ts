@@ -128,15 +128,16 @@ function proposeForPayment(facts: PaymentFacts, candidates: readonly CandidateEx
   if (same) return { type: "attachProof", expenseId: same.id };
 
   // Invoice before payment (D4): a late confirmation completes an invoice-only Expense, or an added Payment part still
-  // waiting for its screenshot. Both compete in one list, as equals, under one payee rule (r3 1): not ruled out. A part
-  // needs the exact amount; an invoice-only Expense keeps its ±₹1. Day within the proof window. Two that fit equally
-  // well: attaching to either would be a guess (M4), so fall through.
+  // waiting for its screenshot. Both compete in one list, as equals, under one payee rule (r3 1): an auto-attach needs a
+  // payee read that matches the vendor, the recorded payee or a learned alias; an unreadable one is no evidence (it falls
+  // through, and the person joins it from the page). A part needs the exact amount; an invoice-only Expense keeps its
+  // ±₹1. Day within the proof window. Two that fit equally well: attaching to either would be a guess (M4), so fall through.
   const { amount, paidOn } = facts;
   if (amount && paidOn) {
     const near = (pay: Money) => Math.abs(minus(amount, pay).paise);
-    const payeeOpen = (e: CandidateExpense) => readable(facts.payee) === null || (e.vendor === null && e.payee === null) || shopMatches(facts.payee, e) || payeeMatches(facts, e);
+    const payeeRead = (e: CandidateExpense) => readable(facts.payee) !== null && (shopMatches(facts.payee, e) || payeeMatches(facts, e));
     type Waiting = { expenseId: string; partId?: string; off: number; days: number };
-    const waiting: Waiting[] = sorted.filter(payeeOpen).flatMap((e) => [
+    const waiting: Waiting[] = sorted.filter(payeeRead).flatMap((e) => [
       ...(e.invoiceOnly && e.payment ? [{ expenseId: e.id, off: near(e.payment), days: daysApart(e.paidOn, paidOn) }] : []),
       ...(e.waitingParts ?? []).map((p) => ({ expenseId: e.id, partId: p.id, off: near(p.amount), days: daysApart(p.paidOn, paidOn) })),
     ]);

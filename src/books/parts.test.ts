@@ -47,8 +47,8 @@ describe("AddPart, typed", () => {
     });
     expect(e1(slice).amount).toEqual(rupees(600000));
     expect(partsOf(e1(slice))).toEqual([
-      { id: null, amount: rupees(300000), paidOn: "2026-12-15", paymentMethodId: "pm-upi", fromExpenseId: null, proofs: [] },
-      { id: "p-1", amount: rupees(300000), paidOn: "2026-12-19", paymentMethodId: "pm-card", fromExpenseId: null, proofs: [] },
+      { id: null, amount: rupees(300000), paidOn: "2026-12-15", paymentMethodId: "pm-upi", fromExpenseId: null, proofs: [], screenshot: null },
+      { id: "p-1", amount: rupees(300000), paidOn: "2026-12-19", paymentMethodId: "pm-card", fromExpenseId: null, proofs: [], screenshot: null },
     ]);
   });
 
@@ -182,7 +182,7 @@ describe("AddPart from a payment Dues already has (fromExpenseId)", () => {
       { type: "ExpectedBillIncreased", billId: "b-1", expenseId: "e-1", amount: rupees(600000) },
     ]);
     expect(deriveExpense(slice.expenses["e-2"]!).status).toBe("deleted");
-    expect(partsOf(e1(slice))[1]).toEqual({ id: "p-1", amount: rupees(300000), paidOn: "2026-12-19", paymentMethodId: "pm-card", fromExpenseId: "e-2", proofs: [77] });
+    expect(partsOf(e1(slice))[1]).toEqual({ id: "p-1", amount: rupees(300000), paidOn: "2026-12-19", paymentMethodId: "pm-card", fromExpenseId: "e-2", proofs: [77], screenshot: null });
     expect(slice.expenses["e-2"]!.proofs).toEqual([]);
     // Same money once: the live payments add up to ₹6,000.00, not ₹9,000.00.
     const live = Object.values(slice.expenses).filter((e) => deriveExpense(e).status !== "deleted");

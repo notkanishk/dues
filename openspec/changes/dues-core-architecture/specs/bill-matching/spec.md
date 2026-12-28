@@ -297,7 +297,7 @@ The system SHALL expect, for a payment to a person marked "Paying someone back",
 - **THEN** it attaches automatically
 
 ### Requirement: Late payment confirmation attaches to the Expense
-The system SHALL attach a payment confirmation arriving after the bill, with amount within ±₹1, date within ±10 days and a payee that does not rule it out (similar to the vendor or payee, or a learned alias; an unreadable payee rules nothing out), to the existing Expense as Payment proof, filling paid-on date, Payment method and reference, instead of creating a new Expense.
+The system SHALL attach a payment confirmation arriving after the bill, with amount within ±₹1, date within ±10 days and payee similar to the vendor or its recorded payee (or a learned alias), to the existing Expense as Payment proof, filling paid-on date, Payment method and reference, instead of creating a new Expense.
 
 #### Scenario: Within tolerance
 - **WHEN** a confirmation of ₹1,179.50 arrives for an Expense created from a ₹1,180.00 bill 2 days earlier
@@ -312,8 +312,8 @@ The system SHALL attach a payment confirmation arriving after the bill, with amo
 - **THEN** it is not attached
 
 #### Scenario: Unreadable payee, one payee rule with payment parts
-- **WHEN** a confirmation whose payee can't be read fits an invoice-only Expense, and a Payment part waiting for its screenshot fits equally (a part needs the exact amount; parts fix round 3, 28 Dec 2026)
-- **THEN** it attaches to neither and a new Expense is logged; with only one of them it attaches to that one
+- **WHEN** a confirmation whose payee can't be read fits an invoice-only Expense or a Payment part waiting for its screenshot (a part needs the exact amount; parts fix round 3, 28 Dec 2026)
+- **THEN** it attaches to neither and a new Expense is logged; the person joins it from the payment page ("Already in Dues?")
 
 #### Scenario: Two equally fitting invoice-only Expenses
 - **WHEN** a confirmation of ₹1,180.00 fits two invoice-only Expenses of ₹1,180.00 from Sample Tools equally well
