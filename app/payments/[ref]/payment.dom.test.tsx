@@ -202,8 +202,8 @@ describe("the Edit sheet", () => {
 const toCome = { id: "b-2", reference: "B-432", kind: null, amount: rs(770), billNo: null, billDate: null, status: "expected", fulfilledOn: null, claimable: rs(770), confirmed: true };
 const offers = (more: Partial<Offers> = {}): Offers => ({
   bills: {
-    "b-1": { cancel: false, return: true, refund: { reason: "partial", claimAs: ["net", "full"] }, detach: true, noMore: [], noBill: null },
-    "b-2": { cancel: true, return: false, refund: { reason: "cancelled", claimAs: [] }, detach: false, noMore: ["refund_coming", "claim_without_bill", "not_claiming"], noBill: rs(570) },
+    "b-1": { cancel: false, return: true, refund: { reason: "partial", claimAs: ["net", "full"] }, detach: true, move: true, noMore: [], noBill: null },
+    "b-2": { cancel: true, return: false, refund: { reason: "cancelled", claimAs: [] }, detach: false, move: false, noMore: ["refund_coming", "claim_without_bill", "not_claiming"], noBill: rs(570) },
   },
   short: [],
   close: null,
@@ -300,7 +300,7 @@ describe("a bill's More", () => {
   });
 
   it("under ₹10.00 left only Don't claim it, asked as closing the order", async () => {
-    const host = await mount(<Payment view={view(expense({ bills: [expense().bills[0], { ...toCome, amount: rs(5) }] }), offers({ bills: { "b-2": { cancel: true, return: false, refund: null, detach: false, noMore: ["not_claiming"], noBill: null } } }))} />);
+    const host = await mount(<Payment view={view(expense({ bills: [expense().bills[0], { ...toCome, amount: rs(5) }] }), offers({ bills: { "b-2": { cancel: true, return: false, refund: null, detach: false, move: false, noMore: ["not_claiming"], noBill: null } } }))} />);
     await click(row(host, "b-2").querySelector(".bm")!);
     await click(button(row(host, "b-2"), "No more bills coming"));
     const slot = row(host, "b-2").querySelector(".bslot")!;

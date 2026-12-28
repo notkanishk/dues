@@ -193,8 +193,23 @@ export const BILL_MORE = {
   return: { name: "Item returned", line: "You sent this item back." },
   refund: { name: "Refund coming", line: "Part of this bill's money is coming back." },
   detach: { name: "Make it its own payment", line: "This bill was paid for separately." },
+  move: { name: "Move to another payment", line: "This bill belongs to another payment of yours." },
   noMore: { name: "No more bills coming", line: "Nothing else will arrive for this money." },
 } as const;
+/** Move to another payment (owner H2, 28 Dec): the picker, its result and why the engine refuses. */
+export const MOVE = {
+  pick: "Which payment is it for?",
+  waiting: "Waiting for a bill",
+  all: "Show all open payments",
+  others: "Other open payments",
+  none: "None of your other payments is waiting for a bill.",
+  noneOpen: "You have no other open payments.",
+  loading: "Finding your payments…",
+  paid: (on: string) => `Paid ${short(on)}`,
+  done: "Bill moved",
+  refundStays: `Money came back on this bill, so it stays with this payment. ${NOTHING}`,
+  cant: "That payment can't take this bill now. Pick another one.",
+};
 /** Refund coming: how much, and how the bill is claimed (#83, #84). net, before an amount is typed: no figure to show. */
 export const REFUND_COMING = {
   amount: "How much is coming back",

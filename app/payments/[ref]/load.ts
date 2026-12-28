@@ -2,6 +2,7 @@ import { takes as mayI } from "@/app/_home/act";
 import { type Books, duplicateOf, type ExpenseRead, isOwnPair } from "@/app/_home/view";
 import * as W from "./words";
 import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
+import type { Money } from "@/src/money/money";
 import { refundedOf, todayIn } from "@/src/books/core";
 import type { AnyCommand } from "@/src/books/books";
 import { type BillOffer, type CloseAsk, NO_OFFERS, type Offers, type PaymentView, paymentView, type Question } from "./view";
@@ -47,6 +48,24 @@ export async function readPaymentView(books: Books, actor: Actor, expense: () =>
   return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense: read, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers, ...(look ? { look } : {}) });
 }
 
+/** A payment a bill may move to (owner H2): what its row shows. */
+export type MovePick = { readonly id: string; readonly ref: string; readonly amount: Money | null; readonly payee: string | null; readonly whatFor: string | null; readonly paidOn: string | null };
+/**
+ * Where a bill of this payment may move (owner H2, 28 Dec), read once when the picker opens: the person's other open
+ * payments, those waiting for a bill first, the rest after "Show all open payments"; each newest first. Never this one.
+ * null: the payment in the address is not the person's own. The engine still decides when one is picked.
+ */
+export async function moveTargets(books: Books, actor: Actor, ref: string): Promise<{ waiting: MovePick[]; open: MovePick[] } | null> {
+  const here = await books.ownExpenseId(actor, ref);
+  if (!here.ok) return null;
+  const r = must(await books.openPayments(actor));
+  const picks = r.payments
+    .filter((p) => p.id !== here.id)
+    .sort((a, b) => (b.paidOn ?? "").localeCompare(a.paidOn ?? "") || b.reference.localeCompare(a.reference, "en", { numeric: true }));
+  const pick = ({ waiting: _, reference, ...p }: (typeof picks)[number]): MovePick => ({ ...p, ref: reference });
+  return { waiting: picks.filter((p) => p.waiting).map(pick), open: picks.filter((p) => !p.waiting).map(pick) };
+}
+
 const PROBE = { paise: 1, currency: "INR" as const };
 const takes = mayI;
 const CHOICES: readonly CloseChoice[] = ["refund_coming", "claim_without_bill", "not_claiming"];
@@ -84,7 +103,10 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
     const claimAs = [...(net ? (["net"] as const) : []), ...(full ? (["full"] as const) : [])];
     // money back on an arrived bill is a part refund; on a bill to come, part of it cancelled (claimAs is refused there)
     const refund = claimAs.length ? { reason: "partial" as const, claimAs } : cancelPart ? { reason: "cancelled" as const, claimAs: [] } : null;
-    return [billId, { cancel, return: ret, refund, detach, noMore: CHOICES.filter((c, i) => (c === "claim_without_bill" ? !!noBill : noMore[i])), noBill }];
+    // ponytail: a bill that has come may move; no preview here (it needs a target, and one per candidate is too many reads).
+    // The engine decides when a payment is picked, and a refusal says why there.
+    const move = b.status !== "expected";
+    return [billId, { cancel, return: ret, refund, detach, move, noMore: CHOICES.filter((c, i) => (c === "claim_without_bill" ? !!noBill : noMore[i])), noBill }];
   };
   const close = async (reason: CloseReason): Promise<CloseAsk | null> => {
     const r = await books.closeChoices(actor, e.id, reason);
