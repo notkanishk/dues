@@ -183,7 +183,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
     .orderBy(bills.id);
   const refundRows = await q.select().from(refunds).where(inArray(refunds.expenseId, found)).orderBy(refunds.id);
   const writeOffRows = await q.select().from(writeOffs).where(inArray(writeOffs.expenseId, found));
-  // Each Expense's Payment proofs, only for what reads them (NEEDS_DOCUMENTS).
+  // Each Expense's Payment proofs, for every command (loadSlice) and the reads that show them.
   const proofRows = withDocuments ? await q.select().from(documents).where(inArray(documents.expenseId, found)) : [];
   // Its added Payment parts, and the payment each was (a deleted one is part of its Expense: partOf).
   const partRows = await q.select().from(paymentParts).where(or(inArray(paymentParts.expenseId, found), inArray(paymentParts.fromExpenseId, found)));
@@ -635,16 +635,13 @@ async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Pro
     union select ${documentProblems.billId}, 'parked' from ${documentProblems} where ${inArray(documentProblems.billId, [...ids])}`);
   return rows;
 }
-/** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
-// MoveBill: an Expense Intake made from the moved bill goes with it only while it holds no payment proof (owner N8).
-// AddPart and RemovePart: a part's screenshots move with it.
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["AddPart", "RemovePart", "UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "AnswerMerge", "UndoDeleteExpense"]);
-
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = [], picking] = await touches(tx, command);
   // Keys come from Postgres's uuidv7() (ADR 0005), fetched first so the audit rows can name them.
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
-  const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: NEEDS_DOCUMENTS.has(command.type), withDeleted: command.type === "UndoDeleteExpense" || command.type === "ReadNewerFile" || command.type === "RemovePart" });
+  // Every command loads its Expenses' documents, so decide sees each one any command moves (documentJobs) and no command
+  // can move one it never loaded: one indexed read.
+  const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: true, withDeleted: command.type === "UndoDeleteExpense" || command.type === "ReadNewerFile" || command.type === "RemovePart" });
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
   const side = await paybackSide(tx, actor, command);
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], { everyones: true })) expenses[e.state.id] = e.state;
@@ -1118,6 +1115,7 @@ export function ownJobs(state: Slice, jobs: readonly Job[], claimantId: string):
     const data = job.data;
     if ("claimId" in data) return state.claims?.[data.claimId]?.claimantId;
     if ("billId" in data) return Object.values(state.expenses).find((e) => e.bills.some((b) => b.id === data.billId))?.claimantId;
+    if (!("expenseId" in data)) return Object.values(state.expenses).find((e) => e.proofs?.some((p) => p.paperlessId === data.paperlessId))?.claimantId;
     return state.expenses[data.expenseId]?.claimantId;
   };
   return jobs.filter((j) => ownerOf(j) === claimantId);

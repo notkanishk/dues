@@ -1064,12 +1064,14 @@ export type LoggedNudge = { readonly claimantId: string; readonly amount: Money 
 export type DeletedDocument = { readonly paperlessId: number; readonly billId?: string; readonly ways: readonly ("move" | "undo_attach")[] };
 /**
  * Retag documents in paperless-ngx, with the port's Annotation names (addTags, removeTags): every document of an Expense
- * (expenseId; the Reaction finds them), or one Bill's (billId, paperlessId).
+ * (expenseId; the Reaction finds them, its Payment proofs included), one Bill's (billId, paperlessId), or one Payment proof's (paperlessId).
  */
 export type SetTags = { readonly addTags: readonly string[]; readonly removeTags: readonly string[] } & (
   /** but those of exceptBillIds: left on their Claim by an earlier close, which keep the tags that close gave them */
   | { readonly expenseId: string; readonly exceptBillIds?: readonly string[]; /** Dues' custom fields written empty (Delete) */ readonly clearFields?: true }
   | { readonly billId: string; readonly paperlessId: number }
+  /** A Payment proof that is not the Bill (W3 step 3: no Bill row; the Reaction finds its Expense). */
+  | { readonly paperlessId: number }
   /**
    * Every document of a Claim, its Bills' and its form's, in one call, but those of exceptBillIds (cancelled or left on
    * it: not claimed); fields: custom fields to set (the Claim field).
@@ -2237,7 +2239,26 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const lines = [...draftLinesChanged(slice, after), ...gaps.filter((e) => !(e.type === "SentLineDiffers" && e.way === "claimed_twice" && onSent(e.expenseId) === e.amount.paise))];
   const ended = picksEnded(slice, after);
   if (!Array.isArray(ended)) return ended;
-  return emptied.length || spent.length || lines.length || ended.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], [...decision.jobs]) : decision;
+  const jobs = [...decision.jobs, ...documentJobs(slice, after)];
+  return emptied.length || spent.length || lines.length || ended.length || jobs.length > decision.jobs.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], jobs) : decision;
+}
+
+/**
+ * Every document a command moves onto another Expense gets that Expense's ID written again: a Bill's file (Move, Detach, Same
+ * payment, Keep which and their Undo) as it is, and a Payment proof that is not the Bill (W3 step 3) out of `inbox` too
+ * (attached, Same payment and its Undo, a part added or removed). The one place that sees every such move: each document's
+ * Expense before and after the decision. A deleted Expense's are its own job's (DeleteExpense, clearFields).
+ */
+function documentJobs(before: Slice, after: Slice): Job[] {
+  const bills = (slice: Slice) => new Map(Object.values(slice.expenses).flatMap((e) => e.bills.flatMap((b) => (b.paperlessId === null ? [] : [[b.id, [e.id, b.paperlessId]] as const]))));
+  const proofs = (slice: Slice) => new Map(Object.values(slice.expenses).flatMap((e) => (e.proofs ?? []).map((p) => [p.paperlessId, e.id] as const)));
+  const [billWas, proofWas] = [bills(before), proofs(before)];
+  // A Bill only once it had a file before: a new one, or one just given a file, is its own command's to write (readyJob).
+  const moved = [...bills(after)].filter(([id, [expenseId]]) => billWas.has(id) && billWas.get(id)![0] !== expenseId);
+  return [
+    ...moved.map(([billId, [, paperlessId]]): Job => ({ name: "paperless.setTags", data: { billId, paperlessId, addTags: [], removeTags: [] } })),
+    ...[...proofs(after)].filter(([id, expenseId]) => proofWas.get(id) !== expenseId).map(([paperlessId]): Job => ({ name: "paperless.setTags", data: { paperlessId, addTags: [], removeTags: ["inbox"] } })),
+  ];
 }
 
 /** A payment the document logged asks "What was it for?" by push (document-intake "Needs-description nudge"). */
@@ -3453,9 +3474,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         if (!moved.events.some((e) => e.type === "ExpenseDeleted" && e.expenseId === id)) return changed;
         used += moved.events.filter((e) => e.type === "ClaimCreated").length;
         events.push(...moved.events);
-        // Its document's Expense ID written back as this payment's, never left naming the payment it leaves
-        const document = moved.events.some((e) => e.type === "BillMoved" && e.billId === bill.id) && bill.paperlessId !== null;
-        jobs.push(...moved.jobs, ...(document ? [{ name: "paperless.setTags", data: { billId: bill.id, paperlessId: bill.paperlessId!, addTags: [], removeTags: [] } } as const] : []));
+        // Its document's Expense ID is written back as this payment's by decide (documentJobs).
+        jobs.push(...moved.jobs);
         at = moved.events.reduce(apply, at);
       }
       return ok([...events, answered], jobs);
