@@ -47,8 +47,8 @@ describe("Paid with", () => {
   it("adds, renames and stops using a method; stopping the one Cash preselects says so before Go ahead", async () => {
     const mickey = await named("Mickey");
     const added = await goAhead(mickey, [{ type: "CreatePaymentMethod", label: "Cash" }]);
-    expect(added.preview).toEqual([]);
-    expect(said(added.done)).toEqual(["Added Cash.", "Choose it under Paid with on your next payment."]);
+    expect(added.preview).toEqual(["New payments start with Cash."]); // the first Cash starts new payments (verify 28 Dec)
+    expect(said(added.done)).toEqual(["Added Cash.", "New payments now start with Cash.", "Nothing for you to do."]);
     const card = await goAhead(mickey, [{ type: "CreatePaymentMethod", label: "HDFC card" }]);
     expect(card.done.ok).toBe(true);
     const [cash] = (await view(mickey)).methods.rows;

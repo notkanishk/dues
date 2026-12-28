@@ -188,8 +188,11 @@ export function resultLines(v: SettingsView, commands: readonly AnyCommand[], ev
   let next: string = W.NOTHING;
   for (const e of events) {
     switch (e.type) {
-      case "PaymentMethodCreated":
-        return [...W.METHOD.added(e.label as string)];
+      case "PaymentMethodCreated": {
+        // the first Cash starts new payments by itself: said as done, so nothing is left to choose
+        const [head, choose] = W.METHOD.added(e.label as string);
+        return past.length ? [head!, ...past, [W.NOTHING]] : [head!, choose!];
+      }
       case "PaymentMethodEdited": {
         const label = (e.changes as { label?: { from: string; to: string } }).label;
         if (label) heads.push([W.METHOD.renamed(label.from, label.to)]);
