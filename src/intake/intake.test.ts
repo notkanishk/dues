@@ -1437,6 +1437,34 @@ describe("Intake: a file too big to read, replaced (22 Dec 2026)", () => {
   });
 });
 
+describe("Intake: a bill added from Dues, being handed to its person (owner P2 = A, 28 Dec 2026)", () => {
+  const DUES = "dues-service@lab.example.org"; // Dues' own Paperless account: no one in Dues has its email
+  const bill = read({ kind: "tax_invoice", vendor_name: "Acme Hardware", grand_total: "₹413.00", bill_number: `AC-${randomUUID().slice(0, 6)}`, bill_date: "9 Dec 2026" });
+
+  it("the race: Paperless calls while Dues still owns it; the take once it is the person's clears that note", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(DUES, bill, { type: null });
+    expect(await handle(id)).toMatchObject({ kind: "parked", reason: "unknown_owner" });
+    expect(await problemOf(id)).toBe("unknown_owner");
+    docs.set(id, { ...docs.get(id)!, ownerEmail: username }); // the handover lands
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect(await problemOf(id)).toBeUndefined();
+    expect(await notTaken(id)).toEqual([]);
+    expect((await expensesOf(actor)).length).toBe(1);
+  });
+
+  it("a refused handover's note stands when Paperless calls late: Intake's owner reasons never replace it", async () => {
+    const { actor } = await claimant(undefined, "Courage");
+    const id = arrives(DUES, bill, { type: null });
+    await books.documentNotTaken(id, "handover_refused", actor.claimantId);
+    expect(await handle(id)).toMatchObject({ kind: "parked", reason: "unknown_owner" });
+    expect(await problemOf(id)).toBe("handover_refused");
+    expect(await notTaken(id)).toMatchObject([
+      { title: `Couldn't add Paperless document #${id}`, text: `Dues sent it to Paperless for Courage, but Paperless didn't let Dues make it theirs. Give Dues' Paperless account permission to change owners, then send it again.` },
+    ]);
+  });
+});
+
 describe("orderRefIn", () => {
   it.each([
     ["Order Number: 402-1234567-7654321", "402-1234567-7654321"],

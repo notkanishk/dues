@@ -1330,7 +1330,15 @@ export type RefusedReason = Rejected["reason"] | `${Rejected["reason"]}: ${strin
  * Every reason Intake or Books stores in document_problems (reason is text: no migration). same_file: the same file twice,
  * its holding Bill in bill_id (rows from before 15 Dec 2026 say "same file as <Reference>"; bill_id decides, not the text).
  */
-export type DocumentReason = typeof SIGNED_OUT | typeof QUEUED | ParkedReason | "failed" | "same_file" | typeof NAMED_NOT_MINE | RefusedReason;
+export type DocumentReason = typeof SIGNED_OUT | typeof QUEUED | ParkedReason | HandoverReason | "failed" | "same_file" | typeof NAMED_NOT_MINE | RefusedReason;
+/**
+ * A bill a person added from Dues (owner P2 = A, 28 Dec 2026) that Dues sent to Paperless but could not make theirs there:
+ * Paperless refused the change of owner (refused), or it failed another way (failed). Noted with that person.
+ */
+export type HandoverReason = "handover_refused" | "handover_failed";
+/** Intake's reasons about a document's owner: while Dues still owns a bill it is handing over, these are not the news. */
+const OWNER_REASONS: readonly ParkedReason[] = ["no_owner", "owner_no_email", "unknown_owner", "owner_email_shared"];
+const HANDOVER_REASONS: readonly HandoverReason[] = ["handover_refused", "handover_failed"];
 
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
@@ -1350,7 +1358,9 @@ const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, $
  * always"): what is true now, and what fixes it and who acts, or that nothing is needed. Never the code. Keyed by the
  * stored codes, so a code renamed in DocumentReason fails the typecheck here.
  */
-const DOCUMENT_WORDS: { readonly [R in ParkedReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+  handover_refused: (_id, name) => `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Give Dues' Paperless account permission to change owners, then send it again.`,
+  handover_failed: (id, name) => `Dues sent it to Paperless for ${name ?? "its owner"}, but couldn't make it theirs there. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${resend(id)}`,
   no_owner: (id) => `It has no owner in Paperless. Set its owner to the person who paid, then ${resend(id)}`,
   owner_no_email: (id) => `Its owner in Paperless has no email, so Dues can't tell who they are. A Paperless admin adds the email they sign in to Dues with to their Paperless user, then ${resend(id)}`,
   // A Claimant exists only once they sign in with the claimant role (claimants.ts openSession), which sets their email.
@@ -1474,7 +1484,8 @@ async function noteDocument(q: NodePgDatabase | Tx, paperlessId: number, reason:
       claimant_id = excluded.claimant_id,
       different_for = ${judged ? sql`excluded.different_for` : sql`${documentProblems}.different_for`},
       different_by = ${judged ? sql`case when ${documentProblems}.different_for = excluded.different_for then ${documentProblems}.different_by end` : sql`${documentProblems}.different_by`},
-      notice = excluded.notice and (${documentProblems}.notice or ${documentProblems}.bill_id is distinct from excluded.bill_id)`);
+      notice = excluded.notice and (${documentProblems}.notice or ${documentProblems}.bill_id is distinct from excluded.bill_id)
+    where not (${documentProblems}.reason in (${sql.join(HANDOVER_REASONS.map((r) => sql`${r}`), sql`, `)}) and excluded.reason in (${sql.join(OWNER_REASONS.map((r) => sql`${r}`), sql`, `)}))`);
 }
 
 /**
