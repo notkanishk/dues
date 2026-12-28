@@ -255,6 +255,7 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
         expenseId,
       },
       kind: kindOf(name),
+      ...(invoice?.payeeIsPerson && { payeeIsPerson: true }),
       paymentMethodId: await methodOf(actor, doc.text),
     };
   }
@@ -274,10 +275,11 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
 }
 
 /** One invoice's values as the Readings fold them (null: none, or Readings that differ), clipped to what Dues keeps. */
-type Values = { kind: InvoiceProposal["kind"]; total: Money | null; date: string | null; billNo: string | null; vendor: string | null; gstin: string | null };
+type Values = { kind: InvoiceProposal["kind"]; payeeIsPerson: boolean; total: Money | null; date: string | null; billNo: string | null; vendor: string | null; gstin: string | null };
 const valuesOf = (p: InvoiceProposal | undefined): Values | undefined =>
   p && {
     kind: p.kind,
+    payeeIsPerson: p.payeeIsPerson,
     total: p.fields.grand_total.value && p.fields.grand_total.value.paise > 0 ? p.fields.grand_total.value : null,
     date: p.fields.bill_date.value,
     billNo: clip(p.fields.bill_number.value, MAX_ID),

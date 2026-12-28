@@ -36,21 +36,22 @@ export async function readPayment(books: Books, actor: Actor, ref: string, profi
  * failed to render. null: expense found nothing. look: an admin's look at another's, with no offers.
  */
 export async function readPaymentView(books: Books, actor: Actor, expense: () => Promise<ExpenseRead | null>, owner: string, profile: { readonly name: string; readonly timeZone: string }, now: Date, look: { readonly name: string } | null, offering: Offers | Promise<Offers> = NO_OFFERS): Promise<PaymentView | null> {
-  const [home, funds, prompt, purposes, methods, offers] = await Promise.all([
+  const [home, funds, prompt, purposes, methods, offers, people] = await Promise.all([
     books.home(actor, look ? "everyone" : "own"),
     books.funds(actor),
     books.prompt(actor),
     books.purposes(actor),
     books.paymentMethods(actor),
     offering,
-  ]).then(([h, f, p, pu, m, o]) => [must(h), must(f).funds, must(p), must(pu).purposes, must(m).paymentMethods, o] as const);
+    books.people(actor),
+  ]).then(([h, f, p, pu, m, o, pe]) => [must(h), must(f).funds, must(p), must(pu).purposes, must(m).paymentMethods, o, must(pe)] as const);
   const { ok: _h, ...lists } = home;
   const { ok: _p, ...offered } = prompt;
   // An admin's lists are everyone's (D6): the page keeps only the owner's.
   const mine = <T extends { readonly claimantId: string }>(l: readonly T[]) => l.filter((x) => x.claimantId === owner);
   const read = await expense();
   if (!read) return null;
-  return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense: read, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers, ...(look ? { look } : {}) });
+  return paymentView({ name: profile.name, today: todayIn(profile.timeZone, now), expense: read, home: lists, funds, prompt: offered, purposes: mine(purposes), methods: mine(methods), offers, people, ...(look ? { look } : {}) });
 }
 
 /** A payment a bill may move to (owner H2): what its row shows. */

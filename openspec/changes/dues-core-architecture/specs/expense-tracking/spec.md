@@ -869,7 +869,7 @@ The system SHALL, when a Claimant's Advance on a Fund is on, compute that Fund's
 - **THEN** the Makerspace Advance left falls by its Payment, and it rises again if the Expense moves back
 
 ### Requirement: Home lists and the Advance block
-The system SHALL present Home as three lists, Waiting for invoice (open Expenses with any live Bill that has no document yet, a no-bill Bill never counting), Ready to file (ready Bills, with one "File" for each Claim that would be built; a Fund's draft Claim shows in that Fund's File with its own total, apart from the ready Bills, and a Fund with only a draft Claim still has a File that cannot be filed yet; each total SHALL show how much of it is estimated (a Bill's amount read from its document whose total is not yet confirmed) and how much is not (a confirmed total, or the Claimant's own amount on a Bill with no document), each part exact in paise while the total is rounded up, so the parts may sum below it and the UI MUST label the total as rounded up (owner FL3)) and Filed awaiting money (submitted Claims not yet reimbursed), each list holding the viewer's own entries (an admin sees others' only on the "Everyone" view, see reminders); an Expense whose Orderer is someone else MUST read "Invoice with <name>" in Waiting for invoice; and for each Fund whose Advance is on, Home SHALL show that Fund's Advance left as a primary block, red below zero, amber when 15% or less of the total is left and green above that, carrying "₹x of your own money in" below zero, and MUST hide the block when that Fund's Advance is off. Placement and visuals are not specified.
+The system SHALL present Home as three lists, Waiting for invoice (open Expenses with any live Bill that has no document yet, a no-bill Bill never counting), Ready to file (ready Bills, with one "File" for each Claim that would be built; a Fund's draft Claim shows in that Fund's File with its own total, apart from the ready Bills, and a Fund with only a draft Claim still has a File that cannot be filed yet; each total SHALL show how much of it is estimated (a Bill's amount read from its document whose total is not yet confirmed) and how much is not (a confirmed total, or the Claimant's own amount on a Bill with no document), each part exact in paise while the total is rounded up, so the parts may sum below it and the UI MUST label the total as rounded up (owner FL3)) and Filed awaiting money (submitted Claims not yet reimbursed), each list holding the viewer's own entries (an admin sees others' only on the "Everyone" view, see reminders); an Expense whose Orderer is someone else MUST read "Bill with <name>" in Waiting for invoice; and for each Fund whose Advance is on, Home SHALL show that Fund's Advance left as a primary block, red below zero, amber when 15% or less of the total is left and green above that, carrying "₹x of your own money in" below zero, and MUST hide the block when that Fund's Advance is off. Placement and visuals are not specified.
 
 #### Scenario: Three lists
 - **WHEN** a Claimant opens Home
@@ -895,9 +895,9 @@ The system SHALL present Home as three lists, Waiting for invoice (open Expenses
 - **WHEN** a Claimant opens Home
 - **THEN** "+ Add without a bill" is offered
 
-#### Scenario: Invoice with a colleague
+#### Scenario: Bill with a colleague
 - **WHEN** a Payment's Orderer is Daisy and no Bill has arrived
-- **THEN** its line in Waiting for invoice reads "Invoice with Daisy"
+- **THEN** its line in Waiting for invoice reads "Bill with Daisy"
 
 #### Scenario: Green
 - **WHEN** the Advance total is ₹10,000.00 and ₹1,600.00 or more is left
