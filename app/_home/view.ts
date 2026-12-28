@@ -117,7 +117,6 @@ export const NEXT: Record<Next, (name: string | null, left: Money | null, draft?
   picked: () => ({ text: P.picked(), group: "fix" }),
   say_share: (_n, left) => ({ text: W.OPEN.sayShare(left), group: "fix" }),
   shares_too_much: () => ({ text: W.OPEN.tooMuch(), group: "fix" }),
-  not_payee: (payee) => ({ text: P.notPayee(payee), group: "fix" }),
 };
 /** A Same bill twice's other side: who claimed or holds it (another person's), else the bill or claim it looks like. */
 export const duplicateOf = (i: Extract<Item, { rule: "possible_duplicate" }>) => ({
@@ -201,7 +200,7 @@ export function homeView(raw: Raw): HomeView {
         }
         case "link_as_payback": {
           const off = i.takenOffDraft ? [P.offDraft] : [];
-          const { text, group } = NEXT[i.next](i.next === "not_payee" ? (i.payee ?? null) : i.heldBy, i.left ?? null, ex(i.expenseId)?.status === "draft");
+          const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null, ex(i.expenseId)?.status === "draft");
           return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
             name: i.heldBy,
             answers:

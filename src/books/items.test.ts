@@ -45,7 +45,7 @@ const itemsOf = async (actor: Actor, now: Date, view?: "everyone") => {
 };
 
 /** Ceilings on the Everyone view's reads (today Home 9, items 16), a few spare, so a new read is noticed rather than slipped in. */
-const [HOME_QUERIES, ITEMS_QUERIES] = [12, 21]; // items: +1 for the team's Persons (a payback's payee held by someone else)
+const [HOME_QUERIES, ITEMS_QUERIES] = [12, 20];
 /** The Everyone page's one read (one snapshot, then items' and Home's own reads, names and funds), a few spare. */
 const EVERYONE_QUERIES = 24;
 

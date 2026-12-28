@@ -2,7 +2,7 @@
 // items out. Nothing is stored: an item exists exactly while its condition holds, so it clears without a dismissal.
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import type { DuplicateWarning, SharedBill } from "./duplicates";
-import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, deriveBill, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, newerWaiting, openCheck, type Person, type RefundState, type Slice, todayIn, toCheck, locked, type Whose } from "./core";
+import { attachRefusal, isLeftover, type AutoAttach, type Cut, undoCuts, awaited, type ClaimState, claimable, deriveExpense, described, type Duplicate, deriveBill, estimated, type ExpenseState, type FileBlock, fileBlock, linkable, type NewerFileRefusal, newerWaiting, openCheck, type RefundState, type Slice, todayIn, toCheck, locked, type Whose } from "./core";
 
 const DAY = 86_400_000;
 
@@ -25,8 +25,6 @@ export type AttentionSnapshot = {
   readonly whose?: Readonly<Record<string, Whose>>;
   /** Shared Bills whose copy another Claimant recorded as returned, and who, by id (duplicates.ts returnedCopies); absent: none read. */
   readonly returned?: readonly { readonly billId: string; readonly returnedBy: string }[];
-  /** The team list (People), for a Payback's payee; absent: none read. */
-  readonly persons?: readonly Person[];
 };
 export type AttentionItem =
   | { readonly rule: "draft_waiting"; readonly title: "Draft waiting"; readonly expenseId: string }
@@ -63,9 +61,7 @@ export type AttentionItem =
       readonly title: "Link as payback?";
       readonly billId: string;
       readonly otherClaimantId: string;
-      readonly next: "offer" | "waiting" | "mark_payback" | "share_or_pick" | "both_paybacks" | "fix_expense" | "payback_not_open" | "share_waiting" | "say_share" | "shares_too_much" | "picked" | "not_payee";
-      /** not_payee: this side's Payback paid this payee, a Person linked to another Claimant than the one holding the bill (SPEC-people §6). */
-      readonly payee?: string;
+      readonly next: "offer" | "waiting" | "mark_payback" | "share_or_pick" | "both_paybacks" | "fix_expense" | "payback_not_open" | "share_waiting" | "say_share" | "shares_too_much" | "picked";
       /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
       readonly takenOffDraft?: true;
       /** This side offered the link and it is not answered yet: the payer may withdraw it (WithdrawPaybackOffer). */
@@ -263,11 +259,6 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
   const notOpen = (billId: string) => snapshot.expenses.some((e) => (e.draft || e.closedReason) && e.bills.some((b) => b.id === billId));
   const shown = new Set<string>(); // Bills held by three or more, or with a share said: one item each
   // A copy an admin passed by for another holder's: told so whichever holder's row comes first (never "wait for shares").
-  // A Payback's payee linked to another Claimant than the colleague holding the bill (SPEC-people §6): no offer, said so.
-  const payeeOf = (billId: string) => {
-    const e = snapshot.expenses.find((x) => x.payback && x.bills.some((b) => b.id === billId));
-    return e?.ordererId ? snapshot.persons?.find((p) => p.id === e.ordererId) : undefined;
-  };
   const pickedFor = new Set((snapshot.shared ?? []).filter((s) => s.otherPicked).map((s) => s.billId));
   for (const s of snapshot.shared ?? []) {
     if (s.shares?.fit || s.picked) continue; // each claims their own share, or an admin picked this copy: nobody blocks it
@@ -276,9 +267,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
     // other copy is blocked as "claimed by", on Ready to file as in the refusal. An offer already made is still answered.
     if (s.claimed && !asked) continue;
     const share = shareNext(s);
-    const payee = s.payback && !s.otherPayback ? payeeOf(s.billId) : undefined;
-    const notPayee = !!payee?.claimantId && payee.claimantId !== s.otherClaimantId && s.otherHolders === 1;
-    const many = pickedFor.has(s.billId) ? ("picked" as const) : (share ?? (s.otherHolders > 1 ? ("share_or_pick" as const) : notPayee ? ("not_payee" as const) : null));
+    const many = pickedFor.has(s.billId) ? ("picked" as const) : (share ?? (s.otherHolders > 1 ? ("share_or_pick" as const) : null));
     if (many && !asked) {
       if (shown.has(s.billId)) continue;
       shown.add(s.billId);
@@ -295,7 +284,6 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
             ...(s.offered && { offered: true as const }),
             ...(many !== "picked" && share && share !== "share_waiting" && s.shares!.left && { left: s.shares!.left }),
             ...(many && many !== "shares_too_much" && many !== "picked" && s.shares?.unsaid.length && { yetToSay: s.shares.unsaid }),
-            ...(many === "not_payee" && { payee: payee!.name }),
             next:
               many ??
               (s.payback && s.otherPayback

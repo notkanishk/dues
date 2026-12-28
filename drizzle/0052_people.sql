@@ -1,6 +1,6 @@
 -- People, payee kind and the Orderer (28 Dec 2026, tasks 3.8a/b, 5.5, 5.8a). Additive: new tables, two new expense columns
--- (null and false on every existing row), and a linked Person for each Claimant already signed in (their first sign-in
--- is past). A name two Claimants share keeps the first.
+-- (null and false on every existing row), and each Claimant already signed in gets their own linked Person (their first
+-- sign-in is past), whatever names they share. Names are unique only among unlinked Persons.
 CREATE TABLE "payee_kinds" (
 	"claimant_id" uuid NOT NULL,
 	"payee" text NOT NULL,
@@ -19,6 +19,6 @@ CREATE TABLE "persons" (
 --> statement-breakpoint
 ALTER TABLE "expenses" ADD COLUMN "orderer_id" uuid;--> statement-breakpoint
 ALTER TABLE "expenses" ADD COLUMN "payee_is_person" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-CREATE UNIQUE INDEX "persons_name_key" ON "persons" USING btree (lower("name"));--> statement-breakpoint
+CREATE UNIQUE INDEX "persons_name_key" ON "persons" USING btree (lower(regexp_replace(btrim("name"), '\s+', ' ', 'g'))) WHERE "persons"."claimant_id" is null;--> statement-breakpoint
 ALTER TABLE "expenses" ADD CONSTRAINT "expenses_orderer_id_persons_id_fk" FOREIGN KEY ("orderer_id") REFERENCES "public"."persons"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-INSERT INTO "persons" ("name", "claimant_id") SELECT "name", "id" FROM "claimants" ORDER BY "created_at", "id" ON CONFLICT DO NOTHING;
+INSERT INTO "persons" ("name", "claimant_id") SELECT "name", "id" FROM "claimants" ORDER BY "created_at", "id";

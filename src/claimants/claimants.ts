@@ -146,15 +146,12 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
   const sameOrigin = (request: Request) => request.headers.get("origin") === config.appOrigin;
 
   /**
-   * A Claimant is on the team list of People from their first sign-in (SPEC-people "Who is a Person"): the Person of their
-   * name, linked to them, taken if someone typed it before and no one is linked to it yet, else added. A Claimant already
-   * linked to a Person, and a name another Claimant is, change nothing.
+   * A Claimant is on the team list of People from their first sign-in (SPEC-people "Who is a Person"): their own Person,
+   * linked to them, whatever names others share; a typed name is never taken by name (a name is not who someone is).
+   * ponytail: two first sign-ins of one Claimant at the same moment could add two; a unique index if that is ever seen.
    */
   async function joinPeople(claimantId: string, name: string) {
-    await db.execute(sql`
-      with mine as (select 1 from persons where claimant_id = ${claimantId}),
-      taken as (update persons set claimant_id = ${claimantId} where lower(name) = lower(${name}) and claimant_id is null and not exists (select 1 from mine) returning id)
-      insert into persons (name, claimant_id) select ${name}, ${claimantId} where not exists (select 1 from mine) and not exists (select 1 from taken) on conflict do nothing`);
+    await db.execute(sql`insert into persons (name, claimant_id) select ${name}, ${claimantId} where not exists (select 1 from persons where claimant_id = ${claimantId})`);
   }
 
   /**

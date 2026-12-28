@@ -176,8 +176,6 @@ export const NEED = {
     fix: (name: string | null): Line => [`${someone(name)} says they paid you back, but your payment has other bills on it. Move them to another payment first.`], // #45
     notOpen: (name: string | null): Line => [`${someone(name)} can't confirm it while your payment is closed or not confirmed.`], // #46
     picked: (): Line => ["An admin chose who claims this bill. To change that, ask an admin."], // #48
-    /** The payee of this payback is another person who uses Dues (SPEC-people §6): no link is offered. */
-    notPayee: (payee: string | null): Line => [`${payee ?? "The person you paid back"} isn't the one who holds this bill.`],
     sayShare: (left: Money | null): Line => ["How much of it did you pay?", ...SHARES.left(left)], // #91
     tooMuch: (): Line => ["Your parts add up to more than the bill. One of you changes yours."], // #93
     offDraft: " It came off your next claim until this is sorted.", // #47

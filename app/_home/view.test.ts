@@ -423,12 +423,6 @@ describe("People on Home (SPEC-people §5, §6; 5.8a)", () => {
     expect(v.waiting[0]).toMatchObject({ with: null });
   });
 
-  it("a payback whose payee is another person: no link offered, said by name", () => {
-    const row = homeView(raw([it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-7", heldBy: "Dexter", next: "not_payee", payee: "Courage" })])).needs[0]!;
-    expect(row).toMatchObject({ group: "fix", answers: [] });
-    expect(W.plain(row.text)).toBe("Courage isn't the one who holds this bill.");
-  });
-
   it("the What for? step carries what each payment needs to ask and shows", () => {
     const e = expense("e-1", "E-1", { whatFor: null, askKind: true, payback: false, orderer: "Daisy", purposeId: null });
     const v = homeView(raw([it_({ rule: "needs_description", title: "", expenseIds: ["e-1"] })], { expenses: new Map([["e-1", e]]), people: { persons: [{ name: "Blossom" }, { name: "Daisy" }], picked: ["Daisy"] } }));

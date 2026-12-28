@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { claimants, persons, sessions } from "@/src/db/schema";
@@ -83,13 +83,15 @@ describe("demo login", () => {
     expect(second.claimantId).toBe(first.claimantId);
   });
 
-  it("the first sign-in puts the Claimant on the team list of People, linked; a later one adds none (SPEC-people)", async () => {
-    // Other files' fixtures may hold the name Dexter in this shared database; names are unique, so free it first.
-    await db.execute(sql`update persons set name = name || ' ' || id where lower(name) = 'dexter'`);
+  it("the first sign-in gives the Claimant their own Person, linked, never one typed by name; a later one adds none (SPEC-people)", async () => {
+    // As before Dexter's first sign-in (the database outlives a run): none of his, and a payee typed "Dexter", unlinked.
+    const was = await actorOf((await signInAs("dexter")).token);
+    await db.delete(persons).where(eq(persons.claimantId, was.claimantId));
+    await db.insert(persons).values({ name: "Dexter" }).onConflictDoNothing();
     const dexter = await actorOf((await signInAs("dexter")).token);
     await signInAs("dexter");
-    const mine = await db.select().from(persons).where(eq(persons.claimantId, dexter.claimantId));
-    expect(mine).toMatchObject([{ name: "Dexter" }]);
+    expect(await db.select().from(persons).where(eq(persons.claimantId, dexter.claimantId))).toMatchObject([{ name: "Dexter" }]);
+    expect(await db.select().from(persons).where(and(eq(persons.name, "Dexter"), isNull(persons.claimantId)))).toHaveLength(1);
   });
 
   it("an unknown person is refused", async () => {

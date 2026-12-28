@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
@@ -320,7 +320,7 @@ async function touches(tx: Tx, command: Command): Promise<Touched> {
 async function samePayee(tx: Tx, expenseId: string) {
   const rows = await tx.execute<{ id: string }>(sql`
     select o.id from expenses e join expenses o on o.claimant_id = e.claimant_id and o.id <> e.id
-      and lower(trim(o.payee)) = lower(trim(e.payee)) and o.payee_is_person and o.deleted_at is null
+      and ${nameKey(sql`o.payee`)} = ${nameKey(sql`e.payee`)} and o.payee_is_person and not o.payback and o.deleted_at is null
     where e.id = ${expenseId} and e.payee_is_person`);
   return rows.rows.map((r) => r.id);
 }
@@ -331,7 +331,7 @@ async function peopleOf(tx: NodePgDatabase | Tx, claimantId: string | undefined)
   const kinds = claimantId ? await tx.select().from(payeeKinds).where(eq(payeeKinds.claimantId, claimantId)) : [];
   return { persons: list, kinds: Object.fromEntries(kinds.map((k) => [k.payee, k.kind as PayeeKind])) };
 }
-const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "OfferPaybackLink", "AnswerPaybackLink"]);
+const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "AnswerPaybackLink"]);
 
 // How many new rows each command may create, which Expenses it names, and which Claims it names.
 async function namedBy(tx: Tx, command: Command): Promise<Touched> {
@@ -399,7 +399,8 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
       const [part] = isUuid(command.partId) ? await tx.select().from(paymentParts).where(eq(paymentParts.id, command.partId)) : [];
       return [command.type === "RemovePart" ? 2 : 0, part ? [part.expenseId, ...(part.fromExpenseId ? [part.fromExpenseId] : [])] : []];
     }
-    case "MarkAsPayback":
+    case "MarkAsPayback": // its payee may join the list (asPayback)
+      return [1, [command.expenseId]];
     case "UndoMarkAsPayback":
       return [0, [command.expenseId]];
     case "OfferPaybackLink":
@@ -634,7 +635,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // The team list for the commands that name or link a Person, with the payment's Claimant's payee kinds.
   // A plain LogExpense or LogNoBillEntry names no Person: only a payback's payee does.
   const needsPeople = PEOPLE.has(command.type) && !((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !command.payback);
-  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
+  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" || command.type === "MarkAsPayback" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
     NEEDS_PEERS.has(command.type)
@@ -1980,7 +1981,8 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "MarkedAsPayback":
     case "PaybackMarkUndone":
-      await tx.update(expenses).set({ payback: event.type === "MarkedAsPayback" }).where(eq(expenses.id, event.expenseId));
+      // payback and its Orderer together (asPayback); the mark's Undo makes the Claimant the Orderer again
+      await tx.update(expenses).set({ payback: event.type === "MarkedAsPayback", ordererId: event.type === "MarkedAsPayback" ? (event.ordererId ?? null) : null }).where(eq(expenses.id, event.expenseId));
       return;
     case "ExpenseDeleted":
     case "ExpenseRestored":
@@ -2061,7 +2063,8 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
 // bills_on_claim_number: two Claimants put one Bill on a Claim at once (D5); the rerun sees the other's and is refused.
 // It is an exclusion constraint (as migration 0046 last defined it), so it fails with EXCLUSION_VIOLATION, the others with 23505.
 // form_templates_sha256_unique: two admins store the same bytes at once; the rerun finds the other's file and stores nothing.
-const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number", "form_templates_sha256_unique"];
+// persons_name_key: two people add one new name at once; the rerun reads the other's Person and uses it (personFor).
+const KEY_CONSTRAINTS = ["audit_log_idempotency_key", "idempotency_keys_pkey", "bills_on_claim_number", "form_templates_sha256_unique", "persons_name_key"];
 const isKeyRace = (e: unknown) => {
   const cause = (e as { cause?: { code?: string; constraint?: string } })?.cause;
   return (cause?.code === "23505" || cause?.code === EXCLUSION_VIOLATION) && KEY_CONSTRAINTS.includes(cause.constraint ?? "");
@@ -2336,7 +2339,6 @@ export function createBooks({ db, now, enqueue }: Deps) {
     const billIds = snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id)));
     const shared = await sharedBills(db, billIds);
     const returned = await returnedCopies(db, billIds);
-    const team = shared.some((w) => w.payback) ? await peopleOf(db, undefined) : { persons: [] };
     const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
     const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
     const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
@@ -2345,7 +2347,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     const payOf = new Map(snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => [b.id, e.id] as const))));
     const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
       // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
-      attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned, persons: team.persons }, now, zone).map((item) =>
+      attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
         item.rule === "needs_description"
           ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
           : item.rule === "possible_duplicate"
@@ -2366,7 +2368,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             : item.rule === "link_as_payback"
               ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                 // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.offered && { offered: true as const }), ...(item.left && { left: item.left }), ...(item.payee && { payee: item.payee }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
+                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.offered && { offered: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
               : item.rule === "paid_you_back"
                 ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                   // because they offered; the vendor is this Claimant's own.

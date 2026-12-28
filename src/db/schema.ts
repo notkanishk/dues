@@ -1,4 +1,4 @@
-import { isNull, sql } from "drizzle-orm";
+import { isNull, type SQLWrapper, sql } from "drizzle-orm";
 import { type AutoAttach, type DifferentFor, type NewerFile, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX, PICK_NOTICES } from "../books/core";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
@@ -593,9 +593,14 @@ export const claimants = pgTable("claimants", {
   createdAt: createdAt(),
 });
 
+/** A name's key in SQL: trimmed, every run of whitespace one space, in any case. core.ts payeeKey is the same rule in JS. */
+export const nameKey = (name: SQLWrapper) => sql`lower(regexp_replace(btrim(${name}), '\\s+', ' ', 'g'))`;
+
 // People (identity-access "People for Orderers and Payback payees", owner 28 Dec): one team list, names visible to all.
 // Filled only by a Claimant's first sign-in (linked), a name typed under "Ordered by", and a payee answered "Paying someone
-// back". Same name, any case, is one Person. No foreign key to claimants, as above.
+// back". Each Claimant has their own Person from sign-in; a colleague's yes to a payback link may link an unlinked one to
+// them too (owner Q5). Names (nameKey) are unique only among unlinked Persons: two Claimants may share one. No foreign key
+// to claimants, as above.
 export const persons = pgTable(
   "persons",
   {
@@ -606,7 +611,7 @@ export const persons = pgTable(
     claimantId: uuid("claimant_id"),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("persons_name_key").on(sql`lower(${t.name})`)],
+  (t) => [uniqueIndex("persons_name_key").on(nameKey(t.name)).where(sql`${t.claimantId} is null`)],
 );
 
 // Payee kind (3.8a/b): what each Claimant answered a payee is, by its key (payeeKey: the name, trimmed, any case). Set only

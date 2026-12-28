@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims as claimsTable, documents, expenses } from "@/src/db/schema";
@@ -17,8 +17,6 @@ const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
   const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
   await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  // The Person sign-in gives them; names repeat across tests here, so the latest holder of a name takes its Person.
-  await db.execute(sql`insert into persons (name, claimant_id) values (${name}, ${actor.claimantId}) on conflict (lower(name)) do update set claimant_id = excluded.claimant_id`);
   return actor;
 };
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
@@ -28,7 +26,8 @@ const ok = (result: Result): Extract<Result, { ok: true }> => {
 };
 /** A shop payment whose one Bill is the invoice numbered billNo, with its document unless none. Returns the Bill. */
 const holding = async (actor: Actor, paise: number, billNo: string | null, payback: boolean, paperlessId: number | null = 7) => {
-  const payee = payback ? "Dexter" : "Sample Tools";
+  // A name of its own: who a Payback paid is a Person, and the colleague's yes links an unlinked one to them (owner Q5).
+  const payee = payback ? `Dexter ${randomInt(10 ** 9)}` : "Sample Tools";
   const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, payback, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
   if (added?.type !== "BillAdded") throw new Error("expected a Bill");
   await db.update(bills).set({ kind: "invoice", billNo, paperlessId }).where(eq(bills.id, added.billId));
@@ -387,7 +386,8 @@ describe("This was a Payback (PB6)", () => {
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: payback.billId, next: "mark_payback" })]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, next: "mark_payback" })]);
     const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }));
-    expect(marked.events).toEqual([{ type: "MarkedAsPayback", expenseId: payback.expenseId }]);
+    // its Orderer is its payee's Person, joining the names the first time (asPayback)
+    expect(marked.events.filter((e) => e.type !== "PersonAdded")).toEqual([{ type: "MarkedAsPayback", expenseId: payback.expenseId, ordererId: expect.any(String) }]);
     expect(await expenseRead(mickey, payback.expenseId)).toMatchObject({ payback: true });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "offer" })]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ next: "waiting" })]);
@@ -483,6 +483,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       { type: "PaybackOfferCleared", billId: payback.billId, expenseId: payback.expenseId, reason: "linked" },
       { type: "BillMerged", billId: theirs.billId, expenseId: theirs.expenseId, intoBillId: payback.billId },
       { type: "PaybackLinked", expenseId: theirs.expenseId, paybackExpenseId: payback.expenseId, claimantId: dexter.claimantId },
+      expect.objectContaining({ type: "PersonLinked", claimantId: dexter.claimantId }), // the payee, unlinked till now, is Dexter
     ]);
     expect(await expenseRead(dexter, theirs.expenseId)).toMatchObject({ status: "closed", closedReason: "paid_back", paidBackBy: "Mickey" });
     const mine = await expenseRead(mickey, payback.expenseId);
@@ -616,6 +617,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "DocumentKept", entity: "bill", entityId: payback.billId, fromState: "expected", toState: "ready" },
       { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "FieldsConfirmed", entity: "bill", entityId: payback.billId, fromState: "ready", toState: "ready" },
       { actorId: dexter.claimantId, ownerId: dexter.claimantId, event: "PaybackLinked", entity: "expense", entityId: theirs.expenseId, fromState: "open", toState: "closed" },
+      { actorId: dexter.claimantId, ownerId: dexter.claimantId, event: "PersonLinked", entity: "expense", entityId: theirs.expenseId, fromState: "closed", toState: "closed" },
     ]);
     expect(new Set(rows.filter((r) => r.command === "AnswerPaybackLink").map((r) => r.at.getTime())).size).toBe(1);
   });
