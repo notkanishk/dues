@@ -665,6 +665,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
       candidates: document.candidates,
       linked: document.linked,
       namedExpense: document.namedExpense,
+      ...(document.joinedPart && { joinedPart: document.joinedPart }),
       namedNotMine: document.namedNotMine,
       ...(lifted && { differentBy: document.differentBy, lifted: pair(lifted) }),
       ...(mine && { refusedFor: pair(mine) }),
@@ -898,12 +899,14 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const named = command.read.expenseId?.trim();
   const namedRow = await namedExpenseOf(tx, actor, command);
   const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
-  // An Expense closed as a duplicate stands for the one kept (KeepWhich): the reference goes there.
+  // An Expense closed as a duplicate stands for the one kept (KeepWhich), and a payment that became a part (partOf) for the
+  // payment it is a part of, the screenshot going to that part (joinedPart): the reference goes there.
   const referenced = ref
     ? await tx
-        .select({ id: sql<string>`coalesce(${expenses.duplicateOf}, ${expenses.id})` })
+        .select({ id: sql<string>`coalesce(${paymentParts.expenseId}, ${expenses.duplicateOf}, ${expenses.id})`, partId: paymentParts.id })
         .from(expenses)
-        .where(and(mine, eq(expenses.draft, false), or(eq(expenses.upiRef, ref), inArray(expenses.id, tx.select({ id: documents.expenseId }).from(documents).where(eq(documents.upiRef, ref))))))
+        .leftJoin(paymentParts, eq(paymentParts.fromExpenseId, expenses.id))
+        .where(and(eq(expenses.claimantId, actor.claimantId), or(live, isNotNull(paymentParts.id)), eq(expenses.draft, false), or(eq(expenses.upiRef, ref), inArray(expenses.id, tx.select({ id: documents.expenseId }).from(documents).where(eq(documents.upiRef, ref))))))
     : [];
   const openIds = await tx
     .select({ id: expenses.id })
@@ -936,7 +939,8 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   });
   const sameFile = command.read.type === "bill" && command.checksum ? await fileHolder(tx, actor.claimantId, command.checksum) : undefined;
   const [said] = await tx.select({ by: documentProblems.differentBy, for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, command.paperlessId));
-  return { loaded, candidates, linked: !!taken, namedExpense: namedLive?.id ?? null, namedNotMine: !!named && !namedRow, sameFile, differentBy: said?.by ?? undefined, differentFor: said?.for ?? undefined };
+  const joinedPart = referenced.find((r) => r.partId)?.partId ?? undefined;
+  return { loaded, candidates, linked: !!taken, joinedPart, namedExpense: namedLive?.id ?? null, namedNotMine: !!named && !namedRow, sameFile, differentBy: said?.by ?? undefined, differentFor: said?.for ?? undefined };
 }
 
 /**

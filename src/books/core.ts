@@ -1267,6 +1267,8 @@ export type Slice = {
   readonly linked?: boolean;
   /** For LogDocument: the Actor's Expense the document's Expense ID (a Reference) names, if any. */
   readonly namedExpense?: string | null;
+  /** For LogDocument: the added part whose payment (partOf) holds the UPI reference read; its screenshot is that part's. */
+  readonly joinedPart?: string;
   /** For LogDocument: the document names an Expense ID that is none of the Actor's (another Claimant's, or none at all). */
   readonly namedNotMine?: boolean;
   /**
@@ -1417,7 +1419,8 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
       const expense = slice.expenses[proposal.expenseId]!;
       const candidate = slice.candidates?.find((c) => c.id === expense.id);
       // A named upload of an added part waiting for its screenshot goes to that part (goFor), filling nothing.
-      const partId = named ? goFor(expense, read.amount) : undefined;
+      // Unnamed, matched by the reference of a payment that became one of its parts: that part's (joinedPart).
+      const partId = named ? goFor(expense, read.amount) : expense.parts?.find((p) => p.id === slice.joinedPart)?.id;
       // An open Expense's blanks are filled; a settled or closed one is only given its proof (the same reference again).
       const fills = !partId && deriveExpense(expense).status === "open";
       // An invoice-only Expense's paid-on is the bill's date until its payment says when it was paid (W4.4).

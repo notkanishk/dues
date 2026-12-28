@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { auditLog, documents, expenses, paymentMethods, paymentParts } from "@/src/db/schema";
@@ -137,6 +137,20 @@ describe("a payment Dues already has becomes a part", () => {
     expect(await read(mickey, other)).toMatchObject({ amount: rupees(300000), status: "open", parts: [{ id: null, proofs: [shot.paperlessId] }] });
     expect((await db.select().from(documents).where(eq(documents.paperlessId, shot.paperlessId)))[0]).toMatchObject({ expenseId: other, partId: null });
     expect(await left()).toBe(9_400_000);
+  });
+
+  it("a typed payment with a UPI ref joins as a part: a later screenshot with that ref and no Expense ID goes to that part, no new payment", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const upiRef = `4${randomInt(10 ** 10, 10 ** 11)}`;
+    const other = find(ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-19", payee: "Sample Tools", upiRef })).events, "ExpenseLogged").expenseId;
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other })).events, "PartAdded");
+    const paperlessId = randomInt(10 ** 6, 2 ** 31 - 1);
+    const read1 = { type: "payment" as const, amount: rupees(300000), paidOn: "2026-12-19", payee: "Sample Tools", payeeStandsFor: [], upiRef, receivedAt: NOW.toISOString(), expenseId: null };
+    const events = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId, read: read1 })).events;
+    expect(events).toMatchObject([{ type: "PaymentProofAttached", expenseId: id, partId, changes: {} }]);
+    expect((await read(mickey, id)).parts[1]).toMatchObject({ id: partId, fromExpenseId: other, proofs: [paperlessId] });
+    expect(await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, mickey.claimantId), isNull(expenses.deletedAt)))).toEqual([{ id }]);
   });
 
   it("a named upload for a part still waiting goes to that part; removing it then makes a payment of its own with the screenshot", async () => {
