@@ -201,19 +201,14 @@ describe("parts, fix round 2", () => {
   const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
   const parts = async (id: string) => db.select().from(paymentParts).where(eq(paymentParts.expenseId, id));
 
-  it("4: deleting a payment gives back the payment a part was, with its screenshot; its typed parts go with it", async () => {
+  it("r3 2: Delete of a payment with a joined part is refused, as Close is; nothing changes", async () => {
     const mickey = claimant();
     const id = await paid(mickey);
-    const shot = await screenshot(mickey, 300000);
-    const other = find(shot.events, "ExpenseLogged").expenseId;
+    const other = find((await screenshot(mickey, 300000)).events, "ExpenseLogged").expenseId;
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other }));
-    const typed = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(50000), paidOn: "2026-12-20" })).events, "PartAdded").partId;
-    const events = ok(await books.execute(mickey, { type: "DeleteExpense", expenseId: id })).events;
-    expect(find(events, "PartRemoved")).toMatchObject({ toExpenseId: other });
-    expect(find(events, "ExpenseDeleted")).toMatchObject({ expenseId: id, parts: [typed] });
-    expect(await read(mickey, other)).toMatchObject({ amount: rupees(300000), status: "open", parts: [{ id: null, proofs: [shot.paperlessId] }] });
-    expect((await db.select().from(documents).where(eq(documents.paperlessId, shot.paperlessId)))[0]).toMatchObject({ expenseId: other, partId: null });
-    expect((await parts(id)).map((p) => p.id)).toEqual([typed]);
+    expect(await books.execute(mickey, { type: "DeleteExpense", expenseId: id })).toMatchObject({ ok: false, reason: "invalid_transition", detail: "parts" });
+    expect(await read(mickey, id)).toMatchObject({ amount: rupees(600000), status: "open" });
+    expect((await parts(id)).map((p) => p.fromExpenseId)).toEqual([other]);
   });
 
   it("6: a part's screenshot from before 0036 (no checksum) is no screenshot to show; one with its checksum is", async () => {

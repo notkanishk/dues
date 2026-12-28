@@ -108,7 +108,9 @@
 .pay .pgo li + li { border-top: 1px solid var(--divider); }
 .pay .pgo .pgr { display: grid; grid-column: 1 / 4; grid-template-columns: subgrid; align-items: center; min-height: 44px; text-align: left; color: var(--ink); font: inherit; background: none; border: 0; padding: 0; border-radius: 8px; }
 .pay .pgo .pa { font-weight: 500; text-align: right; font-variant-numeric: lining-nums tabular-nums; }
-.pay .pgo .pm { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); } /* one line (r2 11) */
+.pay .pgo .pm { min-width: 0; white-space: nowrap; color: var(--ink-2); } /* one line (r2 11), never cut (r3 3) */
+.pay .pgo li[data-own] .pm { grid-column: 1 / -1; grid-row: 2; white-space: normal; } /* too long: whole, on its own line under amount and day */
+.pay .pgo li[data-own] .pgr { padding: 12px 0; } /* two lines keep a one-line row's space above and below */
 .pay .pgo button.pgr:hover .pa { text-decoration: underline; text-underline-offset: 3px; }
 .pay .pgo .pgr:focus-visible, .pay .pgo .ss:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pay #bills .empty a { white-space: nowrap; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; } /* a joined payment's "The bill is on E-213." (r2 12) */

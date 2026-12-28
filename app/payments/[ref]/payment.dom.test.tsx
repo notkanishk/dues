@@ -183,6 +183,21 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
     await click(pick);
     expect(pick.checked).toBe(true);
     expect(sheet.querySelector(".warn")!.textContent).toBe(""); // picked: the nudge has done its job
+    // r3 4: picked, the typed fields don't apply, so they are hidden; unpicked, they come back with what was typed
+    expect(sheet.querySelector("#pt-amt")).toBeNull();
+    expect(sheet.querySelector("#pt-on")).toBeNull();
+    expect(sheet.querySelector('input[name="part-method"]')).toBeNull();
+    await click(pick);
+    expect(pick.checked).toBe(false);
+    expect(sheet.querySelector<HTMLInputElement>("#pt-amt")!.value).toBe("3,000.00");
+    expect(sheet.querySelector<HTMLInputElement>("#pt-on")!.value).toBe("2026-12-19");
+    await click(pick);
+    expect(pick.checked).toBe(true);
+    // the key path: Space on the picked one unpicks it too
+    await run(async () => void pick.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })));
+    expect(pick.checked).toBe(false);
+    await click(pick);
+    expect(pick.checked).toBe(true);
     expect(calls).toEqual([]); // a pick is a choice, not a send
     queue.push({ ok: true, state: "preview", lines: [["This payment is paid in 3 goes."]], fingerprint: "fp" });
     await run(async () => void document.querySelector<HTMLFormElement>("#ap-form")!.requestSubmit());

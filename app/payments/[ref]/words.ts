@@ -212,6 +212,7 @@ export const PARTS = {
   partOf: (ref: string) => ({ title: `Part of ${ref}`, text: [`It is one of the goes ${ref} was paid in. ${NOTHING}`] as Line }),
   /** Close, Same and Keep refused for its parts (detail parts). */
   removeFirst: (ref: string, n: number) => `${ref} was paid in ${n} goes. Remove its parts first.`,
+  removeFirstToDelete: (ref: string, n: number) => `${ref} was paid in ${n} goes. Remove its joined parts first, then delete it.`,
   undoPart: (ref: string, of: string) => `Can't bring ${ref} back here: it is part of ${of}. Remove that part on ${of} instead.`,
 };
 

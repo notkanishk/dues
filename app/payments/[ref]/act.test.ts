@@ -1415,20 +1415,19 @@ describe("payment parts on the page", () => {
     expect(await screenshotOf(deps, mickey, (await paid(mickey)).ref, paperlessId)).toBeNull();
   });
 
-  it("Delete lists its parts; Close refused for its parts says to remove them first", async () => {
+  it("r3 2: Close and Delete of a payment with a joined part are refused: remove its joined parts first", async () => {
     const mickey = await person("Mickey");
     const { id, ref } = await paid(mickey);
     const other = await paid(mickey, 3000);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other.id }));
     expect(await run(mickey, ref, { type: "CloseExpense", expenseId: id, reason: "written_off", refunds: {} })).toEqual({ ok: false, said: `${ref} was paid in 2 goes. Remove its parts first.` });
-    // r2 4: deleting it gives the joined payment back (no Undo: that is not a plain delete)
-    const p = await act(mickey, ref, { type: "DeleteExpense", expenseId: id });
-    expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual([`${other.ref} is a payment of its own again.`]);
-    const r = done(await run(mickey, ref, { type: "DeleteExpense", expenseId: id }));
-    expect(r.lines.map(W.plain)).toEqual([`${ref} was deleted. ${other.ref} is a payment of its own again. Nothing for you to do.`]);
-    expect(r.undo).toBeNull();
-    expect((await read(mickey, other.ref))?.status.title).not.toBe(`Part of ${ref}`);
-    expect((await read(mickey, other.ref))?.amount).toEqual(rs(3000));
+    // r3 2: Delete is refused the same way, with its own next step; nothing changes
+    const del = { type: "DeleteExpense", expenseId: id };
+    const no = { ok: false, said: `${ref} was paid in 2 goes. Remove its joined parts first, then delete it.` };
+    expect(await act(mickey, ref, del)).toEqual(no);
+    expect(await run(mickey, ref, del)).toEqual(no);
+    expect((await read(mickey, other.ref))?.status.title).toBe(`Part of ${ref}`);
+    expect((await read(mickey, ref))?.amount).toEqual(rs(5770));
   });
 
   it("r2 10: Delete of a payment with typed parts: they go with it, said before and after; Undo brings them back", async () => {

@@ -663,39 +663,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             )}
           </div>
           <div className="plate">
-            {view.parts.length > 0 && (
-              <div className="dr pgo">
-                <ul aria-label={W.PARTS.list}>
-                  {view.parts.map((p) => {
-                    const cells = (
-                      <>
-                        <span className="pa">{p.amount ? formatRupees(p.amount) : ""}</span>
-                        <span>{p.day}</span>
-                        <span className="pm">{p.method}</span>
-                      </>
-                    );
-                    return (
-                      <li key={p.id ?? "first"}>
-                        {controls ? (
-                          <button type="button" className="pgr" aria-haspopup="dialog" onClick={(e) => setEditing({ part: p, opener: e.currentTarget })}>
-                            {cells}
-                          </button>
-                        ) : (
-                          <span className="pgr">{cells}</span>
-                        )}
-                        {p.screenshot ? (
-                          <a className="ss" href={p.screenshot}>
-                            {W.PARTS.screenshot}
-                          </a>
-                        ) : (
-                          <span />
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
+            {view.parts.length > 0 && <PartsList parts={view.parts} onEdit={controls ? (part, opener) => setEditing({ part, opener }) : null} />}
             {view.details.map((d) => (
               <div className={`dr${d.wrap ? " wrap" : ""}`} key={d.label}>
                 <span>{d.label}</span>
@@ -1573,7 +1541,64 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
   );
 }
 
-// ---------- payment parts (owner P1, 28 Dec; design D2, D3): Add a part, and a part's own sheet ----------
+// ---------- payment parts (owner P1, 28 Dec; design D2, D3): the parts in Details, Add a part, and a part's own sheet ----------
+
+/**
+ * The parts in Details: amount, day and method as columns, the Screenshot link on the value edge; each part a row to tap
+ * (its sheet). A method too long for its column moves whole to its own line under the amount and day (r3 3): the row
+ * wraps, never the words, and the columns stay aligned. Measured from the laid-out column, on resize, never guessed.
+ */
+function PartsList({ parts, onEdit }: { parts: readonly PartRow[]; onEdit: ((part: PartRow, opener: HTMLElement) => void) | null }) {
+  const ul = useRef<HTMLUListElement>(null);
+  const [own, setOwn] = useState<readonly boolean[]>([]);
+  useLayoutEffect(() => {
+    const el = ul.current!;
+    const read = () => {
+      const room = Number.parseFloat(getComputedStyle(el).gridTemplateColumns.split(" ")[2] ?? "");
+      const text = document.createRange();
+      const next = [...el.querySelectorAll(".pm")].map((m) => (text.selectNodeContents(m), text.getBoundingClientRect().width > room));
+      setOwn((was) => (was.join() === next.join() ? was : next));
+    };
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    document.fonts?.ready.then(read);
+    return () => ro.disconnect();
+  }, [parts]);
+  return (
+    <div className="dr pgo">
+      <ul ref={ul} aria-label={W.PARTS.list}>
+        {parts.map((p, i) => {
+          const cells = (
+            <>
+              <span className="pa">{p.amount ? formatRupees(p.amount) : ""}</span>
+              <span>{p.day}</span>
+              <span className="pm">{p.method}</span>
+            </>
+          );
+          return (
+            <li key={p.id ?? "first"} data-own={own[i] || undefined}>
+              {onEdit ? (
+                <button type="button" className="pgr" aria-haspopup="dialog" onClick={(e) => onEdit(p, e.currentTarget)}>
+                  {cells}
+                </button>
+              ) : (
+                <span className="pgr">{cells}</span>
+              )}
+              {p.screenshot ? (
+                <a className="ss" href={p.screenshot}>
+                  {W.PARTS.screenshot}
+                </a>
+              ) : (
+                <span />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 type PartDraft = { amount: string; on: string; methodId: string | null };
 const dayOk = (on: string, today: string) => /^\d{4}-\d{2}-\d{2}$/.test(on) && on <= today;
@@ -1681,7 +1706,7 @@ function PartSheet({ view, part, opener, onClose, onRemove }: { view: PaymentVie
 function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLElement; onClose(c?: PayCommand): void }) {
   const [picks, setPicks] = useState<PartPick[] | null | undefined>(undefined);
   const [f, setF] = useState<PartDraft>({ amount: "", on: view.edit.today, methodId: null });
-  /** A payment Dues has, picked (r2 14): Add part joins it; typing a part again clears the pick. */
+  /** A payment Dues has, picked (r2 14): Add part joins it; picking it again clears the pick. */
   const [from, setFrom] = useState<string | null>(null);
   const [bad, setBad] = useState<{ amount?: boolean; on?: boolean }>({});
   const amountRef = useRef<HTMLInputElement>(null);
@@ -1736,7 +1761,16 @@ function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HT
               <div className="chips" role="radiogroup" aria-labelledby="ap-already">
                 {picks.map((p) => (
                   <label className="chip" key={p.id}>
-                    <input type="radio" name="part-from" value={p.id} checked={from === p.id} onChange={() => setFrom(p.id)} />
+                    {/* the picked one again unpicks it (r3 4): a click or tap, or Space (a checked radio takes no click from it) */}
+                    <input
+                      type="radio"
+                      name="part-from"
+                      value={p.id}
+                      checked={from === p.id}
+                      onChange={() => setFrom(p.id)}
+                      onClick={() => from === p.id && setFrom(null)}
+                      onKeyDown={(x) => x.key === " " && from === p.id && (x.preventDefault(), setFrom(null))}
+                    />
                     <span className="seat">
                       <G n="tick" c="g10" />
                     </span>
@@ -1747,7 +1781,8 @@ function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HT
             </>
           )
         )}
-        <PartFields view={view} f={f} setF={(x) => (setF(x), setBad({}), setFrom(null))} bad={bad} amountRef={amountRef} amountLabel={HW.FIELD.amount} />
+        {/* picked, the part is that payment: the typed fields don't apply (r3 4), and come back as typed once unpicked */}
+        {!from && <PartFields view={view} f={f} setF={(x) => (setF(x), setBad({}))} bad={bad} amountRef={amountRef} amountLabel={HW.FIELD.amount} />}
         <div className="warn" aria-live="polite">
           {like && (
             <p>

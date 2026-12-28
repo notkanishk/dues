@@ -307,7 +307,8 @@ describe("An unnamed screenshot goes to the one part waiting for it", () => {
   const shot = (over: Partial<PaymentFacts> = {}) => payment({ amount: rs(3000), upiRef: null, ...over });
   it.each<[string, PaymentFacts, CandidateExpense[], Proposal]>([
     ["fits: same amount, 2 days off, same payee", shot(), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
-    ["₹1 off is inside", shot({ amount: rs(2999) }), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    // r3 1: a part needs the exact amount ("the one part waiting for it"); the ±₹1 gap stays for bill-first payments only
+    ["₹1 off is outside for a part", shot({ amount: rs(2999) }), [twoGoes([part("p1")])], NEW_EXPENSE],
     ["₹1.01 off is outside", shot({ amount: rs(3001, 1) }), [twoGoes([part("p1")])], NEW_EXPENSE],
     ["day 10 is inside", shot({ paidOn: "2026-03-18" }), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
     ["day 11 is outside", shot({ paidOn: "2026-03-19" }), [twoGoes([part("p1")])], NEW_EXPENSE],
@@ -319,6 +320,10 @@ describe("An unnamed screenshot goes to the one part waiting for it", () => {
     // Review P1 (28 Dec): a waiting part and a payment waiting for its screenshot compete as equals.
     ["a part and a bill-first payment that fit equally: neither, a new payment", shot(), [twoGoes([part("p1")]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-08" })], NEW_EXPENSE],
     ["a bill-first payment that fits better than the part wins", shot(), [twoGoes([part("p1", { amount: rs(2999) })]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-08" })], { type: "attachProof", expenseId: "E-220" }],
+    // r3 1: one payee rule for both kinds; an unreadable payee rules neither out, so the two tie and neither wins (M4)
+    ["no payee read, a part and a bill-first payment of the same amount: neither, a new payment", shot({ payee: null }), [twoGoes([part("p1")]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-08" })], NEW_EXPENSE],
+    ["no payee read, only a waiting part: it attaches, as before (D4: payee not ruled out)", shot({ payee: null }), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    ["no payee read, only a bill-first payment: it attaches, as a part would", shot({ payee: null }), [invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-08" })], { type: "attachProof", expenseId: "E-220" }],
     ["a part that fits better than a bill-first payment wins", shot(), [twoGoes([part("p1")]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-01" })], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
   ])("%s", (_, facts, candidates, expected) => {
     expect(propose(facts, candidates)).toEqual(expected);

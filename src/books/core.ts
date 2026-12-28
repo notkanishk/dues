@@ -2498,7 +2498,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!found.ok) return found;
       const { expense } = found;
       // Closed, its parts can't be removed, so a payment that became one could never come back (D3): remove those first.
-      if (expense.parts?.some((p) => p.fromExpenseId)) return { ...reject("invalid_transition"), detail: "parts" };
+      const joined = joinedParts(expense);
+      if (joined) return joined;
       if (!CLOSE_REASONS.includes(command.reason)) return rejectField("reason");
       // One answer for each expected Refund Dues waits for, and nothing else: claimed in full is never written off (O4).
       const expected = expense.refunds.filter(awaited);
@@ -3151,36 +3152,24 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const tied = tiedUp(slice, expense, payback);
       if (tied) return tied;
       if (expense.duplicateOf) return { ok: false, reason: "invalid_transition", detail: "same_thing" };
-      // A part that was a payment of its own is never deleted with it (r2 4): it is a payment of its own again first, as
-      // RemovePart gives it back, so its money and screenshot stay. Typed parts go with it, and come back with its Undo.
-      let left = slice;
-      const released: Event[] = [];
-      const releasedJobs: Job[] = [];
-      for (const p of expense.parts ?? []) {
-        if (!p.fromExpenseId || !slice.expenses[p.fromExpenseId]) continue;
-        const back = decideOne(left, { type: "RemovePart", partId: p.id }, actor, now);
-        if (!back.ok) return back;
-        released.push(...back.events);
-        releasedJobs.push(...back.jobs);
-        left = back.events.reduce(apply, left);
-      }
-      const deleting = left.expenses[expense.id]!;
+      // A part that was a payment of its own would be lost with it (r3 2): its joined parts come off first, as for Close.
+      const joined = joinedParts(expense);
+      if (joined) return joined;
       // Postgres keeps each of its documents taken, so Intake never logs one again while the Expense could still come back.
       const documents: DeletedDocument[] = [
-        ...deleting.bills
+        ...expense.bills
           .filter((b) => b.paperlessId !== null)
           .map((b): DeletedDocument => ({
             paperlessId: b.paperlessId!,
             billId: b.id,
-            ways: [...(movable(deleting, b) ? (["move"] as const) : []), ...(b.autoAttach && !attachRefusal(left, deleting, b) ? (["undo_attach"] as const) : [])],
+            ways: [...(movable(expense, b) ? (["move"] as const) : []), ...(b.autoAttach && !attachRefusal(slice, expense, b) ? (["undo_attach"] as const) : [])],
           })),
-        ...(deleting.proofs ?? []).map((p): DeletedDocument => ({ paperlessId: p.paperlessId, ways: [] })),
+        ...(expense.proofs ?? []).map((p): DeletedDocument => ({ paperlessId: p.paperlessId, ways: [] })),
       ];
-      const parts = (deleting.parts ?? []).map((p) => p.id); // they go with it, and come back with its Undo
+      const parts = (expense.parts ?? []).map((p) => p.id); // they go with it, and come back with its Undo
       return ok(
-        [...released, ...offDraft(expense.id, deleting.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }), ...(parts.length && { parts }) }],
+        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }), ...(parts.length && { parts }) }],
         [
-          ...releasedJobs,
           { name: "paperless.setTags", data: { expenseId: expense.id, addTags: ["inbox"], removeTags: CLOSE_TAGS.removeTags, clearFields: true } },
           // A document refused as the same file as one of its Bills is held no longer: Intake takes it in now.
           ...(slice.parked ?? []).map((paperlessId): Job => ({ name: "intake", data: { paperlessId, attempt: 1 } })),
@@ -4752,6 +4741,9 @@ export const isBillChoice = (c: unknown): c is BillCloseChoice => {
   const { choice, toExpenseId } = (typeof c === "object" && c !== null ? c : {}) as { choice?: unknown; toExpenseId?: unknown };
   return choice === "keep" || choice === "drop" || choice === "leave" || (choice === "move" && typeof toExpenseId === "string");
 };
+/** Close and Delete refuse a payment with a part that was a payment of its own (D3, r3 2): remove those parts first. */
+const joinedParts = (expense: ExpenseState): Rejected | null => (expense.parts?.some((p) => p.fromExpenseId) ? { ...reject("invalid_transition"), detail: "parts" } : null);
+
 /** The one rule for whether an Expense may be closed now, for CloseExpense and closeChoices: draft or open. */
 function closable(slice: Slice, expenseId: string) {
   const expense = own(slice.expenses, expenseId);
