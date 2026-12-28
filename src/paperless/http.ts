@@ -143,6 +143,28 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
     return again.status === "ok" && again.value !== null ? again : made;
   }
 
+  /** Custom-field ids for names; a missing field is a mismatch, so nothing is written with it. */
+  async function fieldIds(named: Record<string, string | number | null>): Promise<Result<Map<number, string | number | null>>> {
+    const fields = new Map<number, string | number | null>();
+    for (const [name, value] of Object.entries(named)) {
+      const field = await idFor("custom_fields", name, false);
+      if (field.status !== "ok") return field;
+      if (field.value === null) return mismatch(`paperless has no custom field "${name}"`);
+      fields.set(field.value, value);
+    }
+    return ok(fields);
+  }
+
+  /** The paperless user with this email, any case. users.py's filters have no email, so the list is read whole. */
+  async function userWith(email: string): Promise<Result<number>> {
+    // ponytail: one page at paperless's largest; a filter by email if paperless ever serves one.
+    const got = await call("GET", "api/users/", page(z.object({ id: z.number(), email: z.string().nullish() })), { query: { page_size: MAX_PAGE } });
+    if (got.status !== "ok") return got;
+    const wanted = email.trim().toLowerCase();
+    const hit = got.value.results.find((u) => u.email?.trim().toLowerCase() === wanted);
+    return hit ? ok(hit.id) : mismatch("paperless has no user with that email");
+  }
+
   const created = async (kind: Kind, name: string): Promise<Result<number>> => {
     const id = await idFor(kind, name, true);
     return id.status === "ok" ? ok(id.value!) : id;
@@ -219,14 +241,12 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       // fresh as one round trip allows.
       // ponytail: a write landing between our GET and PATCH is still lost; bulk_edit modify_tags/modify_custom_fields
       // (views.py BulkEditView) changes only the named ids, if that window ever matters.
-      const fields = new Map<number, string | number | null>();
-      // Fields first: a missing one stops the write before any tag or type is created.
-      for (const [name, value] of Object.entries(a.fields ?? {})) {
-        const field = await idFor("custom_fields", name, false);
-        if (field.status !== "ok") return field;
-        if (field.value === null) return mismatch(`paperless has no custom field "${name}"`);
-        fields.set(field.value, value);
-      }
+      // Fields and the owner first: a missing one stops the write before any tag or type is created.
+      const named = await fieldIds(a.fields ?? {});
+      if (named.status !== "ok") return named;
+      const fields = named.value;
+      const owner = a.owner === undefined ? undefined : await userWith(a.owner);
+      if (owner && owner.status !== "ok") return owner;
       const removed: number[] = [];
       for (const name of a.removeTags ?? []) {
         const tag = await idFor("tags", name, false);
@@ -240,6 +260,7 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
         added.push(tag.value);
       }
       const patch: Record<string, unknown> = {};
+      if (owner) patch.owner = owner.value;
       if (a.type !== undefined) {
         const type = await created("document_types", a.type);
         if (type.status !== "ok") return type;
@@ -275,6 +296,12 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       const form = new FormData();
       form.append("document", new File([bytes as BlobPart], meta.filename, { type: meta.mime }));
       if (meta.title) form.append("title", meta.title);
+      if (meta.fields) {
+        // serialisers.py PostDocumentSerializer.validate_custom_fields: a JSON object of field id to value.
+        const fields = await fieldIds(meta.fields);
+        if (fields.status !== "ok") return fields;
+        form.append("custom_fields", JSON.stringify(Object.fromEntries(fields.value)));
+      }
       const task = await call("POST", "api/documents/post_document/", z.string(), { form });
       if (task.status !== "ok") return task;
       const deadline = Date.now() + consumeTimeoutMs;

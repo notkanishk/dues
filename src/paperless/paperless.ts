@@ -40,9 +40,12 @@ export type Annotation = {
   addTags?: readonly string[];
   removeTags?: readonly string[];
   fields?: Record<string, string | number | null>;
+  /** Hands the document to the paperless user with this email (its owner); paperless lets only its owner or an admin do it. */
+  owner?: string;
 };
 
-export type UploadMeta = { filename: string; mime: string; title?: string };
+/** fields: custom fields by name, set on the new document as it is consumed (an Expense ID links it to that payment). */
+export type UploadMeta = { filename: string; mime: string; title?: string; fields?: Record<string, string> };
 
 export type Failure =
   /** Network, timeout or a 5xx/429: try again later. */

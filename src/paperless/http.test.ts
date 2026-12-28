@@ -331,6 +331,23 @@ describe("annotate", () => {
     expect(seen.find((s) => s.method === "PATCH")?.json).toEqual({ custom_fields: [{ field: 2, value: "E-214" }] });
   });
 
+  it("hands the document to the paperless user with that email (any case): its owner, in the one PATCH", async () => {
+    const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" } });
+    expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "ok", value: undefined });
+    expect(seen.filter((s) => s.method === "PATCH").map((s) => s.json)).toEqual([{ owner: 7 }]);
+  });
+
+  it("is refused when paperless refuses the change of owner (403)", async () => {
+    const { url } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" }, "PATCH /api/documents/101/": { status: 403, json: { detail: "Insufficient permissions." } } });
+    expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "refused" });
+  });
+
+  it("writes nothing when no paperless user has that email", async () => {
+    const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" } });
+    expect(await adapter(url).annotate(101, { owner: "dexter@lab.example.org" })).toMatchObject({ status: "contract_mismatch" });
+    expect(seen.some((s) => s.method === "PATCH")).toBe(false);
+  });
+
   it("writes nothing when a custom field does not exist in paperless", async () => {
     const { url, seen } = fixtureServer(library);
     expect(await adapter(url).annotate(101, { addTags: ["reimb:ready"], fields: { Claim: "C-12" } })).toMatchObject({ status: "contract_mismatch" });
@@ -362,6 +379,23 @@ describe("upload", () => {
     const polls = seen.filter((s) => s.path === "/api/tasks/");
     expect(polls).toHaveLength(3);
     for (const p of polls) expect(p.query.get("task_id")).toBe("5d2f6c3e-8a41-4b7e-9f0d-2c6a1e9b7f30");
+  });
+
+  it("sends custom fields by id, as one JSON object, so Intake reads them on the new document", async () => {
+    const { url, seen } = fixtureServer({
+      ...library,
+      "POST /api/documents/post_document/": { fixture: "post-document" },
+      "GET /api/tasks/": { fixture: "task-success" },
+    });
+    expect(await adapter(url, { pollMs: 5 }).upload(form, { ...meta, fields: { "Expense ID": "E-214" } })).toEqual({ status: "ok", value: 118 });
+    const post = seen.find((s) => s.path === "/api/documents/post_document/");
+    expect(JSON.parse(String(post?.form?.get("custom_fields")))).toEqual({ "2": "E-214" });
+  });
+
+  it("posts nothing when a custom field does not exist in paperless", async () => {
+    const { url, seen } = fixtureServer({ ...library, "POST /api/documents/post_document/": { fixture: "post-document" } });
+    expect(await adapter(url).upload(form, { ...meta, fields: { Claim: "C-12" } })).toMatchObject({ status: "contract_mismatch" });
+    expect(seen.some((s) => s.method === "POST")).toBe(false);
   });
 
   it("is rejected, with paperless's reason, when consumption fails", async () => {
