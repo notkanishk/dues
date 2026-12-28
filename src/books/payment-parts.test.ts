@@ -164,6 +164,51 @@ describe("a payment Dues already has becomes a part", () => {
     expect(await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, mickey.claimantId), isNull(expenses.deletedAt)))).toEqual([{ id }]);
   });
 
+  // Joined goes keep their order number and shop for matching (owner, 28 Dec): E-214, Amazon order 402-… paid to Sample
+  // Tools, joins E-213 (paid to Fizzy Hardware). Only the Claimant's own joined go counts.
+  describe("a joined go's order number and shop", () => {
+    const orderRef = () => `402-${randomInt(10 ** 6, 10 ** 7)}`;
+    const joined = async (actor: Actor, ref: string) => {
+      const id = find(ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-15", payee: "Fizzy Hardware", whatFor: "Drill bits" })).events, "ExpenseLogged").expenseId;
+      const other = find(ok(await books.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(300000), paidOn: "2026-12-19", payee: "Sample Tools", orderRef: ref })).events, "ExpenseLogged").expenseId;
+      const { partId } = find(ok(await books.execute(actor, { type: "AddPart", expenseId: id, fromExpenseId: other })).events, "PartAdded");
+      return { id, partId };
+    };
+    const invoice = (actor: Actor, ref: string) =>
+      books.execute({ ...actor, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read: { type: "bill", total: rupees(210000), billDate: "2026-12-20", vendor: "Sample Tools", platform: "Amazon", orderRef: ref, expenseId: null } });
+    const liveIds = async (actor: Actor) => (await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, actor.claimantId), isNull(expenses.deletedAt)))).map((r) => r.id);
+
+    it("a bill naming E-214's order number goes on E-213, no new payment", async () => {
+      const mickey = claimant();
+      const ref = orderRef();
+      const { id } = await joined(mickey, ref);
+      const events = ok(await invoice(mickey, ref)).events;
+      expect(events.map((e) => e.type)).not.toContain("ExpenseLogged");
+      expect(find(events, "BillDocumentAttached")).toMatchObject({ expenseId: id });
+      expect(events.map((e) => e.type)).not.toContain("OrderRefSaved"); // E-213 keeps its own order number (none)
+      expect(await liveIds(mickey)).toEqual([id]);
+    });
+
+    it("a screenshot paid to Sample Tools, E-214's shop, goes to its part", async () => {
+      const mickey = claimant();
+      const { id, partId } = await joined(mickey, orderRef());
+      const shot = await screenshot(mickey, 300000);
+      expect(shot.events).toMatchObject([{ type: "PaymentProofAttached", expenseId: id, partId, changes: {} }]);
+      expect(await liveIds(mickey)).toEqual([id]);
+    });
+
+    it("another Claimant's joined go never counts: their order number and shop find nothing of Dexter's", async () => {
+      const mickey = claimant();
+      const dexter = claimant();
+      const ref = orderRef();
+      await joined(mickey, ref);
+      const own = find(ok(await books.execute(dexter, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-15", payee: "Fizzy Hardware" })).events, "ExpenseLogged").expenseId;
+      ok(await books.execute(dexter, { type: "AddPart", expenseId: own, amount: rupees(300000), paidOn: "2026-12-19" }));
+      expect(find(ok(await invoice(dexter, ref)).events, "ExpenseLogged")).toBeDefined();
+      expect(find((await screenshot(dexter, 300000)).events, "ExpenseLogged")).toBeDefined();
+    });
+  });
+
   it("two parts waiting with the same amount and day: an unnamed screenshot is a new payment, as today", async () => {
     const mickey = claimant();
     const id = await paid(mickey);

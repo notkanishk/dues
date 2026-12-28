@@ -899,15 +899,27 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const named = command.read.expenseId?.trim();
   const namedRow = await namedExpenseOf(tx, actor, command);
   const ref = command.read.type === "payment" ? command.read.upiRef?.trim() : undefined;
+  const order = command.read.type === "bill" ? command.read.orderRef?.trim() : undefined;
   // An Expense closed as a duplicate stands for the one kept (KeepWhich), and a payment that became a part (partOf) for the
-  // payment it is a part of, the screenshot going to that part (joinedPart): the reference goes there.
-  const referenced = ref
-    ? await tx
-        .select({ id: sql<string>`coalesce(${paymentParts.expenseId}, ${expenses.duplicateOf}, ${expenses.id})`, partId: paymentParts.id })
-        .from(expenses)
-        .leftJoin(paymentParts, eq(paymentParts.fromExpenseId, expenses.id))
-        .where(and(eq(expenses.claimantId, actor.claimantId), or(live, isNotNull(paymentParts.id)), eq(expenses.draft, false), or(eq(expenses.upiRef, ref), inArray(expenses.id, tx.select({ id: documents.expenseId }).from(documents).where(eq(documents.upiRef, ref))))))
-    : [];
+  // payment it is a part of, the screenshot going to that part (joinedPart): the reference goes there. A joined go's order
+  // number goes to its payment the same way (a live Expense's own is matched as its orderRef already).
+  const referenced =
+    ref || order
+      ? await tx
+          .select({ id: sql<string>`coalesce(${paymentParts.expenseId}, ${expenses.duplicateOf}, ${expenses.id})`, partId: paymentParts.id })
+          .from(expenses)
+          .leftJoin(paymentParts, eq(paymentParts.fromExpenseId, expenses.id))
+          .where(
+            and(
+              eq(expenses.claimantId, actor.claimantId),
+              or(live, isNotNull(paymentParts.id)),
+              eq(expenses.draft, false),
+              ref
+                ? or(eq(expenses.upiRef, ref), inArray(expenses.id, tx.select({ id: documents.expenseId }).from(documents).where(eq(documents.upiRef, ref))))
+                : and(isNotNull(paymentParts.id), eq(expenses.orderRef, order!)),
+            ),
+          )
+      : [];
   const openIds = await tx
     .select({ id: expenses.id })
     .from(expenses)
@@ -916,11 +928,23 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const ids = [...new Set([...openIds, ...referenced, ...(namedLive ? [namedLive] : [])].map((r) => r.id))];
   const loaded = await loadExpenses(tx, actor, ids, { withDocuments: true }); // which parts already have a screenshot (goFor)
   const open = new Set(openIds.map((r) => r.id));
-  const matchable = loaded.filter((e) => referenced.some((r) => r.id === e.state.id) || (open.has(e.state.id) && deriveExpense(e.state).status === "open"));
-  const proofs = matchable.length ? await tx.select().from(documents).where(inArray(documents.expenseId, matchable.map((e) => e.state.id))).orderBy(documents.createdAt) : [];
+  const isReferenced = (id: string) => referenced.some((r) => r.id === id);
+  // A reference finds a settled payment too (it takes the proof); a bill goes only on an open one, as by its own order number.
+  const matchable = loaded.filter((e) => (ref && isReferenced(e.state.id)) || (open.has(e.state.id) && deriveExpense(e.state).status === "open"));
+  const matchableIds = matchable.map((e) => e.state.id);
+  const proofs = matchableIds.length ? await tx.select().from(documents).where(inArray(documents.expenseId, matchableIds)).orderBy(documents.createdAt) : [];
+  // Each payment's joined goes' shops (vendor and payee): a document paid to one is paid to the payment (payeeStandsFor).
+  const goShops = matchableIds.length
+    ? await tx
+        .select({ expenseId: paymentParts.expenseId, vendor: expenses.vendor, payee: expenses.payee })
+        .from(paymentParts)
+        .innerJoin(expenses, eq(expenses.id, paymentParts.fromExpenseId))
+        .where(and(eq(paymentParts.claimantId, actor.claimantId), eq(expenses.claimantId, actor.claimantId), inArray(paymentParts.expenseId, matchableIds)))
+    : [];
   const candidates = matchable.map(({ row, state }): CandidateExpense => {
     const own = proofs.filter((p) => p.expenseId === row.id);
     const noRef = own.filter((p) => !p.upiRef);
+    const shops = goShops.filter((g) => g.expenseId === row.id).flatMap((g) => [g.vendor, g.payee].filter((s): s is string => !!s));
     return {
       id: row.id,
       kind: state.kind ?? "shop",
@@ -929,18 +953,18 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       openAmount: coverable(state), // what a bill can still cover; a blank amount matches no bill
       payee: row.payee,
       vendor: row.vendor,
-      payeeStandsFor: [], // ponytail: payee aliases arrive with payee memory (3.8b)
-      orderRef: row.orderRef,
+      payeeStandsFor: [...new Set(shops)], // ponytail: learned payee aliases arrive with payee memory (3.8b)
+      orderRef: order && isReferenced(row.id) ? order : row.orderRef, // the joined go's, when the bill names it
       payback: row.payback,
       invoiceOnly: row.source === "document" && own.length === 0,
-      upiRefs: [...new Set([row.upiRef, ...own.map((p) => p.upiRef), ...(referenced.some((r) => r.id === row.id) ? [ref] : [])].filter((r): r is string => !!r))],
+      upiRefs: [...new Set([row.upiRef, ...own.map((p) => p.upiRef), ...(ref && isReferenced(row.id) ? [ref] : [])].filter((r): r is string => !!r))],
       proofReceivedAt: noRef.length ? noRef[noRef.length - 1]!.createdAt.toISOString() : null,
       waitingParts: partsOf(state).flatMap((p) => (p.id && p.amount && p.paidOn && !p.proofs.length ? [{ id: p.id, amount: p.amount, paidOn: p.paidOn }] : [])),
     };
   });
   const sameFile = command.read.type === "bill" && command.checksum ? await fileHolder(tx, actor.claimantId, command.checksum) : undefined;
   const [said] = await tx.select({ by: documentProblems.differentBy, for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, command.paperlessId));
-  const joinedPart = referenced.find((r) => r.partId)?.partId ?? undefined;
+  const joinedPart = (ref && referenced.find((r) => r.partId)?.partId) || undefined; // a screenshot's part; a bill goes on the payment
   return { loaded, candidates, linked: !!taken, joinedPart, namedExpense: namedLive?.id ?? null, namedNotMine: !!named && !namedRow, sameFile, differentBy: said?.by ?? undefined, differentFor: said?.for ?? undefined };
 }
 
