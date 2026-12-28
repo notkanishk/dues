@@ -45,6 +45,7 @@ For each, copy values EXACTLY as printed (same digits, separators, paise), and g
 - bill_number: the invoice / bill / receipt / cash memo number. NOT the order number, order ID, AWB or PO number. For a UPI payment confirmation, the UPI reference / UTR / transaction ID.
 - bill_date: the invoice / bill date (not the order date, not the due date), as printed.
 - grand_total: the final amount payable for that invoice including tax (grand total / invoice value / total amount / amount paid), as printed. Not a subtotal or taxable value.
+- payee_is_person: for a UPI payment confirmation, "yes" if the payee is a person's own name, "no" if it is a shop or business, "unknown" if you can't tell. "unknown" for anything else.
 Use null for anything not visible or unreadable. Never guess.`;
 
 // Set on every run. Nothing else of the worker's environment reaches the CLI (no DATABASE_URL, no

@@ -72,7 +72,7 @@ describe("one Reading of a printed bill", () => {
     expect(open(p.fields.grand_total).located.status).toBe("located");
     expect(open(p.fields.grand_total).signals).toEqual({ "grounded-in-text": "pass", plausibility: "pass" });
     expect(open(p.fields.vendor_gstin).signals).toEqual({ "grounded-in-text": "pass", "gstin-check-digit": "pass" });
-    expect(Object.keys(p)).toEqual(["kind", "fields"]); // one reader (owner, 14 Dec 2026): no "Two readings agree"
+    expect(Object.keys(p)).toEqual(["kind", "payeeIsPerson", "fields"]); // one reader (owner, 14 Dec 2026): no "Two readings agree"
   });
 
   it("a null total is never clean", () => {

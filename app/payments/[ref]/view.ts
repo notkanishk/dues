@@ -27,6 +27,8 @@ export type Raw = {
   readonly methods: readonly MethodRead[];
   /** What the engine takes now (load.ts asks it); NO_OFFERS when only the status is wanted. */
   readonly offers?: Offers;
+  /** The team list for Ordered by (Books.people); absent: none. */
+  readonly people?: { readonly persons: readonly { readonly name: string }[]; readonly picked: readonly string[] };
   /** A look at another person's payment (everyone spec 25 Dec): their name; the page a record, its words in the third person. */
   readonly look?: { readonly name: string };
 };
@@ -154,6 +156,11 @@ export type EditView = {
   readonly fundId: string;
   readonly purpose: Choice | null;
   readonly today: string;
+  /** Its Kind chip (SPEC-people §1): Shop, Online order, Service, or Paying someone back for a Payback. */
+  readonly kind: "shop" | "online" | "service" | "payback";
+  /** Ordered by: the Orderer's name, null for Me; people, every name A to Z and the three picked last. */
+  readonly orderer: string | null;
+  readonly people: { readonly names: readonly string[]; readonly picked: readonly string[] };
 };
 export type PaymentView = {
   readonly name: string;
@@ -338,6 +345,8 @@ export function paymentView(raw: Raw): PaymentView {
     ...(e.upiRef ? [{ label: W.DETAIL.upi, value: e.upiRef, mono: true }] : []),
     ...(fundName ? [{ label: W.DETAIL.fund, value: fundName }] : []),
     ...(purpose ? [{ label: W.DETAIL.purpose, value: purpose.name }] : []),
+    // Ordered by, only when someone else ordered it (SPEC-people §2)
+    ...(e.orderer ? [{ label: W.DETAIL.orderedBy, value: e.orderer }] : []),
     ...(e.orderRef ? [{ label: W.DETAIL.order, value: e.orderRef, mono: true }] : []),
     ...(e.notes ? [{ label: W.DETAIL.note, value: e.notes, wrap: true }] : []),
   ];
@@ -377,6 +386,9 @@ export function paymentView(raw: Raw): PaymentView {
       fundId: e.fundId,
       purpose: purpose && { id: purpose.id, name: purpose.name },
       today: raw.today,
+      kind: e.payback ? "payback" : ((e.kind as "shop" | "online" | "service" | null) ?? "shop"),
+      orderer: e.orderer ?? null,
+      people: { names: raw.people?.persons.map((x) => x.name) ?? [], picked: raw.people?.picked ?? [] },
     },
     close: open ? offers.close : null,
     addPart: open && !!offers.addPart,

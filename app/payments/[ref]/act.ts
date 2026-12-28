@@ -89,6 +89,8 @@ const COMMAND = z.discriminatedUnion("type", [
     fundId: id.optional(),
     purposeId: id.nullable().optional(),
     paymentMethodId: id.nullable().optional(),
+    kind: z.enum(["online", "shop", "service", "payback"]).optional(),
+    orderedBy: z.string().max(200).nullable().optional(),
   }).strict(),
   z.object({ type: z.literal("MarkRefundReceived"), refundId: id, refundedOn: date, amount: rupees.optional() }).strict(),
   z.object({ type: z.literal("DeleteExpense"), expenseId: id }).strict(),
@@ -281,7 +283,8 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         break;
     }
     // the payment a removed part became, as the part stood: said by the PartRemoved line
-    if (e.type === "ExpenseCorrected") return e.expenseId === mine.id && e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : [];
+    // A Kind answer's lines (this payment's payback, the other payments to its payee) are Home's (changeAt)
+    if (e.type === "ExpenseCorrected") return [...(e.expenseId === mine.id && e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : []), ...changeAt(command, events, i, refs, tense)];
     // part of a bill to come coming back: word sheet #111, by the amount cancelled ("E-12 waits for ₹100.00 less.")
     if (e.type === "ExpectedBillReduced" && command.type === "ExpectRefund") return [W.waitsLess(refs.expense(e.expenseId), command.amount, past)];
     if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
@@ -523,6 +526,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
         : { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
+      // the Undo gives back the Orderer the mark recorded (the engine reads it)
       const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId };
       return { ok: true, state: "done", lines: [run(...past), [W.ASK.payback.next(await f.name("offer"))]], undo: (await f.undoable(u)) ? u : null };
     }

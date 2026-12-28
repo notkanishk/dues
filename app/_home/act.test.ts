@@ -25,7 +25,7 @@ const ok = (r: Result) => {
   return r;
 };
 const holding = async (actor: Actor, paise: number, billNo: string, payback: boolean) => {
-  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-11-19", payee: payback ? "Dexter" : "Sample Tools", payback, whatFor: "Stepper motors" })).events[1];
+  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-11-19", payee: payback ? "Dexter" : "Sample Tools", payback, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
   if (added?.type !== "BillAdded") throw new Error("expected a Bill");
   await db.update(bills).set({ kind: "invoice", billNo, paperlessId: randomInt(10 ** 6) }).where(eq(bills.id, added.billId));
   return { billId: added.billId, expenseId: added.expenseId };

@@ -122,7 +122,7 @@ export const moreFor = (ref: string | null) => (ref ? `More for bill ${ref}` : "
 export const DETAILS = "Details";
 export const EDIT = "Edit";
 export const EDIT_LABEL = "Edit this payment";
-export const DETAIL = { paidOn: "Paid on", paidWith: "Paid with", upi: "UPI reference", fund: "Claim from", purpose: "Trip or event", order: "Order number", note: "Note" };
+export const DETAIL = { paidOn: "Paid on", paidWith: "Paid with", upi: "UPI reference", fund: "Claim from", purpose: "Trip or event", orderedBy: "Ordered by", order: "Order number", note: "Note" };
 
 export { HOME } from "../../_home/words";
 
@@ -139,7 +139,7 @@ export const cameBack = (amount: Money, on: string): Line => [amountPart(amount)
 // ---- The Edit sheet ----
 export const SHEET = { title: "Edit payment", save: "Save changes", changeFirst: "Change something first.", amountFirst: "Type what you paid first.", nothingElse: "Nothing else changes.", changed: "Payment changed.", takeOff: (name: string) => `Take ${name} off this payment` };
 /** The fields a retried save names as not saved ("Your later change to paid to was not saved."). */
-export const FIELD_NAMES = { amount: "what you paid", payee: "paid to", paidOn: "paid on", whatFor: "what for", fundId: "claim from", purposeId: "trip or event", paymentMethodId: "paid with" } as const;
+export const FIELD_NAMES = { amount: "what you paid", payee: "paid to", paidOn: "paid on", whatFor: "what for", fundId: "claim from", purposeId: "trip or event", paymentMethodId: "paid with", kind: "kind of payment", orderedBy: "ordered by" } as const;
 
 // ---- What a change does on this page, present before and past after (word sheet B9) ----
 /** The payment's own change, said whenever what you paid changes, so "Nothing else changes." never follows it. */

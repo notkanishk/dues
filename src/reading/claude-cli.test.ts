@@ -136,7 +136,8 @@ describe("claude-cli Adapter", () => {
     // Every field required and no others, at both levels; a nullable field as a draft-07 type list.
     const item = schema.properties.invoices.items;
     expect(schema.required).toEqual(Object.keys(schema.properties));
-    expect(item.required).toEqual(Object.keys(item.properties));
+    // payee_is_person (SPEC-people §1) is the one optional field, so Readings stored before it still parse.
+    expect(item.required).toEqual(Object.keys(item.properties).filter((k) => k !== "payee_is_person"));
     expect(schema.additionalProperties).toBe(false);
     expect(item.additionalProperties).toBe(false);
     expect(item.properties.vendor_gstin.type).toEqual(["string", "null"]);
