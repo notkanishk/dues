@@ -19,7 +19,7 @@ const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): R
   expense: e,
   home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: toCheck.map((billId) => ({ billId, expenseId: "e-1" })) } as never,
   funds: [{ id: "f-1", name: "Makerspace" }] as never,
-  prompt: { funds: [{ id: "f-1", name: "Makerspace", chip: "Makerspace · Advance" }], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null } as never,
+  prompt: { funds: [{ id: "f-1", name: "Makerspace", chip: "Makerspace · Advance" }], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, paymentMethods: [] } as never,
   purposes: [],
   methods: [],
   ...more,

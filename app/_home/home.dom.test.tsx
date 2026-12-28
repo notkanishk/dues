@@ -41,7 +41,7 @@ const raw = (items: Item[] = [], notices: NoticeRead[] = [], prompt: Partial<Raw
   notices,
   home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] },
   advances: [],
-  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, ...prompt } as unknown as Raw["prompt"],
+  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, paymentMethods: [], ...prompt } as unknown as Raw["prompt"],
   expenses: new Map(),
   claims: new Map(),
 });
@@ -307,6 +307,40 @@ describe("saving a sheet", () => {
     queue.push(preview([], "fp-0"), done());
     await press(await open("nobill", homeView(raw([], [], elsewhere))));
     expect(calls[0].command).toMatchObject({ purposeId: null, paymentMethodId: "m-1" });
+  });
+});
+
+describe("Paid with on the sheet (settings spec 28 Dec, section 8)", () => {
+  it("offers the person's own methods after Claim from, Cash chosen first, and sends the one chosen; none, no choice", async () => {
+    const methods = { paymentMethods: [{ id: "m-1", label: "Cash" }, { id: "m-2", label: "HDFC card" }], preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    const host = await mount(<PaymentSheet mode="pay" s={homeView(raw([], [], methods)).sheet} opener={null} onClose={() => {}} />);
+    const labels = [...host.querySelectorAll(".lbl")].map((l) => l.textContent);
+    expect(labels.slice(-2)).toEqual([W.FIELD.fund, W.FIELD.paidWith]);
+    const card = host.querySelector<HTMLInputElement>('input[name="method"][value="m-2"]')!;
+    expect(host.querySelector<HTMLInputElement>('input[name="method"]:checked')?.value).toBe("m-1");
+    await run(async () => void card.click());
+    await run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(host.querySelector("#amt"), "260");
+      host.querySelector("#amt")!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    queue.push(preview([], "fp-0"), done());
+    await click(button(host, W.ADD_PAYMENT)!);
+    await run(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    expect(calls[0]!.command).toMatchObject({ paymentMethodId: "m-2" });
+    const none = await mount(<PaymentSheet mode="pay" s={homeView(raw()).sheet} opener={null} onClose={() => {}} />);
+    expect(none.querySelector('input[name="method"]')).toBeNull();
+  });
+});
+
+describe("Paid with in a kept draft (brief r2 item 7)", () => {
+  it("a draft whose method was stopped since starts from the one new payments start with", async () => {
+    const both = { paymentMethods: [{ id: "m-1", label: "Cash" }, { id: "m-2", label: "HDFC card" }], preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    const host = await mount(<PaymentSheet mode="nobill" s={homeView(raw([], [], both)).sheet} opener={null} onClose={() => {}} />);
+    await run(async () => void host.querySelector<HTMLInputElement>('input[name="method"][value="m-2"]')!.click());
+    // HDFC card stopped in Settings; the sheet opens again with the draft kept
+    const cashOnly = { paymentMethods: [{ id: "m-1", label: "Cash" }], preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    const again = await mount(<PaymentSheet mode="nobill" s={homeView(raw([], [], cashOnly)).sheet} opener={null} onClose={() => {}} />);
+    expect(again.querySelector<HTMLInputElement>('input[name="method"]:checked')?.value).toBe("m-1");
   });
 });
 

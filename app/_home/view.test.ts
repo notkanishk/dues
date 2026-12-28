@@ -17,7 +17,7 @@ const raw = (items: Item[] = [], more: Partial<Raw> = {}): Raw => ({
   notices: [],
   home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] },
   advances: [{ fundId: "f-1", name: "Makerspace", total: rs(50000), left: rs(6800), state: "amber" }],
-  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null } as unknown as Raw["prompt"],
+  prompt: { funds: [fund], purposes: [], preselectedFundId: "f-1", preselectedPurposeId: null, preselectedPaymentMethodId: null, paymentMethods: [] } as unknown as Raw["prompt"],
   expenses: new Map([
     ["e-1", expense("e-1", "E-1")],
     ["e-2", expense("e-2", "E-2")],
@@ -374,5 +374,22 @@ describe("Advance and lists", () => {
   it("15: the tube's boundaries match the board at 350 for the amber day", () => {
     expect(bounds(350, { left: 6800, waiting: 9170, ready: 9185, sent: 24845 })).toEqual([0, 48, 112, 176, 350]);
     expect(segments(bounds(350, { left: 50000, waiting: 0, ready: 0, sent: 0 }), 8, false).map((s) => s.cls)).toEqual(["lit", "em"]);
+  });
+});
+
+describe("Finish your details (settings spec 28 Dec, section 7)", () => {
+  const blank = { fullName: "Kim Possible", employeeCode: "", designation: " " };
+  it("shows one row with the fields the claim form still needs, opening Settings, counted; none once the profile is complete", () => {
+    const v = homeView(raw([], { profile: blank }));
+    const row = v.needs.find((r) => r.key === "profile");
+    expect(row && { group: row.group, glyph: row.glyph, title: row.title, text: W.plain(row.text), href: row.href }).toEqual({
+      group: "fix",
+      glyph: "file",
+      title: "Finish your details",
+      text: "Your claim form needs your employee code and designation.",
+      href: "/settings#you",
+    });
+    expect(needsCount(v.needs)).toBe(1);
+    expect(homeView(raw([], { profile: { ...blank, employeeCode: "KP-7", designation: "Cheerleader" } })).needs).toEqual([]);
   });
 });

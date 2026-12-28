@@ -6,6 +6,7 @@ import { minus, type Money, sum } from "@/src/money/money";
 import { fileNow, readyFigures, toCheckBills } from "@/src/books/reminders";
 import type { Parts } from "./tube";
 import * as W from "./words";
+import * as SW from "../settings/words";
 
 export type Books = ReturnType<typeof createBooks>;
 type Ok<T> = Extract<Awaited<T>, { ok: true }>;
@@ -50,8 +51,8 @@ export type HomeView = {
   readonly ready: readonly ReadyRow[];
   readonly sent: readonly SentRow[];
   /** purpose: the preselected Purpose and its Fund (sent only while that Fund is chosen); paymentMethodId: the person's
-   * default method (their own "Cash"), or none. */
-  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: { readonly id: string; readonly fundId: string } | null; readonly paymentMethodId: string | null; readonly today: string };
+   * default method (their own "Cash"), or none; methods: their own, alphabetical, for "Paid with" (settings spec 28 Dec). */
+  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: { readonly id: string; readonly fundId: string } | null; readonly paymentMethodId: string | null; readonly methods: readonly { readonly id: string; readonly chip: string }[]; readonly today: string };
 };
 
 export type Raw = {
@@ -64,6 +65,8 @@ export type Raw = {
   readonly prompt: PromptRead;
   readonly expenses: ReadonlyMap<string, ExpenseRead>;
   readonly claims: ReadonlyMap<string, ClaimRead>;
+  /** The claim form's fields as the person left them ("" when blank), for Finish your details. */
+  readonly profile?: Parameters<typeof SW.missing>[0];
 };
 
 export const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -142,6 +145,7 @@ export function homeView(raw: Raw): HomeView {
   const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
 
   const toCheck = toCheckBills(raw.home).length;
+  const profileLeft = raw.profile ? SW.missing(raw.profile) : "";
   const needs = raw.items
     .flatMap((i): (NeedRow & { days: number })[] => {
       const row = (key: string, group: Group, glyph: Glyph, w: { title: string; text: W.Line }, more: Partial<NeedRow> = {}, d = 0) => [{ key: `${i.rule}:${key}`, group, days: d, glyph, title: w.title, text: w.text, answers: [], ...more }];
@@ -226,6 +230,8 @@ export function homeView(raw: Raw): HomeView {
     })
     // Check N bills (spec Q3): bill review's list, every bill to check (one definition); each Ready row's "to check" is among them.
     .concat(toCheck ? [{ key: "check_bills", group: "fix" as const, days: 0, glyph: "file" as const, ...W.NEED.checkBills(toCheck), answers: [], href: "/bills/review" }] : [])
+    // Finish your details (settings spec 28 Dec): while a field the claim form prints is blank; nothing stored.
+    .concat(profileLeft ? [{ key: "profile", group: "fix" as const, days: 0, glyph: "file" as const, title: SW.NUDGE.title, text: SW.NUDGE.text(profileLeft), answers: [], href: "/settings#you" }] : [])
     .map((r, n) => ({ r, n }))
     .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
     .map(({ r: { days: _d, ...r } }) => r);
@@ -322,6 +328,7 @@ export function homeView(raw: Raw): HomeView {
       fundId: raw.prompt.preselectedFundId,
       purpose: preselected ? { id: preselected.id, fundId: preselected.fundId } : null,
       paymentMethodId: raw.prompt.preselectedPaymentMethodId,
+      methods: raw.prompt.paymentMethods.map((m) => ({ id: m.id, chip: m.label })),
       today: raw.today,
     },
   };

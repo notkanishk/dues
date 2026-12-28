@@ -8,7 +8,7 @@ import { db } from "@/src/db";
 import { enqueueTo } from "@/src/reactions/paperless";
 import { readExpenses } from "./act";
 import { sum } from "@/src/money/money";
-import { type Books, type ClaimRead, expenseIdsFor, type HomeView, homeView } from "./view";
+import { type Books, type ClaimRead, expenseIdsFor, type HomeView, homeView, type Raw } from "./view";
 
 /** Home's Books: commands write their follow-up jobs to the real queue, as an admin's action does. */
 export const homeBooks = () => createBooks({ db, now: () => new Date(), enqueue: async (tx, job) => enqueueTo(await webBoss())(tx, job) });
@@ -31,7 +31,7 @@ export async function loadHome(actor: Actor, now = new Date()): Promise<HomeView
 }
 
 /** Home's reads through any Books (the tests' own, with no sign-in), for a person's name and zone. */
-export async function readHome(books: Books, actor: Actor, profile: { readonly name: string; readonly timeZone: string }, now: Date): Promise<HomeView> {
+export async function readHome(books: Books, actor: Actor, profile: { readonly name: string; readonly timeZone: string } & NonNullable<Raw["profile"]>, now: Date): Promise<HomeView> {
   const [items, notices, home, advances, prompt] = await Promise.all([books.items(actor, now, "own"), books.notices(actor), books.home(actor, "own"), books.advances(actor), books.prompt(actor)]).then(
     ([i, n, h, a, p]) => [must(i).items, must(n).notices, must(h), must(a).advances, must(p)] as const,
   );
@@ -43,5 +43,6 @@ export async function readHome(books: Books, actor: Actor, profile: { readonly n
     ),
   );
   const { ok: _ok, ...lists } = home;
-  return homeView({ name: profile.name, today: todayIn(profile.timeZone, now), items, notices, home: lists, advances, prompt, expenses, claims });
+  const { fullName, employeeCode, designation } = profile;
+  return homeView({ name: profile.name, today: todayIn(profile.timeZone, now), items, notices, home: lists, advances, prompt, expenses, claims, ...(fullName !== undefined && { profile: { fullName, employeeCode, designation } }) });
 }

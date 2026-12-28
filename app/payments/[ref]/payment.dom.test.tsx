@@ -808,7 +808,7 @@ describe("Add the bill (owner P2 = A)", () => {
 describe("the parts list keeps the Details rows' rhythm", () => {
   const css = readFileSync(join(process.cwd(), "app/payments/[ref]/payment.css"), "utf8");
   it("every part row, wrapped or not, has a Details row's padding, and the list adds none around them", () => {
-    const row = /\.pay \.dr \{[^}]*?padding: (\d+px) 16px/.exec(css)![1];
+    const row = /:is\(\.pay, \.set\) \.dr \{[^}]*?padding: (\d+px) 16px/.exec(css)![1]; // the Details row, shared with Settings
     expect(css).toContain(`.pay .dr.pgo { flex-direction: column; align-items: stretch; gap: 4px; padding-block: 0; }`);
     expect(css).toMatch(new RegExp(`\\.pay \\.pgo \\.pgr \\{[^}]*padding: ${row} 0;`));
     expect(css).not.toMatch(/\[data-own\] \.pgr \{[^}]*padding/);
