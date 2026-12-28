@@ -338,8 +338,9 @@ describe("The kind answer on other payments (fix round 1, 4)", () => {
   });
 });
 
-// Aliases (SPEC-people §3; bill-matching "Confirmed matches teach payee aliases"): per Claimant, payee → shop, learned only
-// by Confirm, Move on a Check, or Home's Move, and only when the payee is not the shop. Matching reads it as the shop.
+// Aliases (SPEC-people §3; bill-matching "Confirmed matches teach payee aliases"): per Claimant, payee → one shop, learned
+// only from an answer to a Check, and only when the payee is not the shop; a second shop makes it none, never again.
+// Matching reads it as the shop's name, never as a tie-break.
 describe("Aliases (3.8b)", () => {
   const gateway = () => `GatewayPay Merchant ${tag()}`;
   /** A shop payment Mickey typed, paid to payee on paidOn. */
@@ -390,7 +391,7 @@ describe("Aliases (3.8b)", () => {
     expect(learned(done.events)).toEqual([{ type: "PayeeAliasLearned", expenseId: far, payee, shop: "Sample Tools" }]);
   });
 
-  it("Home's Move learns it for the payment it moves to", async () => {
+  it("Home's Move answers no Check, so learns nothing", async () => {
     const mickey = await named(`Mickey ${tag()}`);
     const payee = gateway();
     const paise = 43_000 + randomInt(1000);
@@ -399,7 +400,7 @@ describe("Aliases (3.8b)", () => {
     const attached = (await invoice(mickey, paise)).find((e) => e.type === "AutoAttached");
     if (attached?.type !== "AutoAttached") throw new Error("expected an auto-attach");
     const done = ok(await books.execute(mickey, { type: "MoveAttach", billId: attached.billId, toExpenseId: other }));
-    expect(learned(done.events)).toEqual([{ type: "PayeeAliasLearned", expenseId: other, payee, shop: "Sample Tools" }]);
+    expect(learned(done.events)).toEqual([]);
   });
 
   it("is not learned when the payee is the shop, nor again once known", async () => {
@@ -408,25 +409,54 @@ describe("Aliases (3.8b)", () => {
     expect(learned(ok(await books.execute(mickey, { type: "ConfirmMatch", billId: same.billId })).events)).toEqual([]);
     const payee = gateway();
     ok(await books.execute(mickey, { type: "ConfirmMatch", billId: (await checked(mickey, payee, 45_000 + randomInt(1000))).billId }));
-    const again = await checked(mickey, payee.toLowerCase(), 46_000 + randomInt(1000)).catch(() => null);
-    // Known now, a later invoice from the shop goes to the payee's payment with no Check: nothing to confirm, nothing learned.
-    expect(again).toBeNull();
+    const again = await checked(mickey, payee.toLowerCase(), 46_000 + randomInt(1000));
+    expect(learned(ok(await books.execute(mickey, { type: "ConfirmMatch", billId: again.billId })).events)).toEqual([]);
   });
 
-  it("matching reads it as the shop: a later Sample Tools invoice attaches to the gateway's payment, no Check; each Claimant's own", async () => {
+  it("Close's move answers a Check with the aliases loaded: another shop for a known payee makes it none, not a new one", async () => {
+    const mickey = await named(`Mickey ${tag()}`);
+    const payee = gateway();
+    ok(await books.execute(mickey, { type: "ConfirmMatch", billId: (await checked(mickey, payee, 52_000 + randomInt(1000))).billId }));
+    const paise = 53_000 + randomInt(1000);
+    const far = await paid(mickey, payee, paise, "2026-11-15");
+    const near = await paid(mickey, `Duckburg Components ${tag()}`, paise, "2026-11-20");
+    const raised = (await invoice(mickey, paise, "Courage Hardware")).find((e) => e.type === "CheckRaised");
+    if (raised?.type !== "CheckRaised") throw new Error("expected a Check");
+    expect(raised.expenseId).toBe(near);
+    const done = ok(await books.execute(mickey, { type: "CloseExpense", expenseId: near, reason: "duplicate", refunds: {}, bills: { [raised.billId]: { choice: "move", toExpenseId: far } } }));
+    expect(learned(done.events)).toEqual([{ type: "PayeeAliasLearned", expenseId: far, payee, shop: "" }]);
+  });
+
+  it("a later answer naming another shop for the payee makes it none, never again", async () => {
+    const mickey = await named(`Mickey ${tag()}`);
+    const payee = gateway();
+    ok(await books.execute(mickey, { type: "ConfirmMatch", billId: (await checked(mickey, payee, 49_000 + randomInt(1000))).billId }));
+    const other = async (paise: number, shop: string) => {
+      const near = await paid(mickey, payee, paise, "2026-11-20");
+      await paid(mickey, `Duckburg Components ${tag()}`, paise, "2026-11-15");
+      const raised = (await invoice(mickey, paise, shop)).find((e) => e.type === "CheckRaised");
+      if (raised?.type !== "CheckRaised") throw new Error("expected a Check");
+      return { near, billId: raised.billId };
+    };
+    const second = await other(50_000 + randomInt(1000), "Courage Hardware");
+    const done = ok(await books.execute(mickey, { type: "ConfirmMatch", billId: second.billId }));
+    expect(learned(done.events)).toEqual([{ type: "PayeeAliasLearned", expenseId: second.near, payee, shop: "" }]);
+    // Neither shop again: a third answer learns nothing, and matching no longer ranks the payee as Sample Tools.
+    expect(learned(ok(await books.execute(mickey, { type: "ConfirmMatch", billId: (await other(51_000 + randomInt(1000), "Sample Tools")).billId })).events)).toEqual([]);
+  });
+
+  it("matching reads it as the shop: the gateway's payment comes first, yet two fitting payments still raise a Check; each Claimant's own", async () => {
     const [mickey, minnie] = [await named(`Mickey ${tag()}`), await named(`Minnie ${tag()}`)];
     const payee = gateway();
     ok(await books.execute(mickey, { type: "ConfirmMatch", billId: (await checked(mickey, payee, 47_000 + randomInt(1000))).billId }));
     const paise = 48_000 + randomInt(1000);
     const mine = await paid(mickey, payee, paise, "2026-11-15");
     await paid(mickey, `Duckburg Components ${tag()}`, paise, "2026-11-20");
-    const events = await invoice(mickey, paise);
-    expect(events.some((e) => e.type === "CheckRaised")).toBe(false);
-    expect(events).toContainEqual(expect.objectContaining({ type: "BillDocumentAttached", expenseId: mine }));
-    // Minnie never confirmed it: hers still raises a Check.
+    expect(await invoice(mickey, paise)).toContainEqual(expect.objectContaining({ type: "CheckRaised", expenseId: mine }));
+    // Minnie never confirmed it: the nearer payment comes first.
     await paid(minnie, payee, paise, "2026-11-15");
-    await paid(minnie, `Duckburg Components ${tag()}`, paise, "2026-11-20");
-    expect((await invoice(minnie, paise)).some((e) => e.type === "CheckRaised")).toBe(true);
+    const nearer = await paid(minnie, `Duckburg Components ${tag()}`, paise, "2026-11-20");
+    expect(await invoice(minnie, paise)).toContainEqual(expect.objectContaining({ type: "CheckRaised", expenseId: nearer }));
   });
 });
 

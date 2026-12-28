@@ -2217,12 +2217,11 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "payee_aliases_claimant_id_payee_shop_pk": {
-          "name": "payee_aliases_claimant_id_payee_shop_pk",
+        "payee_aliases_claimant_id_payee_pk": {
+          "name": "payee_aliases_claimant_id_payee_pk",
           "columns": [
             "claimant_id",
-            "payee",
-            "shop"
+            "payee"
           ]
         }
       },

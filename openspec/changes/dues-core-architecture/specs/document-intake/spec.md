@@ -92,6 +92,11 @@ The system SHALL log an Expense immediately, open and not draft, for each paymen
 - **WHEN** an order confirmation matches no payment, or the payment that fits already has another order number
 - **THEN** nothing is logged, the document stays in paperless's Inbox, and an admin is told no payment matches it
 - **AND** (owner Q4, open: whether it should log a new online payment instead)
+- **AND** an Expense logged from an invoice with no payment yet is no payment: its later screenshot completes it, one payment
+
+#### Scenario: Order confirmation two payments fit
+- **WHEN** two payments fit an order confirmation equally
+- **THEN** nothing is logged, and an admin is told two payments fit it, never which one Dues guessed
 
 #### Scenario: Method unmatched
 - **WHEN** no Payment method hint matches

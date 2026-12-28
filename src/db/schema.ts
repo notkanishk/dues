@@ -649,8 +649,9 @@ export const payeeKinds = pgTable(
   (t) => [primaryKey({ columns: [t.claimantId, t.payee] }), check("payee_kinds_kind", sql`${t.kind} in ('online', 'shop', 'service', 'payback')`)],
 );
 
-// Aliases (SPEC-people §3; bill-matching "Confirmed matches teach payee aliases"): per Claimant, a payee (payeeKey) has stood
-// for this shop. Written only by PayeeAliasLearned (Confirm, Move on a Check, Home's Move); Matching reads it as the shop.
+// Aliases (SPEC-people §3; bill-matching "Confirmed matches teach payee aliases"): per Claimant, the one shop a payee
+// (payeeKey) stands for; shop "": answers named two shops, so none, never again. Written only by PayeeAliasLearned (an
+// answer to a Check); Matching reads it as the shop's name.
 export const payeeAliases = pgTable(
   "payee_aliases",
   {
@@ -658,7 +659,7 @@ export const payeeAliases = pgTable(
     payee: text("payee").notNull(),
     shop: text("shop").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.claimantId, t.payee, t.shop] })],
+  (t) => [primaryKey({ columns: [t.claimantId, t.payee] })],
 );
 
 // Server-side sessions (ADR 0010): the cookie holds a random token, this table only its SHA-256 (hex). Roles are read

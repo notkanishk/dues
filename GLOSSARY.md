@@ -25,11 +25,11 @@ What a Claimant said a payee is: a shop, an online order, a service, or someone 
 _Avoid_: Payee type, category
 
 **Alias**:
-A Claimant's own note that a payee stands for a shop, such as a payment gateway's name for the shop paid through it. Learned only when the Claimant confirms a Check, moves a bill a Check offered, or moves an automatically attached bill, and the payee is not that shop; said as "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools." Matching then counts the payee as the shop.
+A Claimant's own note that a payee stands for one shop, such as a payment gateway's name for the shop paid through it. Learned only from an answer to a Check (Confirm, or a move the Check offered), and only when the payee is not that shop; said as "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools." A later answer naming another shop for the same payee leaves it with no Alias, for good. Matching then counts the payee as the shop's name, never as a reason to pick one of two payments that fit.
 _Avoid_: Mapping, nickname
 
 **Order confirmation**:
-A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (amount within ₹1, within 10 days, the shop or its Alias; or its order number), filling the order number if none is set; never a Bill. One that matches no payment is not added.
+A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (amount within ₹1, within 10 days, the shop or its Alias; or its order number), filling the order number if none is set; never a Bill, and never an Expense logged from an invoice with no payment yet. One that matches no payment, or two, is not added.
 _Avoid_: Order receipt, invoice
 
 **Owner**:

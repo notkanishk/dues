@@ -334,13 +334,13 @@ async function peopleOf(tx: NodePgDatabase | Tx, claimantId: string | undefined)
   const kinds = claimantId ? await tx.select().from(payeeKinds).where(eq(payeeKinds.claimantId, claimantId)) : [];
   return { persons: list, kinds: Object.fromEntries(kinds.map((k) => [k.payee, k.kind as PayeeKind])) };
 }
-/** The shops each of this Claimant's payees has stood for (SPEC-people §3), by payeeKey. */
+/** The shop each of this Claimant's payees stands for (SPEC-people §3), by payeeKey. */
 async function aliasesOf(tx: NodePgDatabase | Tx, claimantId: string): Promise<Aliases> {
   const rows = await tx.select({ payee: payeeAliases.payee, shop: payeeAliases.shop }).from(payeeAliases).where(eq(payeeAliases.claimantId, claimantId));
-  return Object.fromEntries(Map.groupBy(rows, (r) => r.payee).entries().map(([payee, list]) => [payee, list.map((r) => r.shop)]));
+  return Object.fromEntries(rows.map((r) => [r.payee, r.shop]));
 }
-/** The commands that learn an alias (aliasLearned): the Bill's Claimant's aliases load with them. */
-const LEARNS = new Set<Command["type"]>(["ConfirmMatch", "MoveBill", "MoveAttach"]);
+/** The commands that can answer a Check, so learn an alias (aliasLearned): the named Bill's or Expense's Claimant's aliases load with them. */
+const LEARNS = new Set<Command["type"]>(["ConfirmMatch", "MoveBill", "CloseExpense", "AnswerMerge", "UndoDeleteExpense"]);
 const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "AnswerPaybackLink"]);
 
 // How many new rows each command may create, which Expenses it names, and which Claims it names.
@@ -781,7 +781,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // passed over for its Expenses' Bills.
   const passedOver = await passedOverOf(tx, Object.keys(expenses));
   const pointedAt = TAKES_ROWS.has(command.type) ? await pointedAtOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id))) : undefined;
-  const learner = LEARNS.has(command.type) && "billId" in command ? Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId : undefined;
+  const learner = !LEARNS.has(command.type) ? undefined : "billId" in command ? Object.values(expenses).find((e) => e.bills.some((b) => b.id === command.billId))?.claimantId : "expenseId" in command ? own(expenses, command.expenseId)?.claimantId : undefined;
   const aliases = learner ? await aliasesOf(tx, learner) : undefined;
   return { ...(aliases && { aliases }), newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(saidDifferent !== undefined && { saidDifferent }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(people && { people }), ...(peers && { peers }), ...(holders && { holders }), ...(passedOver?.length && { passedOver }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
@@ -1475,8 +1475,9 @@ export type HandoverReason = "handover_refused" | "handover_no_user" | "handover
 const OWNER_REASONS: readonly ParkedReason[] = ["no_owner", "owner_no_email", "unknown_owner", "owner_email_shared"];
 const HANDOVER_REASONS: readonly HandoverReason[] = ["handover_refused", "handover_no_user", "handover_email_shared", "handover_failed"];
 
-/** LogDocument's refusal of an order confirmation that matches no payment (core.ts orderConfirmation), as Intake stores it. */
+/** LogDocument's refusals of an order confirmation that matches no payment, or two (core.ts orderConfirmation), as Intake stores them. */
 const NO_PAYMENT = "not_found: order";
+const TWO_PAYMENTS = "blocked_check: order";
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
  * again, by the admin's Send again on this note (Everyone) or the same root command on the Dues host (scripts/intake-resend.ts,
@@ -1496,7 +1497,7 @@ const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, $
  * always"): what is true now, and what fixes it and who acts, or that nothing is needed. Never the code. Keyed by the
  * stored codes, so a code renamed in DocumentReason fails the typecheck here.
  */
-const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | typeof NO_PAYMENT | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | typeof NO_PAYMENT | typeof TWO_PAYMENTS | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
   // Each fix ends in the resend, which takes it in once its owner is the person (a resend while Dues owns it changes nothing).
   handover_refused: (id, name) =>
     `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${RESEND}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
@@ -1521,6 +1522,8 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" 
   // An order confirmation is only ever Payment proof (SPEC-people §4); one matching no payment logs none (owner Q4 open).
   [NO_PAYMENT]: (id, name) =>
     `It is an order confirmation, and no payment of ${name ? `${name}'s` : "its owner's"} matches it (amount, date and shop, or its order number), so Dues didn't add it. Once its payment is in Dues, ${RESEND}.`,
+  [TWO_PAYMENTS]: (id, name) =>
+    `It is an order confirmation, and two payments of ${name ? `${name}'s` : "its owner's"} fit it (amount, date and shop), so Dues didn't guess which and didn't add it. Once one of them has its order number, ${RESEND}.`,
   paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${RESEND}.`,
   // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>
@@ -1739,7 +1742,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "PayeeAliasLearned": {
       const claimantId = (await tx.select({ id: expenses.claimantId }).from(expenses).where(eq(expenses.id, event.expenseId)))[0]!.id;
-      await tx.insert(payeeAliases).values({ claimantId, payee: payeeKey(event.payee), shop: event.shop }).onConflictDoNothing();
+      await tx.insert(payeeAliases).values({ claimantId, payee: payeeKey(event.payee), shop: event.shop }).onConflictDoUpdate({ target: [payeeAliases.claimantId, payeeAliases.payee], set: { shop: event.shop } });
       return;
     }
     case "PayeeKindSet": {

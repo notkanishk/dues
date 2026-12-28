@@ -365,7 +365,7 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "PersonAdded": return [`${e.name} ${t(tense, "joins", "joined")} the names everyone can pick.`];
     case "PersonLinked": return [`From now on, Dues knows ${e.name} is you.`];
     case "PayeeKindSet": return [`From now on, Dues treats payments to ${e.payee} as ${KIND_AS[e.kind]}.`];
-    case "PayeeAliasLearned": return [`From now on, Dues treats ${e.payee} as ${e.shop}.`]; // SPEC-people §3
+    case "PayeeAliasLearned": return e.shop ? [`From now on, Dues treats ${e.payee} as ${e.shop}.`] : null; // SPEC-people §3; none from now on: nothing to say
     case "ExpenseCorrected": {
       if (!e.changes.kind && !e.changes.payback) return null; // the sheet's own correction
       // another payment to the payee taking the answer (fix round 1, 4): by reference, with what changes, its Orderer too

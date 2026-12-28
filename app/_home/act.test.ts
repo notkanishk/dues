@@ -430,11 +430,11 @@ describe("Move on the invoice-added notice", () => {
     const move = { type: "MoveAttach", billId, toExpenseId: to };
     const p = await act(books, mickey, move);
     if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
-    expect(p.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moves from ${fromRef} to ${toRef}.`, `${fromRef} waits for ₹2,100.00 more.`, `${toRef} gets order number ORD-88.`, "From now on, Dues treats Duckburg Components as Sample Tools.", "There's no Undo for this."]);
+    expect(p.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moves from ${fromRef} to ${toRef}.`, `${fromRef} waits for ₹2,100.00 more.`, `${toRef} gets order number ORD-88.`, "There's no Undo for this."]);
     expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]); // the preview changed nothing
     const done = await act(books, mickey, move, p.fingerprint, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
-    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, "From now on, Dues treats Duckburg Components as Sample Tools.", `To move it back, use Move bill on ${toRef}.`]);
+    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, `To move it back, use Move bill on ${toRef}.`]);
     expect(await waiting(mickey, from)).toEqual([[487_000, "expected"]]);
     // MoveBill back is no exact reverse (the other payment kept with no bill, the auto-attach record lost): no Undo
     expect(done.undo).toBeNull();

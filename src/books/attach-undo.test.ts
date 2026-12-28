@@ -247,7 +247,6 @@ describe("MoveAttach (3.6b)", () => {
       { type: "BillWithdrawn", billId, expenseId: order.expenseId, amount: rupees(210000) },
       { type: "ExpectedBillIncreased", billId: order.billId, expenseId: order.expenseId, amount: rupees(487000) },
       expect.objectContaining({ type: "BillAdded", billId: extra, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000), fulfilledOn: "2026-11-21" }),
-      { type: "PayeeAliasLearned", expenseId: other.expenseId, payee: "Duckburg Components", shop: "Sample Tools" }, // SPEC-people §3
     ]);
     expect(extra).not.toBe(other.billId);
     expect(await billRow(other.billId)).toMatchObject({ paperlessId: null, amountPaise: 150000 }); // still waiting for its own invoice
@@ -271,8 +270,6 @@ describe("MoveAttach (3.6b)", () => {
       { type: "OrderRefCleared", expenseId: order.expenseId, orderRef: "ORD-88" },
       expect.objectContaining({ type: "BillDocumentAttached", billId: other.billId, expenseId: other.expenseId, paperlessId: id, amount: rupees(210000), fulfilledOn: "2026-11-19" }),
       { type: "OrderRefSaved", expenseId: other.expenseId, orderRef: "ORD-88" },
-      // Home's Move teaches the payee it lands on (SPEC-people §3)
-      { type: "PayeeAliasLearned", expenseId: other.expenseId, payee: "Duckburg Components", shop: "Sample Tools" },
     ]);
     expect((await db.select().from(expenses).where(eq(expenses.id, other.expenseId)))[0]!.orderRef).toBe("ORD-88");
   });
