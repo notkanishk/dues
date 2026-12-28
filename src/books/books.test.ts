@@ -1328,6 +1328,8 @@ describe("Authorization at the Actor Seam", () => {
     KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
     UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
     AnswerSamePayment: { type: "AnswerSamePayment", expenseId: t.askerId ?? t.expenseId, answer: "different" },
+    // No merge is offered on these Expenses: refused as invalid_transition, after its owner's checks.
+    AnswerMerge: { type: "AnswerMerge", expenseId: t.expenseId, answer: "separate" },
     // The other Order, which no Claim holds: Delete is accepted there, and its Undo right after.
     DeleteExpense: { type: "DeleteExpense", expenseId: otherExpenseId },
     UndoDeleteExpense: { type: "UndoDeleteExpense", expenseId: otherExpenseId },

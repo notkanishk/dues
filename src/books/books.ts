@@ -268,6 +268,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       duplicateKeptPaid: money(row.duplicateKeptPaise, row.currency),
       duplicateMoved: row.duplicateMoved,
       samePaymentAs: row.samePaymentAs,
+      mergeWith: row.mergeWith,
       deleted: row.deletedAt !== null,
       byMoveOf: row.removedByMoveOf,
       ...(row.source === "document" && { source: "document" as const }),
@@ -432,6 +433,14 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
       const closed = await tx.select({ id: expenses.id }).from(expenses).where(inArray(expenses.duplicateOf, named));
       return [0, [...named, ...closed.map((r) => r.id)]];
     }
+    case "AnswerMerge": {
+      // The payment and the invoice-only Expenses offered with it, each under its owner's lock; each move may take a new id
+      // for a Fund's new draft, as MoveBill's.
+      if (!isUuid(command.expenseId)) return [0, []];
+      const [payment] = await tx.select({ with: expenses.mergeWith }).from(expenses).where(eq(expenses.id, command.expenseId));
+      const offered = payment?.with ?? [];
+      return [offered.length, [command.expenseId, ...offered]];
+    }
     case "DeleteExpense": {
       // And any Expense closed as its duplicate: a Same thing kept it, which refuses the delete.
       if (!isUuid(command.expenseId)) return [0, []];
@@ -555,6 +564,8 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
       return closeMoves(command).map(([billId]) => billId);
     case "RecallClaim": // none, but its Fund's draft, if one was made since, joins it (C3)
       return [];
+    case "AnswerMerge": // the offered invoices' Bills, each moved here as MoveBill's
+      return (own(expenses, command.expenseId)?.mergeWith ?? []).flatMap((id) => own(expenses, id)?.bills.filter((b) => !b.cancelled).map((b) => b.id) ?? []);
     case "UndoDeleteExpense": { // the bill a Move took from it moves back, as MoveBill's (N8)
       const moved = expenses[command.expenseId]?.byMoveOf;
       return moved ? [moved] : null;
@@ -570,7 +581,7 @@ const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "UndoMarkAsPaybac
 // ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
 const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "AddPart", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
-const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
+const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "AnswerMerge", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
  * Slice.pointedAt for these Bills: each another row still points at, and by what (a Bill split off it or its leftover, a
  * document parked as the same file, a copy merged into it or paid back into it), so the core decides, never the database.
@@ -587,7 +598,7 @@ async function pointedAtOf(tx: NodePgDatabase | Tx, ids: readonly string[]): Pro
 /** The commands that read documents (loadExpenses withDocuments): an auto-attach's record, or Payment proofs that move. */
 // MoveBill: an Expense Intake made from the moved bill goes with it only while it holds no payment proof (owner N8).
 // AddPart and RemovePart: a part's screenshots move with it.
-const NEEDS_DOCUMENTS = new Set<Command["type"]>(["AddPart", "RemovePart", "UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "UndoDeleteExpense"]);
+const NEEDS_DOCUMENTS = new Set<Command["type"]>(["AddPart", "RemovePart", "UndoAttach", "MoveAttach", "AcknowledgeNotice", "AnswerSamePayment", "UndoKeepWhich", "DeleteExpense", "MoveBill", "AnswerMerge", "UndoDeleteExpense"]);
 
 async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice> {
   const [count, expenseIds, claimIds = [], picking] = await touches(tx, command);
@@ -1283,6 +1294,7 @@ function entityOf(event: Event): [Entity, string] {
     case "DuplicateReopened":
     case "OrderRefCleared":
     case "SamePaymentDeclined":
+    case "MergeAnswered":
     case "PartAdded":
     case "PartCorrected":
     case "PartRemoved":
@@ -1652,6 +1664,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         notes: event.notes,
         source: event.source,
         samePaymentAs: event.samePaymentAs ?? null,
+        mergeWith: event.mergeWith ? [...event.mergeWith] : null,
         createdAt: at,
       });
       return;
@@ -1723,6 +1736,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "SamePaymentDeclined":
       await tx.update(expenses).set({ samePaymentAs: null }).where(eq(expenses.id, event.expenseId));
+      return;
+    case "MergeAnswered":
+      await tx.update(expenses).set({ mergeWith: null }).where(eq(expenses.id, event.expenseId));
       return;
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone":
@@ -3070,6 +3086,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .orderBy(expenses.id);
       // A payment that became a part (AddPart from a payment): the one it is part of, by its number.
       const [partOf] = state.partOf ? await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, state.partOf)) : [];
+      // One Payment for several invoices offered here: those invoice-only Expenses, by number and amount, while still there.
+      const mergeWith = row.mergeWith?.length
+        ? (await db.select({ expenseId: expenses.id, reference: expenses.reference, paise: expenses.amountPaise, currency: expenses.currency }).from(expenses).where(and(inArray(expenses.id, row.mergeWith), eq(expenses.claimantId, row.claimantId), isNull(expenses.deletedAt))).orderBy(expenses.id)).map(({ paise, currency, ...m }) => ({ ...m, amount: money(paise, currency) }))
+        : [];
       await auditRead(actor, "expense", row); // after every other read: a read that throws records no look
       return {
         ok: true as const,
@@ -3098,6 +3118,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           upiRef: row.upiRef,
           notes: row.notes,
           duplicateNotes,
+          mergeWith,
           source: row.source,
           bills: billStates.map((b) => ({
             id: b.id,

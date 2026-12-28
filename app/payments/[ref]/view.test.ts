@@ -12,7 +12,7 @@ const bill = (id: string, more: Record<string, unknown> = {}) => ({ id, referenc
 /** Its one part, as the read gives it (partsOf): the whole Payment. */
 const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
-  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
+  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, mergeWith: [], bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
 const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): Raw => ({
   name: "Kim Possible",
   today: "2026-12-23",

@@ -176,7 +176,8 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
     if (busy) return;
     setBusy(true);
     setError(null);
-    const action = `${command.type}:${"billId" in command ? command.billId : "refundId" in command ? command.refundId : "partId" in command ? command.partId : ""}`;
+    // a merge's yes and no are two actions: a key reused for the other answer would be refused as a conflict
+    const action = `${command.type}:${"billId" in command ? command.billId : "refundId" in command ? command.refundId : "partId" in command ? command.partId : command.type === "AnswerMerge" ? command.answer : ""}`;
     const k = (keys.current[action] ??= key());
     let r: PayResult;
     try {
@@ -612,6 +613,24 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                 </div>
               ) : open === "refund" && main?.kind === "refund" ? (
                 <RefundBlock expected={main.amount} today={view.edit.today} busy={busy} onGo={(on, amount) => received(main.refundId, on, amount)} onCancel={close} />
+              ) : view.merge && !held && !open && !gone(HEAD) ? (
+                // "Paid for these together?": asked under the status until answered; its result is held in the head
+                <Question
+                  a={view.merge}
+                  at={HEAD}
+                  busy={busy}
+                  onAnswer={(c, el) => {
+                    opener.current = el;
+                    if (c.type !== "AnswerMerge") return;
+                    const title = c.answer === "merge" ? W.MERGE.done : W.MERGE.separateDone;
+                    run(c, view.merge!.title, (x) => {
+                      answer(HEAD); // off the page at once, never back while the page re-reads
+                      land({ title, lines: x.lines, undo: null, deleted: false });
+                      router.refresh();
+                    });
+                  }}
+                  onShare={() => {}}
+                />
               ) : null}
               {sending && <p className="sen">{W.ADD_BILL.sending}</p>}
               {error?.at === HEAD && <Err text={error.text} />}

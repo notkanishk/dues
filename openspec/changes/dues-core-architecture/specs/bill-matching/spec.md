@@ -348,7 +348,7 @@ The system SHALL keep working when the invoice arrives before the payment confir
 - **THEN** a merge is suggested and nothing is merged until the Claimant confirms
 
 ### Requirement: One Payment for several invoices
-The system SHALL suggest, but MUST NOT perform automatically, merging into one Expense when a payment equals the sum of two or three invoice-only Expenses from the same vendor within ±10 days, and each invoice MUST remain its own Bill and Claim line.
+The system SHALL suggest, but MUST NOT perform automatically, merging into one Expense when a payment equals the sum of two or three invoice-only Expenses from the same vendor within ±10 days, and each invoice MUST remain its own Bill and Claim line. The payment is logged as its own Expense, as any confirmation is, and the suggestion is asked on it ("Paid for these together?"). A yes uses up the payment's Bill still waiting for its document, then moves each invoice's Bill onto it as "Move to another payment" does, and each invoice-only Expense goes with its Bill; all or nothing, refused when any of them is no longer as suggested (gone, another Bill, a payment proof). A no clears the suggestion for good. Neither has an Undo, and the confirm step lists every change first.
 
 #### Scenario: Suggest the merge
 - **WHEN** a payment of ₹1,500.00 arrives and two same-vendor invoice-only Expenses of ₹900.00 and ₹600.00 exist within ±10 days
@@ -370,3 +370,8 @@ The system SHALL suggest, but MUST NOT perform automatically, merging into one E
 #### Scenario: Declined
 - **WHEN** the Claimant declines the suggestion
 - **THEN** the Expenses stay separate
+- **AND** the same set is never suggested again on that payment
+
+#### Scenario: One of them changed
+- **WHEN** one of the suggested invoice-only Expenses was deleted before the Claimant confirms
+- **THEN** nothing is merged and the Claimant is told one of those payments changed

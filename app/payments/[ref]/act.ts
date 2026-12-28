@@ -11,6 +11,7 @@ import { moneyWords, refundedOf } from "@/src/books/core";
 import type {
   Actor,
   AddPart,
+  AnswerMerge,
   CancelBill,
   ClaimRefundShortfall,
   CloseExpense,
@@ -65,6 +66,7 @@ export type PayCommand =
   | KeepWhich
   | MarkAsPayback
   | ResolveDuplicate
+  | AnswerMerge
   | PayUndo;
 /** said: the engine's refusal in the word sheet's words, where it has them. short: a refund just received short, whose shortfall the engine would take as a claim now. */
 export type PayResult =
@@ -105,6 +107,8 @@ const COMMAND = z.discriminatedUnion("type", [
   UNDO_KEEP_WHICH,
   z.object({ type: z.literal("ResolveDuplicate"), billId: id, otherId: id, as: z.literal("different") }).strict(),
   z.object({ type: z.literal("MarkAsPayback"), expenseId: id }).strict(),
+  // One payment for several bills (task 9.5): its yes or no, on the payment it is asked on
+  z.object({ type: z.literal("AnswerMerge"), expenseId: id, answer: z.enum(["merge", "separate"]) }).strict(),
   z.object({ type: z.literal("UndoMarkAsPayback"), expenseId: id }).strict(),
   z.object({ type: z.literal("SetBillShare"), billId: id, share: rupees.nullable() }).strict(),
   // Payment parts (owner P1, 28 Dec): typed (amount and day), or from a payment the person has (fromExpenseId alone)
@@ -150,6 +154,7 @@ const said = (command: PayCommand, ref: string, r: { reason: string; field?: str
   if (command.type === "SetBillShare" && r.detail === "shares_exceed_bill") return { ok: false, said: W.ASK.share.tooMuch };
   if (command.type === "SetBillShare" && r.field === "share") return { ok: false, said: W.ASK.share.bad };
   if (command.type === "ResolveDuplicate" && r.detail === "claimed") return { ok: false, said: W.ASK.duplicate.claimedNow };
+  if (command.type === "AnswerMerge" && r.detail === "changed") return { ok: false, said: W.MERGE.changed };
   return { ok: false };
 };
 
@@ -178,6 +183,7 @@ const ITSELF: Partial<Record<PayCommand["type"], readonly HW.ChangeEvent["type"]
   CloseExpense: ["ExpenseClosed"],
   UndoKeepWhich: HOME_ITSELF.UndoKeepWhich,
   UndoMarkAsPayback: ["PaybackMarkUndone"],
+  AnswerMerge: ["MergeAnswered"],
   // an Undo's own reversal runs at once; only what else it changes (a bill off the next claim) asks first
   UndoCloseOrder: ["RemainderWriteOffWithdrawn", "RefundWithdrawn", "BillWithdrawn", "ExpectedBillReopened"],
   UndoClaimRefundShortfall: ["BillWithdrawn"],
@@ -224,10 +230,12 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         return [W.PARTS.comesOff(e.amount, e.paidOn, past), ...(back ? [W.PARTS.ownAgain(refs.expense(e.toExpenseId!))] : e.toExpenseId ? [W.PARTS.ownNew(past)] : []), W.paidChange(e.paid.from, e.paid.to), ...short(e.paid)];
       }
       case "ExpenseDeleted":
+        if (command.type === "AnswerMerge") return [W.MERGE.gone(refs.expense(e.expenseId), e.byMoveOf ? refs.bill(e.byMoveOf) : null, past)];
         if (e.partOf) return [W.PARTS.becomes(refs.expense(e.expenseId), past)];
         if (command.type === "DeleteExpense" && e.parts?.length) return [W.PARTS.goWith(e.parts.length + 1, past)];
         break;
       case "BillCancelled":
+        if (command.type === "AnswerMerge" && e.expenseId === mine.id) return [W.MERGE.covered(past)];
         // the bill to come, before it is cancelled or (a retry, read after) once it is: no document, never arrived as a bill
         return mine.bills.some((b) => b.id === e.billId && (b.status === "expected" || (b.status === "cancelled" && b.kind === null))) ? [W.PART2.toComeCancelled(past)] : changeAt(command, events, i, refs, tense);
       case "RefundExpected": {
@@ -260,8 +268,8 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
       case "MarkedAsPayback":
         return [W.ASK.payback.marked(refs.expense(e.expenseId), past)];
       case "BillMoved":
-        // a move back here is Undo itself, said by its own result line
-        if (command.type === "MoveBill" && command.toExpenseId === mine.id) return [];
+        // a move back here is Undo itself, said by its own result line; a merge's, by the payment it leaves (ExpenseDeleted)
+        if ((command.type === "MoveBill" && command.toExpenseId === mine.id) || command.type === "AnswerMerge") return [];
         break;
       case "ExpenseRestored":
         if (command.type === "RemovePart") return []; // said by its PartRemoved line
@@ -335,7 +343,8 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   const fromId = command.type === "AddPart" && "fromExpenseId" in command ? command.fromExpenseId : command.type === "RemovePart" ? e.parts.find((p) => p.id === command.partId)?.fromExpenseId : null;
   const from = fromId ? await books.expense(actor, fromId, { withDeleted: true }) : null;
   const billGoes = command.type === "AddPart" && from?.ok && from.expense.bills.some((b) => b.status === "expected") ? from.expense.reference : null;
-  const word = wordOn(e, from?.ok ? { [from.expense.id]: from.expense.reference } : {});
+  // the payments a merge takes, by their numbers, named once they are gone too
+  const word = wordOn(e, { ...(from?.ok ? { [from.expense.id]: from.expense.reference } : {}), ...Object.fromEntries(e.mergeWith.map((m) => [m.expenseId, m.reference])) });
   const refund = "refundId" in command ? e.refunds.find((r) => r.id === command.refundId) : undefined;
   const after: Finish = {
     ref,
@@ -394,6 +403,8 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   // Different bills is remembered for good: its preview says so (no Undo). Which pair the person may answer, and who is
   // told, is the engine's (a claimed one is refused, owner P5a); the words read its events.
   if (command.type === "ResolveDuplicate") extra.push([W.ASK.duplicate.differentLine]);
+  // Keep them apart moves nothing: its preview says what it does instead. Neither answer has an Undo.
+  if (command.type === "AnswerMerge") extra.push(...(command.answer === "separate" ? [[W.MERGE.separateSaid]] : []), [HW.NO_UNDO]);
   if (billGoes) extra.push(W.PARTS.billGoes(billGoes, false));
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
   if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
@@ -504,6 +515,11 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     }
     case "ResolveDuplicate":
       return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], ...past, [HW.NOTHING]], undo: null };
+    // no Undo either way: a merge's moves have no exact reverse here, and "apart" is remembered for good
+    case "AnswerMerge":
+      return command.answer === "separate"
+        ? { ok: true, state: "done", lines: [[W.MERGE.separateSaid], ...past, [HW.NOTHING]], undo: null }
+        : { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
       const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId };
