@@ -23,6 +23,7 @@ import {
   moneyWords,
   NO_LINKS,
   claimView,
+  linesDigest,
   coverable,
   type ClaimStatus,
   type Slice,
@@ -4585,6 +4586,71 @@ describe("auto-attach Undo and Move", () => {
     const onto = run({ ...attached.after, candidates: undefined, newIds: [] }, { type: "ReviseExtraction", billId: "w-1", total: rupees(440000) } as Command, intake);
     expect(onto.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(47000) });
     expect(notices(Object.values(onto.after.expenses)).find((n) => n.billId === "w-1")!.changed).toEqual([{ billId: "n-1", amount: rupees(40000), change: "less", billIs: "claimed_without_bill" }]);
+  });
+  // The form mailed is the form sent (tasks 4.8m; design §6): AttachClaimForm stores the digest of the lines it was built
+  // from, and SubmitClaim refuses stale_form once the lines no longer give it.
+  describe("stale_form", () => {
+    const filed = () => {
+      const closed = run({ ...waitingParts(false), newIds: ["n-1"] }, { type: "CloseOrder", billId: "b-0", choice: "claim_without_bill" });
+      const draft = { ...closed.after, claims: { "c-1": { id: "c-1", claimantId: mickey.claimantId, fundId: "f-1", status: "draft" as const, name: "2026/December1" } } };
+      return run({ ...draft, newIds: [] }, { type: "AddBill", claimId: "c-1", billId: "n-1" } as Command).after;
+    };
+    const attach = (s: Slice) => run({ ...s, newIds: [] }, { type: "AttachClaimForm", claimId: "c-1", linesDigest: linesDigest(s, "c-1")! } as Command).after;
+    const submit = (s: Slice) => decide({ ...s, candidates: undefined, newIds: [] }, { type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-11-25" }, mickey, now);
+    it("a form attached, then sent with its lines unchanged: accepted", () => {
+      expect(submit(attach(filed())).ok).toBe(true);
+    });
+    it("a line changed after the form was attached (its What for): refused stale_form", () => {
+      const changed = run({ ...attach(filed()), newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", whatFor: "Flux" } as Command).after;
+      expect(submit(changed)).toEqual({ ok: false, reason: "stale_form" });
+    });
+    it("the ₹870.00 line claimed without a bill lowered automatically after the form was mailed (an invoice read again as ₹4,400.00): refused stale_form", () => {
+      const attached = invoiceOn({ ...attach(filed()), newIds: [] }, 400000, 41, ["x-1", "b-1"]);
+      const read = run({ ...attached.after, candidates: undefined, newIds: [] }, { type: "ReviseExtraction", billId: "w-1", total: rupees(440000) } as Command, intake);
+      expect(read.events).toContainEqual({ type: "ExpectedBillReduced", billId: "n-1", expenseId: "e-1", amount: rupees(47000) });
+      expect(submit(read.after)).toEqual({ ok: false, reason: "stale_form" });
+      expect(submit(attach(read.after)).ok).toBe(true); // a new form made from the lines now: sent
+    });
+    it("a form made from other lines than the Claim's now is never attached: stale_form, nothing stored", () => {
+      expect(decide(filed(), { type: "AttachClaimForm", claimId: "c-1", linesDigest: "0".repeat(64) } as Command, mickey, now)).toEqual({ ok: false, reason: "stale_form" });
+    });
+    it("only on a draft: a sent Claim's form is not attached again", () => {
+      const sent = submit(attach(filed()));
+      const after = (sent.ok ? sent.events : []).reduce(apply, attach(filed()));
+      expect(decide(after, { type: "AttachClaimForm", claimId: "c-1", linesDigest: linesDigest(after, "c-1")! } as Command, mickey, now)).toEqual({ ok: false, reason: "invalid_transition" });
+    });
+    // Fix round 1 P2: the files the person mailed are the ones sent, not only the form last made.
+    const sendMailed = (s: Slice, formDigest: string) =>
+      decide({ ...s, candidates: undefined, newIds: [] }, { type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-11-25", formDigest }, mickey, now);
+    it("two tabs: A makes and mails form D1, a line changes, B makes D2; A's send with D1 is refused stale_form, B's with D2 goes", () => {
+      const a = attach(filed());
+      const d1 = linesDigest(a, "c-1")!;
+      const changed = run({ ...a, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", whatFor: "Flux" } as Command).after;
+      const b = attach(changed);
+      const d2 = linesDigest(b, "c-1")!;
+      expect(sendMailed(b, d1)).toEqual({ ok: false, reason: "stale_form" });
+      expect(sendMailed(b, d2).ok).toBe(true);
+      expect(submit(b).ok).toBe(true); // no fingerprint sent: the stored form alone decides, as before
+    });
+    it("a fingerprint of the lines now but no form attached for it: refused stale_form", () => {
+      const s = filed();
+      expect(sendMailed(s, linesDigest(s, "c-1")!)).toEqual({ ok: false, reason: "stale_form" });
+    });
+    // Fix round 1 P3: the digest covers each bill's file and the Purpose's name the form prints.
+    const onLine = (s: Slice, bill: Partial<BillState>, expense: Partial<ExpenseState> = {}): Slice => {
+      const e = s.expenses["e-1"]!;
+      return { ...s, expenses: { ...s.expenses, "e-1": { ...e, ...expense, bills: e.bills.map((b) => (b.id === "n-1" ? { ...b, ...bill } : b)) } } };
+    };
+    it("a bill's file chosen anew after the files were made (another document, or a newer file of it): refused stale_form", () => {
+      const made = attach(onLine(filed(), { paperlessId: 41, checksum: "a".repeat(64) }));
+      expect(submit(onLine(made, { paperlessId: 42 }))).toEqual({ ok: false, reason: "stale_form" });
+      expect(submit(onLine(made, { checksum: "b".repeat(64) }))).toEqual({ ok: false, reason: "stale_form" });
+    });
+    it("the Purpose is hashed by the name the form prints: renamed refuses, another of the same name does not", () => {
+      const made = attach(onLine(filed(), {}, { purposeId: "p-1", purposeName: "Robotics" }));
+      expect(submit(onLine(made, {}, { purposeName: "Robotics club" }))).toEqual({ ok: false, reason: "stale_form" });
+      expect(submit(onLine(made, {}, { purposeId: "p-2", purposeName: "Robotics" })).ok).toBe(true);
+    });
   });
   // Fix round 1 P2 (owner: automatic changes shown before confirm and in the result): a Bill moved into an Order cuts its
   // leftover No bill; the preview (decide) and the result list that cut, the line and its new amount.

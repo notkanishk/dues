@@ -63,7 +63,7 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
 }
 
 /** The form's lines of a Claim as claimForPackage reads it: what a build is made from. */
-export function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
+function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
   return claim.lines.map((l): ClaimLine => {
     // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
     if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
@@ -86,8 +86,6 @@ export function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: Reado
     };
   });
 }
-/** SHA-256 of a build's lines: the page compares the claim's lines now with the ones its made files came from. */
-export const linesDigest = (lines: readonly ClaimLine[]) => sha256Of(new TextEncoder().encode(JSON.stringify(lines)));
 
 type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];
 
@@ -130,11 +128,8 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
   return {
     ok: true as const,
     name,
-    /**
-     * SHA-256 of the lines this package was built from (design §6 `AttachClaimForm{paperlessId, linesDigest}`), for the
-     * caller to record with the form, so a later change to the lines can be told (`stale_form`, not enforced yet).
-     */
-    linesDigest: linesDigest(lines),
+    /** Books' digest of the lines this package was built from, for the caller to attach with the form (AttachClaimForm). */
+    linesDigest: claim.linesDigest,
     package: pkg,
     docx: rendered.docx,
     formPdf: rendered.pdf,
