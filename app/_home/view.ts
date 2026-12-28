@@ -232,8 +232,8 @@ export function homeView(raw: Raw): HomeView {
 
   const done = raw.notices.map((n): DoneRow => {
     const ok: AcknowledgeNotice =
-      n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : n.notice === "said_different" ? { type: "AcknowledgeNotice", billId: n.billId, saidDifferent: true } : { type: "AcknowledgeNotice", billId: n.billId };
-    const key = `${n.notice}:${n.billId}:${"paperlessId" in n ? n.paperlessId : ""}`;
+      n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : n.notice === "said_different" ? { type: "AcknowledgeNotice", billId: n.billId, pair: n.pair } : { type: "AcknowledgeNotice", billId: n.billId };
+    const key = `${n.notice}:${n.billId}:${"paperlessId" in n ? n.paperlessId : "pair" in n ? n.pair : ""}`;
     switch (n.notice) {
       case "invoice_added":
         return { key, title: null, text: [W.DONE.billAdded(n.amount, n.vendor, n.whatFor, n.stillExpected), ...n.changed.map((c) => W.DONE.changed(c.amount, c.change, c.billIs === "claimed_without_bill"))], ok, undo: { type: "UndoAttach", billId: n.billId } };

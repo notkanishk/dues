@@ -253,18 +253,19 @@ describe("Resolving a warning", () => {
     expect(rows[0]!.idempotencyKey).toBeNull();
   });
 
-  it("a pair of a Bill and another Claimant's Ledger line, resolved as different: audited for each, the Ledger line's under its Claimant", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+  it("a pair of a Bill and another Claimant's Ledger line: the Claimant is refused (claimed, P5a); an admin's different is audited for each, the Ledger line's under its Claimant", async () => {
+    const [mickey, dexter, admin] = [claimant(), claimant(), { ...claimant(), roles: ["claimant", "admin"] } as Actor];
     const paise = unique();
     const line = await reimbursed(dexter, await shop(dexter, paise, "2026-11-01"));
     const mine = await shop(mickey, paise, "2026-11-03");
     expect(await duplicatesOf(mickey)).toMatchObject([{ billId: mine, otherId: line.id }]);
-    ok(await books.execute(mickey, different(mine, line.id)));
+    expect(await books.execute(mickey, different(mine, line.id))).toEqual({ ok: false, reason: "invalid_transition", detail: "claimed" });
+    ok(await books.execute(admin, different(mine, line.id)));
     expect(await duplicatesOf(mickey)).toEqual([]);
     const rows = await db.select().from(auditLog).where(eq(auditLog.command, "ResolveDuplicate")).then((r) => r.filter((e) => [mine, line.id].includes(e.entityId)).sort((x, y) => Number(x.ownerId !== mickey.claimantId) - Number(y.ownerId !== mickey.claimantId)));
     expect(rows.map(({ actorId, ownerId, entity, entityId }) => ({ actorId, ownerId, entity, entityId }))).toEqual([
-      { actorId: mickey.claimantId, ownerId: mickey.claimantId, entity: "bill", entityId: mine },
-      { actorId: mickey.claimantId, ownerId: dexter.claimantId, entity: "ledger_line", entityId: line.id },
+      { actorId: admin.claimantId, ownerId: mickey.claimantId, entity: "bill", entityId: mine },
+      { actorId: admin.claimantId, ownerId: dexter.claimantId, entity: "ledger_line", entityId: line.id },
     ]);
   });
 

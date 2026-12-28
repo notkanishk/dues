@@ -150,8 +150,11 @@ export type DuplicateEvent = { readonly type: "DuplicateResolved"; readonly as: 
 export type DuplicateSlice = {
   readonly bill: { readonly id: string; readonly claimantId: string } | null;
   readonly warned: boolean;
-  /** The other side's Claimant and what it is, when the pair warns: their audit entry names it (D6). */
-  readonly other?: { readonly claimantId: string; readonly entity: "bill" | "ledger_line" };
+  /**
+   * The other side's Claimant and what it is, when the pair warns: their audit entry names it (D6). claimed: a Ledger line or
+   * a Bill on a submitted Claim (openWarnings).
+   */
+  readonly other?: { readonly claimantId: string; readonly entity: "bill" | "ledger_line"; readonly claimed: boolean };
 };
 
 /** Pure: refusals first, so a refused command writes nothing. */
@@ -159,7 +162,10 @@ export function decideDuplicate(slice: DuplicateSlice, command: ResolveDuplicate
   if (!slice.bill) return reject("not_found");
   if (command.as !== "different") return rejectField("as");
   if (!slice.warned) return reject("invalid_transition"); // no warning, or one already resolved
-  const told = slice.other?.entity === "bill" && slice.other.claimantId !== slice.bill.claimantId ? slice.other.claimantId : undefined;
+  const theirs = slice.other && slice.other.claimantId !== slice.bill.claimantId ? slice.other : undefined;
+  // another Claimant's claimed bill or Ledger line: an admin's step (P5a), also when it was claimed since the page asked
+  if (theirs?.claimed && !isAdmin(actor)) return { ...reject("invalid_transition"), detail: "claimed" };
+  const told = theirs?.entity === "bill" ? theirs.claimantId : undefined;
   return { ok: true, events: [{ type: "DuplicateResolved", as: "different", billId: slice.bill.id, otherId: command.otherId, claimantId: slice.bill.claimantId, by: actor.claimantId, ...(told && { told }) }] };
 }
 
@@ -505,10 +511,10 @@ export async function duplicateOwners(tx: Tx, actor: Actor, command: ResolveDupl
 export async function loadDuplicateSlice(tx: Tx, actor: Actor, command: ResolveDuplicate): Promise<DuplicateSlice> {
   const bill = await reachedBill(tx, actor, command.billId);
   if (!bill) return { bill: null, warned: false };
-  const { warnings, claimNames } = await openWarnings(tx);
+  const { warnings, claimNames, onClaim } = await openWarnings(tx);
   const w = warnings.find((w) => pairKey(w.billId, w.otherId) === pairKey(bill.id, command.otherId));
   if (!w) return { bill, warned: false };
-  const other = { claimantId: w.billId === bill.id ? w.otherClaimantId : w.claimantId, entity: claimNames.has(command.otherId) ? ("ledger_line" as const) : ("bill" as const) };
+  const other = { claimantId: w.billId === bill.id ? w.otherClaimantId : w.claimantId, entity: claimNames.has(command.otherId) ? ("ledger_line" as const) : ("bill" as const), claimed: claimNames.has(command.otherId) || onClaim.has(command.otherId) };
   return { bill, warned: true, other };
 }
 
@@ -525,14 +531,16 @@ export const duplicateEntries = (events: readonly DuplicateEvent[], other: Dupli
     ];
   });
 
+/** A pair's token: names one pair to the told Claimant without the other side's id (PB4). */
+const pairToken = sql<string>`md5(${duplicatePairs.a}::text || ${duplicatePairs.b}::text)`;
 /**
- * The "different bills" Notices to this Claimant still standing (owner, 28 Dec): each pair another Claimant said is different,
- * on a live Bill of theirs, with no OK on that Bill since (NoticeAcknowledged saidDifferent). duplicate_pairs is append-only
- * (0024), so the OK is read from the audit log (D2). Who said it by name only (PB4); oldest first per Bill.
+ * The "different bills" Notices to this Claimant still standing (owner, 28 Dec): one per pair another Claimant said is
+ * different, on a live Bill of theirs, until its OK (NoticeAcknowledged with the pair's token). duplicate_pairs is append-only
+ * (0024), so the OK is read from the audit log (D2). Who said it by name only (PB4).
  */
 export async function saidDifferentTo(q: Q, claimantId: string, billId?: string) {
   return q
-    .select({ billId: bills.id, expenseId: bills.expenseId, reference: bills.reference, by: claimants.name })
+    .select({ billId: bills.id, expenseId: bills.expenseId, reference: bills.reference, by: claimants.name, pair: pairToken })
     .from(duplicatePairs)
     .innerJoin(bills, or(eq(bills.id, duplicatePairs.a), eq(bills.id, duplicatePairs.b)))
     .innerJoin(expenses, eq(expenses.id, bills.expenseId))
@@ -543,10 +551,10 @@ export async function saidDifferentTo(q: Q, claimantId: string, billId?: string)
         eq(expenses.claimantId, claimantId),
         live,
         billId ? eq(bills.id, billId) : undefined,
-        sql`not exists (select 1 from ${auditLog} where ${auditLog.entityId} = ${bills.id} and ${auditLog.event} = 'NoticeAcknowledged' and (${auditLog.payload} ->> 'saidDifferent')::boolean and ${auditLog.at} >= ${duplicatePairs.createdAt})`,
+        sql`not exists (select 1 from ${auditLog} where ${auditLog.entityId} = ${bills.id} and ${auditLog.event} = 'NoticeAcknowledged' and ${auditLog.payload} ->> 'pair' = ${pairToken})`,
       ),
     )
-    .orderBy(bills.reference, duplicatePairs.createdAt);
+    .orderBy(bills.reference, duplicatePairs.createdAt, claimants.name);
 }
 
 export async function writeDuplicate(tx: Tx, event: DuplicateEvent, at: Date) {

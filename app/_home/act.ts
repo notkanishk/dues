@@ -32,7 +32,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("OfferPaybackLink"), billId: id }),
   z.object({ type: z.literal("WithdrawPaybackOffer"), billId: id }),
   z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500) }),
-  z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional(), saidDifferent: z.literal(true).optional() }),
+  z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional(), pair: z.string().max(64).optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
   UNDO_KEEP_WHICH,
@@ -97,7 +97,10 @@ export function changeAt(command: AnyCommand, events: Events, i: number, refs: W
   return l ? [l] : [];
 }
 
-/** References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed), and Purposes. */
+/**
+ * References for the ids the events name, from the Actor's own Expenses (another Claimant's stay unnamed), and Purposes; whose:
+ * the person a Different bills told, by name only.
+ */
 export async function refsFor(books: Books, actor: Actor, events: Events): Promise<W.Refs> {
   const ids = events.flatMap((e) => ["expenseId", "toExpenseId", "keptExpenseId", "fromExpenseId", "otherId"].flatMap((k) => (typeof (e as Record<string, unknown>)[k] === "string" ? [(e as Record<string, string>)[k]] : [])));
   const read = await readExpenses(books, actor, ids);
@@ -105,7 +108,10 @@ export async function refsFor(books: Books, actor: Actor, events: Events): Promi
   const prompt = events.some((e) => e.type === "ExpenseLogged" && e.purposeId) ? await books.prompt(actor) : null;
   const purposes = new Map(prompt?.ok ? prompt.purposes.map((p) => [p.id, p.name] as const) : []);
   const amounts = new Map([...read.values()].flatMap((e) => e.bills.map((b) => [b.id, b.amount] as const)));
-  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null };
+  // Different bills with another person's bill: whom it told, by the engine's own event (preview = result, a replay's too)
+  const said = events.find((e) => e.type === "DuplicateResolved");
+  const told = said?.type === "DuplicateResolved" && said.told ? { id: said.told, name: await books.toldName(actor, said) } : null;
+  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null, whose: (id) => (id === told?.id ? told.name : null) };
 }
 
 /**

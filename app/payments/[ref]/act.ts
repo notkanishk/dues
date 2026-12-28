@@ -4,7 +4,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { changeAt, ITSELF as HOME_ITSELF, nameFor, previewThenExecute, refsFor, takes, UNDO_KEEP_WHICH, undoKeepWhich, type Word } from "@/app/_home/act";
-import { answerable, type Books, type ExpenseRead } from "@/app/_home/view";
+import type { Books, ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
 import { moneyWords, refundedOf } from "@/src/books/core";
@@ -149,6 +149,7 @@ const said = (command: PayCommand, ref: string, r: { reason: string; field?: str
   if (command.type === "ExpectRefund" && r.field === "amount") return { ok: false, said: W.REFUND_COMING.tooMuch };
   if (command.type === "SetBillShare" && r.detail === "shares_exceed_bill") return { ok: false, said: W.ASK.share.tooMuch };
   if (command.type === "SetBillShare" && r.field === "share") return { ok: false, said: W.ASK.share.bad };
+  if (command.type === "ResolveDuplicate" && r.detail === "claimed") return { ok: false, said: W.ASK.duplicate.claimedNow };
   return { ok: false };
 };
 
@@ -210,6 +211,9 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
   return [...open, ...events.flatMap((e, i): HW.Line[] => {
     if (itself.includes(e.type)) return [];
     switch (e.type) {
+      // Different bills with another person's bill: their warning ends too, and they are told (owner, 28 Dec)
+      case "DuplicateResolved":
+        return e.told ? [[W.ASK.duplicate.told(HW.someone(refs.whose?.(e.told) ?? null), past)]] : [];
       // Payment parts (owner P1, 28 Dec; design section 4): this payment's own words
       case "PartAdded":
         return [...(past ? [] : [W.PARTS.isPaidIn((mine.parts?.length ?? 1) + 1)]), W.paidChange(e.paid.from, e.paid.to)];
@@ -333,10 +337,6 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   const billGoes = command.type === "AddPart" && from?.ok && from.expense.bills.some((b) => b.status === "expected") ? from.expense.reference : null;
   const word = wordOn(e, from?.ok ? { [from.expense.id]: from.expense.reference } : {});
   const refund = "refundId" in command ? e.refunds.find((r) => r.id === command.refundId) : undefined;
-  // Different bills: only on a pair the person can answer; one with another person's bill tells them (owner, 28 Dec)
-  const pair = command.type === "ResolveDuplicate" ? await pairOf(books, actor, command) : undefined;
-  if (pair === null) return { ok: false };
-  const told = pair && "heldBy" in pair ? HW.someone(pair.heldBy) : null;
   const after: Finish = {
     ref,
     here: e.id,
@@ -357,7 +357,6 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
       return now.ok ? now.expense.parts.length : 1;
     },
     billGoes,
-    told,
     undoable: async (u) => {
       const now = await books.expense(actor, own.id);
       // a Same bill twice that closed this payment is undone from it (its pair reopens)
@@ -392,20 +391,14 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
 
   const less = refund && command.type === "MarkRefundReceived" && command.amount && command.amount.paise < refund.amount.paise ? minus(refund.amount, command.amount) : null;
   const extra: HW.Line[] = less ? [W.keptBack(less, after.by, ref, false)] : [];
-  // Different bills is remembered for good: its preview says so (no Undo)
-  if (command.type === "ResolveDuplicate") extra.push(...(told ? [[W.ASK.duplicate.told(told, false)]] : []), [W.ASK.duplicate.differentLine]);
+  // Different bills is remembered for good: its preview says so (no Undo). Which pair the person may answer, and who is
+  // told, is the engine's (a claimed one is refused, owner P5a); the words read its events.
+  if (command.type === "ResolveDuplicate") extra.push([W.ASK.duplicate.differentLine]);
   if (billGoes) extra.push(W.PARTS.billGoes(billGoes, false));
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
   if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
   if (ran.state === "preview") return { ok: true, ...ran };
   return done(command, ran.events, ran.past, after, null);
-}
-
-/** The person's own Same bill twice this Different bills names, when they may answer it (answerable); else null. */
-async function pairOf(books: Books, actor: Actor, c: ResolveDuplicate) {
-  const r = await books.items(actor, new Date(), "own");
-  const i = r.ok ? r.items.find((i) => i.rule === "possible_duplicate" && i.billId === c.billId && i.otherId === c.otherId) : undefined;
-  return i?.rule === "possible_duplicate" && answerable(i) ? i : null;
 }
 
 /** An Undo of Same bill twice belongs on this page when the pair it reopens is this payment and the one it kept. */
@@ -440,8 +433,6 @@ type Finish = {
   readonly parts: () => Promise<number>;
   /** Add a part from a payment with a bill to come, which goes with it: that payment's number. */
   readonly billGoes: string | null;
-  /** Different bills with another person's bill: who is told (owner, 28 Dec); null on the person's own pair. */
-  readonly told: string | null;
 };
 /**
  * The result in the past tense, ending with the next step. Undo only for a Delete it restores exactly: one that did
@@ -512,7 +503,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines: await row(...past), undo: await f.undoKeep(events) };
     }
     case "ResolveDuplicate":
-      return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], ...(f.told ? [[W.ASK.duplicate.told(f.told, true)]] : []), [HW.NOTHING]], undo: null };
+      return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], ...past, [HW.NOTHING]], undo: null };
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
       const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId };

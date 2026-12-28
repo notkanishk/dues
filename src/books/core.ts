@@ -437,10 +437,10 @@ export type UndoAttach = { readonly type: "UndoAttach"; readonly billId: string 
 export type MoveAttach = { readonly type: "MoveAttach"; readonly billId: string; readonly toExpenseId: string };
 /**
  * The Claimant acknowledges a Notice (GLOSSARY): it is said once. Undo and Move stay open while attachRefusal allows them.
- * paperlessId: the same file twice's Notice on the Bill that holds the file, for that refused document. saidDifferent: another
- * Claimant said a pair with this Bill is different bills (owner, 28 Dec); every such Notice on the Bill.
+ * paperlessId: the same file twice's Notice on the Bill that holds the file, for that refused document. pair: another
+ * Claimant said a pair with this Bill is different bills (owner, 28 Dec): that pair's Notice only, by its token (saidDifferentTo).
  */
-export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly billId: string; readonly paperlessId?: number; readonly saidDifferent?: true };
+export type AcknowledgeNotice = { readonly type: "AcknowledgeNotice"; readonly billId: string; readonly paperlessId?: number; readonly pair?: string };
 /**
  * A newer file for a Bill's document (owner P13, N11; 22 Dec 2026): paperless says the document's newest file (checksum,
  * version) is not the one Dues holds. Only Intake finds one. The Bill keeps its first file's values and goes on no Claim
@@ -905,7 +905,7 @@ export type Event =
   // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
   /** notice "pick": a pick's Notice on the Bill (BillState.pickNotice); different: the "added as a different bill" Notice. */
-  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number; readonly different?: true; readonly notice?: "pick"; readonly saidDifferent?: true }
+  | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number; readonly different?: true; readonly notice?: "pick"; readonly pair?: string }
   /** "I paid only part of this bill": its Claimant's share, from was; null, all of it (SetBillShare). */
   | { readonly type: "BillShareSet"; readonly billId: string; readonly expenseId: string; readonly share: Money | null; readonly was: Money | null }
   /**
@@ -1297,7 +1297,7 @@ export type Slice = {
   readonly parked?: readonly number[];
   /** For AcknowledgeNotice naming a document: the refused documents whose same file twice Notice on the Bill still stands. */
   readonly sameFileNotices?: readonly number[];
-  /** For AcknowledgeNotice saidDifferent: whether another Claimant's "different bills" Notice on the Bill still stands. */
+  /** For AcknowledgeNotice pair: whether that pair's "different bills" Notice on the Bill still stands. */
   readonly saidDifferent?: boolean;
   /**
    * For a command that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach): each loaded Bill another
@@ -3364,13 +3364,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       return ok([read]);
     }
     case "AcknowledgeNotice": {
-      // An admin's "different bill" Notice (owner P5a) is said also once its Bill is on a sent Claim: it changes nothing there.
+      // An admin's "different bill" Notice (owner P5a), and another Claimant's "different bills" (owner, 28 Dec), are said
+      // also once the Bill is on a sent Claim: they change nothing there.
       const held = billById(slice, command.billId);
-      if (held?.b.differentNotice && command.paperlessId === undefined && !command.saidDifferent && !held.b.autoAttach?.notice)
+      if (command.pair !== undefined) return held && slice.saidDifferent ? ok([{ type: "NoticeAcknowledged", billId: held.b.id, expenseId: held.e.id, pair: command.pair }]) : reject("invalid_transition");
+      if (held?.b.differentNotice && command.paperlessId === undefined && !held.b.autoAttach?.notice)
         return ok([{ type: "NoticeAcknowledged", billId: held.b.id, expenseId: held.e.id, different: true }]);
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
-      if (command.saidDifferent) return slice.saidDifferent ? ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id, saidDifferent: true }]) : reject("invalid_transition");
       if (command.paperlessId !== undefined) {
         if (!Number.isInteger(command.paperlessId)) return rejectField("paperlessId");
         if (!slice.sameFileNotices?.includes(command.paperlessId)) return reject("invalid_transition");
@@ -4385,7 +4386,7 @@ export function apply(slice: Slice, event: Event): Slice {
       return slice.expenses[event.expenseId] ? updateBill(slice, event.expenseId, event.billId, { pickedInstead: null, pickNotice: "pick_ended" }) : slice;
     case "NoticeAcknowledged": {
       if (event.notice === "pick") return updateBill(slice, event.expenseId, event.billId, { pickNotice: null });
-      if (event.saidDifferent) return { ...slice, saidDifferent: false };
+      if (event.pair !== undefined) return { ...slice, saidDifferent: false };
       if (event.paperlessId !== undefined) return { ...slice, sameFileNotices: slice.sameFileNotices?.filter((p) => p !== event.paperlessId) };
       if (event.different) return updateBill(slice, event.expenseId, event.billId, { differentNotice: false });
       const bill = slice.expenses[event.expenseId]!.bills.find((b) => b.id === event.billId)!;

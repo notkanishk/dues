@@ -234,8 +234,11 @@ The system SHALL let the Claimant resolve a warning as "same thing" or "differen
 #### Scenario: Different on a pair with another Claimant's Bill (owner, 28 Dec 2026)
 - **WHEN** Mickey resolves as different his Bill and Minnie's Bill, which is on no submitted Claim
 - **THEN** the preview and the result say Minnie's warning about the pair ends too and she is told, with no Undo
-- **AND** Minnie gets a Notice naming Mickey and her own Bill only, saying that if they are the same she tells an admin, until she acknowledges it
-- **AND** a pair with a Bill already claimed (a Ledger line, or a Bill on a submitted Claim) offers no "different" to the Claimant: they are asked to tell an admin
+- **AND** Minnie gets a Notice naming Mickey and her own Bill only, saying that if they are the same she tells an admin, until she acknowledges it, also once her Bill is on a submitted Claim
+- **AND** each pair said different gets its own Notice naming its own sayer, and acknowledging one leaves the others
+- **AND** a retry of the same "different" (its answer lost) says what it did, that Minnie was told included
+- **AND** a pair with a Bill already claimed (a Ledger line, or a Bill on a submitted Claim) offers no "different" to the Claimant and the system refuses one, also when it was claimed after the preview: they are asked to tell an admin
+- **AND** a Bill that looks like both a claimed Bill and another Claimant's live Bill offers "different" for the live one
 - **AND** a pair holding none of the Claimant's own Bills is refused
 
 #### Scenario: Other pairs unaffected

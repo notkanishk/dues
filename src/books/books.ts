@@ -701,10 +701,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
     command.type === "AcknowledgeNotice" && command.paperlessId !== undefined && isUuid(command.billId)
       ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(and(eq(documentProblems.billId, command.billId), documentProblems.notice))).map((r) => r.id)
       : undefined;
-  // Another Claimant's "different bills" Notice on this Bill (owner, 28 Dec): its own Claimant is the one told.
-  const ack = command.type === "AcknowledgeNotice" && command.saidDifferent ? command : undefined;
+  // Another Claimant's "different bills" Notice on this Bill, for that pair (owner, 28 Dec): its own Claimant is the one told.
+  const ack = command.type === "AcknowledgeNotice" && command.pair !== undefined ? command : undefined;
   const toldOf = ack && Object.values(expenses).find((e) => e.bills.some((b) => b.id === ack.billId));
-  const saidDifferent = ack ? !!toldOf && (await saidDifferentTo(tx, toldOf.claimantId, ack.billId)).length > 0 : undefined;
+  const saidDifferent = ack ? !!toldOf && (await saidDifferentTo(tx, toldOf.claimantId, ack.billId)).some((r) => r.pair === ack.pair) : undefined;
   // Delete: the documents Intake parked as the same file as one of its Bills, taken in once it is gone. Its Undo: a live Bill
   // of its Claimant that holds one of its Bills' files now.
   const deleting = command.type === "DeleteExpense" ? own(expenses, command.expenseId) : undefined;
@@ -1765,7 +1765,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         await tx.update(bills).set({ differentNotice: false }).where(eq(bills.id, event.billId));
         return;
       }
-      if (event.saidDifferent) return; // its audit entry is the OK (saidDifferentTo): duplicate_pairs is append-only
+      if (event.pair !== undefined) return; // its audit entry is the OK (saidDifferentTo): duplicate_pairs is append-only
       await tx.update(documents).set({ autoAttach: sql`jsonb_set(${documents.autoAttach}, '{notice}', 'false')` }).where(eq(documents.billId, event.billId));
       return;
     case "DocumentUnlinked": {
@@ -2879,6 +2879,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
       };
     },
 
+    /** Whom the Actor's own Different bills told (DuplicateResolved.told, from the engine's events), by name only (PB4). */
+    async toldName(actor: Actor, event: DuplicateEvent) {
+      if (!mayEnter(actor) || event.by !== actor.claimantId || !event.told) return null;
+      const [told] = await db.select({ name: claimantsTable.name }).from(claimantsTable).where(eq(claimantsTable.id, event.told));
+      return told?.name ?? null;
+    },
+
     /** Who holds a bill, for "Choose who claims" (holdersWith): an admin by session only; writes no Read row. */
     async holders(actor: Actor, billId: string) {
       if (!mayEnter(actor) || !isAdmin(actor)) return forbidden;
@@ -2934,10 +2941,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .leftJoin(claimantsTable, eq(claimantsTable.id, bills.differentBy))
         .where(and(ownExpenses(actor), live, eq(bills.differentNotice, true)))
         .orderBy(bills.reference);
-      // Another Claimant said a pair with a bill of theirs is different bills (owner, 28 Dec), until acknowledged: one per bill.
-      // ponytail: the first sayer named; a second person saying it of the same bill is rare, and one OK clears both.
-      const saidRows = await saidDifferentTo(db, actor.claimantId);
-      const saidDifferent = [...Map.groupBy(saidRows, (r) => r.billId).values()].map((g) => g[0]!);
+      // Another Claimant said a pair with a bill of theirs is different bills (owner, 28 Dec), until acknowledged: one per pair.
+      const saidDifferent = await saidDifferentTo(db, actor.claimantId);
       // A pick's Notices (owner N19): passed over, with who claims it by name only (PB4); picked, with the admin who
       // picked; or the pick ended, the copy picked gone.
       const pickedBills = alias(bills, "picked_bills");
@@ -2975,7 +2980,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             expenseId,
             reference,
           })),
-          ...saidDifferent.map(({ billId, expenseId, reference, by }) => ({ notice: "said_different" as const, title: SAID_DIFFERENT_WORDS.title, text: SAID_DIFFERENT_WORDS.text(by ?? "Someone", reference), billId, expenseId, reference })),
+          ...saidDifferent.map(({ billId, expenseId, reference, by, pair }) => ({ notice: "said_different" as const, title: SAID_DIFFERENT_WORDS.title, text: SAID_DIFFERENT_WORDS.text(by ?? "Someone", reference), billId, expenseId, reference, pair })),
           ...picks.map(({ pick, claimedBy, ...r }) =>
             pick === "picked"
               ? { notice: "picked_you" as const, title: "You claim this bill" as const, ...r, pickedBy: pickedBy.get(r.billId)?.name ?? null, ...(pickedBy.get(r.billId)?.shareCleared && { shareCleared: pickedBy.get(r.billId)!.shareCleared }) }

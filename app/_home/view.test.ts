@@ -256,9 +256,12 @@ describe("Done for you", () => {
   });
 
   it("28 Dec: another person said Different bills: the Notice's words, OK on the bill (by name only), no Undo", () => {
-    const said = { notice: "said_different", title: "Different bills", text: "Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin.", billId: "b-3", expenseId: "e-1", reference: "B-40" } as unknown as NoticeRead;
-    const [d] = homeView(raw([], { notices: [said] })).done;
-    expect([d!.title, d!.text.map(W.plain), d!.ok, d!.undo]).toEqual(["Different bills", ["Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin."], { type: "AcknowledgeNotice", billId: "b-3", saidDifferent: true }, null]);
+    const said = { notice: "said_different", title: "Different bills", text: "Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin.", billId: "b-3", expenseId: "e-1", reference: "B-40", pair: "p-1" } as unknown as NoticeRead;
+    const two = { ...said, pair: "p-2" } as NoticeRead;
+    const [d, d2] = homeView(raw([], { notices: [said, two] })).done;
+    expect(d!.key).not.toBe(d2!.key); // one Notice per pair (r2 1)
+    expect(d2!.ok).toEqual({ type: "AcknowledgeNotice", billId: "b-3", pair: "p-2" });
+    expect([d!.title, d!.text.map(W.plain), d!.ok, d!.undo]).toEqual(["Different bills", ["Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin."], { type: "AcknowledgeNotice", billId: "b-3", pair: "p-1" }, null]);
   });
 
   it("6: every Undo Home can offer is one of the six undo commands", () => {

@@ -174,7 +174,8 @@ const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
 async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Awaited<ReturnType<Books["items"]>>): Promise<Record<string, Question>> {
   if (!read.ok) return {};
   // A pair with another person is asked once per bill (KeepWhich keeps one person's pair): Different bills only, previewed
-  // for its first such pair (owner, 28 Dec; not every look-alike, r3); one already claimed has nothing to press (P5a).
+  // for its first such pair it can answer (owner, 28 Dec; not every look-alike, r3); one already claimed has nothing to press
+  // (P5a), so the bill's answerable pair wins below, as Home opens the payment for it (r2 5).
   const mine = read.items.filter((i) => "expenseId" in i && i.expenseId === e.id);
   const across = new Set<string>();
   const asked = await Promise.all(
@@ -183,10 +184,11 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Aw
         const { by, other } = duplicateOf(i);
         const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
         if ("claimedBy" in i || "heldBy" in i) {
+          const ask = { kind: "duplicate" as const, ref: i.reference, other, by, keep: [], refused: null };
+          if (!answerable(i)) return [[i.billId, { ...ask, different: null }]];
           if (across.has(i.billId)) return [];
           across.add(i.billId);
-          const differs = answerable(i) && (await takes(books, actor, different));
-          return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: [], refused: null, different: differs ? different : null }]];
+          return [[i.billId, { ...ask, different: (await takes(books, actor, different)) ? different : null }]];
         }
         const [keep, differs] = await Promise.all([Promise.all(
           [i.billId, i.otherId].map(async (k) => {
