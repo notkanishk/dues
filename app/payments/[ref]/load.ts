@@ -1,5 +1,5 @@
 import { takes as mayI } from "@/app/_home/act";
-import { type Books, duplicateOf, type ExpenseRead, isOwnPair } from "@/app/_home/view";
+import { answerable, type Books, duplicateOf, type ExpenseRead } from "@/app/_home/view";
 import * as W from "./words";
 import type { Actor, CloseChoice, CloseReason } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
@@ -173,20 +173,23 @@ const SHARES = new Set(["say_share", "share_or_pick", "shares_too_much"]);
  */
 async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Awaited<ReturnType<Books["items"]>>): Promise<Record<string, Question>> {
   if (!read.ok) return {};
-  // A pair with another person has nothing to press (KeepWhich keeps one person's pair; Different bills would end their
-  // warning too, r3 1): asked once per bill, with no preview. Only the person's own pairs are asked of the engine.
+  // A pair with another person is asked once per bill (KeepWhich keeps one person's pair): Different bills only, previewed
+  // for its first such pair it can answer (owner, 28 Dec; not every look-alike, r3); one already claimed has nothing to press
+  // (P5a), so the bill's answerable pair wins below, as Home opens the payment for it (r2 5).
   const mine = read.items.filter((i) => "expenseId" in i && i.expenseId === e.id);
   const across = new Set<string>();
   const asked = await Promise.all(
     mine.map(async (i): Promise<[string, Question][]> => {
       if (i.rule === "possible_duplicate") {
         const { by, other } = duplicateOf(i);
-        if (!isOwnPair(i)) {
+        const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
+        if ("claimedBy" in i || "heldBy" in i) {
+          const ask = { kind: "duplicate" as const, ref: i.reference, other, by, keep: [], refused: null };
+          if (!answerable(i)) return [[i.billId, { ...ask, different: null }]];
           if (across.has(i.billId)) return [];
           across.add(i.billId);
-          return [[i.billId, { kind: "duplicate", ref: i.reference, other, by, keep: [], refused: null, different: null }]];
+          return [[i.billId, { ...ask, different: (await takes(books, actor, different)) ? different : null }]];
         }
-        const different = { type: "ResolveDuplicate" as const, billId: i.billId, otherId: i.otherId, as: "different" as const };
         const [keep, differs] = await Promise.all([Promise.all(
           [i.billId, i.otherId].map(async (k) => {
             const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };
@@ -216,12 +219,19 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Aw
       return [[i.billId, { kind: "share", next: i.next as "say_share" | "share_or_pick" | "shares_too_much", name: i.heldBy, left: i.left ?? null, share: p.ok, why }]];
     }),
   );
-  // one question per bill: the one with the most to press (a Keep before a Different alone), else the first
-  const presses = (q: Question) => (q.kind === "duplicate" ? q.keep.length + (q.different ? 1 : 0) : q.kind === "payback" ? +!!q.mark : +q.share);
   const asks: Record<string, Question> = {};
   for (const [billId, q] of asked.flat()) if (!asks[billId] || presses(q) > presses(asks[billId])) asks[billId] = q;
   return asks;
 }
+
+/**
+ * One question per bill: the one with the most to press. You both have it (paid back, or your part) wins when it can be
+ * answered, as before round 1 (coordinator, 28 Dec r2); one it can't answer yields to a Same bill twice that can, as Home
+ * opens this page for it (verify, 28 Dec). Else the Same bill twice with the most buttons (a Different before a claimed
+ * pair's nothing); a tie keeps the first.
+ */
+export const presses = (q: Question) =>
+  q.kind === "duplicate" ? q.keep.length + (q.different ? 1 : 0) : (q.kind === "payback" ? q.mark : q.share) ? Number.POSITIVE_INFINITY : 0;
 
 /**
  * A part's Screenshot link (payment parts, design section 4): the first page of one of this payment's own screenshots, as

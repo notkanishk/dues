@@ -226,7 +226,7 @@ Something in a Claimant's books that needs them now, such as goods late, a refun
 _Avoid_: Notification, alert, task, to-do
 
 **Notice**:
-A one-time message telling a Claimant what Dues, or an admin, did to their books without them, such as "Invoice added" after an automatic attach, or "Someone else claims this bill" after an admin's pick. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
+A one-time message telling a Claimant what Dues, an admin, or another Claimant did to their books without them, such as "Invoice added" after an automatic attach, or "Someone else claims this bill" after an admin's pick. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
 _Avoid_: Attention item, toast, notification
 
 **Same thing**:

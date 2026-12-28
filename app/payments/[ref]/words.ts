@@ -344,6 +344,10 @@ export const ASK = {
     different: "Different bills",
     differentLine: "Dues won't ask about these two again. There's no Undo for this.",
     differentDone: "You said these are different bills. Dues won't ask about them again.",
+    /** Their bill was claimed since the page asked (r2 4): an admin's step now (P5a). */
+    claimedNow: `The other bill was claimed just now, so Dues can't take Different bills here. ${HW.ASK_ADMIN_DIFFERENT}`,
+    /** On a pair with another person's bill: their warning ends too, and they are told (owner, 28 Dec). */
+    told: (name: string, past: boolean) => (past ? `${name}'s warning about this pair went away too, and ${name} was told.` : `${name}'s warning about this pair goes away too, and ${name} is told.`),
     /** A Keep the engine refuses with a reason (spec: a plain reason, and whether keeping the other one works). closing: this payment or the other. */
     cant: (closingThis: boolean, detail: string | undefined, keepOther: boolean): string => {
       const who = closingThis ? "This payment" : "The other payment";

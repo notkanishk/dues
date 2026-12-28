@@ -1017,7 +1017,7 @@ describe("the page's data: each Home question under its bill, a button only wher
 
 // ---------- Fix round 1 (28 Dec r2) ----------
 
-describe("r2 1: Different bills, for your own pair only, never asked again, no Undo", () => {
+describe("r2 1, 28 Dec: Different bills, on your own pair or one with another person's bill, never asked again, no Undo", () => {
   const askOf = async (actor: Actor, ref: string, billId: string) => {
     const row = (await read(actor, ref))?.rows.find((r) => r.kind === "bill" && r.key === billId);
     return row?.kind === "bill" ? row.ask : undefined;
@@ -1039,19 +1039,146 @@ describe("r2 1: Different bills, for your own pair only, never asked again, no U
     expect(await askOf(mickey, mine.ref, mine.billId)).toBeNull();
   }, 15_000); // two page reads and a run: past CI's 5 s default on a loaded runner
 
-  it("r3 1: a pair with another person offers no Different bills (it would end their warning too), and the page refuses it", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+  /** A bill of Minnie's and one of Mickey's, one amount on one day to one shop: Mickey's payment, bill and Minnie's bill. */
+  const across = async (mickey: Actor, minnie: Actor) => {
     const rupees = 100_000 + Math.floor(Math.random() * 1e6);
-    const theirs = await paid(dexter, rupees);
-    const mine = await paid(mickey, rupees);
-    const billId = (await state(mickey, mine.id)).bills[0]!.id;
-    const ask = await askOf(mickey, mine.ref, billId);
-    expect(W.plain(ask!.text)).toMatch(/^Dexter has a bill like B-\d+\. Nothing for you to do\.$/);
+    const theirs = await billOf(minnie, rupees);
+    return { mine: await billOf(mickey, rupees), theirs };
+  };
+  /** A payment of the person's and its bill (a shop's, to come). */
+  const billOf = async (actor: Actor, rupees: number) => {
+    const p = await paid(actor, rupees);
+    return { ...p, billId: (await state(actor, p.id)).bills[0]!.id };
+  };
+  /** The bill on a claim its owner sent: already claimed. */
+  const claimed = async (actor: Actor, billId: string) => {
+    await db.update(bills).set({ kind: "informal", paperlessId: Math.floor(Math.random() * 1e9) }).where(eq(bills.id, billId));
+    await sent(actor, billId);
+  };
+  const differentOf = (billId: string, otherId: string) => ({ type: "ResolveDuplicate", billId, otherId, as: "different" }) as const;
+  const CLAIMED_NOW = "The other bill was claimed just now, so Dues can't take Different bills here. Ask an admin if these are different bills.";
+
+  it("28 Dec: a pair with another person's bill offers Different bills; the preview says she is told, the result the same in the past", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { mine, theirs } = await across(mickey, minnie);
+    const c = { type: "ResolveDuplicate", billId: mine.billId, otherId: theirs.billId, as: "different" };
+    const ask = await askOf(mickey, mine.ref, mine.billId);
+    expect(W.plain(ask!.text)).toMatch(/^Minnie has a bill like B-\d+\.$/);
+    expect(ask?.answers.map((x) => [x.label, W.plain(x.line), x.command])).toEqual([[...DIFFERENT, c]]);
+    const pre = await act(mickey, mine.ref, c);
+    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual(["Minnie's warning about this pair goes away too, and Minnie is told.", DIFFERENT[1]]);
+    const done = await run(mickey, mine.ref, c);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(done)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Minnie's warning about this pair went away too, and Minnie was told.", "Nothing for you to do."]);
+    expect(await askOf(mickey, mine.ref, mine.billId)).toBeNull();
+    expect(await askOf(minnie, theirs.ref, theirs.billId)).toBeNull(); // her warning went too
+  }, 30_000);
+
+  it("28 Dec: Minnie is told, on Home under Done for you, until she says OK; Mickey is not", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { mine, theirs } = await across(mickey, minnie);
+    ok(await books.execute(mickey, differentOf(mine.billId, theirs.billId)));
+    const ref = (await state(minnie, theirs.id)).bills[0]!.reference;
+    const told = await books.notices(minnie);
+    expect(told.ok && told.notices).toEqual([
+      { notice: "said_different", title: "Different bills", text: `Mickey said your bill ${ref} and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin.`, billId: theirs.billId, expenseId: theirs.id, reference: ref, pair: expect.any(String) },
+    ]);
+    expect(JSON.stringify(told)).not.toContain(mine.billId); // Mickey by name only (PB4)
+    const mickeys = await books.notices(mickey);
+    expect(mickeys.ok && mickeys.notices).toEqual([]);
+    const pair = told.ok && told.notices[0]?.notice === "said_different" ? told.notices[0].pair : "";
+    ok(await books.execute(minnie, { type: "AcknowledgeNotice", billId: theirs.billId, pair }));
+    const after = await books.notices(minnie);
+    expect(after.ok && after.notices).toEqual([]);
+    expect(await books.execute(minnie, { type: "AcknowledgeNotice", billId: theirs.billId, pair })).toMatchObject({ ok: false }); // said once
+  }, 30_000);
+
+  it("r2 1: two people say Different on one bill of Minnie's: one Notice each, naming its own sayer; OK clears that one only", async () => {
+    const [mickey, minnie, donald] = [await person("Mickey"), await person("Minnie"), await person("Donald")];
+    const rupees = 100_000 + Math.floor(Math.random() * 1e6);
+    const b1 = await billOf(minnie, rupees);
+    const [m1, d1] = [await billOf(mickey, rupees), await billOf(donald, rupees)];
+    ok(await books.execute(mickey, differentOf(m1.billId, b1.billId)));
+    ok(await books.execute(donald, differentOf(d1.billId, b1.billId)));
+    const read = async () => {
+      const r = await books.notices(minnie);
+      return r.ok ? r.notices.flatMap((n) => (n.notice === "said_different" ? [n] : [])) : [];
+    };
+    const told = await read();
+    expect(told.map((n) => n.text.split(" ")[0]).sort()).toEqual(["Donald", "Mickey"]);
+    const mickeys = told.find((n) => n.text.startsWith("Mickey"))!;
+    ok(await books.execute(minnie, { type: "AcknowledgeNotice", billId: b1.billId, pair: mickeys.pair }));
+    expect((await read()).map((n) => n.text.split(" ")[0])).toEqual(["Donald"]); // Donald's still stands
+    expect(await books.execute(minnie, { type: "AcknowledgeNotice", billId: b1.billId, pair: mickeys.pair })).toMatchObject({ ok: false });
+  }, 30_000);
+
+  it("r2 2: Minnie sends her bill on a claim, and her OK still clears the Notice", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { mine, theirs } = await across(mickey, minnie);
+    ok(await books.execute(mickey, differentOf(mine.billId, theirs.billId)));
+    await claimed(minnie, theirs.billId);
+    const told = await books.notices(minnie);
+    const n = told.ok ? told.notices.find((x) => x.notice === "said_different") : undefined;
+    expect(n?.notice).toBe("said_different");
+    ok(await books.execute(minnie, { type: "AcknowledgeNotice", billId: theirs.billId, pair: n?.notice === "said_different" ? n.pair : "" }));
+    const after = await books.notices(minnie);
+    expect(after.ok && after.notices).toEqual([]);
+  }, 30_000);
+
+  it("r2 3, 6: a retried Different (its answer lost) says what it did, Minnie told included, from what ran", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { mine, theirs } = await across(mickey, minnie);
+    const key = randomUUID();
+    const first = await run(mickey, mine.ref, differentOf(mine.billId, theirs.billId), key);
+    const again = await run(mickey, mine.ref, differentOf(mine.billId, theirs.billId), key);
+    expect(said(again)).toEqual(["You said these are different bills. Dues won't ask about them again.", "Minnie's warning about this pair went away too, and Minnie was told.", "Nothing for you to do."]);
+    expect(again).toEqual(first);
+  }, 30_000);
+
+  it("28 Dec: a pair with a bill someone already claimed offers nothing, says to ask an admin (P5a), and the engine refuses Different", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { mine, theirs } = await across(mickey, minnie);
+    await claimed(minnie, theirs.billId);
+    const ask = await askOf(mickey, mine.ref, mine.billId);
+    expect(W.plain(ask!.text)).toMatch(/^Minnie already claimed a bill like B-\d+\. Ask an admin if these are different bills\.$/);
     expect(ask?.answers).toEqual([]);
-    const otherId = (await state(dexter, theirs.id)).bills[0]!.id;
-    expect(await run(mickey, mine.ref, { type: "ResolveDuplicate", billId, otherId, as: "different" })).toEqual({ ok: false });
-    expect(await askOf(mickey, mine.ref, billId)).toEqual(ask); // Dexter's warning, and Mickey's, still stand
-  }, 15_000);
+    expect(await run(mickey, mine.ref, differentOf(mine.billId, theirs.billId))).toEqual({ ok: false, said: CLAIMED_NOW });
+    expect(await books.execute(mickey, differentOf(mine.billId, theirs.billId))).toMatchObject({ ok: false, reason: "invalid_transition", detail: "claimed" });
+    expect(await askOf(mickey, mine.ref, mine.billId)).toEqual(ask);
+  }, 30_000);
+
+  it("r2 4: Minnie sends her bill on a claim between Mickey's preview and his Go ahead: refused, in true words with a next step", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const { mine, theirs } = await across(mickey, minnie);
+    const c = differentOf(mine.billId, theirs.billId);
+    const pre = await act(mickey, mine.ref, c);
+    if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
+    await claimed(minnie, theirs.billId);
+    expect(await act(mickey, mine.ref, c, pre.fingerprint, randomUUID())).toEqual({ ok: false, said: CLAIMED_NOW });
+    const told = await books.notices(minnie);
+    expect(told.ok && told.notices).toEqual([]); // nothing said, nobody told
+  }, 30_000);
+
+  it("r2 5: a bill like both a claimed bill and another person's live one: the page asks the one it can answer, as Home says", async () => {
+    const [mickey, minnie, donald] = [await person("Mickey"), await person("Minnie"), await person("Donald")];
+    const rupees = 100_000 + Math.floor(Math.random() * 1e6);
+    const [b1, d1] = [await billOf(minnie, rupees), await billOf(donald, rupees)];
+    await claimed(minnie, b1.billId);
+    const m1 = await billOf(mickey, rupees);
+    const ask = await askOf(mickey, m1.ref, m1.billId);
+    expect(W.plain(ask!.text)).toMatch(/^Donald has a bill like B-\d+\.$/);
+    expect(ask?.answers.map((x) => x.command)).toEqual([differentOf(m1.billId, d1.billId)]);
+  }, 30_000);
+
+  it("own rows only: a pair holding none of your bills is refused, by the page and by the engine", async () => {
+    const [mickey, minnie, donald] = [await person("Mickey"), await person("Minnie"), await person("Donald")];
+    const { mine } = await across(mickey, minnie);
+    const pair = await across(donald, minnie);
+    const c = { type: "ResolveDuplicate", billId: pair.mine.billId, otherId: pair.theirs.billId, as: "different" } as const;
+    expect(await run(mickey, mine.ref, c)).toEqual({ ok: false });
+    expect(await books.execute(mickey, c)).toMatchObject({ ok: false, reason: "not_found" });
+    expect(await askOf(donald, pair.mine.ref, pair.mine.billId)).toMatchObject({ answers: [{ label: "Different bills" }] }); // still asked
+  }, 30_000);
 });
 
 describe("r2 2: I paid them back has its Undo; the next step names them", () => {

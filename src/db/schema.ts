@@ -692,13 +692,16 @@ export const ledgerLines = pgTable(
 
 // "Different", remembered per pair forever (duplicate-guard "Resolving a warning"): a Bill and another Bill or a Ledger
 // line, stored once whichever way round it was named (a < b), so (a, b) and (b, a) are one pair. Each warning itself is
-// computed on read (duplicates.ts). No foreign keys: either side may be a Bill or a Ledger line.
+// computed on read (duplicates.ts). No foreign keys: either side may be a Bill or a Ledger line. saidBy: who said it
+// (null before 28 Dec); told: the other Claimant whose live Bill it was, while their Notice of it stands (owner, 28 Dec).
 export const duplicatePairs = pgTable(
   "duplicate_pairs",
   {
     a: uuid("a").notNull(),
     b: uuid("b").notNull(),
     createdAt: createdAt(),
+    saidBy: uuid("said_by"),
+    told: uuid("told"),
   },
   (t) => [primaryKey({ columns: [t.a, t.b] }), check("duplicate_pairs_ordered", sql`${t.a} < ${t.b}`)],
 );
