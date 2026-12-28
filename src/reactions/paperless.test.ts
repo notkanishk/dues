@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor, Job, SetTags } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, expenses } from "@/src/db/schema";
+import { bills, claimants, claims, documents, expenses } from "@/src/db/schema";
 import { paperlessHttp } from "@/src/paperless/http";
 import { fixture, fixtureServer, library, list, type Route, servers } from "@/test/paperless-fake";
 import { createIntakeQueues, INTAKE_QUEUE } from "@/src/intake/jobs";
@@ -116,6 +116,145 @@ describe("a deleted Expense's documents (expense-tracking \"Deleting an Expense\
         }),
       },
     ]);
+  });
+});
+
+describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => {
+  const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
+  const docId = () => randomInt(10 ** 6, 2 ** 31 - 1);
+  /** Books that keep the jobs each command queues; paperless with the given documents as the fixture's. */
+  const setup = (...ids: number[]) => {
+    const jobs: Job[] = [];
+    const queued = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
+    const more: Record<string, Route> = {};
+    for (const id of ids) {
+      more[`GET /api/documents/${id}/`] = { json: { ...fixture("document-101"), id } };
+      more[`PATCH /api/documents/${id}/`] = { json: { ...fixture("document-101"), id } };
+    }
+    const server = fixtureServer(routes({ ...more, "POST /api/document_types/": { status: 201, json: { id: 8, name: "Invoice" } } }));
+    /** Runs every write-back job queued since the last call, as the worker would. */
+    const run = async () => {
+      for (const job of jobs.splice(0)) if (job.name === WRITE_BACK) await reaction(server.url)(job.data);
+    };
+    return { queued, run, seen: server.seen };
+  };
+  /** Intake logs a payment screenshot: a new Expense whose Payment proof is the document. */
+  const screenshot = async (books: ReturnType<typeof createBooks>, actor: Actor, paperlessId: number, paise: number | null = 300_000) => {
+    const logged = ok(
+      await books.execute(intake(actor), {
+        type: "LogDocument",
+        paperlessId,
+        read: { type: "payment", amount: paise === null ? null : { paise, currency: "INR" }, paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() },
+      }),
+    ).events[0];
+    if (logged?.type !== "ExpenseLogged") throw new Error("expected a new Expense");
+    return logged.expenseId;
+  };
+  const refOf = async (expenseId: string) => (await db.select({ ref: expenses.reference }).from(expenses).where(eq(expenses.id, expenseId)))[0]!.ref;
+  /** The last write to a document: its tags, type and Expense ID. */
+  const lastWrite = (seen: ReturnType<typeof fixtureServer>["seen"], id: number) => patches(seen).filter((p) => p.path === `/api/documents/${id}/`).at(-1)?.json;
+
+  it("loses inbox and gets its Expense ID and type, with no reimb:* tag and no correspondent (a hand edit stays)", async () => {
+    const id = docId();
+    const { queued, run, seen } = setup(id);
+    const expenseId = await screenshot(queued, claimant(), id);
+    await db.update(expenses).set({ vendor: "Sample Electronics" }).where(eq(expenses.id, expenseId));
+    await run();
+    expect(lastWrite(seen, id)).toEqual({ tags: [9], document_type: 3, custom_fields: [{ field: 2, value: await refOf(expenseId) }] });
+  });
+
+  it("moved by Same payment, it gets the kept Expense's ID; Undo gives it its own back", async () => {
+    const [first, second] = [docId(), docId()];
+    const { queued, run, seen } = setup(first, second);
+    const mickey = claimant();
+    const unread = await screenshot(queued, mickey, first, null);
+    const read = await screenshot(queued, mickey, second);
+    ok(await queued.execute(mickey, { type: "AnswerSamePayment", expenseId: read, answer: "same" }));
+    await run();
+    expect(lastWrite(seen, first)).toMatchObject({ custom_fields: [{ field: 2, value: await refOf(read) }] });
+    ok(await queued.execute(mickey, { type: "UndoKeepWhich", expenseId: unread }));
+    await run();
+    expect(lastWrite(seen, first)).toMatchObject({ custom_fields: [{ field: 2, value: await refOf(unread) }] });
+  });
+
+  it("same with an invoice and a screenshot: both get the kept Expense's ID; Undo gives both back", async () => {
+    const [bill, shot, kept] = [docId(), docId(), docId()];
+    const { queued, run, seen } = setup(bill, shot, kept);
+    const mickey = claimant();
+    // An invoice attached to an Order, then moved onto the screenshot's Expense that asks "Same payment as …?"
+    ok(await queued.execute(mickey, { type: "LogExpense", kind: "online", amount: { paise: 487_000, currency: "INR" }, paidOn: "2026-11-19", payee: "Sample Electronics", whatFor: "Solder" }));
+    const read = { type: "bill" as const, total: { paise: 210_000, currency: "INR" as const }, billDate: "2026-11-18", vendor: "Sample Electronics", platform: null, orderRef: null, expenseId: null };
+    const attached = ok(await queued.execute(intake(mickey), { type: "LogDocument", paperlessId: bill, read, billKind: "invoice", billNo: `SI-${randomInt(10 ** 6)}` })).events.findLast((e) => e.type === "BillDocumentAttached" || e.type === "BillAdded");
+    if (!attached || !("billId" in attached)) throw new Error("expected an attached Bill");
+    const other = await screenshot(queued, mickey, kept, 50_000);
+    const asker = await screenshot(queued, mickey, shot, 50_000);
+    ok(await queued.execute(mickey, { type: "MoveAttach", billId: attached.billId, toExpenseId: asker }));
+    await run();
+    ok(await queued.execute(mickey, { type: "AnswerSamePayment", expenseId: asker, answer: "same" }));
+    await run();
+    for (const id of [bill, shot]) expect(lastWrite(seen, id)).toMatchObject({ custom_fields: expect.arrayContaining([{ field: 2, value: await refOf(other) }]) });
+    ok(await queued.execute(mickey, { type: "UndoKeepWhich", expenseId: asker }));
+    await run();
+    for (const id of [bill, shot]) expect(lastWrite(seen, id)).toMatchObject({ custom_fields: expect.arrayContaining([{ field: 2, value: await refOf(asker) }]) });
+  });
+
+  it("merged as a Payment part, it gets the payment's ID; RemovePart gives it its own back", async () => {
+    const [mine, shot] = [docId(), docId()];
+    const { queued, run, seen } = setup(mine, shot);
+    const mickey = claimant();
+    const payment = await screenshot(queued, mickey, mine, 600_000);
+    const other = await screenshot(queued, mickey, shot);
+    const added = ok(await queued.execute(mickey, { type: "AddPart", expenseId: payment, fromExpenseId: other })).events.find((e) => e.type === "PartAdded");
+    await run();
+    expect(lastWrite(seen, shot)).toMatchObject({ custom_fields: [{ field: 2, value: await refOf(payment) }] });
+    if (added?.type !== "PartAdded") throw new Error("expected a part");
+    ok(await queued.execute(mickey, { type: "RemovePart", partId: added.partId }));
+    await run();
+    expect(lastWrite(seen, shot)).toMatchObject({ custom_fields: [{ field: 2, value: await refOf(other) }] });
+  });
+
+  it("deleted with its Expense, it goes back to the inbox with its Expense ID cleared", async () => {
+    const id = docId();
+    const { queued, run, seen } = setup(id);
+    const mickey = claimant();
+    const expenseId = await screenshot(queued, mickey, id);
+    ok(await queued.execute(mickey, { type: "DeleteExpense", expenseId }));
+    await run();
+    expect(lastWrite(seen, id)).toEqual({ tags: [1, 9], document_type: 3, custom_fields: [{ field: 2, value: null }] });
+  });
+
+  it("brought back by UndoDeleteExpense, it loses inbox and gets its Expense ID again", async () => {
+    const id = docId();
+    const { queued, run, seen } = setup(id);
+    const mickey = claimant();
+    const expenseId = await screenshot(queued, mickey, id);
+    ok(await queued.execute(mickey, { type: "DeleteExpense", expenseId }));
+    ok(await queued.execute(mickey, { type: "UndoDeleteExpense", expenseId }));
+    await run();
+    expect(lastWrite(seen, id)).toEqual({ tags: [9], document_type: 3, custom_fields: [{ field: 2, value: await refOf(expenseId) }] });
+  });
+
+  it("an Expense's ready or close job (with reimb:*) writes its proof with no reimb:* tag", async () => {
+    const actor = claimant();
+    const bill = await shopBill(actor, 101);
+    const proof = docId();
+    await db.insert(documents).values({ paperlessId: proof, claimantId: actor.claimantId, expenseId: bill.expenseId });
+    const { url, seen } = fixtureServer(routes({ [`GET /api/documents/${proof}/`]: { json: { ...fixture("document-101"), id: proof } }, [`PATCH /api/documents/${proof}/`]: { json: { ...fixture("document-101"), id: proof } } }));
+    await reaction(url)({ expenseId: bill.expenseId, addTags: ["reimb:ready"], removeTags: ["inbox", "reimb:claimed", "reimb:reimbursed"] });
+    expect(lastWrite(seen, 101)).toMatchObject({ tags: [9, 12] });
+    expect(lastWrite(seen, proof)).toEqual({ tags: [9], document_type: 3, custom_fields: [{ field: 2, value: bill.expenseRef }] });
+  });
+
+  it("a Claim's job leaves its Expenses' proofs alone", async () => {
+    const actor = claimant();
+    const bill = await shopBill(actor, 101);
+    const proof = docId();
+    await db.insert(documents).values({ paperlessId: proof, claimantId: actor.claimantId, expenseId: bill.expenseId });
+    const created = ok(await books.execute(actor, { type: "CreateClaim", billIds: [bill.billId] })).events[0];
+    if (created?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
+    const { url, seen } = fixtureServer(routes({ [`GET /api/documents/${proof}/`]: { json: { ...fixture("document-101"), id: proof } }, [`PATCH /api/documents/${proof}/`]: { json: { ...fixture("document-101"), id: proof } } }));
+    await reaction(url)({ claimId: created.claimId, addTags: ["reimb:claimed"], removeTags: ["reimb:ready", "reimb:reimbursed"] });
+    expect(patches(seen).map((p) => p.path)).toEqual(["/api/documents/101/"]);
   });
 });
 
