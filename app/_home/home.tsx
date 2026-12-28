@@ -333,17 +333,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
           <span className="ttl18">{W.DUES}</span>
           <span className="sp" />
           <div className="adds">{addButtons(false)}</div>
-          <button type="button" className="av" aria-label={W.ACCOUNT(view.name)} popoverTarget="acct">
-            {initials(view.name)}
-          </button>
-          <div className="acct" id="acct" popover="auto">
-            <p>{view.name}</p>
-            <form action="/auth/sign-out" method="post">
-              <button type="submit" className="btn out sm">
-                {W.SIGN_OUT}
-              </button>
-            </form>
-          </div>
+          <Account name={view.name} settings />
         </header>
 
         <div className="railw">
@@ -542,6 +532,30 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     </div>
   );
 }
+
+/** The avatar and its popover: the person's name, Settings (its one entry point, settings spec 28 Dec), Sign out. */
+export const Account = ({ name, settings = false }: { name: string; settings?: boolean }) => (
+  <>
+    <button type="button" className="av" aria-label={W.ACCOUNT(name)} popoverTarget="acct">
+      {initials(name)}
+    </button>
+    <div className="acct" id="acct" popover="auto">
+      <p>{name}</p>
+      {settings && (
+        <p>
+          <a className="btn out sm" href="/settings">
+            {W.SETTINGS}
+          </a>
+        </p>
+      )}
+      <form action="/auth/sign-out" method="post">
+        <button type="submit" className="btn out sm">
+          {W.SIGN_OUT}
+        </button>
+      </form>
+    </div>
+  </>
+);
 
 export const Err = ({ text }: { text: string }) => (
   <div className="mk over err">
@@ -871,7 +885,7 @@ export function useSheet(opener: HTMLElement | null, onCancel: () => void) {
 }
 
 /** One choice as a row of chips: a labelled radiogroup, each chip with its tick seat. */
-function Chips({ id, name, label, options, value, onPick }: { id: string; name: string; label: string; options: readonly { id: string; chip: string }[]; value: string | undefined; onPick(id: string): void }) {
+export function Chips({ id, name, label, options, value, onPick }: { id: string; name: string; label: string; options: readonly { id: string; chip: string }[]; value: string | undefined; onPick(id: string): void }) {
   return (
     <>
       <div className="lbl" id={id}>
@@ -897,12 +911,12 @@ function Chips({ id, name, label, options, value, onPick }: { id: string; name: 
  * retry of this draft sends it, so a save that went through but whose answer was lost is never saved twice. A new key
  * comes only with a new draft, after a save succeeds.
  */
-type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; kind: keyof typeof W.KIND; key: string };
+type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; methodId: string | null; kind: keyof typeof W.KIND; key: string };
 const drafts: Record<string, Draft> = {};
 
 export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobill"; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(lines?: readonly W.Line[]): void }) {
   const words = W.SHEET[mode];
-  const [f, setF] = useState<Draft>(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, kind: "shop", key: key() });
+  const [f, setF] = useState<Draft>(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, methodId: s.paymentMethodId, kind: "shop", key: key() });
   const [err, setErr] = useState<{ amount?: boolean; on?: boolean; failed?: string }>({});
   /** The engine's preview of this exact command, shown under This also happens until anything is changed. */
   const [pending, setPending] = useState<{ lines: readonly W.Line[]; fingerprint: string } | null>(null);
@@ -948,7 +962,7 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
       ...(f.to.trim() && { payee: f.to.trim() }),
       ...(f.whatFor.trim() && { whatFor: f.whatFor.trim() }),
       ...(fund && { fundId: fund.id, purposeId: s.purpose?.fundId === fund.id ? s.purpose.id : null }),
-      ...(s.paymentMethodId && { paymentMethodId: s.paymentMethodId }),
+      ...(f.methodId && { paymentMethodId: f.methodId }),
     };
     try {
       const r = await send(command, pending?.fingerprint, f.key);
@@ -1031,6 +1045,7 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
         </div>
         <Chips id="ck" name="kind" label={W.FIELD.kind} options={Object.entries(W.KIND).map(([id, chip]) => ({ id, chip }))} value={f.kind} onPick={(kind) => pick({ kind: kind as Draft["kind"] })} />
         {s.funds.length > 0 && <Chips id="cf" name="fund" label={W.FIELD.fund} options={s.funds} value={fund?.id} onPick={(fundId) => pick({ fundId })} />}
+        {s.methods.length > 0 && <Chips id="cm" name="method" label={W.FIELD.paidWith} options={s.methods} value={f.methodId ?? undefined} onPick={(methodId) => pick({ methodId })} />}
       </form>
       <div className="sh-foot">
         <div className="sh-also" aria-live="polite">

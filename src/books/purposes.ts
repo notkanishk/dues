@@ -122,14 +122,14 @@ export function preselect(fundIds: readonly string[], active: readonly { readonl
 export async function promptOf(q: Q, actor: Actor) {
   const { offered, active, ...chosen } = await choicesOf(q, actor);
   // Default Cash (decision P1): the Actor's own active method labelled "Cash", case-insensitive and trimmed; none if
-  // they have none. The oldest when several are. Nothing is seeded, so a new Claimant has none. The prompt's only: a
+  // they have none. The oldest when several are (keys are UUIDv7). Nothing is seeded, so a new Claimant has none. The prompt's only: a
   // command takes the method it names, checked under the lock (an archived one is refused), so writes never read this.
-  const [cash] = await q
-    .select({ id: paymentMethods.id })
+  const methods = await q
+    .select({ id: paymentMethods.id, label: paymentMethods.label })
     .from(paymentMethods)
-    .where(and(eq(paymentMethods.claimantId, actor.claimantId), eq(paymentMethods.archived, false), sql`lower(btrim(${paymentMethods.label})) = 'cash'`))
-    .orderBy(paymentMethods.id)
-    .limit(1);
+    .where(and(eq(paymentMethods.claimantId, actor.claimantId), eq(paymentMethods.archived, false)))
+    .orderBy(paymentMethods.id);
+  const cash = methods.find((m) => m.label.trim().toLowerCase() === "cash");
   return {
     // The chip (expense-tracking "Funds on the upload prompt"): "Makerspace", or "Makerspace · Advance" with the Actor's own Advance on.
     funds: offered.map((f) => ({ id: f.id, name: f.name, chip: f.advance ? `${f.name} · Advance` : f.name, whatForHint: f.effective.whatForHint })),
@@ -137,6 +137,8 @@ export async function promptOf(q: Q, actor: Actor) {
     preselectedFundId: chosen.fundId,
     preselectedPurposeId: chosen.purposeId,
     preselectedPaymentMethodId: cash?.id ?? null,
+    /** "Paid with" (settings spec 28 Dec): the Actor's own active methods, alphabetical, case ignored; an admin's too. */
+    paymentMethods: [...methods].sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" })),
   };
 }
 

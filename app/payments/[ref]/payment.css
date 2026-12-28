@@ -3,7 +3,7 @@
  * no light in the head: the sheet's is the only light on this page. Edges and steps are Home's (POLISH-home-23dec). */
 
 .pay .c-i3 { color: var(--ink-3); }
-.pay .bar .brand { display: flex; align-items: center; gap: 8px; min-height: 36px; border-radius: 8px; }
+:is(.pay, .set) .bar .brand { display: flex; align-items: center; gap: 8px; min-height: 36px; border-radius: 8px; }
 .pay .bar .ref { font: 500 12.5px/1 var(--f-m); font-stretch: 87.5%; color: var(--ink-2); margin-right: 6px; }
 
 /* the head: label, Figure, status, one main button */
@@ -40,7 +40,7 @@
 
 /* bill and refund rows: Home's lead-glyph row with the amount on the plate's decimal column */
 .pay .br { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 12px; padding: 14px 16px; align-items: start; }
-.pay :is(.br + .br, .dr + .dr) { border-top: 1px solid var(--divider); }
+.pay .br + .br, :is(.pay, .set) .dr + .dr { border-top: 1px solid var(--divider); }
 .pay .br > .g { margin-top: 2px; } /* centred on the first line box, 15/1.35 */
 .pay .br .am { font: 600 15px/1.35 var(--f-t); text-align: right; }
 .pay .br .am .a { font-size: inherit; }
@@ -92,13 +92,13 @@
   .pay .ml .tbtn::after { content: ""; position: absolute; inset: -4px 0; } /* 44 to touch */
 }
 
-/* details: label left, value right, both on the plate's inner edges */
-.pay .dr { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 13px 16px; font: 400 14px/1.5 var(--f-t); color: var(--ink-2); }
-.pay .dr > :first-child { flex: none; } /* a label never wraps; a long value wraps on the inner edge */
-.pay .dr .v { font-weight: 500; color: var(--ink); text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: lining-nums tabular-nums; }
-.pay .dr.wrap { flex-direction: column; gap: 2px; }
-.pay .dr.wrap .v { text-align: left; font-weight: 400; }
-.pay .hdr .tbtn { margin: -12px 0 -12px auto; padding: 12px 0 12px 12px; }
+/* details: label left, value right, both on the plate's inner edges (Settings' rows too) */
+:is(.pay, .set) .dr { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 13px 16px; font: 400 14px/1.5 var(--f-t); color: var(--ink-2); }
+:is(.pay, .set) .dr > :first-child { flex: none; } /* a label never wraps; a long value wraps on the inner edge */
+:is(.pay, .set) .dr .v { font-weight: 500; color: var(--ink); text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: lining-nums tabular-nums; }
+:is(.pay, .set) .dr.wrap { flex-direction: column; gap: 2px; }
+:is(.pay, .set) .dr.wrap .v { text-align: left; font-weight: 400; }
+:is(.pay, .set) .hdr .tbtn { margin: -12px 0 -12px auto; padding: 12px 0 12px 12px; }
 /* payment parts (owner P1, 28 Dec): "Paid in 2 goes" under the Figure, and the parts in Details on the rows' own edges:
  * amount, day and method as columns, the Screenshot link on the value edge; each part a row to tap (its sheet) */
 .pay .goes { font: 500 13px/1.4 var(--f-t); color: var(--ink-2); margin-top: 4px; }
@@ -124,7 +124,7 @@
 
 /* the sheet: 480 wide from 720 (spec layout); the duo row too */
 @media (min-width: 720px) {
-  .pay .sheet { inset: auto 0 0; margin: 0 auto; width: 480px; height: min(760px, 100vh - 72px); }
+  :is(.pay, .set) .sheet { inset: auto 0 0; margin: 0 auto; width: 480px; height: min(760px, 100vh - 72px); }
   .pay .duo, .pay .duo2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 12px; }
 }
 /* answers that change nothing: disabled-looking (DESIGN focus rule: 45%, the reason beside it), still focusable */
