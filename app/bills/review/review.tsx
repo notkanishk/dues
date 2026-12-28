@@ -173,6 +173,12 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
           return c.notOnBill(k);
         case "pick":
           return c.pick(k, Number(a.dataset.n));
+        case "keepvalue":
+          return c.keepValue();
+        case "usenewer":
+          return c.useNewer();
+        case "keepfirst":
+          return c.keepFirst();
         case "confirm":
           return c.doPrimary();
         case "openbill": {

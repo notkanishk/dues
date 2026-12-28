@@ -543,3 +543,47 @@ describe("This also happens", () => {
     expect([t.get().asking, t.get().reason, t.get().editing, t.calls.length]).toEqual([null, "ask-back", "total", 1]);
   });
 });
+
+describe("brief 28 Dec: keep a value, and a newer file", () => {
+  /** A screen over the fixture's first bill, its answers given here. */
+  async function over(answer: (cmd: ReviewCommand) => ActResult, patch: Record<string, unknown> = {}) {
+    const actor: Actor = { claimantId: `ctl-n-${n++}`, roles: ["claimant"], via: "session" };
+    fixtureReview.address?.(actor, { reset: true });
+    const batch = await fixtureReview.load(actor);
+    const bills = batch.bills.map((b, i) => (i === 0 ? { ...b, ...patch } : b));
+    let st: Store = initial({ ...batch, bills }, bills[0].ref);
+    const sent: ReviewCommand[] = [];
+    const c = controller(() => st, (s) => (st = s), { act: async (cmd) => (sent.push(cmd), answer(cmd)), reload: async () => batch, say: () => {}, phone: () => false, showBill: () => {} });
+    return { c, get: () => st, sent, bills };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("Keep sends keep-value and says what was kept, in the past, ending with what to do", async () => {
+    const t = await over(() => ({ ok: true, bills: [] }));
+    const b = t.bills[0];
+    const f = { ...b.fields, billNo: { ...b.fields.billNo, value: "DC/26-27/01848", differs: true } };
+    t.get().bills[0] = { ...b, fields: f };
+    t.c.keepValue();
+    await settle();
+    expect(t.sent.map((x) => x.type)).toEqual(["keep-value"]);
+    expect(t.get().status).toBe("Kept DC/26-27/01848 as the bill number. Nothing for you to do.");
+  });
+
+  it("a confirmed bill with a newer file is not done; Use and Keep send theirs and say the result; Books' refusal is said in its words", async () => {
+    const newer = { title: "t", text: "x", use: "Use the newer file", keep: "Keep the first file", pages: null };
+    const all = (await fixtureReview.load({ claimantId: `ctl-all-${n++}`, roles: ["claimant"], via: "session" })).bills;
+    expect(initial({ visit: "v", bills: all.map((b) => ({ ...b, confirmed: true, newer })) }, null).done).toBe(false);
+    const t = await over((cmd) => (cmd.type === "use-newer" ? { ok: false, refusal: { why: "newer-file", because: "locked" }, bills: [] } : { ok: true, bills: [] }), { newer });
+    t.c.useNewer();
+    await settle();
+    expect(t.get().status).toBe("This bill is on a claim you’ve sent, so the first file stays on it. To use the newer file, take that claim back first.");
+    t.c.keepFirst();
+    await settle();
+    expect(t.sent.map((x) => x.type)).toEqual(["use-newer", "keep-first"]);
+    expect(t.get().status).toBe(`Kept the first file for ${t.bills[0].ref}. Nothing for you to do.`);
+    const u = await over(() => ({ ok: true, bills: [] }), { newer });
+    u.c.useNewer();
+    await settle();
+    expect(u.get().status).toBe(`Chose the newer file for ${u.bills[0].ref}. Dues is reading it; check this bill again once it’s read.`);
+  });
+});

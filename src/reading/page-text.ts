@@ -59,6 +59,15 @@ async function readCached(source: PageTextSource, doc: PageDocument, cache?: Pag
   return read;
 }
 
+/**
+ * The PDF text layer, its WASM loaded on the first read only (the web server: the claim page's sizing, bill review's boxes).
+ * ponytail: the version is "lazy", so the claim package's sizing never caches by it; give it pdfium's own if a cache needs it.
+ */
+export const lazyTextLayer: PageTextSource & { readonly source: { readonly name: "pdfium-text-layer" } } = {
+  source: { name: "pdfium-text-layer", model: "pdfium", version: "lazy" },
+  read: async (doc) => (await import("./pdfium-text-layer")).pdfiumTextLayer().read(doc),
+};
+
 /** The fake: answers every read with what it was given. */
 export function cannedPageText(source: Source, result: Page[] | Unavailable): PageTextSource {
   return { source, read: async () => result };

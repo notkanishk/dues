@@ -4,7 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants } from "@/src/db/schema";
+import { bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
+import type { RawExtraction } from "@/src/reading/extractor";
+import type { Page, Word } from "@/src/reading/page-text";
+import { createReadings } from "@/src/reading/store";
 import type { ActResult, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
 import type { PageImages } from "@/src/review/pages";
 import { readHome } from "../../_home/load";
@@ -17,15 +20,18 @@ import { storeReview } from "./store";
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const UNSHOWN = 999_999_999;
+/** Page text by paperless id: a file the reader read, with its words where they are printed. */
+const texts = new Map<number, Page[]>();
 const images = {
   async pages(id: number) {
-    return id === UNSHOWN ? null : { mime: "image/jpeg", pages: [{ width: 1240, height: 1754 }] };
+    return id === UNSHOWN ? null : { mime: "image/jpeg", pages: [{ width: 1240, height: 1754 }], text: texts.get(id) ?? null };
   },
   async page() {
     return null;
   },
 } as unknown as PageImages;
-const review = storeReview({ db, books, images });
+const readings = createReadings(db);
+const review = storeReview({ db, books, images, readings });
 const rs = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
@@ -241,7 +247,7 @@ describe("bill review on real bills", () => {
     await read(gladstone, 18_000);
     await read(gladstone, 19_000);
     const { visit, bills: [b] } = await review.load(gladstone);
-    const restarted = storeReview({ db, books, images });
+    const restarted = storeReview({ db, books, images, readings });
     okAct(await send2(restarted, gladstone, { type: "confirm-field", field: "total", ...on(b, visit) }));
     expect((await restarted.load(gladstone, visit)).bills).toHaveLength(2);
   });
@@ -267,5 +273,100 @@ describe("bill review on real bills", () => {
     expect(ready.every((x) => refs.has(x.reference))).toBe(true);
     const view = await readHome(books, magica, { name: "Magica", timeZone: "Asia/Kolkata" }, NOW);
     expect(view.needs.find((r) => r.href === "/bills/review")?.title).toBe("Check 3 bills");
+  });
+
+  // ---- brief 28 Dec: real bills get what the fictional ones get ----
+
+  const w = (text: string, x: number, y: number): Word => ({ text, quad: [[x, y], [x + text.length * 6, y], [x + text.length * 6, y + 10], [x, y + 10]] });
+  /** A bill Dues read from a file: its document, the Reading kept for it, and the file's page text. */
+  const readFile = async (actor: Actor, paise: number, invoice: Partial<RawExtraction["invoices"][number]> = {}) => {
+    const paperlessId = randomInt(10 ** 8);
+    const checksum = randomUUID().replaceAll("-", "").repeat(2);
+    const billNo = `GPB-${randomInt(10 ** 6)}`; // unique: the duplicate guard looks across everyone's bills, runs before included
+    const bill = await read(actor, paise, paperlessId);
+    await db.update(bills).set({ billNo, gstin: "29ABCDE1234F1ZX" }).where(eq(bills.id, bill.billId));
+    await db.insert(documents).values({ paperlessId, claimantId: actor.claimantId, billId: bill.billId, checksum });
+    const extraction: RawExtraction = { invoices: [{ kind: "tax_invoice", vendor_name: "Gizmo Parts Bazaar", vendor_gstin: "29ABCDE1234F1ZX", bill_number: billNo, bill_number_label: "Invoice No.", bill_date: "19/11/2026", bill_date_label: "Date", grand_total: "₹4,331.00", grand_total_label: "Grand Total", ...invoice }] };
+    await readings.add({ paperlessId, checksum, source: { name: "canned", model: "cartoon", version: "1" }, claimantId: actor.claimantId, extraction });
+    texts.set(paperlessId, [{ width: 600, height: 800, source: { name: "canned", model: "cartoon", version: "1" }, words: [
+      w("Gizmo", 10, 20), w("Parts", 50, 20), w("Bazaar", 90, 20), w("GSTIN:", 10, 40), w("29ABCDE1234F1ZX", 60, 40),
+      w("Invoice", 10, 60), w("No.", 60, 60), w(billNo, 90, 60), w("Date:", 10, 80), w("19/11/2026", 60, 80),
+      w("Grand", 10, 100), w("Total", 50, 100), w("₹4,331.00", 86, 100),
+    ] }]);
+    return { ...bill, paperlessId, checksum, billNo };
+  };
+
+  it("a real bill shows where Dues read each value, what is in doubt, and the values to choose from (its Readings folded with every check)", async () => {
+    const daffy = await named("Daffy");
+    await readFile(daffy, 433_100);
+    const [b] = (await review.load(daffy)).bills;
+    expect(b.fields.total).toMatchObject({ state: "located", box: { page: 1, rect: [14.33, 12.5, 9, 1.25] } });
+    expect(b.fields.billNo).toMatchObject({ state: "located", box: { page: 1 } });
+    expect(b.fields.gstin).toMatchObject({ state: "check", box: { page: 1 } }); // its check digit fails
+    const pluto = await named("Pluto");
+    await readFile(pluto, 433_100, { bill_date: "03/04/2026" });
+    texts.get([...texts.keys()].at(-1)!)![0].words[9] = w("03/04/2026", 60, 80);
+    const [p] = (await review.load(pluto)).bills;
+    expect(p.fields.date.state).toBe("check");
+    expect(p.fields.date.candidates?.map((c) => c.value)).toEqual(["2026-04-03", "2026-03-04"]);
+    const visit = (await review.load(pluto)).visit;
+    const picked = okAct(await send(pluto, { type: "pick", field: "date", choice: 2, ...on(p, visit) })).bills[0];
+    expect(picked.fields.date).toMatchObject({ value: "2026-03-04", confirmed: true, candidates: null, differs: false }); // a value the bill prints is no difference
+  });
+
+  it("differs from the document: the mark sits on the field edited, a value the bill prints clears it, Keep confirms the one kept, and Undo brings back the exact before", async () => {
+    const donald = await named("Donald");
+    const { billId, billNo } = await readFile(donald, 433_100);
+    const other = `${billNo}-2`;
+    let { visit, bills: [b] } = await review.load(donald);
+    b = okAct(await send(donald, { type: "set", field: "billNo", value: other, from: "typed", ...on(b, visit) })).bills[0];
+    expect(Object.fromEntries(Object.entries(b.fields).map(([k, f]) => [k, f.differs]))).toEqual({ total: false, date: false, billNo: true, vendor: false, gstin: false });
+    expect(b.fields.billNo).toMatchObject({ box: null, printedBox: { page: 1 } });
+    // the undo of that edit: the bill no longer differs, as before it
+    const undone = okAct(await send(donald, { type: "undo-last", visit, steps: 1 })).bills[0];
+    expect([undone.fields.billNo.value, undone.fields.billNo.differs]).toEqual([billNo, false]);
+    expect((await db.select({ d: bills.differsFromDocument }).from(bills).where(eq(bills.id, billId)))[0]).toEqual({ d: false });
+    b = okAct(await send(donald, { type: "set", field: "billNo", value: other, from: "typed", ...on(undone, visit) })).bills[0];
+    const kept = okAct(await send(donald, { type: "keep-value", ...on(b, visit) }));
+    expect(kept.bills[0].fields.billNo).toMatchObject({ value: other, differs: false });
+    expect(kept.step).toBeUndefined(); // Books has no way back from it: no Undo
+    expect(await review.act(donald, { type: "keep-value", ...on(kept.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+    // typed back to what the bill prints: no difference left to keep
+    const back = okAct(await send(donald, { type: "set", field: "billNo", value: billNo, from: "typed", ...on(kept.bills[0], visit) })).bills[0];
+    expect(back.fields.billNo.differs).toBe(false);
+    expect((await db.select({ d: bills.differsFromDocument }).from(bills).where(eq(bills.id, billId)))[0]).toEqual({ d: false });
+  });
+
+  it("a newer file in Paperless: shown beside the first with Use and Keep, in the batch even once confirmed; each choice is Books', with its refusals", async () => {
+    const goofy = await named("Goofy");
+    const intakeOf = (a: Actor): Actor => ({ ...a, via: "intake" });
+    const newer = async (a: Actor, paperlessId: number) => ok(await books.execute(intakeOf(a), { type: "FindNewerFile", paperlessId, checksum: randomUUID().replaceAll("-", "").repeat(2), version: 2 }));
+    const first = await readFile(goofy, 433_100);
+    ok(await books.execute(goofy, { type: "ConfirmFields", billId: first.billId, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    expect((await review.load(goofy)).bills).toHaveLength(0);
+    await newer(goofy, first.paperlessId);
+    let { visit, bills: [b] } = await review.load(goofy);
+    expect(b.newer).toMatchObject({ title: expect.stringMatching(/has a newer file in Paperless$/), use: "Use the newer file", keep: "Keep the first file", pages: [expect.objectContaining({ number: 1, src: expect.stringMatching(/[?&]f=newer/) })] });
+    const keptFirst = okAct(await send(goofy, { type: "keep-first", ...on(b, visit) }));
+    expect([keptFirst.bills[0].newer ?? null, keptFirst.step]).toEqual([null, undefined]);
+    // Use: Books takes the newer file to read; the bill waits for that read
+    const second = await readFile(goofy, 50_000);
+    await newer(goofy, second.paperlessId);
+    ({ visit, bills: [b] } = await review.load(goofy));
+    const used = okAct(await send(goofy, { type: "use-newer", ...on(b, visit) }));
+    expect([used.bills[0].reading, used.bills[0].newer ?? null, used.step]).toEqual(["reading", null, undefined]);
+    // nothing left to keep while it is read: Books refuses, and the screen says so
+    expect(await send(goofy, { type: "keep-first", ...on(used.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "invalid" } });
+    // on a sent claim Books refuses Use: the claim goes back first
+    const third = await readFile(goofy, 60_000);
+    ok(await books.execute(goofy, { type: "ConfirmFields", billId: third.billId, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    const created = ok(await books.execute(goofy, { type: "CreateClaim", billIds: [third.billId] })).events[0] as { claimId: string };
+    await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
+    ok(await books.execute(goofy, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    await newer(goofy, third.paperlessId);
+    const batch = await review.load(goofy);
+    const sent = batch.bills.find((x) => x.newer)!;
+    expect(await send(goofy, { type: "use-newer", ...on(sent, batch.visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "locked" } });
+    expect(okAct(await send(goofy, { type: "keep-first", ...on(sent, batch.visit) })).bills[0].newer ?? null).toBeNull();
   });
 });

@@ -197,6 +197,13 @@ function Detail({ v, k, noState }: { v: FieldView; k: FieldKey; noState?: boolea
         </button>,
       );
   }
+  // the values kept though they differ from the document: confirmed as kept, which clears the mark (Books' ConfirmDiffers)
+  if (f.differs && !p)
+    acts.push(
+      <button key="k" type="button" className="lnk" data-act="keepvalue" data-key={k} aria-disabled={v.ui.busy || undefined}>
+        {W.ACT.keep(valueText(b, k) ?? "")}
+      </button>,
+    );
   return (
     <>
       {!noState && st && <span className={`st s-${conf ? "conflict" : ds}`}>{st}</span>}
@@ -410,12 +417,41 @@ export function CropSlot({ v, k, h, cand, act, right }: { v: FieldView; k: Field
   return <Crop bill={b} bills={v.ctx.bills} k={k} o={{ h, cand }} right={right} act={act} />;
 }
 
-/** Laptop rail (comp 1069-1077): chips, vendor, hero, tally, date, bill number, GSTIN, Payment line, undo link. */
+/** A newer file of the bill's document (owner P13): Books' words, its pages beside the first file's, and the choices. */
+export function Newer({ v }: { v: FieldView }) {
+  const n = v.b.newer;
+  if (!n) return null;
+  const busy = v.ui.busy || undefined;
+  return (
+    <section className="newer" aria-labelledby="newer-t">
+      <h2 id="newer-t" className="newer-t">{n.title}</h2>
+      <p className="newer-x">{n.text}</p>
+      {n.pages && (
+        <div className="newer-pp">
+          {n.pages.map((p) => p.src && <img key={p.number} src={p.src} width={p.width} height={p.height} alt={W.NEWER.page(v.b.ref, p.number)} loading="lazy" />)}
+        </div>
+      )}
+      <div className="newer-acts">
+        {n.use && (
+          <button type="button" className="btn" data-act="usenewer" aria-disabled={busy}>
+            {n.use}
+          </button>
+        )}
+        <button type="button" className="btn" data-act="keepfirst" aria-disabled={busy}>
+          {n.keep}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** Laptop rail (comp 1069-1077): a newer file, chips, vendor, hero, tally, date, bill number, GSTIN, Payment line, undo link. */
 export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolean }) {
   const b = v.b;
   const stop = totalOpen(b, v.ctx);
   return (
     <>
+      <Newer v={v} />
       <Seg v={v} />
       <Row v={v} k="vendor" title ed={ed} />
       <section className={cls(v, "total", "A-hero")} data-key="total" data-hover="total" tabIndex={0} role="group" aria-label={groupLabel(v, "total")}>
@@ -427,7 +463,7 @@ export function Rail({ v, ed, canUndo }: { v: FieldView; ed: Ed; canUndo: boolea
         </div>
         <Ev v={v} c=" B-ev" />
         <Limit v={v} />
-        {(stop || (v.ui.focus === "total" && noVal(v, "total")) || pend(v, "total")) && (
+        {(stop || (v.ui.focus === "total" && noVal(v, "total")) || pend(v, "total") || fld(v, "total").differs) && (
           <div className="detail">
             <Detail v={v} k="total" noState />
           </div>
@@ -600,7 +636,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
       </div>
       <Ev v={v} c=" B-ev" />
       <Limit v={v} />
-      {(stop || (v.ui.focus === "total" && noVal(v, "total")) || pend(v, "total")) && (
+      {(stop || (v.ui.focus === "total" && noVal(v, "total")) || pend(v, "total") || fld(v, "total").differs) && (
         <div className="detail" style={{ textAlign: noText ? "left" : "right" }}>
           <Detail v={v} k="total" noState />
         </div>
@@ -618,6 +654,7 @@ export function Column({ v, ed, canUndo, next, noText }: { v: FieldView; ed: Ed;
   );
   return (
     <>
+      <Newer v={v} />
       <div className={cls(v, "vendor", "B-ven")} data-key="vendor" data-hover="vendor" tabIndex={0} role="group" aria-label={groupLabel(v, "vendor")}>
         <span className="vv B-val">
           <span className="B-vendor">

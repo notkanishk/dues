@@ -34,7 +34,7 @@ export function stateText(b: ReviewBill, k: FieldKey, bills: readonly ReviewBill
   const f = b.fields[k];
   const ds = disp(b, k, bills);
   // Dues has no position for an unlocated value: no location words at all (round 2, item 8), unless the Claimant marked one.
-  if (ds === "unlocated") return f.marked ? W.MARKED : "";
+  if (ds === "unlocated") return f.marked ? W.MARKED : f.differs ? W.DIFFERS : "";
   if (ds === "confirmed") {
     const p: string[] = [W.STATE.confirmed];
     if (f.marked) p.push(W.NOTE.marked);
@@ -58,7 +58,7 @@ export function evText(b: ReviewBill, bills: readonly ReviewBill[], phone = fals
   if (ds === "confirmed") return stateText(b, "total", bills);
   if (ds === "conflict") return [payText(b, bills), f.marked ? W.NOTE.marked : f.state === "unlocated" ? "" : W.NOTE.onPage].filter(Boolean).join(W.J);
   if (ds === "missing") return W.NOTHING_READ;
-  const line = [ds === "unlocated" ? (f.marked ? W.MARKED : "") : W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : gapWords(b, bills)].filter(Boolean).join(W.J);
+  const line = [ds === "unlocated" ? (f.marked ? W.MARKED : f.differs ? W.DIFFERS : "") : W.STATE[ds], r.k === "eq" || r.k === "part" ? payText(b, bills) : gapWords(b, bills)].filter(Boolean).join(W.J);
   return line.charAt(0).toUpperCase() + line.slice(1); // with no location words, the Payment words lead
 }
 

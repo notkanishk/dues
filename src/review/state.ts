@@ -109,6 +109,8 @@ export function blockedReason(b: ReviewBill): "" | "unseen" | "reading" {
   if (b.reading === "reading") return "reading";
   return "";
 }
+/** Nothing left to do on this Bill: confirmed, and no newer file waiting for a choice (owner P13). */
+export const nothingLeft = (b: ReviewBill) => b.confirmed && !b.newer;
 export type Focus = FieldKey | "confirm";
 export const defaultStart = (b: ReviewBill, ctx: Ctx): Focus => (b.confirmed ? "confirm" : (stops(b, ctx)[0] ?? "confirm"));
 /** The same value, as the comp compares a pointed value with the one read (835). */

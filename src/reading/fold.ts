@@ -3,7 +3,7 @@ import type { RawExtraction } from "./extractor";
 import { labelWords, locate, pageLabels, type Field, type Located } from "./locator";
 import type { Page } from "./page-text";
 import { printedDate, printedRupees, validDate } from "./printed";
-import { validate, type Validator, type ValidatorName } from "./validators";
+import { defaultValidatorConfig, validate, type Validator, type ValidatorName, validatorsFrom } from "./validators";
 
 // The Readings fold (design §3 "Readings", ADR 0006): every Reading of a document so far, its PageText pages, the
 // configured validators and what the Claimant confirmed, in; per invoice, per field, the proposal out. Pure and
@@ -285,3 +285,8 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
     return { kind, fields };
   });
 }
+
+/** The configured validators: every one, in order (design §3a). ponytail: the default list; a config file when one is wanted. */
+const CONFIGURED = validatorsFrom(defaultValidatorConfig);
+/** One file's Readings folded as Dues folds them, by Intake and by bill review alike: with the configured validators (3.2j). */
+export const foldFile = (input: Omit<FoldInput, "validators">) => fold({ ...input, validators: CONFIGURED });

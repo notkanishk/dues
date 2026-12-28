@@ -7,7 +7,7 @@ import { jpegWithin, pageJpeg } from "@/src/images/jpeg";
 import type { DocumentId, Paperless, PaperlessDocument } from "@/src/paperless/paperless";
 import type { Money } from "@/src/money/money";
 import type { RawExtraction } from "@/src/reading/extractor";
-import { fold, type InvoiceProposal } from "@/src/reading/fold";
+import { foldFile, type InvoiceProposal } from "@/src/reading/fold";
 import type { PageText } from "@/src/reading/page-text";
 import { READ_RETRY, type reader } from "@/src/reading/read";
 import { clip, type createReadings, MAX_ID, MAX_NAME } from "@/src/reading/store";
@@ -148,7 +148,7 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
     await readings.add({ paperlessId, checksum: file.checksum, source: billReader.source, claimantId, extraction: outcome.extraction });
     const today = todayIn(DEFAULT_TIME_ZONE, now());
     // ponytail: the first invoice of a file only
-    const values = valuesOf(fold({ readings: await readings.of(paperlessId, claimantId, file.checksum), pages: Array.isArray(pages) ? pages : [], validators: [], today })[0]);
+    const values = valuesOf(foldFile({ readings: await readings.of(paperlessId, claimantId, file.checksum), pages: Array.isArray(pages) ? pages : [], today })[0]);
     return { kind: "read" as const, values, couldntRead: undefined };
   }
 

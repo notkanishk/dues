@@ -696,6 +696,11 @@ The system SHALL keep a Bill's amount, Bill number and date editable after its d
 - **WHEN** the Claimant confirms the document shows the edited values
 - **THEN** the "differs from the document" mark is cleared
 
+#### Scenario: An edit to a value the document prints
+- **WHEN** the Claimant sets a field to a value the document's Readings give (one of an ambiguous date's two values, or the value read typed back)
+- **THEN** no "differs from the document" mark is left for it
+- **AND** bill review shows the mark on the field whose value no Reading gives, with "Keep" and the value, which confirms it
+
 #### Scenario: Locked after submission
 - **WHEN** a Claimant edits the amount of a Bill on a submitted Claim
 - **THEN** the system refuses

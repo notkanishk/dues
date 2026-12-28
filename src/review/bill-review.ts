@@ -60,6 +60,12 @@ export type ReviewBill = {
   readonly reopened: boolean;
   /** S4: why the Claimant paid more than the bill, as saved; null: none. Kept when the gap goes, and used again if it comes back. */
   readonly reason: string | null;
+  /**
+   * A newer file of the bill's document in Paperless, waiting for the Claimant's choice (owner P13): what Books says of it,
+   * the choices' words (use: null when Dues won't use it, so only keeping the first file clears it), and its pages.
+   * Absent or null: none.
+   */
+  readonly newer?: { readonly title: string; readonly text: string; readonly use: string | null; readonly keep: string; readonly pages: readonly Page[] | null } | null;
 };
 
 export type ReviewBatch = { readonly visit: string; readonly bills: readonly ReviewBill[] };
@@ -76,6 +82,9 @@ export type ReviewCommand =
   | (On & { readonly type: "confirm-bill" })
   | (On & { readonly type: "undo-confirm" })
   | (On & { readonly type: "reason"; readonly reason: string }) // S4: why the Claimant paid more, trimmed, not blank
+  | (On & { readonly type: "keep-value" }) // the values that differ from the document are the ones kept: the mark goes
+  | (On & { readonly type: "use-newer" }) // a newer file: use it (Dues reads it), or keep the first
+  | (On & { readonly type: "keep-first" })
   | { readonly type: "undo-last"; readonly visit: string; readonly steps: number }; // the newest `steps` entries of this visit
 
 export type UndoEntry = {
@@ -105,6 +114,7 @@ export type Refusal =
   | { readonly why: "invalid"; readonly field: FieldKey; readonly what: "value" | "action" } // a value it cannot take, or a step it cannot take
   | { readonly why: "malformed" } // the command itself did not parse
   | { readonly why: "nothing-to-undo" }
+  | { readonly why: "newer-file"; readonly because: "locked" | "same_file" } // Books won't use the newer file: a sent claim, or a file another bill holds
   | { readonly why: "gone" };
 
 /** One sentence, as Home words it: text, amounts ({ a }) and Dues numbers ({ m }). */
@@ -117,7 +127,7 @@ export type ActResult =
   | { readonly ok: true; readonly bills: readonly ReviewBill[]; readonly step?: HistoryStep; readonly undone?: readonly UndoEntry[]; readonly lines?: readonly Line[]; readonly preview?: { readonly lines: readonly Line[]; readonly fingerprint: string } }
   | { readonly ok: false; readonly refusal: Refusal; readonly bills: readonly ReviewBill[] };
 
-const KINDS = ["set", "pick", "mark", "absent", "confirm-field", "confirm-bill", "undo-confirm", "undo-last", "reason"] as const;
+const KINDS = ["set", "pick", "mark", "absent", "confirm-field", "confirm-bill", "undo-confirm", "undo-last", "reason", "keep-value", "use-newer", "keep-first"] as const;
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
 /** Own keys only, so `__proto__`, `constructor` and the like never resolve to anything inherited. */
@@ -158,7 +168,7 @@ export function parseCommand(x: unknown): ReviewCommand | null {
   const version = own(x, "version");
   if (!str(ref) || !int(version, 0)) return null;
   const on = { ref, version, visit };
-  if (type === "confirm-bill" || type === "undo-confirm") return { type, ...on };
+  if (type === "confirm-bill" || type === "undo-confirm" || type === "keep-value" || type === "use-newer" || type === "keep-first") return { type, ...on };
   if (type === "reason") {
     const raw = own(x, "reason");
     const reason = typeof raw === "string" ? raw.trim() : "";

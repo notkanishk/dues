@@ -2,7 +2,7 @@
 // commands. Nothing changes a Bill until `act` answers. Its outside world comes in as Deps, so a test drives it whole.
 import { parseDateText, validIso } from "@/src/dates/dates";
 import { formatRupees, type Money, parseAmount } from "@/src/money/money";
-import type { ActResult, FieldKey, HistoryStep, Line, Place, Refusal, ReviewBatch, ReviewBill, ReviewCommand } from "@/src/review/bill-review";
+import { type ActResult, FIELD_KEYS, type FieldKey, type HistoryStep, type Line, type Place, type Refusal, type ReviewBatch, type ReviewBill, type ReviewCommand } from "@/src/review/bill-review";
 import { ALSO, plainAll } from "../../_shared/words";
 import {
   asGstin,
@@ -11,6 +11,7 @@ import {
   type Ctx,
   defaultStart,
   hasText,
+  nothingLeft,
   type Focus,
   isStop,
   overLimit,
@@ -100,6 +101,8 @@ const refusalText = (r: Refusal) => {
     case "locked":
     case "gone":
       return W.STATUS.locked;
+    case "newer-file":
+      return r.because === "locked" ? W.NEWER.locked : W.NEWER.sameFile;
   }
 };
 
@@ -108,7 +111,7 @@ export function initial(batch: ReviewBatch, start: string | null): Store {
   const i = Math.max(0, bills.findIndex((b) => b.ref === start));
   const ctx = { bills };
   const s: Store = {
-    bills, visit: batch.visit, idx: i, done: bills.every((b) => b.confirmed), focus: null, hover: null, editing: null, locating: null, zoom: "field",
+    bills, visit: batch.visit, idx: i, done: bills.every(nothingLeft), focus: null, hover: null, editing: null, locating: null, zoom: "field",
     status: "", editError: "", statusN: 0, limitCrossed: "", limitCrossedN: 0, arrive: "", steps: [], pending: null, toast: null, help: false, viewOpen: false, openedByLoc: false, singleKeys: true,
     busy: false, undoDialog: null, asking: null, reason: "bill", tick: 0,
   };
@@ -292,7 +295,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const n = s.bills.length;
       for (let j = 1; j <= n; j++) {
         const i = (s.idx + j) % n;
-        if (!s.bills[i].confirmed) return openBill(i, { toast: s.toast });
+        if (!nothingLeft(s.bills[i])) return openBill(i, { toast: s.toast });
       }
       emit({ done: true, status: "", editing: null, locating: null }, "bill");
     },
@@ -327,6 +330,24 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       if (!reason || reason === b.reason) return;
       const was = b.confirmed;
       send({ type: "reason", ...on(b), reason }, () => emit(afterChange(was)));
+    },
+    /** Keep: the values that differ from the document are the ones kept (Books' ConfirmDiffers); focus stays on the field. */
+    keepValue() {
+      const b = cur();
+      const off = FIELD_KEYS.filter((k) => b.fields[k].differs);
+      if (!off.length) return;
+      send({ type: "keep-value", ...on(b) }, () => emit({ focus: off[0], status: W.kept(off.map((k) => [valueText(b, k) ?? "", W.NAMES_LOWER[k]] as const)) }));
+    },
+    /** A newer file (P13): Use it (Dues reads it; the bill waits, so focus goes to its total), or keep the first. */
+    useNewer() {
+      const b = cur();
+      if (!b.newer?.use) return;
+      send({ type: "use-newer", ...on(b) }, () => emit({ focus: "total", zoom: "field", status: W.NEWER.used(b.ref) }));
+    },
+    keepFirst() {
+      const b = cur();
+      if (!b.newer) return;
+      send({ type: "keep-first", ...on(b) }, () => emit({ focus: defaultStart(cur(), ctx()), zoom: "field", status: W.NEWER.kept(b.ref) }));
     },
     startEdit(k: FieldKey) {
       if (cur().reading === "reading" && k !== "total") return;
@@ -415,7 +436,7 @@ export function controller(get: () => Store, put: (s: Store) => void, h: Deps) {
       const b = cur();
       for (let j = 1; j < s.bills.length; j++) {
         const i = (s.idx + j) % s.bills.length;
-        if (!s.bills[i].confirmed) return emit({ ...opened(i), status: W.skipped(b.ref), done: false }, "bill");
+        if (!nothingLeft(s.bills[i])) return emit({ ...opened(i), status: W.skipped(b.ref), done: false }, "bill");
       }
     },
 

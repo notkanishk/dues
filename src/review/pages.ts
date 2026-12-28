@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pageJpeg } from "@/src/images/jpeg";
 import type { Paperless } from "@/src/paperless/paperless";
+import type { Page, PageText } from "@/src/reading/page-text";
 
 /** Bill review only ever reads: a download, never annotate or upload. */
 export type ReadPaperless = Pick<Paperless, "download">;
 export type PageSize = { readonly width: number; readonly height: number };
-export type Rendered = { readonly mime: string; readonly pages: readonly PageSize[] };
+/** text: the file's page text, where the bill's values are found (null: none could be read); absent: never asked for. */
+export type Rendered = { readonly mime: string; readonly pages: readonly PageSize[]; readonly text?: readonly Page[] | null };
 
 /** ponytail: a long file shows its first 20 pages; a bill is one to three. Raise if a real bill runs longer. */
 export const MAX_PAGES = 20;
@@ -26,14 +28,15 @@ const sizeOf = async (bytes: Uint8Array): Promise<PageSize | null> => {
   }
 };
 
-export function pageImages(paperless: ReadPaperless | null, dir = join(/* turbopackIgnore: true */ tmpdir(), "dues-pages")) {
+/** text: read each file's page text too, kept with its pages (bill review's boxes); none for a payment's screenshot. */
+export function pageImages(paperless: ReadPaperless | null, dir = join(/* turbopackIgnore: true */ tmpdir(), "dues-pages"), text?: PageText) {
   const inFlight = new Map<string, Promise<Rendered | null>>();
   const at = (checksum: string) => join(/* turbopackIgnore: true */ dir, checksum);
 
-  async function render(paperlessId: number, checksum: string): Promise<Rendered | null> {
+  async function render(paperlessId: number, checksum: string, version: number | null): Promise<Rendered | null> {
     if (!paperless) return null;
-    // The root's own file, so the picture is the one its checksum names (a newer file is its own question, P13).
-    const got = await paperless.download(paperlessId, "original", paperlessId);
+    // The file its checksum names: the root's own, or a later file by its paperless version (a newer file, P13).
+    const got = await paperless.download(paperlessId, "original", version ?? paperlessId);
     if (got.status !== "ok") return null;
     const bytes = got.value;
     const files: { bytes: Uint8Array; size: PageSize }[] = [];
@@ -56,7 +59,8 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(/* turbop
     if (!files.length) return null;
     const out = at(checksum);
     const tmp = `${out}.${process.pid}.${Date.now()}`;
-    const rendered: Rendered = { mime, pages: files.map((f) => f.size) };
+    const read = text && (await text.read({ bytes, mime: isPdf ? "application/pdf" : mime, checksum }).catch(() => null));
+    const rendered: Rendered = { mime, pages: files.map((f) => f.size), ...(text && { text: Array.isArray(read) ? read : null }) };
     try {
       await mkdir(tmp, { recursive: true });
       await Promise.all(files.map((f, i) => writeFile(join(/* turbopackIgnore: true */ tmp, String(i + 1)), f.bytes)));
@@ -69,15 +73,17 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(/* turbop
   }
 
   return {
-    /** The file's pages, rendered once per checksum; null when it cannot be fetched or shown. */
-    async pages(paperlessId: number, checksum: string | null): Promise<Rendered | null> {
+    /** The file's pages, rendered once per checksum; null when it cannot be fetched or shown. version: a later file's, null the root's. */
+    async pages(paperlessId: number, checksum: string | null, version: number | null = null): Promise<Rendered | null> {
       if (!checksum || !/^[0-9a-f]{64}$/.test(checksum)) return null;
       try {
-        return JSON.parse(await readFile(join(/* turbopackIgnore: true */ at(checksum), "meta.json"), "utf8")) as Rendered;
+        const kept = JSON.parse(await readFile(join(/* turbopackIgnore: true */ at(checksum), "meta.json"), "utf8")) as Rendered;
+        if (!text || "text" in kept) return kept; // a copy kept before page text was asked for is made again, once
+        await rm(at(checksum), { recursive: true, force: true });
       } catch {}
       let p = inFlight.get(checksum);
       if (!p) {
-        p = render(paperlessId, checksum).catch(() => null).finally(() => inFlight.delete(checksum));
+        p = render(paperlessId, checksum, version).catch(() => null).finally(() => inFlight.delete(checksum));
         inFlight.set(checksum, p);
       }
       return p;

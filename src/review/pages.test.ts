@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { Page, PageText } from "@/src/reading/page-text";
 import { pageImages, type ReadPaperless } from "./pages";
 
 // Round 2, item 4: a bill's file as pages, read only, rendered with pdftoppm and cached per checksum. Fictional bill.
@@ -46,5 +47,15 @@ describe("bill review's page images", () => {
     await writeFile(join(dir, sha(pdf), "1"), "the other render's page"); // its copy, still being written
     await pageImages(counting(pdf).p, dir).pages(43, sha(pdf));
     expect(await readdir(dir)).toEqual([sha(pdf)]);
+  });
+  it("reads the file's page text with its pages, once per checksum, and a newer file by its own version", async () => {
+    const { p, calls } = counting(pdf);
+    const words: Page[] = [{ width: 595, height: 842, source: { name: "canned", model: "cartoon", version: "1" }, words: [] }];
+    const reads: string[] = [];
+    const text: PageText = { read: async (doc) => (reads.push(doc.mime), words) };
+    const imgs = pageImages(p, await mkdtemp(join(tmpdir(), "pages-")), text);
+    expect((await imgs.pages(44, sha(pdf), 47))?.text).toEqual(words);
+    expect((await imgs.pages(44, sha(pdf), 47))?.text).toEqual(words);
+    expect([calls, reads]).toEqual([[[44, "original", 47]], ["application/pdf"]]);
   });
 });

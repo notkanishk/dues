@@ -28,6 +28,21 @@ export const NOTE = {
   part: "part of what you paid",
 } as const;
 export const daysFrom = (n: number) => `${n} days from when you paid`;
+/** A value that is not one the document gives, not yet confirmed (28 Dec). */
+export const DIFFERS = "Differs from the document";
+/** Keep: the values kept, each as "CRG-0043 as the bill number" (28 Dec). */
+export const kept = (each: readonly (readonly [value: string, name: string])[]) => {
+  const parts = each.map(([v, k]) => `${v} as the ${k}`);
+  return `Kept ${parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`}. Nothing for you to do.`;
+};
+/** A newer file in Paperless (28 Dec): the result of each choice, and Books' refusals of Use. Its title, text and choices are Books' own. */
+export const NEWER = {
+  used: (ref: string) => `Chose the newer file for ${ref}. Dues is reading it; check this bill again once it’s read.`,
+  kept: (ref: string) => `Kept the first file for ${ref}. Nothing for you to do.`,
+  locked: "This bill is on a claim you’ve sent, so the first file stays on it. To use the newer file, take that claim back first.",
+  sameFile: "Dues didn’t use the newer file: another of your bills already has it. Keep the first file to clear this.",
+  page: (ref: string, n: number) => `Newer file of bill ${ref}, p.${n}`,
+};
 export const notPayment = (payment: string) => `not the ${payment} you paid`;
 export const gap = (diff: string, less: boolean) => `${diff} ${less ? "less" : "more"}`;
 export const differsBy = (payment: string, gapText: string) => `${gapText} than the ${payment} you paid`;
@@ -161,7 +176,7 @@ export const POINTING_ENDED = "Pointing ended";
 export const NO_TEXT_CHIP = "Dues can’t read text here."; // Q10
 
 // Rows, candidates
-export const ACT = { point: "Point to it", edit: "Edit", editTotal: "Edit total", notBill: "Not on the bill" };
+export const ACT = { point: "Point to it", edit: "Edit", editTotal: "Edit total", notBill: "Not on the bill", keep: (v: string) => `Keep ${v}` };
 export const pageSays = (page: string, reader: string) => ({ a: "Page says ", page, b: `${J}Dues read `, reader });
 export const USE_PAGE = "Use the page value";
 export const KEEP_READER = "Keep what Dues read";
