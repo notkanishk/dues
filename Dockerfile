@@ -44,7 +44,9 @@ COPY --from=build /src/dist/scripts/start-web.js ./start-web.js
 COPY --from=build /src/dist/worker/index.js ./worker.js
 # An operator's command, run in the worker: sends a document Dues could not take to Intake again (deploy/README.md).
 COPY --from=build /src/dist/scripts/intake-resend.js ./intake-resend.js
-# PDFium for the worker's PDF text layer (src/reading/pdfium-text-layer.ts resolves its WASM from node_modules).
+# The web's PDF text layer, run as a child with a time limit (src/reading/page-text.ts childTextLayer).
+COPY --from=build /src/dist/scripts/page-text.js ./page-text.js
+# PDFium for the PDF text layer, the worker's and the web's child (src/reading/pdfium-text-layer.ts resolves its WASM from node_modules).
 COPY --from=build /src/node_modules/@embedpdf/pdfium ./node_modules/@embedpdf/pdfium
 COPY --from=build /src/drizzle ./drizzle
 # The generic Claim form the package build fills when a Fund has none (src/claim-package); its caller reads it from here.

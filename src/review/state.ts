@@ -37,6 +37,8 @@ export function asGstin(text: string): string | null {
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 /** The Bill's pages carry a text layer (the page's words), so a value can be pointed at by its words. */
 export const hasText = (b: ReviewBill) => !!b.pages?.some((p) => p.words !== null);
+/** Books holds "differs from the document" but Dues can name no field it is about (nothing read, or every value is one read). */
+export const differsUnnamed = (b: ReviewBill) => !!b.differs && !FIELD_KEYS.some((k) => b.fields[k].differs);
 
 /** The Bills paid by one Payment: this one and the other Bills in its file. */
 export const sameExpense = (b: ReviewBill, bills: readonly ReviewBill[]) => bills.filter((m) => m.expenseRef === b.expenseRef);
@@ -109,6 +111,8 @@ export function blockedReason(b: ReviewBill): "" | "unseen" | "reading" {
   if (b.reading === "reading") return "reading";
   return "";
 }
+/** Nothing left to do on this Bill: confirmed, and no newer file waiting for a choice (owner P13). */
+export const nothingLeft = (b: ReviewBill) => b.confirmed && !b.newer;
 export type Focus = FieldKey | "confirm";
 export const defaultStart = (b: ReviewBill, ctx: Ctx): Focus => (b.confirmed ? "confirm" : (stops(b, ctx)[0] ?? "confirm"));
 /** The same value, as the comp compares a pointed value with the one read (835). */

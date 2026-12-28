@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  cannedPageText, PageTextConfig, pageText,
+  cannedPageText, childTextLayer, PageTextConfig, pageText,
   type Page, type PageCache, type PageTextSource, type Quad,
 } from "./page-text";
 import { fromConfig, pdfiumTextLayer } from "./pdfium-text-layer";
@@ -233,4 +235,25 @@ describe("pageText config", () => {
 describe("ppocr-onnx (deferred to 3.2l/3.2m: the OCR worker, its memory bounds and model files)", () => {
   it.todo("returns word boxes from CTC character positions, not proportional line splits: a fictional line holding two table cells ('Total' and '4331.00' in the next cell) gives the second cell's word box over that cell");
   it.todo("on a fictional raster, a word box lands on its word and is not shifted by the ~10 px page pad");
+});
+
+describe("the text layer in a child process (fix round 2, item 6: the web never parses a PDF in its own process)", () => {
+  it("reads what the text layer reads in-process", async () => {
+    const pdf = fictionalPdf(text(20, 150, "Total 4 331 00"));
+    expect(await childTextLayer([process.execPath, "scripts/page-text.ts"]).read(doc(pdf))).toEqual(await pdfiumTextLayer().read(doc(pdf)));
+  });
+  it("a read that runs past its time is stopped and unreadable, so the bill shows without boxes", async () => {
+    const t0 = Date.now();
+    const hung = childTextLayer([process.execPath, "-e", "setInterval(() => {}, 1000)"], 300);
+    expect(await hung.read(doc(fictionalPdf(text(20, 150, "Total"))))).toEqual({ status: "unavailable", reason: "unreadable" });
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+  it("fix round 3, item B: at most 2 children read at once; the rest wait their turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "page-text-"));
+    // each child counts the children alive beside it; more than 2 answers what is not JSON (unreadable)
+    const script = `const fs=require("fs");const f=${JSON.stringify(dir)}+"/"+process.pid;fs.writeFileSync(f,"");const n=fs.readdirSync(${JSON.stringify(dir)}).length;await Bun.sleep(300);fs.rmSync(f);console.log(n>2?"x":"[]")`;
+    const layer = childTextLayer([process.execPath, "-e", script]);
+    const pdf = fictionalPdf(text(20, 150, "Total"));
+    expect(await Promise.all(Array.from({ length: 5 }, () => layer.read(doc(pdf))))).toEqual(Array(5).fill([]));
+  });
 });

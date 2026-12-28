@@ -10,6 +10,7 @@ import { gotenberg } from "@/src/gotenberg/gotenberg";
 import { pageJpeg } from "@/src/images/jpeg";
 import { shrinker } from "@/src/images/shrinker";
 import { paperlessFromEnv } from "@/src/paperless/http";
+import { lazyTextLayer } from "@/src/reading/page-text";
 import type { TextLayer } from "@/src/reading/pdfium-text-layer";
 import { type ClaimResult, claimAct, type DetailsResult, type Prepared, prepareClaim, saveDetails } from "./act";
 import { type Made, makeFiles } from "./files";
@@ -44,10 +45,7 @@ const unavailable = { ok: false, code: "converter_unavailable" } as const;
 /** No Paperless configured: every bill file is unavailable (never a guess). */
 const noPaperless: PackageDeps["paperless"] = { getDocument: async () => ({ status: "unavailable", reason: "network" }), download: async () => ({ status: "unavailable", reason: "network" }) };
 /** The PDF text layer, loaded only when a mail is over the limit (its WASM stays out of every other request). */
-const textLayer: TextLayer = {
-  source: { name: "pdfium-text-layer", model: "pdfium", version: "lazy" },
-  read: async (doc) => (await import("@/src/reading/pdfium-text-layer")).pdfiumTextLayer().read(doc),
-};
+const textLayer: TextLayer = lazyTextLayer;
 
 /**
  * "Make the files" (brief): the package for the person's own claim being prepared, in one answer, kept nowhere. The

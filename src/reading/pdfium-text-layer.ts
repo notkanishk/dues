@@ -55,7 +55,7 @@ export function pdfiumTextLayer(): TextLayer {
     async read({ bytes, mime }) {
       if (mime !== "application/pdf") return { status: "unavailable", reason: "unsupported" };
       if (bytes.length > MAX_BYTES) return unreadable;
-      // ponytail: no timeout; a hostile PDF can still keep PDFium busy. The worker bounds of 3.2l/3.2m bring one.
+      // ponytail: no timeout in-process; the web reads through a child with one (page-text.ts childTextLayer). The worker's comes with 3.2l/3.2m.
       let m: WrappedPdfiumModule | undefined;
       let data = 0, rect = 0, xy = 0, doc = 0, page = 0, text = 0;
       try {
