@@ -2257,7 +2257,8 @@ describe("CloseExpense per Bill with a document (D2)", () => {
         { type: "ExpectedBillReduced", billId: "b-9", expenseId: "e-2", amount: rupees(27000) },
         { type: "ExpenseClosed", expenseId: "e-1", reason: "duplicate" },
       ],
-      jobs: [retag([])],
+      // B-431's document names E-209 now (decide: documentJobs)
+      jobs: [retag([]), { name: "paperless.setTags", data: { billId: "b-2", paperlessId: 7, addTags: [], removeTags: [] } }],
     });
     expect(slice.expenses["e-2"]!.bills.map((b) => b.id)).toEqual(["b-9", "b-2"]);
     expect(derived(slice).status).toBe("closed");
@@ -3202,7 +3203,7 @@ describe("Checks", () => {
     const { decision, slice } = run(checked(), { type: "MoveBill", billId: "b-1", toExpenseId: "e-2" });
     expect(decision).toEqual({
       ok: true,
-      jobs: [],
+      jobs: [{ name: "paperless.setTags", data: { billId: "b-1", paperlessId: 7, addTags: [], removeTags: [] } }],
       events: [
         { type: "CheckCleared", billId: "b-1", expenseId: "e-1", by: "moved" },
         { type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-2" },
@@ -3218,7 +3219,7 @@ describe("Checks", () => {
   it("a move to an Expense the Check does not name leaves the Check open", () => {
     const slice = shop(checked(), "e-4", "b-4", 118000);
     const moved = run(slice, { type: "MoveBill", billId: "b-1", toExpenseId: "e-4" });
-    expect(moved.decision).toEqual({ ok: true, jobs: [], events: [{ type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-4" }, { type: "PaymentLeftWithoutBill", expenseId: "e-1", amount: rupees(118000) }] });
+    expect(moved.decision).toEqual({ ok: true, jobs: [{ name: "paperless.setTags", data: { billId: "b-1", paperlessId: 7, addTags: [], removeTags: [] } }], events: [{ type: "BillMoved", billId: "b-1", fromExpenseId: "e-1", toExpenseId: "e-4" }, { type: "PaymentLeftWithoutBill", expenseId: "e-1", amount: rupees(118000) }] });
     expect(run(moved.slice, create("b-1"), ["c-1"]).decision).toEqual({ ok: false, reason: "blocked_check" });
   });
 

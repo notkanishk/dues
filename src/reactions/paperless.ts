@@ -35,7 +35,7 @@ export const writeBack = ({ db, paperless }: WriteBackDeps) =>
     const proofTarget = "billId" in job || "claimId" in job ? undefined : "expenseId" in job ? eq(documents.expenseId, job.expenseId) : eq(documents.paperlessId, job.paperlessId);
     const proofs = proofTarget
       ? await db
-          .select({ paperlessId: documents.paperlessId, expenseRef: expenses.reference, vendor: expenses.vendor })
+          .select({ paperlessId: documents.paperlessId, expenseRef: expenses.reference })
           .from(documents)
           .innerJoin(expenses, eq(expenses.id, documents.expenseId))
           .where(and(proofTarget, isNull(documents.billId)))
@@ -50,8 +50,9 @@ export const writeBack = ({ db, paperless }: WriteBackDeps) =>
           ? { "Expense ID": null, "Bill ID": null, Amount: null, "Bill no": null }
           : { "Expense ID": row.expenseRef, "Bill ID": row.billRef, Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!), "Bill no": row.billNo, ...("fields" in job && job.fields) },
       })),
-      // Its Expense ID only, and never a reimb:* tag: a proof that is not the Bill is never claimed.
-      ...proofs.map((p) => ({ paperlessId: p.paperlessId, addTags: job.addTags.filter((t) => !t.startsWith("reimb:")), type: TYPES.payment_proof, vendor: p.vendor, fields: { "Expense ID": clear ? null : p.expenseRef } })),
+      // Its type and Expense ID only (no correspondent: a hand edit in paperless stays), and never a reimb:* tag: a proof
+      // that is not the Bill is never claimed.
+      ...proofs.map((p) => ({ paperlessId: p.paperlessId, addTags: job.addTags.filter((t) => !t.startsWith("reimb:")), type: TYPES.payment_proof, vendor: null, fields: { "Expense ID": clear ? null : p.expenseRef } })),
     ];
     for (const { paperlessId, addTags, type, vendor, fields } of writes) {
       const result = await paperless.annotate(paperlessId, { addTags, removeTags: job.removeTags, ...(type && { type }), ...(vendor && { correspondent: vendor }), fields });

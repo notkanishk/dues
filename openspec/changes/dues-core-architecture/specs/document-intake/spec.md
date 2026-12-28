@@ -176,7 +176,7 @@ The system SHALL consult duplicate-guard before attaching a Bill, and a file alr
 - **THEN** it is taken in like any bill, and both Claimants see "Link as payback?" instead of a refusal (owner Q10, 13 Dec 2026)
 
 ### Requirement: Write-back to paperless-ngx
-The system SHALL, after a document is linked, remove the `inbox` tag, set the document type, set the correspondent to the vendor, fill the custom fields (Expense ID, Bill ID, Amount, Bill number, Claim) and set the tag `reimb:ready`, a Payment proof not marked as the Bill SHALL lose `inbox` and get its Expense ID but no `reimb:*` tag, and the tracker MUST remain the record of truth if paperless-ngx metadata disagrees.
+The system SHALL, after a document is linked, remove the `inbox` tag, set the document type, set the correspondent to the vendor, fill the custom fields (Expense ID, Bill ID, Amount, Bill number, Claim) and set the tag `reimb:ready`, a Payment proof not marked as the Bill SHALL lose `inbox` and get its type and Expense ID but no correspondent and no `reimb:*` tag, any document moved to another Expense SHALL get that Expense's ID, and the tracker MUST remain the record of truth if paperless-ngx metadata disagrees.
 
 #### Scenario: Bill linked
 - **WHEN** a Bill's document is attached
@@ -184,7 +184,11 @@ The system SHALL, after a document is linked, remove the `inbox` tag, set the do
 
 #### Scenario: Payment proof follows its payment
 - **WHEN** a Payment proof not marked as the Bill is attached, or moves to another Expense (Same payment and its Undo, a Payment part added or removed)
-- **THEN** it loses `inbox`, gets the type Payment proof and the Expense ID of the Expense it is on now, and no `reimb:*` tag; deleted with its Expense, it goes back to `inbox` with its Expense ID empty
+- **THEN** it loses `inbox`, gets the type Payment proof and the Expense ID of the Expense it is on now, and no correspondent (a hand edit in paperless-ngx stays) and no `reimb:*` tag; deleted with its Expense, it goes back to `inbox` with its Expense ID empty, and its Undo writes it again; a Claim's write-back leaves it alone
+
+#### Scenario: A moved document names its new Expense
+- **WHEN** a Bill's document moves to another Expense (Move, Detach, a close that moves it, Same payment, Keep which, or their Undo)
+- **THEN** its Expense ID is written again as the Expense it is on now, its tags unchanged
 
 #### Scenario: Disagreement
 - **WHEN** a paperless-ngx field differs from the tracker's value
