@@ -76,6 +76,17 @@ beforeEach(() => {
   reads.length = 0;
 });
 
+describe("payment parts (owner P1, 28 Dec): a payment of one part", () => {
+  it("14: its page is identical to before parts (snapshot), its More and Edit sheet open as before", async () => {
+    const e = expense({ paymentMethodId: "m-1", upiRef: "612345678901", reason: { code: "mismatch", amount: rs(-100) } });
+    const v = paymentView({ ...(view(e) as unknown as object), name: "Kim Possible", today: "2026-12-23", expense: e, home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never, funds: [{ id: "f-1", name: "Makerspace" }] as never, prompt: { funds: [{ id: "f-1", name: "Makerspace", chip: "Makerspace" }] } as never, purposes: [], methods: [{ id: "m-1", label: "HDFC card", archived: false }] as never } as Raw);
+    const host = await mount(<Payment view={v} />);
+    expect(host.innerHTML).toMatchSnapshot("one-part page");
+    await click(button(host, "Edit"));
+    expect(document.querySelector("dialog")!.innerHTML).toMatchSnapshot("one-part Edit sheet");
+  });
+});
+
 describe("a finished payment", () => {
   it("2: closed or settled renders no button, no More, no Edit", async () => {
     for (const e of [expense({ status: "closed", closedReason: "written_off", reason: null }), expense({ status: "settled", reason: null })]) {
