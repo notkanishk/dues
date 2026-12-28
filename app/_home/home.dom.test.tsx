@@ -113,7 +113,7 @@ describe("Done for you", () => {
 describe("Move on a bill Dues added", () => {
   const added = { notice: "invoice_added", title: "Invoice added", expenseId: "e-1", billId: "b-1", amount: rs(2100), vendor: "Sample Tools", whatFor: "Solder", stillExpected: rs(2770), changed: [], onUndo: [], reference: "B-40" } as unknown as NoticeRead;
   const withPayment = () => ({ ...raw([], [added]), expenses: new Map([["e-1", { id: "e-1", reference: "E-1", bills: [], fundId: "f-1" }]]) }) as unknown as Raw;
-  it("picks another open payment, previews the MoveAttach, and Go ahead lands its result with the Undo it offers", async () => {
+  it("picks another open payment, previews the MoveAttach, and Go ahead lands its result, with no Undo", async () => {
     const host = await mount(<Home view={homeView(withPayment())} />);
     const move = button(host, W.DONE.MOVE)!;
     expect(move.className).toBe("tbtn");
@@ -126,14 +126,12 @@ describe("Move on a bill Dues added", () => {
     expect(calls[0]!.command).toEqual({ type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
     expect(host.textContent).not.toContain("Which payment is it for?");
     expect(document.activeElement?.textContent).toBe(W.GO_AHEAD);
-    answer = { ok: true, state: "done", lines: [["The ₹2,100.00 bill moved from E-1 to E-9."], ["Nothing for you to do."]], undo: { type: "MoveBill", billId: "b-7", toExpenseId: "e-1" } };
+    answer = { ok: true, state: "done", lines: [["The ₹2,100.00 bill moved from E-1 to E-9."], ["To move it back, use Move bill on ", { m: "E-9" }, "."]], undo: null };
     await click(button(host, W.GO_AHEAD)!);
     expect(calls[1]).toMatchObject({ command: { type: "MoveAttach" }, fingerprint: "fp-1" });
     expect(host.textContent).toContain("The ₹2,100.00 bill moved from E-1 to E-9.");
-    answer = preview([]);
-    await click(button(host, W.UNDO)!);
-    expect(calls[2]!.command).toEqual({ type: "MoveBill", billId: "b-7", toExpenseId: "e-1" });
-    await click(button(host, W.CANCEL)!); // nothing left asking for the next test's Home
+    expect(host.textContent).toContain("To move it back, use Move bill on E-9.");
+    expect(button(host, W.UNDO)).toBeUndefined(); // Move has no Undo (round 2)
   });
   it("Esc closes the picker and gives focus back to Move", async () => {
     const host = await mount(<Home view={homeView(withPayment())} />);

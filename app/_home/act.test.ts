@@ -412,22 +412,34 @@ describe("Move on the invoice-added notice", () => {
     return r.expense.bills.map((b) => [b.amount?.paise ?? null, b.status]);
   };
 
-  it("previews the move and what else changes, then says the same in the past tense; Undo moves the bill back", async () => {
+  it("previews the move, what else changes and that it has no Undo; then says it in the past tense with how to move it back", async () => {
     const { mickey, billId, from, to, fromRef, toRef } = await attached();
     const move = { type: "MoveAttach", billId, toExpenseId: to };
     const p = await act(books, mickey, move);
     if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
-    expect(p.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moves from ${fromRef} to ${toRef}.`, `${fromRef} waits for ₹2,100.00 more.`, `${toRef} gets order number ORD-88.`]);
+    expect(p.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moves from ${fromRef} to ${toRef}.`, `${fromRef} waits for ₹2,100.00 more.`, `${toRef} gets order number ORD-88.`, "There's no Undo for this."]);
     expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]); // the preview changed nothing
     const done = await act(books, mickey, move, p.fingerprint, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
-    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, "Nothing for you to do."]);
+    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, `To move it back, use Move bill on ${toRef}.`]);
     expect(await waiting(mickey, from)).toEqual([[487_000, "expected"]]);
-    expect(done.undo).toMatchObject({ type: "MoveBill", toExpenseId: from });
-    const u = await act(books, mickey, done.undo);
-    if (!u.ok || u.state !== "preview") throw new Error("expected the Undo's preview");
-    expect(await act(books, mickey, done.undo, u.fingerprint, randomUUID())).toMatchObject({ ok: true, state: "done" });
-    expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]);
+    // MoveBill back is no exact reverse (the other payment kept with no bill, the auto-attach record lost): no Undo
+    expect(done.undo).toBeNull();
+  });
+
+  it("onto a ₹1,000.00 entry on a Draft Claim: names the bill by its own ₹2,100.00, and says it waits for checking", async () => {
+    const { mickey, billId, fromRef } = await attached();
+    const [e, b] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "shop", amount: rs(100_000), paidOn: "2026-11-20", whatFor: "Soldering tips", payee: "Gizmo Parts Bazaar" })).events;
+    if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected an entry");
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [b.billId] }));
+    const ref = await refOf(e.expenseId);
+    const move = { type: "MoveAttach", billId, toExpenseId: e.expenseId };
+    const p = await act(books, mickey, move);
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines.map(W.plain)).toEqual(expect.arrayContaining([`The ₹2,100.00 bill moves from ${fromRef} to ${ref}.`, `The bill on ${ref} waits for you to check it.`]));
+    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toEqual(expect.arrayContaining([`The ₹2,100.00 bill moved from ${fromRef} to ${ref}.`, `The bill on ${ref} waits for you to check it.`]));
   });
 
   it("over what the other payment was: says by how much its bills now exceed it", async () => {

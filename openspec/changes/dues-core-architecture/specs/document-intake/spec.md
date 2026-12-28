@@ -26,7 +26,7 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 - **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the backup once Paperless also calls on "Document Updated"
 - **THEN** the document is sent to Intake again as a new one, and its sentence names that command
 - **AND** a document Dues has no note on, or has taken since, is refused plainly and nothing is sent; a job already waiting for it is not doubled
-- **AND** an admin can do the same from the item with a quiet "Send again" (28 Dec 2026), on every note whose sentence ends in sending it again (never a near-certain duplicate's): it says first what sending does, sends only after Go ahead, then says what happened and the next step; it and the command are one path, refused alike; anyone not an admin by session is refused
+- **AND** an admin can do the same from the item with a quiet "Send again" (28 Dec 2026), on every note whose sentence ends in sending it again (never a near-certain duplicate's): it says first what sending does, sends only after Go ahead, then says what happened and the next step ("Nothing for you to do." when it is already in Dues); it and the command are one path, refused alike; anyone not an admin by session is refused. The note names Send again, never the shell command (round 2, 28 Dec 2026); deploy/README.md keeps the command for operators, and a failed one's note still gives its `why` command, the only way to read the error
 
 #### Scenario: Fixed in Paperless
 - **WHEN** a document Dues could not take is changed in Paperless (its owner set, say), and Paperless calls again
@@ -39,7 +39,7 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 
 #### Scenario: File too big
 - **WHEN** a document's file is over 50 MB, the most Dues reads
-- **THEN** nothing is read or created, it is not retried, and an admin reads why, naming the person: "Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't taken it in within a few minutes, whoever runs the Dues server sends it again with: … This note goes once Dues takes it in."
+- **THEN** nothing is read or created, it is not retried, and an admin reads why, naming the person: "Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't taken it in within a few minutes, choose Send again. This note goes once Dues takes it in."
 - **AND** once a smaller version is added, the next call takes the document in and the note goes
 
 #### Scenario: Repeated webhook

@@ -102,6 +102,8 @@ export const WHAT_FOR_EMPTY = "Type what it was for, or choose Later.";
 // ---- Answers on Home (Q2, Q9) ----
 export const GO_AHEAD = "Go ahead";
 export const UNDO = "Undo";
+/** Said before Go ahead on a change no Undo can reverse (Different bills, Move). */
+export const NO_UNDO = "There's no Undo for this.";
 export const UNDONE: Line = ["Undone. It is back under Needs you."];
 export const FAILED = "That didn't go through. Nothing changed. Try again.";
 export const OFFLINE = "You're offline. Nothing changed.";
@@ -224,7 +226,12 @@ export const DONE = {
   }),
   /** Move on the invoice-added notice (bill-matching, MoveAttach): the button, the move itself, and how far it lands over. */
   MOVE: "Move",
-  moved: (amount: Money, from: string, to: string, past: boolean): Line => ["The ", amountPart(amount), past ? " bill moved from " : " bill moves from ", refPart(from), " to ", refPart(to), "."],
+  /** The bill by its own amount (null: not known, the line still says the move). */
+  moved: (amount: Money | null, from: string, to: string, past: boolean): Line => ["The ", ...(amount ? [amountPart(amount), " "] : []), past ? "bill moved from " : "bill moves from ", refPart(from), " to ", refPart(to), "."],
+  /** It landed keeping the payment's own amount (differs): the bill is to check. */
+  toCheck: (to: string): Line => ["The bill on ", refPart(to), " waits for you to check it."],
+  /** Move has no Undo (MoveBill back is no exact reverse): its result's next step. */
+  moveBack: (to: string): Line => ["To move it back, use Move bill on ", refPart(to), "."],
   over: (to: string, by: Money, past: boolean): Line => ["The bills on ", refPart(to), past ? " now come to " : " come to ", amountPart(by), " more than you paid."],
   pickEnded: (ref: string) => ({ title: `The admin's choice for ${ref} no longer stands`, text: ["Say how much you paid, or ask an admin to choose again."] as Line }), // #66
 };

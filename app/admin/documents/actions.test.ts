@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createBooks } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { claimants, documentProblems } from "@/src/db/schema";
+import { claimants, documentProblems, documents } from "@/src/db/schema";
 
 // The admin's "It's a different bill: add it" (owner P5a) as the screen will call it: the sign-in, then Books. Real
 // Postgres; pg-boss is a recording fake. Cartoon Network names only.
@@ -81,6 +82,18 @@ describe("sendAgain (server action)", () => {
     sent.length = 0;
     state.actor = admin;
     expect(await sendAgain(stuck + 7, false)).toEqual({ ok: false, reason: "refused", said: `Dues has no note on Paperless document #${stuck + 7}, so nothing was sent. Check the number: it is the one in the admin's item.` });
+    expect(sent).toEqual([]);
+  });
+
+  it("taken in since it was asked: already in Dues, nothing sent, and nothing for the admin to do", async () => {
+    sent.length = 0;
+    state.actor = admin;
+    const taken = stuck + 11;
+    await db.insert(documentProblems).values({ paperlessId: taken, reason: "paperless_unavailable", updatedAt: new Date() });
+    const paid = await createBooks({ db, now: () => new Date(), enqueue: async () => {} }).execute({ claimantId: owner, roles: ["claimant"], via: "session" }, { type: "LogExpense", kind: "shop", amount: { paise: 64_000, currency: "INR" }, paidOn: "2026-12-20", payee: "Dexter's Lab Supplies", whatFor: "Beakers" });
+    if (!paid.ok || paid.events[0]?.type !== "ExpenseLogged") throw new Error("expected a payment");
+    await db.insert(documents).values({ paperlessId: taken, claimantId: owner, expenseId: paid.events[0].expenseId });
+    expect(await sendAgain(taken, true)).toEqual({ ok: true, changes: [`Paperless document #${taken} is already in Dues, so nothing was sent.`, "Nothing for you to do."] });
     expect(sent).toEqual([]);
   });
 

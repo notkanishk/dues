@@ -100,7 +100,7 @@ export const documentNumber = (text: string | undefined) => (text && /^\s*\d+\s*
  */
 export async function resendIntake(books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, paperlessId: number, { dryRun = false } = {}) {
   const doc = `Paperless document #${paperlessId}`;
-  if (await books.documentTaken(paperlessId)) return { sent: false, message: `${doc} is already in Dues, so nothing was sent.` };
+  if (await books.documentTaken(paperlessId)) return { sent: false, taken: true as const, message: `${doc} is already in Dues, so nothing was sent.` };
   if ((await books.documentProblem(paperlessId)) === null) return { sent: false, message: `Dues has no note on ${doc}, so nothing was sent. Check the number: it is the one in the admin's item.` };
   // An admin's Send again asks first (dryRun): the same checks, nothing sent, and what sending does
   if (dryRun) return { sent: false, would: true as const, message: `Dues reads ${doc} again and tries to add it. If what its note says isn't fixed yet, it stops the same way.` };

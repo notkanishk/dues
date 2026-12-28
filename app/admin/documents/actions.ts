@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { NOTHING } from "@/app/_home/words";
 import { webBoss } from "@/app/web-boss";
 import { createBooks } from "@/src/books/books";
 import { claimants } from "@/src/claimants";
@@ -41,6 +42,6 @@ export async function sendAgain(paperlessId: number, confirm: boolean) {
   const r = await resendIntake(books, await webBoss(), paperlessId, { dryRun: confirm !== true });
   if ("would" in r) return { ok: true as const, changes: [r.message] };
   if (confirm !== true) return { ok: false as const, reason: "refused" as const, said: r.message };
-  return { ok: true as const, changes: r.sent ? [r.message, SENT_NEXT] : [r.message] };
+  return { ok: true as const, changes: r.sent ? [r.message, SENT_NEXT] : "taken" in r ? [r.message, NOTHING] : [r.message] };
 }
 const SENT_NEXT = "This note goes once Dues adds it; if Dues still can't, it says why here.";

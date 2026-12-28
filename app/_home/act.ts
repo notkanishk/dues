@@ -195,9 +195,17 @@ const moveWords: Word = (commands, each, refs, tense, name) => {
   const events = each[0]!.events;
   const off = events.find((e) => e.type === "DocumentUnlinked");
   const landed = events.findLast((e) => e.type === "BillAdded" || e.type === "BillDocumentAttached");
-  if (off?.type !== "DocumentUnlinked" || !landed || !("amount" in landed) || !landed.amount) return wordAll(commands, each, refs, tense, name);
+  if (off?.type !== "DocumentUnlinked") return wordAll(commands, each, refs, tense, name);
   const [from, to, past] = [refs.expense(off.expenseId) ?? "", refs.expense(off.toExpenseId) ?? "", tense === "past"];
-  return [W.DONE.moved(landed.amount, from, to, past), ...(off.over ? [W.DONE.over(to, off.over, past)] : []), ...wordAll(commands, each, refs, tense, name)];
+  // The bill by its own amount, read before the move: an entry on a Draft Claim keeps the entry's (differs)
+  const differs = landed?.type === "BillDocumentAttached" && landed.differs;
+  return [
+    W.DONE.moved(refs.billAmount?.(off.billId) ?? null, from, to, past),
+    ...(off.over ? [W.DONE.over(to, off.over, past)] : []),
+    ...(differs ? [W.DONE.toCheck(to)] : []),
+    ...wordAll(commands, each, refs, tense, name),
+    ...(past ? [] : [[W.NO_UNDO] as W.Line]),
+  ];
 };
 
 /**
@@ -306,11 +314,11 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     case "MoveBill":
       return { ok: true, state: "done", lines: [...past, end], undo: null };
     case "MoveAttach": {
-      // Its Undo is the payment page's (owner H2): the bill moved back, offered only when the engine takes it now
-      const landed = events.findLast((e) => e.type === "BillAdded" || e.type === "BillDocumentAttached");
+      // No Undo (round 2): MoveBill back is no exact reverse (the other payment kept with no bill, the given-back bill
+      // cancelled, the auto-attach record lost), so the result says how to move it back instead.
       const off = events.find((e) => e.type === "DocumentUnlinked");
-      const back: HomeCommand | null = landed && "billId" in landed && off?.type === "DocumentUnlinked" ? { type: "MoveBill", billId: landed.billId, toExpenseId: off.expenseId } : null;
-      return { ok: true, state: "done", lines: [...past, end], undo: back && (await takes(books, actor, back)) ? back : null };
+      const to = off?.type === "DocumentUnlinked" ? refs.expense(off.toExpenseId) : null;
+      return { ok: true, state: "done", lines: [...past, to ? W.DONE.moveBack(to) : end], undo: null };
     }
     default: // the sheets (the screen adds "Payment added." and the next step), What for, OK
       return { ok: true, state: "done", lines: past, undo: null };

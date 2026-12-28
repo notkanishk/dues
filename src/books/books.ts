@@ -1409,16 +1409,17 @@ const HANDOVER_REASONS: readonly HandoverReason[] = ["handover_refused", "handov
 
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
- * again, by a root command on the Dues host (scripts/intake-resend.ts, deploy/README.md). A fix in paperless is picked up
- * by itself once its workflow also fires on Document Updated (owner P4, FUNCTIONAL §5); until then the command is the way.
+ * again, by the admin's Send again on this note (Everyone) or the same root command on the Dues host (scripts/intake-resend.ts,
+ * deploy/README.md, for operators). A fix in paperless is picked up by itself once its workflow also fires on Document
+ * Updated (owner P4, FUNCTIONAL §5); until then Send again is the way. The note names the button, never the command (r2).
  */
 export const WHOEVER_RUNS_DUES = "whoever runs the Dues server";
 /** What that person types, as root in /opt/dues on the host, followed by the paperless document's number. */
 export const RESEND_COMMAND = "docker compose --env-file .image.env exec worker bun intake-resend.js";
-const resend = (id: number) => `${WHOEVER_RUNS_DUES} sends it again with: ${RESEND_COMMAND} ${id}`;
+const RESEND = "choose Send again";
 /** How long Intake keeps asking an unavailable paperless before it parks the document (PAPERLESS_RETRY), in whole hours. */
 const PAPERLESS_HOURS = Math.round(((PAPERLESS_RETRY.attempts - 1) * PAPERLESS_RETRY.afterMs) / 3_600_000);
-const BAD_AMOUNT = (id: number) => `The bill reader read an amount Dues can't use, so Dues didn't log it, and Dues can't log a bill by hand yet. To have it read again, ${resend(id)}`;
+const BAD_AMOUNT = (id: number) => `The bill reader read an amount Dues can't use, so Dues didn't log it, and Dues can't log a bill by hand yet. To have it read again, ${RESEND}.`;
 const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, ${WHOEVER_RUNS_DUES} looks into it.`;
 /**
  * The admin's words for each reason with words of its own (owner N1, 15 Dec 2026: "give correct and clear information
@@ -1428,29 +1429,29 @@ const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, $
 const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
   // Each fix ends in the resend, which takes it in once its owner is the person (a resend while Dues owns it changes nothing).
   handover_refused: (id, name) =>
-    `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${resend(id)}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
+    `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${RESEND}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
   handover_no_user: (id, name) =>
-    `No Paperless user has ${name ? `${name}'s` : "its owner's"} email, so Dues couldn't make it theirs there. Make one with that email, set it as this document's owner, then ${resend(id)}.`,
+    `No Paperless user has ${name ? `${name}'s` : "its owner's"} email, so Dues couldn't make it theirs there. Make one with that email, set it as this document's owner, then ${RESEND}.`,
   handover_email_shared: (id, name) =>
-    `More than one Paperless user has ${name ? `${name}'s` : "its owner's"} email, so Dues couldn't tell which is theirs. Give each Paperless user their own email, set ${name ? `${name}'s` : "the right one"} as this document's owner, then ${resend(id)}.`,
-  handover_failed: (id, name) => `Dues sent it to Paperless for ${name ?? "its owner"}, but couldn't make it theirs there. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${resend(id)}`,
-  no_owner: (id) => `It has no owner in Paperless. Set its owner to the person who paid, then ${resend(id)}`,
-  owner_no_email: (id) => `Its owner in Paperless has no email, so Dues can't tell who they are. A Paperless admin adds the email they sign in to Dues with to their Paperless user, then ${resend(id)}`,
+    `More than one Paperless user has ${name ? `${name}'s` : "its owner's"} email, so Dues couldn't tell which is theirs. Give each Paperless user their own email, set ${name ? `${name}'s` : "the right one"} as this document's owner, then ${RESEND}.`,
+  handover_failed: (id, name) => `Dues sent it to Paperless for ${name ?? "its owner"}, but couldn't make it theirs there. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${RESEND}.`,
+  no_owner: (id) => `It has no owner in Paperless. Set its owner to the person who paid, then ${RESEND}.`,
+  owner_no_email: (id) => `Its owner in Paperless has no email, so Dues can't tell who they are. A Paperless admin adds the email they sign in to Dues with to their Paperless user, then ${RESEND}.`,
   // A Claimant exists only once they sign in with the claimant role (claimants.ts openSession), which sets their email.
-  unknown_owner: (id) => `Its owner's email in Paperless matches no one in Dues. The owner signs in to Dues once with that email (given access to Dues first, if they have none), or set its owner to someone who has; then ${resend(id)}`,
+  unknown_owner: (id) => `Its owner's email in Paperless matches no one in Dues. The owner signs in to Dues once with that email (given access to Dues first, if they have none), or set its owner to someone who has; then ${RESEND}.`,
   // Each sign-in sets the Claimant's email from their sign-in account (openSession).
   owner_email_shared: (id) =>
-    `Its owner's email in Paperless belongs to more than one person in Dues, so Dues can't tell whose it is. Whoever manages Dues sign-in gives each person their own email, and anyone whose email changed signs in to Dues once; then ${resend(id)}`,
+    `Its owner's email in Paperless belongs to more than one person in Dues, so Dues can't tell whose it is. Whoever manages Dues sign-in gives each person their own email, and anyone whose email changed signs in to Dues once; then ${RESEND}.`,
   // paperless answers not found for a document the service account may not see (tasks 3.13), as for a deleted one.
-  not_found: (id) => `Paperless says there is no such document. If it was deleted, nothing to do. If not, Dues' Paperless account isn't allowed to see it: a Paperless admin gives that account access, then ${resend(id)}`,
+  not_found: (id) => `Paperless says there is no such document. If it was deleted, nothing to do. If not, Dues' Paperless account isn't allowed to see it: a Paperless admin gives that account access, then ${RESEND}.`,
   // It ends when a smaller file is taken in: one added to this document as a new version is downloaded (the newest) and
   // read on the next call, which Paperless makes by itself once its "Document Updated" trigger is on (owner P4).
   too_big: (id, name) =>
-    `Its file is over ${MAX_MB} MB, the most Dues reads, so Dues didn't read it. ${name ?? "Its owner"} adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, ${resend(id)}. This note goes once Dues adds it.`,
-  paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${resend(id)}`,
+    `Its file is over ${MAX_MB} MB, the most Dues reads, so Dues didn't read it. ${name ?? "Its owner"} adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, ${RESEND}. This note goes once Dues adds it.`,
+  paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${RESEND}.`,
   // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>
-    `Dues hit an error adding it, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} ${id} why, fixes its cause, then sends it again with: ${RESEND_COMMAND} ${id}`,
+    `Dues hit an error adding it, still after every retry, and stopped trying. Whoever runs the Dues server reads the error (kept 60 days) with: ${RESEND_COMMAND} ${id} why and fixes its cause; then ${RESEND}.`,
   // isPayment refused what was read. ponytail: Intake passes only a rupee total above zero (valuesOf, parseRupees), so
   // these come only if that changes; a second read that differs logs the bill with its amount blank, for its owner.
   "validation: amount": BAD_AMOUNT,

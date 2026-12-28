@@ -139,7 +139,7 @@ describe("intake-resend: an operator sends a document Dues could not take to Int
 
   it("does nothing for a document already taken", async () => {
     const { sent, boss: b } = boss();
-    expect(await resendIntake(books({ 12: "Expense ID on the bill isn't one of yours" }, [12]), b, 12)).toEqual({ sent: false, message: "Paperless document #12 is already in Dues, so nothing was sent." });
+    expect(await resendIntake(books({ 12: "Expense ID on the bill isn't one of yours" }, [12]), b, 12)).toEqual({ sent: false, taken: true, message: "Paperless document #12 is already in Dues, so nothing was sent." });
     expect(sent).toEqual([]);
   });
 
