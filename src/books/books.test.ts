@@ -1316,6 +1316,7 @@ describe("Authorization at the Actor Seam", () => {
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
     MarkAsPayback: { type: "MarkAsPayback", expenseId: t.expenseId },
+    UndoMarkAsPayback: { type: "UndoMarkAsPayback", expenseId: t.expenseId },
     OfferPaybackLink: { type: "OfferPaybackLink", billId: t.fulfilledBillId },
     WithdrawPaybackOffer: { type: "WithdrawPaybackOffer", billId: t.fulfilledBillId },
     AnswerPaybackLink: { type: "AnswerPaybackLink", billId: t.fulfilledBillId, answer: "yes" },
@@ -1732,7 +1733,7 @@ describe("Authorization at the Actor Seam", () => {
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and SetBillShare and PickWhoClaims,
     // which need two and three Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
     // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile"];
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 400_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41

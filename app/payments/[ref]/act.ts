@@ -3,8 +3,8 @@
 // previewed, an admin's included. Then Home's path: preview, fingerprint, execute (previewThenExecute), worded here.
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { changeAt, previewThenExecute, refsFor, type Word } from "@/app/_home/act";
-import type { Books, ExpenseRead } from "@/app/_home/view";
+import { changeAt, ITSELF as HOME_ITSELF, nameFor, previewThenExecute, refsFor, takes, UNDO_KEEP_WHICH, undoKeepWhich, type Word } from "@/app/_home/act";
+import { type Books, type ExpenseRead, isOwnPair } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
 import { moneyWords } from "@/src/books/core";
@@ -18,12 +18,18 @@ import type {
   DeleteExpense,
   DetachBill,
   ExpectRefund,
+  KeepWhich,
+  MarkAsPayback,
   MarkRefundReceived,
   ReturnBill,
+  SetBillShare,
   UndoClaimRefundShortfall,
   UndoCloseOrder,
   UndoDeleteExpense,
+  UndoKeepWhich,
+  UndoMarkAsPayback,
 } from "@/src/books/core";
+import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { minus, type Money } from "@/src/money/money";
 import { readPayment } from "./load";
 import * as W from "./words";
@@ -31,7 +37,8 @@ import * as W from "./words";
 /** Named by its bill only: the page never closes an order by its payment. */
 type CloseOrderOfBill = Extract<CloseOrder, { billId: string }>;
 type UndoCloseOrderOfBill = Extract<UndoCloseOrder, { billId: string }>;
-export type PayUndo = UndoDeleteExpense | UndoCloseOrderOfBill | UndoClaimRefundShortfall;
+/** SetBillShare back to the part said before: the engine's own reverse of a part (owner H3/H4/PS10). */
+export type PayUndo = UndoDeleteExpense | UndoCloseOrderOfBill | UndoClaimRefundShortfall | UndoKeepWhich | UndoMarkAsPayback | SetBillShare;
 export type PayCommand =
   | CorrectExpense
   | MarkRefundReceived
@@ -43,6 +50,9 @@ export type PayCommand =
   | CloseOrderOfBill
   | ClaimRefundShortfall
   | CloseExpense
+  | KeepWhich
+  | MarkAsPayback
+  | ResolveDuplicate
   | PayUndo;
 /** said: the engine's refusal in the word sheet's words, where it has them. short: a refund just received short, whose shortfall the engine would take as a claim now. */
 export type PayResult =
@@ -77,6 +87,13 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("UndoCloseOrder"), billId: id }).strict(),
   z.object({ type: z.literal("ClaimRefundShortfall"), refundId: id }).strict(),
   z.object({ type: z.literal("UndoClaimRefundShortfall"), refundId: id }).strict(),
+  // Home's three questions answered here (owner H3/H4/PS10, 28 Dec)
+  z.object({ type: z.literal("KeepWhich"), billId: id, otherId: id, keep: id }).strict(),
+  UNDO_KEEP_WHICH,
+  z.object({ type: z.literal("ResolveDuplicate"), billId: id, otherId: id, as: z.literal("different") }).strict(),
+  z.object({ type: z.literal("MarkAsPayback"), expenseId: id }).strict(),
+  z.object({ type: z.literal("UndoMarkAsPayback"), expenseId: id }).strict(),
+  z.object({ type: z.literal("SetBillShare"), billId: id, share: rupees.nullable() }).strict(),
   // Every choice but "move" (brief: Move to another payment is out until the owner says where to).
   z
     .object({
@@ -93,7 +110,10 @@ export const parsePayCommand = (c: unknown): PayCommand | null => {
   return r.success ? (r.data as PayCommand) : null;
 };
 
-const said = (command: PayCommand, ref: string, r: { reason: string; field?: string; detail?: string }): PayResult => {
+const said = (command: PayCommand, ref: string, r: { reason: string; field?: string; detail?: string; keepOther?: true }, e: ExpenseRead, name: string | null): PayResult => {
+  if (command.type === "KeepWhich" && r.detail) return { ok: false, said: W.ASK.duplicate.cant(e.bills.some((b) => b.id === (command.keep === command.billId ? command.otherId : command.billId)), r.detail, !!r.keepOther) };
+  // the engine gives no detail for a payment not marked (or closed): the page's read tells which
+  if (command.type === "UndoMarkAsPayback") return { ok: false, said: W.ASK.payback.cantUndo(name, r.detail ?? (SHUT.has(e.status) ? "closed" : !e.payback ? "not_payback" : undefined)) };
   if (command.type === "UndoDeleteExpense" && r.detail === "claimed") return { ok: false, said: W.REFUSED.undoClaimed(ref) };
   if (command.type === "UndoDeleteExpense" && r.detail === "bill_gone") return { ok: false, said: W.REFUSED.undoGone(ref) };
   if (command.type === "UndoDeleteExpense" && r.reason === "blocked_duplicate") return { ok: false, said: W.REFUSED.undoTaken(ref) };
@@ -101,6 +121,8 @@ const said = (command: PayCommand, ref: string, r: { reason: string; field?: str
   if (r.reason === "locked") return { ok: false, said: W.REFUSED.locked };
   if (command.type === "CloseExpense" && r.reason === "needs_choice") return { ok: false, said: W.CLOSE.answerFirst };
   if (command.type === "ExpectRefund" && r.field === "amount") return { ok: false, said: W.REFUND_COMING.tooMuch };
+  if (command.type === "SetBillShare" && r.detail === "shares_exceed_bill") return { ok: false, said: W.ASK.share.tooMuch };
+  if (command.type === "SetBillShare" && r.field === "share") return { ok: false, said: W.ASK.share.bad };
   return { ok: false };
 };
 
@@ -127,6 +149,8 @@ const ITSELF: Partial<Record<PayCommand["type"], readonly HW.ChangeEvent["type"]
   DetachBill: ["BillMoved"],
   ClaimRefundShortfall: ["BillAdded"],
   CloseExpense: ["ExpenseClosed"],
+  UndoKeepWhich: HOME_ITSELF.UndoKeepWhich,
+  UndoMarkAsPayback: ["PaybackMarkUndone"],
   // an Undo's own reversal runs at once; only what else it changes (a bill off the next claim) asks first
   UndoCloseOrder: ["RemainderWriteOffWithdrawn", "RefundWithdrawn", "BillWithdrawn", "ExpectedBillReopened"],
   UndoClaimRefundShortfall: ["BillWithdrawn"],
@@ -177,6 +201,8 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         return [W.PART2.sentAlready(e.amount, e.sentLine)];
       case "SharedBillReturned":
         return [W.PART2.sharedReturned(refs.bill(e.billId), past)];
+      case "MarkedAsPayback":
+        return [W.ASK.payback.marked(refs.expense(e.expenseId), past)];
       case "ExpenseLogged":
         if (command.type === "DetachBill") return [W.PART2.ownPayment(refs.bill(command.billId), made ? refs.expense(made.expenseId) : null, past)];
         break;
@@ -225,7 +251,6 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   if (!command) return { ok: false };
   const own = await books.ownExpenseId(actor, ref, { withDeleted: command.type === "DeleteExpense" || command.type === "UndoDeleteExpense" });
   if (!own.ok) return { ok: false };
-  if ("expenseId" in command && command.expenseId !== own.id) return { ok: false };
   const read = await books.expense(actor, own.id, { withDeleted: true });
   if (!read.ok) return { ok: false };
   const e = read.expense;
@@ -237,17 +262,23 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     by: e.vendor ?? e.payee,
     expected: refund?.amount ?? null,
     refund: refund ?? null,
+    name: (next) => nameFor(books, actor, e.bills.map((b) => b.id), next),
+    undoKeep: (events) => undoKeepWhich(books, actor, events),
     status: async () => (await readPayment(books, actor, ref, ctx.profile, ctx.now, { offers: false }))?.status.text ?? [HW.NOTHING],
-    short: async (refundId) => (await books.preview(actor, { type: "ClaimRefundShortfall", refundId })).ok,
+    short: (refundId) => takes(books, actor, { type: "ClaimRefundShortfall", refundId }),
     // the page's own guard (an open payment) and the engine's preview of the Undo, read after the change
     undoable: async (u) => {
       const now = await books.expense(actor, own.id);
-      return now.ok && !SHUT.has(now.expense.status) && (await books.preview(actor, u)).ok;
+      // a Same bill twice that closed this payment is undone from it (its pair reopens)
+      return now.ok && (u.type === "UndoKeepWhich" || !SHUT.has(now.expense.status)) && (await takes(books, actor, u));
     },
   };
 
+  // a key that already ran says what it did first: a repeated Undo (its answer lost) previews as refused now (r2, item 4)
   const seen = key ? await books.keyed(actor, key) : null;
-  if (seen && sameAction(seen.command, command)) {
+  const replay = !!seen && sameAction(seen.command, command);
+  if (!replay && "expenseId" in command && command.expenseId !== own.id && !(command.type === "UndoKeepWhich" && (await keptHere(books, actor, command, own.id)))) return { ok: false };
+  if (seen && replay) {
     const was = seen.command as PayCommand;
     const events = seen.result.events;
     const { billAmount: _, ...refs } = await refsFor(books, actor, events); // read after the change: not what it was before
@@ -257,7 +288,10 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     return done(was, events, past, after, differs.length ? HW.notSaved(differs.map((k) => W.FIELD_NAMES[k])) : null);
   }
   // Closed, settled and deleted payments are a record: nothing runs on them but the Undo of a Delete.
-  if (command.type === "UndoDeleteExpense" ? e.status !== "deleted" : SHUT.has(e.status)) return { ok: false };
+  // ...and the Undo of a Same bill twice that closed it (the engine says which pair it reopens).
+  if (command.type === "UndoDeleteExpense" ? e.status !== "deleted" : command.type !== "UndoKeepWhich" && SHUT.has(e.status)) return command.type === "UndoMarkAsPayback" && e.payback ? { ok: false, said: W.ASK.payback.cantUndo(null, "closed") } : { ok: false };
+  // Different bills ends the warning for both sides: offered, and taken, only on the person's own pair (r3 1)
+  if (command.type === "ResolveDuplicate" && !(await ownPair(books, actor, command))) return { ok: false };
   // Undo runs only after this page's own Delete, and only when that Delete offered it (restores exactly), as stored.
   if (command.type === "UndoDeleteExpense") {
     const was = await books.keyedDelete(actor, e.id);
@@ -266,11 +300,25 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   }
 
   const less = refund && command.type === "MarkRefundReceived" && command.amount && command.amount.paise < refund.amount.paise ? minus(refund.amount, command.amount) : null;
-  const extra = less ? [W.keptBack(less, after.by, ref, false)] : [];
+  const extra: HW.Line[] = less ? [W.keptBack(less, after.by, ref, false)] : [];
+  // Different bills is remembered for good: its preview says so (no Undo)
+  if (command.type === "ResolveDuplicate") extra.push([W.ASK.duplicate.differentLine]);
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
-  if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran);
+  if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
   if (ran.state === "preview") return { ok: true, ...ran };
   return done(command, ran.events, ran.past, after, null);
+}
+
+/** The Same bill twice this Different bills names is the person's own pair (no other person on it). */
+async function ownPair(books: Books, actor: Actor, c: ResolveDuplicate) {
+  const r = await books.items(actor, new Date(), "own");
+  return r.ok && r.items.some((i) => i.rule === "possible_duplicate" && i.billId === c.billId && i.otherId === c.otherId && isOwnPair(i));
+}
+
+/** An Undo of Same bill twice belongs on this page when the pair it reopens is this payment and the one it kept. */
+async function keptHere(books: Books, actor: Actor, u: UndoKeepWhich, here: string) {
+  const p = await books.preview(actor, u);
+  return p.ok && p.events.some((x) => x.type === "DuplicateReopened" && (x.keptExpenseId === here || x.expenseId === here));
 }
 
 /** A payment that is a record: nothing runs on it (but a Delete's Undo), and no Undo is offered into it. */
@@ -283,6 +331,10 @@ type Finish = {
   readonly expected: Money | null;
   readonly refund: ExpenseRead["refunds"][number] | null;
   readonly status: () => Promise<HW.Line>;
+  /** Who else holds this payment's bill, by name (a payback's), read when said. */
+  readonly name: (next?: "offer" | "waiting") => Promise<string | null>;
+  /** A Same bill twice's Undo, when the engine takes it (Home's one rule). */
+  readonly undoKeep: (events: Events) => Promise<UndoKeepWhich | null>;
   /** Whether the engine would take this refund's shortfall as a claim now. */
   readonly short: (refundId: string) => Promise<boolean>;
   /** Whether this Undo would run now: the payment still open and the engine taking it. */
@@ -335,6 +387,27 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       const said = [W.SHORT_CLAIMED.line(short), ...past];
       return { ok: true, state: "done", lines: [run(...said, await then(said))], undo: (await f.undoable(u)) ? u : null };
     }
+    case "KeepWhich": {
+      // the one may-I rule (Home's too); the page's own guard does not apply: a Same bill twice may close this payment
+      return { ok: true, state: "done", lines: await row(...past), undo: await f.undoKeep(events) };
+    }
+    case "ResolveDuplicate":
+      return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], [HW.NOTHING]], undo: null };
+    case "MarkAsPayback": {
+      // its next step is on Home ("Ask … to confirm"), not in this payment's status
+      const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId };
+      return { ok: true, state: "done", lines: [run(...past), [W.ASK.payback.next(await f.name("offer"))]], undo: (await f.undoable(u)) ? u : null };
+    }
+    case "UndoMarkAsPayback": {
+      const said = [[W.UNDONE], W.ASK.payback.unmarked(f.ref)];
+      return { ok: true, state: "done", lines: [run(...said, await then(said))], undo: null };
+    }
+    case "SetBillShare": {
+      const set = events.find((x) => x.type === "BillShareSet");
+      const u: PayUndo | null = set ? { type: "SetBillShare", billId: command.billId, share: set.was } : null;
+      return { ok: true, state: "done", lines: await row(...past), undo: u && (await f.undoable(u)) ? u : null };
+    }
+    case "UndoKeepWhich":
     case "UndoClaimRefundShortfall": {
       const said = [[W.UNDONE], ...past];
       return { ok: true, state: "done", lines: [run(...said, await then(said))], undo: null };

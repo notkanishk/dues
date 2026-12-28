@@ -4,7 +4,8 @@
 import type { Books, ExpenseRead, HomeRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import { formatRupees, type Money } from "@/src/money/money";
-import type { CloseChoice } from "@/src/books/core";
+import type { CloseChoice, KeepWhich, MarkAsPayback } from "@/src/books/core";
+import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { BILL_LIMIT } from "@/src/review/state";
 import * as W from "./words";
 
@@ -45,11 +46,42 @@ export type CloseAsk = {
   readonly bills: readonly { readonly billId: string; readonly ref: string; readonly amount: Money | null; readonly choices: readonly ("keep" | "drop" | "leave")[] }[];
   readonly refunds: readonly { readonly refundId: string; readonly amount: Money }[];
 };
+/**
+ * A Home question about one bill, as the engine takes its answers now (owner H3/H4/PS10, 28 Dec). duplicate: each keep the
+ * engine takes, kept (this payment stays) and the other payment's number. payback: "I paid them back", when it is taken.
+ * share: whether a part can be said now, and what is left of the bill.
+ */
+export type Question =
+  | {
+      readonly kind: "duplicate";
+      readonly ref: string;
+      readonly other: string | null;
+      readonly by: { readonly claimed?: string | null; readonly held?: string | null };
+      readonly keep: readonly { readonly command: KeepWhich; readonly kept: boolean; readonly other: string | null }[];
+      /** the engine's words for a Keep it refuses (a reason, and whether the other works); null: none refused */
+      readonly refused: string | null;
+      /** "Different bills", when the engine takes it */
+      readonly different: ResolveDuplicate | null;
+    }
+  | { readonly kind: "payback"; readonly name: string | null; readonly mark: MarkAsPayback | null; readonly draft: boolean }
+  | {
+      readonly kind: "share";
+      readonly next: "say_share" | "share_or_pick" | "shares_too_much";
+      readonly name: string | null;
+      readonly left: Money | null;
+      readonly share: boolean;
+      /** why a part is refused (the engine's detail, field or reason); null when it is taken */
+      readonly why: string | null;
+    };
+/** A bill's question in words: each answer's button and its line, the part field (share), or "Nothing for you to do." at its end. */
+export type BillAsk = { readonly title: string; readonly text: HW.Line; readonly answers: readonly { readonly label: string; readonly line: HW.Line; readonly command: KeepWhich | MarkAsPayback | ResolveDuplicate }[]; readonly share: boolean };
 export type Offers = {
   readonly bills: Readonly<Record<string, BillOffer>>;
   /** Refunds received short whose shortfall the engine would take as a claim now. */
   readonly short: readonly string[];
   readonly close: { readonly written_off: CloseAsk | null; readonly duplicate: CloseAsk | null } | null;
+  /** Home's questions about this payment's bills, by bill (absent: none asked). */
+  readonly asks?: Readonly<Record<string, Question>>;
 };
 export const NO_OFFERS: Offers = { bills: {}, short: [], close: null };
 /** A bill's More item, in the spec's order. */
@@ -83,6 +115,8 @@ export type BillRow = {
   readonly limit: boolean;
   /** Its More items; empty: no More (a finished payment, or a bill that is cancelled, included or money received). */
   readonly more: readonly More[];
+  /** A Home question about it, answered here; null: none. */
+  readonly ask: BillAsk | null;
 };
 export type RefundRow = { readonly kind: "refund"; readonly key: string; readonly glyph: Glyph; readonly tone: Tone; readonly title: string; readonly amount: Money | null; readonly state: string };
 export type Detail = { readonly label: string; readonly value: string; readonly mono?: boolean; readonly wrap?: boolean };
@@ -229,6 +263,7 @@ export function paymentView(raw: Raw): PaymentView {
       claim: differs ? (look ? W.theyClaim(look, b.claimable!, net.length === 1 ? net[0]!.amount : null) : W.youClaim(b.claimable!, net.length === 1 ? net[0]!.amount : null)) : null,
       limit: over,
       more: open ? moreOf(b) : [],
+      ask: open && offers.asks?.[b.id] ? askOf(offers.asks[b.id]!) : null,
     };
   };
   const moreOf = (b: Bill): More[] => {
@@ -293,6 +328,34 @@ export function paymentView(raw: Raw): PaymentView {
     },
     close: open ? offers.close : null,
   };
+}
+
+/** A Home question in the page's words; with nothing to press and no way out to say, it ends "Nothing for you to do.". */
+function askOf(q: Question): BillAsk {
+  const A = W.ASK;
+  const ask = (title: string, text: HW.Line, answers: BillAsk["answers"], share = false): BillAsk => ({ title, text: answers.length || share ? text : [...text, ` ${W.NOTHING}`], answers, share });
+  switch (q.kind) {
+    case "duplicate": {
+      // across people: Home's own sentence (Dexter has a bill like B-12.), nothing to press (r3 1)
+      const across = q.by.claimed !== undefined || q.by.held !== undefined;
+      const text: HW.Line = [...(across ? HW.NEED.duplicate(q.ref, q.other, q.by).text : A.duplicate.text(q.ref, q.other)), ...(q.refused ? [` ${q.refused}`] : [])];
+      const keep = q.keep.map((k) => (k.kept ? { label: A.duplicate.keepThis, line: A.duplicate.otherCloses(k.other), command: k.command } : { label: A.duplicate.keepOther(k.other), line: [A.duplicate.thisCloses], command: k.command }));
+      return ask(A.duplicate.title, text, [...keep, ...(q.different ? [{ label: A.duplicate.different, line: [A.duplicate.differentLine], command: q.different }] : [])]);
+    }
+    case "payback":
+      // a draft is confirmed first (the engine refuses to mark it): said, never "Nothing for you to do."
+      if (q.draft) return { title: HW.NEED.payback.title(q.name), text: HW.OPEN.confirmFirst(), answers: [], share: false };
+      return ask(HW.NEED.payback.title(q.name), HW.NEED.payback.mark(), q.mark ? [{ label: A.payback.mark(q.name), line: A.payback.line(q.name), command: q.mark }] : []);
+    case "share": {
+      const title = HW.NEED.payback.title(q.name);
+      const cant = !q.share && q.why ? A.share.cant(q.why) : null;
+      if (cant) return { title, text: cant, answers: [], share: false };
+      if (q.next === "shares_too_much") return { title, text: A.share.tooMuchNow(q.name, q.share, q.left), answers: [], share: q.share };
+      if (q.next === "share_or_pick") return { title, text: A.share.shareOrPick(), answers: [], share: q.share };
+      // no part of yours would be taken: the others' parts take the rest, so they lower theirs
+      return { title, text: q.share ? HW.NEED.payback.sayShare(q.left) : [...HW.NEED.payback.sayShare(q.left), A.share.askThem(q.name)], answers: [], share: q.share };
+    }
+  }
 }
 
 /** The amount as the Edit sheet's field shows it: "4,870.00". */

@@ -417,3 +417,120 @@ describe("r2, item 4: Close with Still claim it", () => {
     expect(document.querySelector("dialog.sheet")).not.toBeNull();
   });
 });
+
+// ---------- pay buttons (owner H3/H4/PS10, 28 Dec): Home's three questions under their bill ----------
+
+describe("Home's questions under their bill", () => {
+  const keepThis = { type: "KeepWhich", billId: "b-1", otherId: "b-9", keep: "b-1" } as const;
+  const keepOther = { type: "KeepWhich", billId: "b-1", otherId: "b-9", keep: "b-9" } as const;
+  const asked = (q: NonNullable<Offers["asks"]>[string]) => view(expense(), offers({ bills: {}, asks: { "b-1": q } }));
+  const slot = (host: ParentNode) => row(host, "b-1").querySelector<HTMLElement>(".bslot")!;
+  const frame = () => run(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
+
+  it("Same bill twice?: the question and each keep the engine takes, at rest under the bill, no focus taken", async () => {
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }, { command: keepOther, kept: false, other: "E-77" }], refused: null, different: null })} />);
+    expect(slot(host).querySelector(".l1")!.textContent).toBe("Same bill twice?");
+    expect(slot(host).querySelector(".q")!.textContent).toBe("B-431 looks like B-12. If they are one bill, keep one payment and the other closes.");
+    expect([...slot(host).querySelectorAll(".ml li")].map((l) => [l.querySelector(".tbtn")!.textContent, l.querySelector(".fine")!.textContent])).toEqual([
+      ["Keep this payment", "E-77 closes as the same payment."],
+      ["Keep E-77", "This payment closes as the same payment."],
+    ]);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("Keep this payment asks first in the row, runs on Go ahead, and its result and Undo land in the head (the other payment may be this one)", async () => {
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }], refused: null, different: null })} />);
+    queue.push({ ok: true, state: "preview", lines: [[{ m: "E-77" }, " is closed as the same payment as ", { m: "E-213" }, "."]], fingerprint: "fp-k" });
+    await click(button(slot(host), "Keep this payment"));
+    expect(calls[0]).toMatchObject({ command: keepThis, fingerprint: undefined });
+    expect(slot(host).textContent).toContain("This also happens");
+    expect(document.activeElement?.textContent).toBe("Go ahead");
+    queue.push({ ok: true, state: "done", lines: [[{ m: "E-77" }, " was closed as the same payment as ", { m: "E-213" }, "."], ["Nothing for you to do."]], undo: { type: "UndoKeepWhich", expenseId: "e-77" } });
+    await click(button(slot(host), "Go ahead"));
+    expect(calls.at(-1)).toMatchObject({ command: keepThis, fingerprint: "fp-k" });
+    const stat = host.querySelector("#stat")!;
+    expect(stat.querySelector(".hd")!.textContent).toBe("Same bill");
+    expect(stat.textContent).toContain("E-77 was closed as the same payment as E-213.");
+    expect(host.querySelector(".sr[role=status]")!.textContent).toBe("Same bill. E-77 was closed as the same payment as E-213. Nothing for you to do.");
+    queue.push({ ok: true, state: "done", lines: [["Undone. Nothing for you to do."]], undo: null });
+    await click(button(stat, "Undo"));
+    expect(calls.at(-1)).toMatchObject({ command: { type: "UndoKeepWhich", expenseId: "e-77" } });
+  });
+
+  it("Cancel on the preview gives the question back and focus to its first button, never to the page", async () => {
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }], refused: null, different: null })} />);
+    queue.push({ ok: true, state: "preview", lines: [["E-77 is closed."]], fingerprint: "fp" });
+    await click(button(slot(host), "Keep this payment"));
+    await click(button(slot(host), "Cancel"));
+    await frame();
+    expect(document.activeElement?.textContent).toBe("Keep this payment");
+  });
+
+  it("I paid Dexter back for it: its line says what it means; asks first, says what ran, no Undo", async () => {
+    const mark = { type: "MarkAsPayback", expenseId: "e-1" } as const;
+    const host = await mount(<Payment view={asked({ kind: "payback", name: "Dexter", mark, draft: false })} />);
+    expect(slot(host).querySelector(".l1")!.textContent).toBe("Dexter has this bill too");
+    expect(slot(host).querySelector(".fine")!.textContent).toBe("This payment becomes you paying Dexter back. Then Dexter confirms it.");
+    queue.push({ ok: true, state: "preview", lines: [[{ m: "E-213" }, " is marked as you paying them back."]], fingerprint: "fp-m" });
+    await click(button(slot(host), "I paid Dexter back for it"));
+    expect(calls[0]).toMatchObject({ command: mark });
+    queue.push({ ok: true, state: "done", lines: [[{ m: "E-213" }, " was marked as you paying them back."], ["Next, ask them to confirm it, from Home."]], undo: null });
+    await click(button(slot(host), "Go ahead"));
+    expect([...slot(host).querySelectorAll("[data-res] p")].map((p) => p.textContent)).toEqual(["E-213 was marked as you paying them back.", "Next, ask them to confirm it, from Home."]);
+    expect(button(slot(host), "Undo")).toBeUndefined();
+  });
+
+  it("How much of it did you pay?: an empty part is refused in place; a typed (pasted) one is sent in paise, with Undo back to none", async () => {
+    const host = await mount(<Payment view={asked({ kind: "share", next: "say_share", name: "Dexter", left: rs(2500), share: true, why: null })} />);
+    expect(slot(host).querySelector(".q")!.textContent).toBe("How much of it did you pay? ₹2,500.00 of the bill is left.");
+    const input = slot(host).querySelector<HTMLInputElement>("input")!;
+    expect(slot(host).querySelector(`label[for="${input.id}"]`)!.textContent).toBe("Your part");
+    await click(button(slot(host), "Go ahead"));
+    expect(calls).toEqual([]);
+    expect(slot(host).textContent).toContain("Type how much of it you paid first.");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    await type(input, "₹2,000");
+    queue.push({ ok: true, state: "preview", lines: [["Your part of ", { m: "B-431" }, " is ", { a: "₹2,000.00" }, "."]], fingerprint: "fp-s" });
+    await click(button(slot(host), "Go ahead"));
+    expect(calls[0]).toMatchObject({ command: { type: "SetBillShare", billId: "b-1", share: rs(2000) } });
+    queue.push({ ok: true, state: "done", lines: [["Your part of ", { m: "B-431" }, " is now ", { a: "₹2,000.00" }, "."], ["Nothing for you to do."]], undo: { type: "SetBillShare", billId: "b-1", share: null } });
+    await click(button(slot(host), "Go ahead"));
+    // Books previews Undo too ("no longer counts"): its Go ahead shows in the row, not behind the result
+    queue.push({ ok: true, state: "preview", lines: [["Your part of ", { a: "₹2,000.00" }, " no longer counts."]], fingerprint: "fp-u" });
+    await click(button(slot(host), "Undo"));
+    expect(calls.at(-1)).toMatchObject({ command: { type: "SetBillShare", billId: "b-1", share: null } });
+    expect(slot(host).textContent).toContain("Your part of ₹2,000.00 no longer counts.");
+    queue.push({ ok: true, state: "done", lines: [["Undone."]], undo: null });
+    await click(button(slot(host), "Go ahead"));
+    expect(calls.at(-1)).toMatchObject({ command: { type: "SetBillShare", billId: "b-1", share: null }, fingerprint: "fp-u" });
+  });
+
+  it("r3 6: after a Keep or Different bills result the stale question is gone at once, not when the result settles", async () => {
+    const different = { type: "ResolveDuplicate", billId: "b-1", otherId: "b-9", as: "different" } as const;
+    const q = { kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }], refused: null, different } as const;
+    const kept = await mount(<Payment view={asked(q)} />);
+    queue.push({ ok: true, state: "preview", lines: [["E-77 is closed."]], fingerprint: "fp-k" });
+    await click(button(slot(kept), "Keep this payment"));
+    queue.push({ ok: true, state: "done", lines: [["E-77 was closed."]], undo: { type: "UndoKeepWhich", expenseId: "e-77" } });
+    await click(button(slot(kept), "Go ahead"));
+    expect(slot(kept).textContent).not.toContain("Same bill twice?");
+    vi.useFakeTimers();
+    try {
+      const diff = await mount(<Payment view={asked(q)} />);
+      queue.push({ ok: true, state: "preview", lines: [["Dues won't ask about these two again. There's no Undo for this."]], fingerprint: "fp-d" });
+      await click(button(slot(diff), "Different bills"));
+      queue.push({ ok: true, state: "done", lines: [["You said these are different bills. Dues won't ask about them again."], ["Nothing for you to do."]], undo: null });
+      await click(button(slot(diff), "Go ahead"));
+      await run(async () => void vi.advanceTimersByTime(1700)); // the result settles (touch and keys)
+      expect(slot(diff).textContent).not.toContain("Same bill twice?");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nothing to press: the question ends Nothing for you to do., with no button or field", async () => {
+    const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: null, by: { held: "Dexter" }, keep: [], refused: null, different: null })} />);
+    expect(slot(host).querySelector(".q")!.textContent).toBe("Dexter has a bill like B-431. Nothing for you to do.");
+    expect(slot(host).querySelector("button, input")).toBeNull();
+  });
+});

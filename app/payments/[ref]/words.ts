@@ -1,6 +1,7 @@
 // Every string of one payment's page (payment spec 23 Dec; word sheet WORDS-22dec by number where it has one, else the
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
+import * as HW from "../../_home/words";
 import { amountPart, type Line, NOTHING, refPart, refundAwaited } from "../../_home/words";
 
 export { amountPart, refPart, NOTHING };
@@ -267,4 +268,75 @@ export const PART2 = {
     ...(past && made ? [", ", refPart(made)] : []),
     ".",
   ],
+};
+
+// ---- Home's questions answered on this page, under their bill (owner H3/H4/PS10, 28 Dec; proposed words) ----
+export const ASK = {
+  duplicate: {
+    title: "Same bill twice?",
+    /** other: the bill (or claim) it looks like; the person keeps one payment and the other closes. */
+    text: (ref: string, other: string | null): Line => [refPart(ref), " looks like ", ...(other ? [refPart(other)] : ["another bill"]), ". If they are one bill, keep one payment and the other closes."],
+    keepThis: "Keep this payment",
+    keepOther: (ref: string | null) => (ref ? `Keep ${ref}` : "Keep the other payment"),
+    otherCloses: (ref: string | null): Line => [...(ref ? [refPart(ref)] : ["The other payment"]), " closes as the same payment."],
+    thisCloses: "This payment closes as the same payment.",
+    done: "Same bill",
+    /** "Different" (duplicate-guard "Resolving a warning"): remembered for good, so no Undo, and the preview says so. */
+    different: "Different bills",
+    differentLine: "Dues won't ask about these two again. There's no Undo for this.",
+    differentDone: "You said these are different bills. Dues won't ask about them again.",
+    /** A Keep the engine refuses with a reason (spec: a plain reason, and whether keeping the other one works). closing: this payment or the other. */
+    cant: (closingThis: boolean, detail: string | undefined, keepOther: boolean): string => {
+      const who = closingThis ? "This payment" : "The other payment";
+      const why =
+        detail === "claimed" ? "a bill on it is on a claim you've sent"
+        : detail === "on_draft" ? "a bill on it is on your next claim"
+        : detail === "money_back" ? "it has money back or an amount not claimed on it"
+        : detail === "payback" ? "it is you paying someone back"
+        : detail === "kept" ? "another payment was closed into it, and that one's Undo needs it open"
+        : "its bill came from an order you closed out. Undo that close-out instead"; // undo_close_out
+      return `${who} can't close as the same payment: ${why}. ${keepOther ? `Keep ${who.toLowerCase()} instead.` : "Keeping the other one doesn't work either."}`;
+    },
+  },
+  payback: {
+    mark: (name: string | null) => `I paid ${name ?? "them"} back for it`,
+    line: (name: string | null): Line => [`This payment becomes you paying ${name ?? "them"} back. Then ${name ?? "they"} ${name ? "confirms" : "confirm"} it.`],
+    marked: (ref: string | null, past: boolean): Line => [...(ref ? [refPart(ref)] : ["This payment"]), past ? " was marked as you paying them back." : " is marked as you paying them back."],
+    /** Home's next step after it: the row "You paid … back for it." with its "Ask … to confirm" button */
+    next: (name: string | null) => `Next, on Home, ask ${name ?? "them"} to confirm it.`,
+    unmarked: (ref: string | null): Line => [...(ref ? [refPart(ref)] : ["This payment"]), " is no longer you paying them back."],
+    /** UndoMarkAsPayback refused (detail): asked to confirm, confirmed, the payment closed, or not marked at all (r3 4) */
+    cantUndo: (name: string | null, detail: string | undefined) =>
+      detail === "offered" ? `You asked ${name ?? "them"} to confirm it. Wait for ${name ? `${name}'s` : "their"} answer first.`
+      : detail === "linked" ? `${name ?? "They"} confirmed it, so it stays. ${NOTHING}`
+      : detail === "closed" ? `This payment is closed, so it stays as you paying them back. ${NOTHING}`
+      : detail === "claimed" ? `A bill on it is on a claim you've sent, so it stays as you paying them back. ${NOTHING}`
+      : detail === "not_payback" ? `This payment isn't marked as you paying them back. ${NOTHING}`
+      : undefined,
+  },
+  share: {
+    shareOrPick: (): Line => [`${HW.peopleHave(null)} Say how much of it you paid, or ask an admin to choose who claims it.`],
+    /** can: a lower part of yours would be taken now */
+    tooMuchNow: (name: string | null, can: boolean, left: Money | null): Line => [
+      `${HW.SHARES.tooMuch} ${can ? `Lower yours, or ask ${name ?? "the others"} to lower theirs.` : `Ask ${name ?? "the others"} to lower theirs.`}`,
+      ...(can ? HW.SHARES.left(left, " is left for yours.") : []),
+    ],
+    /**
+     * A part refused for a reason other than parts over the bill (r3 3; proposed words): the engine's refusal (SetBillShare's
+     * detail, field or reason) in plain words, with its next step. null: parts over the bill, said by tooMuchNow and askThem.
+     */
+    cant: (why: string): Line | null =>
+      why === "shares_exceed_bill" ? null
+      : why === "locked" ? [`Your bill is on a claim you've sent, so your part can't change now. ${NOTHING}`]
+      : why === "picked_to_claim" ? HW.NEED.payback.picked()
+      : why === "not_shared" ? [`Nobody else has this bill now, so there is no part to say. ${NOTHING}`]
+      : why === "share" ? [`What came back on this bill leaves no part of it to say. ${NOTHING}`]
+      : ["Your part of this bill can't be said now."], // a payback link, a cancelled or passed-over bill: no next step is known
+    /** no part of yours would be taken: the others' parts take the rest */
+    askThem: (name: string | null) => ` Ask ${name ?? "the others"} to lower theirs.`,
+    label: "Your part",
+    error: "Type how much of it you paid first.",
+    tooMuch: "That's more than is left of the bill.",
+    bad: "Your part must be less than the bill, and more than any refund on it.",
+  },
 };

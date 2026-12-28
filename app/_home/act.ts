@@ -5,9 +5,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AnyCommand } from "@/src/books/books";
-import type { Actor } from "@/src/books/core";
+import type { Actor, UndoKeepWhich } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
-import type { Books, ExpenseRead, HomeCommand } from "./view";
+import type { Books, ExpenseRead, HomeCommand, Next } from "./view";
 import * as W from "./words";
 
 export type ActResult =
@@ -21,6 +21,8 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const text = z.string().max(500).optional();
 const kind = z.enum(["online", "shop", "service"]);
 const logged = { kind, amount: rupees, paidOn: date, payee: text, whatFor: text, fundId: id.optional(), purposeId: id.nullable().optional(), paymentMethodId: id.nullable().optional() };
+/** Same bill twice's Undo, as Home and the payment's page both take it (one shape). */
+export const UNDO_KEEP_WHICH = z.object({ type: z.literal("UndoKeepWhich"), expenseId: id }).strict();
 /** The client's commands are a hope, not a check: only these shapes reach Books, which checks ownership and the rest. */
 const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("AnswerPaybackLink"), billId: id, answer: z.enum(["yes", "no"]) }),
@@ -32,7 +34,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
-  z.object({ type: z.literal("UndoKeepWhich"), expenseId: id }),
+  UNDO_KEEP_WHICH,
   z.object({ type: z.literal("LogExpense"), ...logged }),
   z.object({ type: z.literal("LogNoBillEntry"), ...logged }),
 ]);
@@ -54,7 +56,7 @@ type EventType = W.ChangeEvent["type"];
  * payment (UndoAttach, whose cuts come from its notice), the link or the "same payment" taken back, a sheet's new payment.
  * An answer's own events are changeLine's to drop.
  */
-const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
+export const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
   UndoAttach: ["DocumentUnlinked", "BillDocumentDetached", "BillWithdrawn", "ExpectedBillReopened", "ExpectedBillReduced", "ExpectedBillIncreased", "BillCancelled", "OrderRefCleared", "ExpenseLogged", "BillAdded"],
   UndoPaybackLink: ["DocumentReturned", "BillMergeUndone", "PaybackLinkUndone"],
   UndoKeepWhich: ["BillMoveFromDuplicateUndone", "BillMergeAsDuplicateUndone", "ProofMoveFromDuplicateUndone", "DuplicateReopened"],
@@ -105,11 +107,24 @@ export async function refsFor(books: Books, actor: Actor, events: Events): Promi
   return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null };
 }
 
-/** Who the answer is about, by name (paid_you_back, link_as_payback), from the Actor's own items. */
-async function nameFor(books: Books, actor: Actor, billId: string) {
+/**
+ * Who the answer is about, by name, from the Actor's own payback items only (paid_you_back, link_as_payback; never a Same
+ * bill twice's holder, r3 2): the first of these bills' with a name. next: only a link_as_payback at that step (the one asked).
+ */
+export async function nameFor(books: Books, actor: Actor, billIds: string | readonly string[], next?: Next) {
+  const ids = typeof billIds === "string" ? [billIds] : billIds;
   const r = await books.items(actor, new Date(), "own");
-  const item = r.ok ? r.items.find((i) => "billId" in i && i.billId === billId) : undefined;
+  const item = r.ok ? r.items.find((i) => (i.rule === "link_as_payback" ? (!next || i.next === next) && ids.includes(i.billId) : i.rule === "paid_you_back" && !next && ids.includes(i.billId))) : undefined;
   return (item && "paidBackBy" in item ? item.paidBackBy : item && "heldBy" in item ? item.heldBy : null) ?? null;
+}
+
+/** The one "may I?": whether the engine's preview takes this command now. */
+export const takes = async (books: Pick<Books, "preview">, actor: Actor, c: AnyCommand) => (await books.preview(actor, c)).ok;
+/** A Same bill twice's Undo, offered only when the engine takes it now (Home and the payment's page alike). */
+export async function undoKeepWhich(books: Pick<Books, "preview">, actor: Actor, events: Events): Promise<UndoKeepWhich | null> {
+  const closed = events.find((x) => x.type === "ExpenseClosedAsDuplicate");
+  const u: UndoKeepWhich | null = closed ? { type: "UndoKeepWhich", expenseId: closed.expenseId } : null;
+  return u && (await takes(books, actor, u)) ? u : null;
 }
 
 /** The preview's lines and the commands they were previewed for: one command's fingerprint never runs another (payment r2, item 2). */
@@ -118,7 +133,7 @@ export const fingerprintOf = (lines: readonly W.Line[], commands: readonly AnyCo
 export type Ran =
   | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
   | { readonly state: "done"; readonly events: Events; readonly refs: W.Refs; readonly past: W.Line[] }
-  | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string; readonly billIds?: readonly string[] };
+  | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string; readonly billIds?: readonly string[]; readonly keepOther?: true };
 
 /**
  * Home's server path, which bill review runs too (round 2, 23 Dec): the commands (one, or a step of several) are previewed
@@ -143,11 +158,12 @@ export async function previewThenExecute(books: Books, actor: Actor, commands: r
 
 type Refused = { readonly reason: string; readonly field?: string; readonly detail?: string; readonly billIds?: readonly string[] };
 /** billIds: the bills a refusal names, so a page can say which. */
-const refusedOf = (r: { reason: string; field?: string; detail?: string; billIds?: readonly string[] }): Refused => ({
+const refusedOf = (r: { reason: string; field?: string; detail?: string; billIds?: readonly string[]; keepOther?: boolean }): Refused => ({
   reason: r.reason,
   ...(r.field ? { field: r.field } : {}),
   ...(r.detail ? { detail: r.detail } : {}),
   ...(r.billIds ? { billIds: r.billIds } : {}),
+  ...(r.keepOther ? { keepOther: true as const } : {}),
 });
 /** How a caller words a step's events (the payment page words its own payment's changes). */
 export type Word = (commands: readonly AnyCommand[], each: readonly { readonly events: Events }[], refs: W.Refs, tense: W.Tense, name: string | null) => W.Line[];
@@ -225,8 +241,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
         const e = r.events.find((x) => x.type === "SamePaymentDeclined");
         return { ok: true, state: "done", lines: [W.RESULT.different(refs.expense(e?.expenseId ?? "") ?? "", refs.expense(e && "otherId" in e ? e.otherId : "") ?? "")], undo: null };
       }
-      const closed = r.events.find((x) => x.type === "ExpenseClosedAsDuplicate");
-      return { ok: true, state: "done", lines: [...past, end], undo: closed ? { type: "UndoKeepWhich", expenseId: closed.expenseId } : null };
+      return { ok: true, state: "done", lines: [...past, end], undo: await undoKeepWhich(books, actor, r.events) };
     }
     case "ConfirmMatch": {
       const e = r.events.find((x) => x.type === "CheckCleared");

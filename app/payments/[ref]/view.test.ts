@@ -218,3 +218,24 @@ describe("a look", () => {
     expect(W.LOOK_LIMIT_WHY("Mickey Mouse")).toBe("Finance usually turns down a single bill this large. Mickey Mouse can still claim it.");
   });
 });
+
+describe("r3 3: a share refused for a reason other than parts over the bill says that reason, never \"ask them to lower theirs\"", () => {
+  const said = (next: "say_share" | "share_or_pick" | "shares_too_much", why: string | null) => {
+    const q = { kind: "share" as const, next, name: "Dexter", left: rs(2500), share: false, why };
+    const row = bills(expense(), []).length && paymentView(raw(expense(), [], { offers: { bills: {}, short: [], close: null, asks: { "431": q } } })).rows.find((r): r is BillRow => r.kind === "bill");
+    return row && row.ask ? HW.plain(row.ask.text) : null;
+  };
+  it("each reason in its own words, on every share step", () => {
+    for (const next of ["say_share", "share_or_pick", "shares_too_much"] as const) {
+      expect(said(next, "locked")).toBe("Your bill is on a claim you've sent, so your part can't change now. Nothing for you to do.");
+      expect(said(next, "picked_to_claim")).toBe("An admin chose who claims this bill. To change that, ask an admin.");
+      expect(said(next, "not_shared")).toBe("Nobody else has this bill now, so there is no part to say. Nothing for you to do.");
+      expect(said(next, "share")).toBe("What came back on this bill leaves no part of it to say. Nothing for you to do.");
+      expect(said(next, "invalid_transition")).toBe("Your part of this bill can't be said now.");
+    }
+  });
+  it("parts over the bill keep their words: ask Dexter to lower theirs", () => {
+    expect(said("say_share", "shares_exceed_bill")).toBe("How much of it did you pay? ₹2,500.00 of the bill is left. Ask Dexter to lower theirs.");
+    expect(said("shares_too_much", "shares_exceed_bill")).toBe("Your parts add up to more than the bill. Ask Dexter to lower theirs.");
+  });
+});
