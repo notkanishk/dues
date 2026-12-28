@@ -12,7 +12,8 @@ import { Toast } from "@/app/_shared/toast";
 import { Defs, Err, Fig, failWords, Foot, G, hoverable, initials, key, Mark, useSheet } from "@/app/_home/home";
 import type { CloseChoice } from "@/src/books/core";
 import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
-import { act } from "./actions";
+import { act, moveTargets } from "./actions";
+import type { MovePick } from "./load";
 import type { PayCommand, PayResult } from "./act";
 import { amountText, type BillAsk, type BillRow, type CloseAsk, type More, type PaymentView, type RefundRow } from "./view";
 import { LookPlate } from "@/app/everyone/look";
@@ -32,7 +33,7 @@ type Ask = { readonly at: string; readonly command: PayCommand; readonly title: 
 type Held = { readonly title: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean; readonly short?: { readonly refundId: string; readonly amount: Money } | null };
 type Open = "more" | "refund" | null;
 /** A bill row's open block: its More list, or one of its steps that asks something first. */
-type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" };
+type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" | "move" };
 /** A bill row's result, held at the height of the block it replaces. */
 type RowHeld = { readonly at: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly height: number };
 
@@ -319,6 +320,21 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
           {err}
         </>
       );
+    if (step.step === "move")
+      return (
+        <>
+          <MoveTo
+            payRef={view.ref}
+            busy={busy}
+            onCancel={close}
+            onPick={(p) =>
+              // the bill leaves this payment's rows: its result and Undo stay in the head, which outlives the row (as Same bill twice's)
+              run({ type: "MoveBill", billId: at, toExpenseId: p.id }, W.BILL_MORE.move.name, (x) => { land({ title: W.MOVE.done, lines: x.lines, undo: x.undo, deleted: false }); router.refresh(); }, undefined, at)
+            }
+          />
+          {err}
+        </>
+      );
     if (step.step === "noMore" && noMore?.kind === "noMore")
       return (
         <>
@@ -336,7 +352,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                 className="tbtn"
                 aria-disabled={busy || undefined}
                 onClick={() => {
-                  if (m.kind === "refund" || m.kind === "noMore") return toggleRow(at, m.kind);
+                  if (m.kind === "refund" || m.kind === "noMore" || m.kind === "move") return toggleRow(at, m.kind);
                   const c: PayCommand = m.kind === "cancel" ? { type: "CancelBill", billId: at } : m.kind === "return" ? { type: "ReturnBill", billId: at } : { type: "DetachBill", billId: at };
                   runRow(at, c, W.BILL_MORE[m.kind].name);
                 }}
@@ -803,6 +819,84 @@ function Question({ a, at, busy, onAnswer, onShare }: { a: BillAsk; at: string; 
 }
 
 /** No more bills coming: what happened to the money with no bill (#72–#77), each choice the engine takes, with its line. */
+/**
+ * Move to another payment (owner H2, 28 Dec): the person's other open payments, read once on open; those waiting for a
+ * bill first, every other open one after "Show all open payments". A pick is previewed by the engine, never here.
+ */
+function MoveTo({ payRef, busy, onPick, onCancel }: { payRef: string; busy: boolean; onPick(p: MovePick): void; onCancel(): void }) {
+  const [t, setT] = useState<Awaited<ReturnType<typeof moveTargets>> | undefined>(undefined);
+  const [all, setAll] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  /** Focus to the first row of a list just shown (on open, or after the extra click), never left on a control that went. */
+  const first = useRef<"waiting" | "open" | null>("waiting");
+  useLayoutEffect(() => box.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    let on = true;
+    moveTargets(payRef).then(
+      (r) => on && setT(r),
+      () => on && setT(null),
+    );
+    return () => {
+      on = false;
+    };
+  }, [payRef]);
+  useLayoutEffect(() => {
+    // focus still in the picker, or on nothing (the extra click's button just went): never taken from elsewhere
+    const [at, el] = [document.activeElement, box.current];
+    if (!t || !el || !first.current || !(el.contains(at) || !at || at === document.body)) return;
+    const b = el.querySelector<HTMLButtonElement>(`[data-list="${first.current}"] button`) ?? el.querySelector<HTMLButtonElement>("button");
+    first.current = null;
+    b?.focus({ preventScroll: true });
+  }, [t, all]);
+  const list = (of: "waiting" | "open", picks: readonly MovePick[]) => (
+    <ul className="mvl" data-list={of}>
+      {picks.map((p) => (
+        <li key={p.id}>
+          <button type="button" aria-disabled={busy || undefined} onClick={() => !busy && onPick(p)}>
+            <span className="l1">{[p.ref, p.payee].filter(Boolean).join(" · ")}</span>
+            <span className="a">{p.amount ? formatRupees(p.amount) : ""}</span>
+            <span className="fine">{[p.whatFor, p.paidOn && W.MOVE.paid(p.paidOn)].filter(Boolean).join(" · ")}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="also mv" ref={box} tabIndex={-1}>
+      <p className="q">{W.MOVE.pick}</p>
+      {t === undefined ? (
+        <p className="fine">{W.MOVE.loading}</p>
+      ) : t === null ? (
+        <Err text={failWords()} />
+      ) : !t.waiting.length && !t.open.length ? (
+        <p className="fine">{W.MOVE.noneOpen}</p>
+      ) : (
+        <>
+          <p className="lbl">{W.MOVE.waiting}</p>
+          {t.waiting.length ? list("waiting", t.waiting) : <p className="fine">{W.MOVE.none}</p>}
+          {all ? (
+            <>
+              <p className="lbl">{W.MOVE.others}</p>
+              {list("open", t.open)}
+            </>
+          ) : (
+            t.open.length > 0 && (
+              <button type="button" className="tbtn" onClick={() => ((first.current = "open"), setAll(true))}>
+                {W.MOVE.all}
+              </button>
+            )
+          )}
+        </>
+      )}
+      <div className="acts">
+        <button type="button" className="btn gh sm" onClick={onCancel}>
+          {HW.CANCEL}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function NoMore({ m, busy, onChoose, onCancel }: { m: Extract<More, { kind: "noMore" }>; busy: boolean; onChoose(c: CloseChoice): void; onCancel(): void }) {
   const first = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => first.current?.focus({ preventScroll: true }), []);

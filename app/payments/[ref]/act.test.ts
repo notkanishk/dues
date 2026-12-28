@@ -6,10 +6,11 @@ import { db, pool } from "@/src/db/index";
 import { eq } from "drizzle-orm";
 import { bills, claimants, claims } from "@/src/db/schema";
 import * as W from "@/app/_home/words";
+import * as W2 from "./words";
 import type { ExpenseRead } from "@/app/_home/view";
 import { pageLines, payAct } from "./act";
 import { nameFor, undoKeepWhich } from "@/app/_home/act";
-import { readPayment } from "./load";
+import { moveTargets, readPayment } from "./load";
 
 // One payment's page against a real Postgres (payment spec, tests 7, 11, 12, 16; the money checklist: own only, preview =
 // result, retry-safe Edit and Delete, Undo of Delete restores exactly). Fresh people in every test; invented shops.
@@ -398,7 +399,7 @@ const moreOf = async (actor: Actor, ref: string, billId: string) => {
 };
 
 describe("a bill's More: only what the engine takes for that bill", () => {
-  it("a bill to come offers Item cancelled, Refund coming (cancelled) and No more bills coming with its three choices; an arrived bill offers Item returned and Refund coming with both ways to claim", async () => {
+  it("a bill to come offers Item cancelled, Refund coming (cancelled) and No more bills coming with its three choices; an arrived bill offers Item returned, Refund coming with both ways to claim, and Move to another payment", async () => {
     const mickey = await person("Mickey");
     const order = await paid(mickey, 2770, "online");
     const toCome = (await state(mickey, order.id)).bills[0]!;
@@ -410,7 +411,7 @@ describe("a bill's More: only what the engine takes for that bill", () => {
       { kind: "noMore", choices: ["refund_coming", "claim_without_bill", "not_claiming"], left: rs(2770), noBill: rs(2770) },
     ]);
     const shop = await billed(mickey, 900);
-    expect(await moreOf(mickey, shop.ref, shop.billId)).toEqual(["return", "refund"]); // a shop's bill never becomes its own payment (W4.3)
+    expect(await moreOf(mickey, shop.ref, shop.billId)).toEqual(["return", "refund", "move"]); // a shop's bill never becomes its own payment (W4.3); it may move (owner H2)
     const arrived = (await read(mickey, shop.ref))?.rows[0];
     expect(arrived?.kind === "bill" && arrived.more[1]).toMatchObject({ kind: "refund", reason: "partial", claimAs: ["net", "full"] });
   });
@@ -1137,5 +1138,76 @@ describe("r2 5: one may-I rule for the Undo of Same bill twice, Home's and the p
     expect(await undoKeepWhich(says(true), {} as Actor, closed)).toEqual({ type: "UndoKeepWhich", expenseId: "e-9" });
     expect(await undoKeepWhich(says(false), {} as Actor, closed)).toBeNull();
     expect(await undoKeepWhich(says(true), {} as Actor, [])).toBeNull();
+  });
+});
+
+describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's More", () => {
+  /** A shop payment of the person's on a given day, its bill still to come (waiting for a bill). */
+  const on = async (actor: Actor, paidOn: string, rupees = 500) => {
+    const e = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rs(rupees), paidOn, payee: "Duckburg Hardware", whatFor: "Hinges" })).events[0];
+    if (e?.type !== "ExpenseLogged") throw new Error("expected a payment");
+    return { id: e.expenseId, ref: (await state(actor, e.expenseId)).reference };
+  };
+
+  it("load: the payments waiting for a bill first, newest first; every other open one apart; never its own, a closed, a deleted or another person's", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const here = await billed(mickey);
+    const older = await on(mickey, "2026-12-10");
+    const newer = await on(mickey, "2026-12-20", 750);
+    const ready = await billed(mickey); // open, its bill has come: not waiting
+    const shut = await on(mickey, "2026-12-21");
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: shut.id, reason: "written_off", refunds: {} }));
+    const gone = await on(mickey, "2026-12-22");
+    ok(await books.execute(mickey, { type: "DeleteExpense", expenseId: gone.id }));
+    await on(minnie, "2026-12-22");
+    const t = await moveTargets(books, mickey, here.ref);
+    expect(t?.waiting.map((x) => x.ref)).toEqual([newer.ref, older.ref]);
+    expect(t?.waiting[0]).toEqual({ id: newer.id, ref: newer.ref, amount: rs(750), payee: "Duckburg Hardware", whatFor: "Hinges", paidOn: "2026-12-20" });
+    expect(t?.open.map((x) => x.ref)).toEqual([ready.ref]);
+    // another person's payment in the address: nothing
+    expect(await moveTargets(books, minnie, here.ref)).toBeNull();
+  });
+
+  it("act: a bill's More offers it; the move is previewed with what else changes, runs as previewed and offers Undo, which puts back exactly what was", async () => {
+    const mickey = await person("Mickey");
+    const here = await billed(mickey, 900);
+    const there = await on(mickey, "2026-12-20", 900);
+    expect(await moreOf(mickey, here.ref, here.billId)).toContain("move");
+    const [was, wasThere] = [await state(mickey, here.id), await state(mickey, there.id)];
+    const move = { type: "MoveBill", billId: here.billId, toExpenseId: there.id };
+    const pre = await act(mickey, here.ref, move);
+    expect(pre).toMatchObject({ ok: true, state: "preview" });
+    const done = await run(mickey, here.ref, move);
+    expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "MoveBill", billId: here.billId, toExpenseId: here.id } });
+    // what it did, in the past and in the preview's order, then the next step
+    const kept = "kept the ₹900.00 you paid, now with no bill. Add a bill, or claim it with no bill.";
+    expect(said(pre)).toEqual([`${here.billRef} moves to ${there.ref}.`, `${here.ref} ${kept.replace("kept", "keeps")}`]);
+    // the kept line already gives the next step: the page's status sentence would only say it again
+    expect(said(done)).toEqual([`${here.billRef} moved to ${there.ref}.`, `${here.ref} ${kept}`]);
+    expect((await state(mickey, there.id)).bills.some((b) => b.id === here.billId)).toBe(true);
+    // Undo from this page, where the bill is no longer: back exactly
+    if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
+    // the move back is the Undo itself: nothing else to list, so it runs at once
+    expect(await act(mickey, here.ref, done.undo)).toMatchObject({ ok: true, state: "preview", lines: [] });
+    const back = await run(mickey, here.ref, done.undo);
+    expect(back).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(back)).toEqual([`Undone. ${here.billRef} is back on ${here.ref}.`]);
+    expect(await state(mickey, here.id)).toEqual(was);
+    expect(await state(mickey, there.id)).toEqual(wasThere);
+  });
+
+  it("refusal: a bill with money back on it stays, said plainly with the next step; another's payment, or a move into this one of a bill not its own, changes nothing", async () => {
+    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const here = await billed(mickey, 900);
+    const there = await on(mickey, "2026-12-20");
+    ok(await books.execute(mickey, { type: "ExpectRefund", billId: here.billId, amount: rs(100), reason: "partial" }));
+    expect(await run(mickey, here.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id })).toEqual({ ok: false, said: W2.MOVE.refundStays });
+    const fresh = await billed(mickey, 400);
+    const theirs = await on(minnie, "2026-12-20");
+    expect(await run(mickey, fresh.ref, { type: "MoveBill", billId: fresh.billId, toExpenseId: theirs.id })).toEqual({ ok: false, said: W2.MOVE.cant });
+    // Minnie names her own payment as the target of Mickey's bill: not hers to move
+    const hers = await billed(minnie, 400);
+    expect(await run(minnie, hers.ref, { type: "MoveBill", billId: fresh.billId, toExpenseId: hers.id })).toEqual({ ok: false });
+    expect((await state(mickey, fresh.id)).bills.some((b) => b.id === fresh.billId)).toBe(true);
   });
 });

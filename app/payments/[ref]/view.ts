@@ -37,6 +37,8 @@ export type BillOffer = {
   readonly return: boolean;
   readonly refund: { readonly reason: "cancelled" | "partial"; readonly claimAs: readonly ("net" | "full")[] } | null;
   readonly detach: boolean;
+  /** Move to another payment (owner H2): its target is picked after, so the engine decides then. */
+  readonly move: boolean;
   readonly noMore: readonly CloseChoice[];
   /** What "Claim it with no bill" adds, from the engine's preview; null when it is not offered. */
   readonly noBill: Money | null;
@@ -86,7 +88,7 @@ export type Offers = {
 export const NO_OFFERS: Offers = { bills: {}, short: [], close: null };
 /** A bill's More item, in the spec's order. */
 export type More =
-  | { readonly kind: "cancel" | "return" | "detach" }
+  | { readonly kind: "cancel" | "return" | "detach" | "move" }
   | { readonly kind: "refund"; readonly reason: "cancelled" | "partial"; readonly claimAs: readonly ("net" | "full")[]; readonly bill: Money | null; readonly claimable: Money | null }
   | { readonly kind: "noMore"; readonly choices: readonly CloseChoice[]; readonly left: Money; readonly noBill: Money | null };
 
@@ -273,6 +275,7 @@ export function paymentView(raw: Raw): PaymentView {
       ...(o.cancel ? [{ kind: "cancel" as const }] : []),
       ...(o.return ? [{ kind: "return" as const }] : []),
       ...(o.refund ? [{ kind: "refund" as const, ...o.refund, bill: b.amount, claimable: b.claimable }] : []),
+      ...(o.move ? [{ kind: "move" as const }] : []),
       ...(o.detach ? [{ kind: "detach" as const }] : []),
       ...(o.noMore.length && b.amount ? [{ kind: "noMore" as const, choices: o.noMore, left: b.amount, noBill: o.noBill }] : []),
     ];
