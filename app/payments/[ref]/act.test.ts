@@ -206,7 +206,7 @@ describe("Edit on a payment with parts (parts fix round 1, P1)", () => {
     expect(v?.amount).toEqual(rs(3770));
     expect(v?.edit.amount).toEqual(rs(2770)); // the first part, never the whole total
     const e = v!.edit;
-    const draft = { amount: "2,700.00", to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false };
+    const draft = { amount: "2,700.00", to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false, kind: e.kind, by: " me", other: "" };
     const command = editCommand(v!, draft, parseAmount(draft.amount));
     expect(command).toEqual({ type: "CorrectExpense", expenseId: id, amount: rs(2700) });
     expect(await run(mickey, ref, command)).toMatchObject({ ok: true, state: "done" });
@@ -214,6 +214,60 @@ describe("Edit on a payment with parts (parts fix round 1, P1)", () => {
     expect(after.ok && after.expense.amount).toEqual(rs(3700));
     expect(after.ok && after.expense.parts.map((p) => p.amount)).toEqual([rs(2700), rs(1000)]);
   });
+});
+
+describe("Edit: Kind and Ordered by (SPEC-people §1, §2)", () => {
+  const draftOf = (v: NonNullable<Awaited<ReturnType<typeof read>>>) => {
+    const e = v.edit;
+    return { amount: amountOf(e.amount), to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false, kind: e.kind, by: " me", other: "" };
+  };
+  const amountOf = (m: { paise: number } | null) => (m ? (m.paise / 100).toFixed(2) : "");
+
+  it("Someone else ordered it: the preview says a new name joins, and Details shows Ordered by them", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    const courage = `Courage ${randomUUID().slice(0, 8)}`;
+    const v = (await read(mickey, ref))!;
+    expect(v.details.some((d) => d.label === W2.DETAIL.orderedBy)).toBe(false); // Me: not shown
+    const draft = { ...draftOf(v), by: " someone", other: courage };
+    const command = editCommand(v, draft, parseAmount(draft.amount));
+    expect(command).toEqual({ type: "CorrectExpense", expenseId: id, orderedBy: courage });
+    const p = await act(mickey, ref, command, undefined, randomUUID());
+    expect(said(p)).toEqual([`${courage} joins the names everyone can pick.`]);
+    expect(await run(mickey, ref, command)).toMatchObject({ ok: true, state: "done" });
+    expect((await read(mickey, ref))!.details).toContainEqual({ label: "Ordered by", value: courage });
+  }, 30_000);
+
+  it("the Edit sheet corrects a wrong answer: Paying someone back makes it a Payback, and Ordered by is not sent", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    const v = (await read(mickey, ref))!;
+    expect(v.edit.kind).toBe("shop");
+    const draft = { ...draftOf(v), kind: "payback" as const, by: " someone", other: "Ignored" };
+    expect(editCommand(v, draft, parseAmount(draft.amount))).toEqual({ type: "CorrectExpense", expenseId: id, kind: "payback" });
+  });
+});
+
+describe("Edit: a Kind answer on the other payments to that person (fix round 1, 4)", () => {
+  it("the preview lists each other payment by its number with what changes and says there is no Undo; the result says how one goes back", async () => {
+    const mickey = await person("Mickey");
+    const daisy = `Daisy ${randomUUID().slice(0, 8)}`;
+    const shot = async (rupees: number) => {
+      const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read: { type: "payment", amount: rs(rupees), paidOn: "2026-12-15", payee: daisy, payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() }, payeeIsPerson: true }));
+      const e = r.events.find((x) => x.type === "ExpenseLogged");
+      if (e?.type !== "ExpenseLogged") throw new Error("expected a payment");
+      const x = await books.expense(mickey, e.expenseId);
+      if (!x.ok) throw new Error("expected the payment");
+      return { id: e.expenseId, ref: x.expense.reference };
+    };
+    const [first, other] = [await shot(300), await shot(400)];
+    const command = { type: "CorrectExpense", expenseId: first.id, kind: "service" };
+    const p = await act(mickey, first.ref, command, undefined, randomUUID());
+    expect(said(p)).toEqual([`From now on, Dues treats payments to ${daisy} as a service.`, `${other.ref} to ${daisy} changes from Shop to Service.`, W.NO_UNDO]);
+    const done = await run(mickey, first.ref, command);
+    expect(said(done)).toContain(W.CHANGE_BACK);
+    expect(said(done)).toContain(`${other.ref} to ${daisy} changed from Shop to Service.`);
+  }, 30_000);
 });
 
 describe("money 2: what you paid, edited, takes its bill to come along", () => {
@@ -920,10 +974,10 @@ describe("I paid them back (MarkAsPayback)", () => {
     const [mine] = await sharedInvoice(mickey, dexter);
     const mark = { type: "MarkAsPayback", expenseId: mine.id };
     const pre = await act(mickey, mine.ref, mark);
-    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([`${mine.ref} is marked as you paying them back.`]);
+    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain).filter((l) => !l.endsWith("joins the names everyone can pick."))).toEqual([`${mine.ref} is marked as you paying them back.`]); // the team list is shared: "joins" only the first time
     const done = await run(mickey, mine.ref, mark);
     expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id } });
-    expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]);
+    expect(said(done).map((l) => l.replace("Sample Tools joined the names everyone can pick. ", ""))).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]); // shared team list: joined only the first time
     expect((await state(mickey, mine.id)).payback).toBe(true);
   });
 
@@ -1188,11 +1242,13 @@ describe("r2 2: I paid them back has its Undo; the next step names them", () => 
     const before = await state(mickey, mine.id);
     const done = await run(mickey, mine.ref, { type: "MarkAsPayback", expenseId: mine.id });
     expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id } });
-    expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]);
+    expect(said(done).map((l) => l.replace("Sample Tools joined the names everyone can pick. ", ""))).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]); // shared team list: joined only the first time
     const back = await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id });
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
     expect(said(back)[0]).toMatch(/^Undone\./);
     expect(await state(mickey, mine.id)).toEqual(before);
+    // r4: the Undo names no Orderer; one in the request is refused as invalid, never stored
+    expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id, ordererId: mine.id })).toEqual({ ok: false });
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine.id }));
     ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
     expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });

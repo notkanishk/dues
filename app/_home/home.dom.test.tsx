@@ -23,7 +23,10 @@ vi.mock("@/app/claims/[id]/actions", () => ({
 }));
 const targets = { waiting: [{ id: "e-9", ref: "E-9", amount: { paise: 210_000, currency: "INR" }, payee: "Duckburg Components", whatFor: "Wire", paidOn: "2026-11-20" }], open: [] };
 vi.mock("@/app/payments/[ref]/actions", () => ({ moveTargets: async () => targets }));
+/** The What for? step's fresh read of the next payment (actions.whatForPay), by id; absent: as listed. */
+const fresh = new Map<string, unknown>();
 vi.mock("./actions", () => ({
+  whatForPay: async (id: string) => fresh.get(id) ?? null,
   act: async (command: Record<string, unknown>, fingerprint?: string, key?: string) => {
     calls.push({ command, fingerprint, key });
     const a = queue.shift() ?? answer;
@@ -326,10 +329,19 @@ describe("saving a sheet", () => {
     queue.push(preview([], "fp-0"), done());
     const host = await open("nobill");
     const group = [...host.querySelectorAll('[role="radiogroup"]')].find((g) => document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent === W.FIELD.kind)!;
-    expect([...group.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Shop", "Online order", "Service"]);
+    expect([...group.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Shop", "Online order", "Service", "Paying someone back"]);
     await click([...group.querySelectorAll("label")].find((l) => l.textContent === "Online order")!.querySelector("input")!);
     await press(host);
     expect(calls[0].command).toMatchObject({ kind: "online" });
+  });
+
+  it("SPEC-people §1: Paying someone back logs a Payback, bought at a shop", async () => {
+    queue.push(preview([], "fp-0"), done());
+    const host = await open("pay");
+    const group = [...host.querySelectorAll('[role="radiogroup"]')].find((g) => document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent === W.FIELD.kind)!;
+    await click([...group.querySelectorAll("label")].find((l) => l.textContent === "Paying someone back")!.querySelector("input")!);
+    await press(host);
+    expect(calls[0].command).toMatchObject({ type: "LogExpense", kind: "shop", payback: true });
   });
 
   it("8: sends the person's payment method, and the preselected purpose only when it belongs to the chosen fund", async () => {
@@ -380,6 +392,98 @@ describe("Paid with in a kept draft (brief r2 item 7)", () => {
 });
 
 describe("the What for? sheet", () => {
+  const typeIn = (input: HTMLInputElement, value: string) =>
+    run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const group = (label: string) => [...document.querySelectorAll('[role="radiogroup"]')].find((g) => document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent === label);
+  const chips = (label: string) => [...(group(label)?.querySelectorAll("label") ?? [])].map((l) => l.textContent);
+  const choose = (label: string, chip: string) => click([...group(label)!.querySelectorAll("label")].find((l) => l.textContent === chip)!.querySelector("input")!);
+  const saveIt = () => run(async () => void (button(document.body, W.WHAT_FOR.save)!.click(), await new Promise((r) => setTimeout(r, 0))));
+  /** One payment to Daisy, a person payee (askKind), in the step; the team list and a Fund with a trip. */
+  const step = async (more: Record<string, unknown> = {}, people = { persons: [{ name: "Blossom" }, { name: "Daisy" }, { name: "Dexter" }], picked: ["Dexter"] }) => {
+    const e = { id: "e-1", reference: "E-213", amount: rs(900), payee: "Daisy", vendor: null, whatFor: null, fundId: "f-1", purposeId: null, paidOn: "2026-12-20", bills: [], askKind: true, payback: false, orderer: null, ...more };
+    const trip = { id: "f-2", name: "Robotics", chip: "Robotics", whatForHint: "e.g. Motor driver" };
+    const view = homeView({
+      ...raw([{ claimantId: "c-1", reference: "E-213", rule: "needs_description", title: "Needs description", expenseIds: ["e-1"] } as unknown as Item], [], { funds: [fund, trip], purposes: [{ id: "p-1", name: "Expo", fundId: "f-2" }] } as never),
+      expenses: new Map([["e-1", e]]) as unknown as Raw["expenses"],
+      people,
+    });
+    const host = await mount(<Home view={view} />);
+    await click(button(host, "What for?")!);
+  };
+
+  it("SPEC-people §2: Kind only when asked, none chosen; Ordered by Me first, the ones picked last, Someone else; Claim from", async () => {
+    await step();
+    expect(chips(W.FIELD.kind)).toEqual(["Shop", "Online order", "Service", "Paying someone back"]);
+    expect(group(W.FIELD.kind)!.querySelector("input:checked")).toBeNull();
+    expect(chips(W.ORDERED.label)).toEqual(["Me", "Dexter", "Someone else"]);
+    expect(group(W.ORDERED.label)!.querySelector<HTMLInputElement>("input:checked")!.parentElement!.textContent).toBe("Me");
+    expect(chips(W.FIELD.fund)).toEqual(["Makerspace · Advance", "Robotics"]);
+    expect(group(W.ORDERED.trip)).toBeUndefined(); // Makerspace has no trip or event
+    expect(document.querySelector<HTMLInputElement>("#wf-in")!.placeholder).toBe(W.WHAT_FOR.placeholder);
+    await choose(W.FIELD.fund, "Robotics");
+    expect(document.querySelector<HTMLInputElement>("#wf-in")!.placeholder).toBe("e.g. Motor driver"); // the Fund's hint
+    expect(chips(W.ORDERED.trip)).toEqual(["Expo", "None"]);
+    await choose(W.ORDERED.trip, "Expo");
+    await choose(W.FIELD.kind, "Service");
+    await typeIn(document.querySelector<HTMLInputElement>("#wf-in")!, "Laser cutting");
+    queue.push(preview([["From now on, Dues treats payments to Daisy as a service."]]), done());
+    await saveIt();
+    expect(document.querySelector(".sh-also")!.textContent).toContain("From now on, Dues treats payments to Daisy as a service.");
+    await saveIt();
+    expect(calls.map((c) => c.command)).toEqual([
+      { type: "CorrectExpense", expenseId: "e-1", whatFor: "Laser cutting", kind: "service", fundId: "f-2", purposeId: "p-1" },
+      { type: "CorrectExpense", expenseId: "e-1", whatFor: "Laser cutting", kind: "service", fundId: "f-2", purposeId: "p-1" },
+    ]);
+    expect(calls[1].fingerprint).toBe("fp-1");
+  });
+
+  it("Someone else opens a Name field on its own line, every name in its list A to Z; the name typed is sent", async () => {
+    await step({ askKind: false });
+    expect(group(W.FIELD.kind)).toBeUndefined(); // a shop, or answered: never asked
+    expect(document.querySelector("#wf-name")).toBeNull();
+    await choose(W.ORDERED.label, "Someone else");
+    const name = document.querySelector<HTMLInputElement>("#wf-name")!;
+    expect([...document.querySelectorAll("#wf-names option")].map((o) => o.getAttribute("value"))).toEqual(["Blossom", "Daisy", "Dexter"]);
+    await typeIn(name, "Courage");
+    await typeIn(document.querySelector<HTMLInputElement>("#wf-in")!, "Stepper motors");
+    queue.push(preview([["Courage joins the names everyone can pick."]]), done());
+    await saveIt();
+    expect(calls[0].command).toEqual({ type: "CorrectExpense", expenseId: "e-1", whatFor: "Stepper motors", orderedBy: "Courage" });
+  });
+
+  it("a Payback has no Ordered by: its Orderer is its payee, and choosing Paying someone back hides it", async () => {
+    await step({ askKind: false, payback: true, orderer: "Daisy" });
+    expect(group(W.ORDERED.label)).toBeUndefined();
+    document.querySelector<HTMLDialogElement>("dialog")?.close();
+    await step();
+    await choose(W.FIELD.kind, "Paying someone back");
+    expect(group(W.ORDERED.label)).toBeUndefined();
+  });
+
+  it("fix round 1, 5: after each answer the next payment is read fresh, so its Kind is not asked twice and a Payback has no Ordered by", async () => {
+    const e = (id: string, ref: string) => [id, { id, reference: ref, amount: rs(900), payee: "Daisy", vendor: null, whatFor: null, fundId: "f-1", purposeId: null, paidOn: "2026-12-20", bills: [], askKind: true, payback: false, orderer: null }] as const;
+    const view = homeView({ ...raw([{ claimantId: "c-1", reference: "E-1", rule: "needs_description", title: "Needs description", expenseIds: ["e-1", "e-2"] } as unknown as Item]), expenses: new Map([e("e-1", "E-1"), e("e-2", "E-2")]) as unknown as Raw["expenses"] });
+    const host = await mount(<Home view={view} />);
+    await click(button(host, "What for?")!);
+    await choose(W.FIELD.kind, "Paying someone back");
+    await typeIn(document.querySelector<HTMLInputElement>("#wf-in")!, "Filament");
+    // the first answer made E-2 a Payback too, ordered by Daisy
+    fresh.set("e-2", { expenseId: "e-2", reference: "E-2", amount: rs(900), payee: "Daisy", paidOn: "2026-12-20", askKind: false, payback: true, orderer: "Daisy", fundId: "f-1", purposeId: null });
+    queue.push(preview(), done());
+    await saveIt();
+    expect(document.querySelector("dialog .fine")!.textContent).toBe(W.WHAT_FOR.of(2, 2));
+    expect(group(W.FIELD.kind)).toBeUndefined();
+    expect(group(W.ORDERED.label)).toBeUndefined();
+    await typeIn(document.querySelector<HTMLInputElement>("#wf-in")!, "Filament");
+    queue.push(preview(), done());
+    await saveIt();
+    expect(calls.slice(2).map((c) => c.command)).toEqual([{ type: "CorrectExpense", expenseId: "e-2", whatFor: "Filament" }, { type: "CorrectExpense", expenseId: "e-2", whatFor: "Filament" }]);
+    fresh.clear();
+  });
+
   it("1: a retry sends the same key for the same payment; the next payment gets its own", async () => {
     const e = (id: string, ref: string) => [id, { id, reference: ref, amount: rs(260), payee: "Auto", vendor: null, whatFor: null, fundId: "f-1", paidOn: "2026-12-20", bills: [] }] as const;
     const view = homeView({ ...raw([{ claimantId: "c-1", reference: "E-1", rule: "needs_description", title: "Needs description", expenseIds: ["e-1", "e-2"] } as unknown as Item]), expenses: new Map([e("e-1", "E-1"), e("e-2", "E-2")]) as unknown as Raw["expenses"] });

@@ -6,7 +6,11 @@ import { z } from "zod";
 
 const printed = z.string().nullable();
 
-/** RawExtraction, contract 2 (frozen, task 1.6). Values exactly as printed, each with its printed label. */
+/**
+ * RawExtraction, contract 2 (frozen, task 1.6). Values exactly as printed, each with its printed label. One addition
+ * (28 Dec 2026, SPEC-people §1), optional so every earlier Reading still parses: payee_is_person, whether a payment's payee
+ * is a person rather than a shop; absent or "unknown" counts as a shop, never asked.
+ */
 export const RawExtraction = z.strictObject({
   invoices: z.array(
     z.strictObject({
@@ -19,6 +23,7 @@ export const RawExtraction = z.strictObject({
       bill_date_label: printed,
       grand_total: printed,
       grand_total_label: printed,
+      payee_is_person: z.enum(["yes", "no", "unknown"]).optional(),
     }),
   ),
 });

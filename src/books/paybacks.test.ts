@@ -26,8 +26,9 @@ const ok = (result: Result): Extract<Result, { ok: true }> => {
 };
 /** A shop payment whose one Bill is the invoice numbered billNo, with its document unless none. Returns the Bill. */
 const holding = async (actor: Actor, paise: number, billNo: string | null, payback: boolean, paperlessId: number | null = 7) => {
-  const payee = payback ? "Dexter" : "Sample Tools";
-  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, payback, whatFor: "Stepper motors" })).events[1];
+  // A name of its own: who a Payback paid is a Person, and the colleague's yes links an unlinked one to them (owner Q5).
+  const payee = payback ? `Dexter ${randomInt(10 ** 9)}` : "Sample Tools";
+  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, payback, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
   if (added?.type !== "BillAdded") throw new Error("expected a Bill");
   await db.update(bills).set({ kind: "invoice", billNo, paperlessId }).where(eq(bills.id, added.billId));
   return { billId: added.billId, expenseId: added.expenseId };
@@ -385,7 +386,8 @@ describe("This was a Payback (PB6)", () => {
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ billId: payback.billId, next: "mark_payback" })]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ billId: theirs.billId, next: "mark_payback" })]);
     const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }));
-    expect(marked.events).toEqual([{ type: "MarkedAsPayback", expenseId: payback.expenseId }]);
+    // its Orderer is its payee's Person, joining the names the first time (asPayback)
+    expect(marked.events.filter((e) => e.type !== "PersonAdded")).toEqual([{ type: "MarkedAsPayback", expenseId: payback.expenseId, ordererId: expect.any(String), was: null }]);
     expect(await expenseRead(mickey, payback.expenseId)).toMatchObject({ payback: true });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "offer" })]);
     expect(await itemsOf(dexter, "link_as_payback")).toEqual([expect.objectContaining({ next: "waiting" })]);
@@ -403,7 +405,7 @@ describe("This was a Payback (PB6)", () => {
     ok(await books.execute(dexter, undo(theirs.billId)));
     expect(await books.execute(dexter, { ...undoMark })).toEqual({ ok: false, reason: "not_found" });
     const before = await auditCount();
-    expect(ok(await books.execute(mickey, undoMark)).events).toEqual([{ type: "PaybackMarkUndone", expenseId: payback.expenseId }]);
+    expect(ok(await books.execute(mickey, undoMark)).events).toEqual([{ type: "PaybackMarkUndone", expenseId: payback.expenseId, ordererId: null }]);
     expect(await auditCount()).toBe(before + 1);
     expect(await expenseRead(mickey, payback.expenseId)).toMatchObject({ payback: false });
     expect(await itemsOf(mickey, "link_as_payback")).toEqual([expect.objectContaining({ next: "mark_payback" })]);
@@ -481,6 +483,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       { type: "PaybackOfferCleared", billId: payback.billId, expenseId: payback.expenseId, reason: "linked" },
       { type: "BillMerged", billId: theirs.billId, expenseId: theirs.expenseId, intoBillId: payback.billId },
       { type: "PaybackLinked", expenseId: theirs.expenseId, paybackExpenseId: payback.expenseId, claimantId: dexter.claimantId },
+      expect.objectContaining({ type: "PersonLinked", claimantId: dexter.claimantId }), // the payee, unlinked till now, is Dexter
     ]);
     expect(await expenseRead(dexter, theirs.expenseId)).toMatchObject({ status: "closed", closedReason: "paid_back", paidBackBy: "Mickey" });
     const mine = await expenseRead(mickey, payback.expenseId);
@@ -614,6 +617,7 @@ describe("Offer to link the colleague's Expense (PB1, PB4)", () => {
       { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "DocumentKept", entity: "bill", entityId: payback.billId, fromState: "expected", toState: "ready" },
       { actorId: dexter.claimantId, ownerId: mickey.claimantId, event: "FieldsConfirmed", entity: "bill", entityId: payback.billId, fromState: "ready", toState: "ready" },
       { actorId: dexter.claimantId, ownerId: dexter.claimantId, event: "PaybackLinked", entity: "expense", entityId: theirs.expenseId, fromState: "open", toState: "closed" },
+      { actorId: dexter.claimantId, ownerId: dexter.claimantId, event: "PersonLinked", entity: "expense", entityId: theirs.expenseId, fromState: "closed", toState: "closed" },
     ]);
     expect(new Set(rows.filter((r) => r.command === "AnswerPaybackLink").map((r) => r.at.getTime())).size).toBe(1);
   });

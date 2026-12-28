@@ -21,7 +21,7 @@ const rupees = z.object({ paise: z.number().int(), currency: z.literal("INR") })
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const text = z.string().max(500).optional();
 const kind = z.enum(["online", "shop", "service"]);
-const logged = { kind, amount: rupees, paidOn: date, payee: text, whatFor: text, fundId: id.optional(), purposeId: id.nullable().optional(), paymentMethodId: id.nullable().optional() };
+const logged = { kind, payback: z.literal(true).optional(), amount: rupees, paidOn: date, payee: text, whatFor: text, fundId: id.optional(), purposeId: id.nullable().optional(), paymentMethodId: id.nullable().optional() };
 /** Same bill twice's Undo, as Home and the payment's page both take it (one shape). */
 export const UNDO_KEEP_WHICH = z.object({ type: z.literal("UndoKeepWhich"), expenseId: id }).strict();
 /** The client's commands are a hope, not a check: only these shapes reach Books, which checks ownership and the rest. */
@@ -32,7 +32,8 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id }),
   z.object({ type: z.literal("OfferPaybackLink"), billId: id }),
   z.object({ type: z.literal("WithdrawPaybackOffer"), billId: id }),
-  z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500) }),
+  // The What for? step (SPEC-people §2): What for, and only when shown, Kind, Ordered by (a name; null: Me), Claim from, Trip or event.
+  z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500), kind: z.enum(["online", "shop", "service", "payback"]).optional(), orderedBy: z.string().max(200).nullable().optional(), fundId: id.optional(), purposeId: id.nullable().optional() }),
   z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional(), pair: z.string().max(64).optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
   z.object({ type: z.literal("MoveAttach"), billId: id, toExpenseId: id }),
@@ -97,8 +98,11 @@ export function changeAt(command: AnyCommand, events: Events, i: number, refs: W
     amounts.set(e.billId, e.amount);
   }
   if (itself.includes(e.type)) return [];
-  const l = W.changeLine(e, refs, tense, { name, was, again, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry" });
-  return l ? [l] : [];
+  const l = W.changeLine(e, refs, tense, { name, was, again, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry", ...(command.type === "CorrectExpense" && { self: command.expenseId }) });
+  // A Kind answer that changed other payments has no Undo (fix round 1, 4): said once, after the last of them.
+  const other = (x: W.ChangeEvent) => command.type === "CorrectExpense" && x.type === "ExpenseCorrected" && x.expenseId !== command.expenseId && !!(x.changes.kind || x.changes.payback);
+  const tail = other(e) && !events.slice(i + 1).some(other) ? [[tense === "now" ? W.NO_UNDO : W.CHANGE_BACK] as W.Line] : [];
+  return l ? [l, ...tail] : tail;
 }
 
 /**
@@ -115,7 +119,7 @@ export async function refsFor(books: Books, actor: Actor, events: Events): Promi
   // Different bills with another person's bill: whom it told, by the engine's own event (preview = result, a replay's too)
   const said = events.find((e) => e.type === "DuplicateResolved");
   const told = said?.type === "DuplicateResolved" && said.told ? { id: said.told, name: await books.toldName(actor, said) } : null;
-  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null, whose: (id) => (id === told?.id ? told.name : null) };
+  return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, paid: (e) => read.get(e)?.amount ?? null, payee: (e) => read.get(e)?.payee ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null, whose: (id) => (id === told?.id ? told.name : null) };
 }
 
 /**
@@ -239,7 +243,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
           ["to", (was.payee ?? "") !== (command.payee ?? "")],
           ["whatFor", (was.whatFor ?? "") !== (command.whatFor ?? "")],
           ["fund", (was.fundId ?? null) !== (command.fundId ?? null)],
-          ["kind", was.kind !== command.kind],
+          ["kind", was.kind !== command.kind || !!was.payback !== !!command.payback],
           ["paidWith", (was.paymentMethodId ?? null) !== (command.paymentMethodId ?? null)],
         ] as const
       ).flatMap(([k, d]) => (d ? [W.FIELD[k].replace(/\?$/, "").toLowerCase()] : []));
