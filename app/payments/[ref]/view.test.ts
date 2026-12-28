@@ -4,6 +4,7 @@ import type { ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import { type BillRow, paymentView, type Raw } from "./view";
 import * as W from "./words";
+import { presses } from "./load";
 
 // Payment spec tests 1, 3, 8, 9 and 10, and the brief's bill-to-come words, on the page as data. Fictional shops and money.
 const rs = (rupees: number) => ({ paise: Math.round(rupees * 100), currency: "INR" as const });
@@ -300,5 +301,24 @@ describe("payment parts on the page", () => {
     expect(HW.plain(v.status.text)).toBe("It is one of the goes E-213 was paid in. Nothing for you to do.");
     expect(v.status.main).toEqual({ kind: "partOf", href: "/payments/E-213", ref: "E-213" });
     expect(v.open).toBe(false);
+  });
+});
+
+describe("verify 28 Dec: one question per bill, the one with the most to press", () => {
+  const dup = (keep: number, different: boolean) => ({ kind: "duplicate", ref: "B-1", other: null, by: {}, keep: Array(keep).fill({}), refused: null, different: different ? {} : null }) as never;
+  const share = (can: boolean) => ({ kind: "share", next: "say_share", name: "Dexter", left: null, share: can, why: can ? null : "too_much" }) as never;
+  const payback = (can: boolean) => ({ kind: "payback", name: "Dexter", mark: can ? {} : null, draft: false }) as never;
+  it("You both have it wins when it can be answered", () => {
+    expect(presses(share(true))).toBeGreaterThan(presses(dup(2, true)));
+    expect(presses(payback(true))).toBeGreaterThan(presses(dup(2, true)));
+  });
+  it("one with nothing to press yields to a Same bill twice that can, as Home opens the page for it", () => {
+    expect(presses(dup(0, true))).toBeGreaterThan(presses(share(false)));
+    expect(presses(dup(2, false))).toBeGreaterThan(presses(payback(false)));
+  });
+  it("else the most buttons; a tie keeps the first", () => {
+    expect(presses(dup(1, false))).toBe(presses(dup(0, true)));
+    expect(presses(dup(2, true))).toBeGreaterThan(presses(dup(0, true)));
+    expect(presses(dup(0, true))).toBeGreaterThan(presses(dup(0, false)));
   });
 });
