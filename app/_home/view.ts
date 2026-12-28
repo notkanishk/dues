@@ -1,7 +1,7 @@
 // Home as data: Books' reads in, the page's rows out (pure, so order, words and which actions exist are tested without a
 // database). Only "own" reads come in (Q12: Home never widens, an admin's included).
 import type { createBooks } from "@/src/books/books";
-import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink } from "@/src/books/core";
+import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink, WithdrawPaybackOffer } from "@/src/books/core";
 import { minus, type Money, sum } from "@/src/money/money";
 import { fileNow, readyFigures, toCheckBills } from "@/src/books/reminders";
 import type { Parts } from "./tube";
@@ -19,11 +19,12 @@ export type ClaimRead = { readonly id: string; readonly label: string; readonly 
 export type PromptRead = Omit<Ok<ReturnType<Books["prompt"]>>, "ok">;
 
 /** The only commands Home sends (the server action checks every one again). */
-export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch | MoveBill | OfferPaybackLink | CorrectExpense | AcknowledgeNotice | UndoAttach | UndoPaybackLink | UndoKeepWhich | LogExpense | LogNoBillEntry;
-/** The six commands that undo (facts 4). Home offers Undo only through these; it reaches three of them. */
+export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch | MoveBill | OfferPaybackLink | WithdrawPaybackOffer | CorrectExpense | AcknowledgeNotice | UndoAttach | UndoPaybackLink | UndoKeepWhich | LogExpense | LogNoBillEntry;
+/** The six commands that undo (facts 4). Home offers Undo through these, it reaches three of them, and through OfferPaybackLink, a withdrawn offer's Undo. */
 export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "UndoPaybackLink", "UndoKeepWhich", "UndoDeleteExpense", "UndoAttach"] as const;
 
-export type Answer = { readonly label: string; readonly command: HomeCommand };
+/** quiet: a secondary action, a text button (Withdraw). */
+export type Answer = { readonly label: string; readonly command: HomeCommand; readonly quiet?: true };
 export type Glyph = "check" | "low" | "age" | "file";
 /** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
 export type Group = "question" | "fix" | "late" | "waiting";
@@ -181,7 +182,12 @@ export function homeView(raw: Raw): HomeView {
           const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null, ex(i.expenseId)?.status === "draft");
           return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
             name: i.heldBy,
-            answers: i.next === "offer" ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }] : [],
+            answers:
+              i.next === "offer"
+                ? [{ label: P.ask(i.heldBy), command: { type: "OfferPaybackLink", billId: i.billId } }]
+                : i.next === "waiting" && i.offered // the payer's own unanswered offer, only while it waits (28 Dec)
+                  ? [{ label: P.withdraw, command: { type: "WithdrawPaybackOffer", billId: i.billId }, quiet: true }]
+                  : [],
             ...(PAGED.has(i.next) ? payHref(i.expenseId) : {}),
           });
         }

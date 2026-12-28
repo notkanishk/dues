@@ -64,6 +64,8 @@ export type AttentionItem =
       readonly next: "offer" | "waiting" | "mark_payback" | "share_or_pick" | "both_paybacks" | "fix_expense" | "payback_not_open" | "share_waiting" | "say_share" | "shares_too_much" | "picked";
       /** Dues took this copy off its Draft Claim when the other Claimant's upload of the same file arrived (owner Q10). */
       readonly takenOffDraft?: true;
+      /** This side offered the link and it is not answered yet: the payer may withdraw it (WithdrawPaybackOffer). */
+      readonly offered?: true;
       /** say_share and shares_too_much: the bill less the other holders' shares, the most this side's share may be. */
       readonly left?: Money;
       /** share_or_pick, share_waiting and say_share: every other holder who has not said their share, by id; absent: none. */
@@ -279,6 +281,7 @@ export function attentionItems(snapshot: AttentionSnapshot, now: Date, zone: str
             billId: s.billId,
             otherClaimantId: s.otherClaimantId,
             ...(s.takenOffDraft && { takenOffDraft: true as const }),
+            ...(s.offered && { offered: true as const }),
             ...(many !== "picked" && share && share !== "share_waiting" && s.shares!.left && { left: s.shares!.left }),
             ...(many && many !== "shares_too_much" && many !== "picked" && s.shares?.unsaid.length && { yetToSay: s.shares.unsaid }),
             next:

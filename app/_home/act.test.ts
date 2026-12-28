@@ -104,6 +104,84 @@ describe("an answer on Home", () => {
   });
 });
 
+describe("Withdraw an offer (28 Dec)", () => {
+  /** Mickey offered; his own Bill's id too. */
+  const offer = async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const paise = randomInt(10 ** 9, 2 ** 47);
+    const billNo = `ST-${randomInt(10 ** 9)}`;
+    const mine = await holding(mickey, paise, billNo, true);
+    const theirs = await holding(dexter, paise, billNo, false);
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
+    return { mickey, dexter, mine, theirs, withdraw: { type: "WithdrawPaybackOffer" as const, billId: mine.billId } };
+  };
+  const mine = async (actor: Actor) => {
+    const r = await books.items(actor, NOW);
+    if (!r.ok) throw new Error("expected items");
+    return r.items.filter((i) => i.rule === "link_as_payback");
+  };
+
+  it("the payer's: previewed first, the result says the same change in the past, ends Nothing for you to do, and offers Undo", async () => {
+    const { mickey, dexter, withdraw } = await offer();
+    expect(await mine(mickey)).toMatchObject([{ next: "waiting", offered: true }]);
+    const p = await act(books, mickey, withdraw);
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines.map(W.plain)).toEqual(["Dexter won't be asked whether you paid them back."]);
+    expect(await asked(dexter)).toHaveLength(1); // nothing executed
+    const done = await act(books, mickey, withdraw, p.fingerprint);
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toEqual(["You withdrew your question to Dexter.", ...p.lines.map(W.plain), "Nothing for you to do."]);
+    expect(done.undo).toEqual({ type: "OfferPaybackLink", billId: withdraw.billId });
+    // Dexter's item is gone, and nothing of his says he was asked
+    expect(await asked(dexter)).toHaveLength(0);
+    expect(JSON.stringify(await mine(dexter))).not.toMatch(/offered/);
+    expect(await mine(mickey)).toMatchObject([{ next: "offer" }]);
+    expect((await mine(mickey))[0]).not.toHaveProperty("offered");
+  });
+
+  it("the payer's Undo asks again: Dexter is asked once more", async () => {
+    const { mickey, dexter, withdraw } = await offer();
+    ok(await books.execute(mickey, withdraw));
+    expect(await asked(dexter)).toHaveLength(0);
+    const undo = { type: "OfferPaybackLink", billId: withdraw.billId } as const;
+    const u = await act(books, mickey, undo);
+    const again = u.ok && u.state === "preview" ? await act(books, mickey, undo, u.fingerprint) : u;
+    expect(again).toMatchObject({ ok: true, state: "done" });
+    expect(await asked(dexter)).toHaveLength(1);
+  });
+
+  it("the asked side never withdraws: not Mickey's question, nor his own copy; nothing changes", async () => {
+    const { dexter, theirs, withdraw } = await offer();
+    const notYours = { ok: false, said: "Only the person who asked can withdraw this question. Nothing changed. Reload Home to see yours." };
+    // Mickey's bill is not found for Dexter (r2: only forbidden, or his own asked copy, is "not yours")
+    expect(await act(books, dexter, withdraw)).toEqual({ ok: false, said: W.NEED.payback.answered });
+    expect(await act(books, dexter, { type: "WithdrawPaybackOffer", billId: theirs.billId })).toEqual(notYours);
+    expect(await asked(dexter)).toHaveLength(1);
+  });
+
+  it("refused once answered, with what to do next", async () => {
+    const { mickey, dexter, theirs, withdraw } = await offer();
+    const no = { type: "AnswerPaybackLink", billId: theirs.billId, answer: "no" };
+    const p = await act(books, dexter, no);
+    await act(books, dexter, no, p.ok && p.state === "preview" ? p.fingerprint : "");
+    expect(await act(books, mickey, withdraw)).toEqual({ ok: false, said: "This question was already answered or withdrawn. Nothing changed. Reload Home to see where it stands." });
+  });
+
+  it("r2: an Undo the engine refuses by then says why and what to do next, not the generic failure", async () => {
+    const { mickey, withdraw } = await offer();
+    const p = await act(books, mickey, withdraw);
+    const done = await act(books, mickey, withdraw, p.ok && p.state === "preview" ? p.fingerprint : "");
+    if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected done with Undo");
+    ok(await books.execute(mickey, done.undo)); // asked again elsewhere: the Undo is refused now
+    expect(await act(books, mickey, done.undo)).toEqual({ ok: false, said: "Couldn't ask Dexter: the bill changed since. Reload Home to see where it stands." });
+  });
+
+  it("r2: a bill the payer cannot find (not_found) is not 'not yours': it gets the answered-or-withdrawn words", async () => {
+    const { mickey } = await offer();
+    expect(await act(books, mickey, { type: "WithdrawPaybackOffer", billId: randomUUID() })).toEqual({ ok: false, said: W.NEED.payback.answered });
+  });
+});
+
 describe("4: an Undo says what it changes beyond itself", () => {
   const refs = { bill: (id: string) => (id === "b-1" ? "B-1" : null), expense: (id: string) => (id === "e-1" ? "E-1" : null), purpose: () => null };
   const at = { billId: "b-1", expenseId: "e-1" };

@@ -2272,7 +2272,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             : item.rule === "link_as_payback"
               ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                 // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
+                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.offered && { offered: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
               : item.rule === "paid_you_back"
                 ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                   // because they offered; the vendor is this Claimant's own.

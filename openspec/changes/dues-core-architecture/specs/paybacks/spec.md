@@ -46,6 +46,8 @@ The system SHALL, when the colleague is a Claimant who logged that vendor paymen
 #### Scenario: Offer withdrawn
 - **WHEN** the paying Claimant withdraws an offer the colleague has not answered
 - **THEN** the offer is cleared and the colleague is no longer asked
+- **AND** on Home only the paying Claimant's waiting row offers Withdraw; its preview and its result say the colleague is no longer asked, and its Undo makes the offer again while the offer would be taken, and an Undo refused by then says why and what to do next
+- **AND** a Withdraw once the offer is answered, or by anyone but the paying Claimant, is refused with what to do next
 
 #### Scenario: Admin cannot answer
 - **WHEN** an admin answers an offer made to another Claimant

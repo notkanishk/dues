@@ -30,6 +30,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ConfirmMatch"), billId: id }),
   z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id }),
   z.object({ type: z.literal("OfferPaybackLink"), billId: id }),
+  z.object({ type: z.literal("WithdrawPaybackOffer"), billId: id }),
   z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500) }),
   z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
@@ -118,6 +119,12 @@ export async function nameFor(books: Books, actor: Actor, billIds: string | read
   return (item && "paidBackBy" in item ? item.paidBackBy : item && "heldBy" in item ? item.heldBy : null) ?? null;
 }
 
+/** Whether billId is a bill the Actor is asked about ("Paid you back?"), so the question is not theirs to withdraw. */
+const isAsked = async (books: Books, actor: Actor, billId: string) => {
+  const r = await books.items(actor, new Date(), "own");
+  return r.ok && r.items.some((i) => i.rule === "paid_you_back" && i.billId === billId);
+};
+
 /** The one "may I?": whether the engine's preview takes this command now. */
 export const takes = async (books: Pick<Books, "preview">, actor: Actor, c: AnyCommand) => (await books.preview(actor, c)).ok;
 /** A Same bill twice's Undo, offered only when the engine takes it now (Home and the payment's page alike). */
@@ -182,7 +189,7 @@ function wordAll(commands: readonly AnyCommand[], each: readonly { readonly even
 export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?: string, key?: string): Promise<ActResult> {
   const command = parseCommand(raw);
   if (!command) return { ok: false };
-  const name = command.type === "AnswerPaybackLink" || command.type === "OfferPaybackLink" ? await nameFor(books, actor, command.billId) : null;
+  const name = command.type === "AnswerPaybackLink" || command.type === "OfferPaybackLink" || command.type === "WithdrawPaybackOffer" ? await nameFor(books, actor, command.billId) : null;
 
   // The notice's Undo: what it would also cut off what is claimed with no bill (#59), as the engine works it out.
   let notice: Extract<Awaited<ReturnType<Books["notices"]>>, { ok: true }>["notices"][number] | undefined;
@@ -232,6 +239,12 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       const e = (await readExpenses(books, actor, [command.expenseId])).get(command.expenseId);
       if (e) return { ok: false, said: W.NEED.samePaymentParts(e.reference, e.parts.length) };
     }
+    // Withdraw: not the payer's (forbidden), or the asked side's own copy, is not theirs to withdraw; any other refusal, answered or withdrawn
+    if (command.type === "WithdrawPaybackOffer") {
+      const notYours = ran.reason === "forbidden" || (ran.reason === "invalid_transition" && (await isAsked(books, actor, command.billId)));
+      return { ok: false, said: notYours ? W.NEED.payback.notYours : W.NEED.payback.answered };
+    }
+    if (command.type === "OfferPaybackLink") return { ok: false, said: W.NEED.payback.cantAsk(name) };
     return { ok: false };
   }
   if (ran.state === "preview") return { ok: true, ...ran };
@@ -256,6 +269,11 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     }
     case "OfferPaybackLink":
       return { ok: true, state: "done", lines: [W.RESULT.offered(name), ...past], undo: null };
+    case "WithdrawPaybackOffer": {
+      // Undo asks again, only while the engine takes the offer now
+      const again: HomeCommand = { type: "OfferPaybackLink", billId: command.billId };
+      return { ok: true, state: "done", lines: [W.RESULT.withdrawn(name), ...past, end], undo: (await takes(books, actor, again)) ? again : null };
+    }
     case "UndoAttach": {
       const n = notice as Extract<typeof notice, { notice: "invoice_added" }>;
       return { ok: true, state: "done", lines: [W.RESULT.billOff(n.amount, n.vendor), ...changesBeyond(command, r.events, refs, "past", null, true), end], undo: null };

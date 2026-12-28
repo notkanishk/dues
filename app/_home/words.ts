@@ -154,6 +154,12 @@ export const NEED = {
     title: (name: string | null) => `${someone(name)} has this bill too`, // #39
     offer: (name: string | null): Line => [`You paid ${name ?? "them"} back for it.`], // #40
     ask: (name: string | null) => `Ask ${name ?? "them"} to confirm`,
+    withdraw: "Withdraw",
+    /** Withdraw refused (28 Dec): each with what to do next. */
+    answered: "This question was already answered or withdrawn. Nothing changed. Reload Home to see where it stands.",
+    notYours: "Only the person who asked can withdraw this question. Nothing changed. Reload Home to see yours.",
+    /** OfferPaybackLink refused (a withdrawn offer's Undo, or a page from before): r2, 28 Dec. */
+    cantAsk: (name: string | null) => `Couldn't ask ${name ?? "them"}: the bill changed since. Reload Home to see where it stands.`,
     waiting: (name: string | null): Line => [`Waiting for ${name ? `${name}'s` : "their"} answer. ${NOTHING}`], // #41, #92
     mark: (): Line => ["You both have it, and neither of you has said who paid the other back."], // #42, said as what is wrong until Home has its buttons
     shareOrPick: (count: number | null = null): Line => [heldByMany(count)], // #90 (word sheet B3, 27 Dec)
@@ -326,7 +332,9 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "ExpenseRemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed: its payment is closed."]);
     case "RemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed."]); // #116
     // the answer's own event, or one the line above already says
-    case "PaybackOfferCleared": case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "ExpenseCorrected": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
+    // a withdrawn offer: true whether or not the other person was being shown the question (their copy may not link), 28 Dec
+    case "PaybackOfferCleared": if (e.reason === "withdrawn") return line([`${ctx.name ?? "They"} won't be asked whether you paid them back.`]); return null;
+    case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "ExpenseCorrected": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
       return null;
     default: // never dropped silently: every automatic change is said (Q9)
       return line([E("expenseId" in e ? e.expenseId : "toExpenseId" in e ? e.toExpenseId : null), t(tense, " changes too.", " changed too.")]);
@@ -339,6 +347,7 @@ export const RESULT = {
   paidBackYes: (name: string | null, amount: Money | null): Line => [`${someone(name)} paid you back`, ...(amount ? [" ", amountPart(amount)] : []), "."],
   different: (a: string, b: string): Line => [refPart(a), " and ", refPart(b), ` stay two payments. ${NOTHING}`],
   confirmed: (bill: string, on: string): Line => ["Bill ", refPart(bill), " stays on ", refPart(on), `. ${NOTHING}`],
+  withdrawn: (name: string | null): Line => [`You withdrew your question to ${name ?? "them"}.`],
   offered: (name: string | null): Line => [`Dues asked ${name ?? "them"} to confirm. Waiting for ${name ? `${name}'s` : "their"} answer. ${NOTHING}`],
   billOff: (amount: Money, vendor: string | null): Line => ["The ", amountPart(amount), ` bill came off ${vendor ?? "your payment"}.`],
   end: NOTHING,
