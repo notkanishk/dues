@@ -182,6 +182,10 @@ The system SHALL, after a document is linked, remove the `inbox` tag, set the do
 - **WHEN** a Bill's document is attached
 - **THEN** the document loses `inbox`, gets its type and correspondent, the fields Expense ID, Bill ID, Amount and Bill number, and the tag `reimb:ready`
 
+#### Scenario: Payment proof follows its payment
+- **WHEN** a Payment proof not marked as the Bill is attached, or moves to another Expense (Same payment and its Undo, a Payment part added or removed)
+- **THEN** it loses `inbox`, gets the type Payment proof and the Expense ID of the Expense it is on now, and no `reimb:*` tag; deleted with its Expense, it goes back to `inbox` with its Expense ID empty
+
 #### Scenario: Disagreement
 - **WHEN** a paperless-ngx field differs from the tracker's value
 - **THEN** the tracker's value is used and the field is rewritten

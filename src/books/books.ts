@@ -1062,6 +1062,7 @@ export function ownJobs(state: Slice, jobs: readonly Job[], claimantId: string):
     const data = job.data;
     if ("claimId" in data) return state.claims?.[data.claimId]?.claimantId;
     if ("billId" in data) return Object.values(state.expenses).find((e) => e.bills.some((b) => b.id === data.billId))?.claimantId;
+    if (!("expenseId" in data)) return Object.values(state.expenses).find((e) => e.proofs?.some((p) => p.paperlessId === data.paperlessId))?.claimantId;
     return state.expenses[data.expenseId]?.claimantId;
   };
   return jobs.filter((j) => ownerOf(j) === claimantId);

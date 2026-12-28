@@ -976,12 +976,14 @@ export type LoggedNudge = { readonly claimantId: string; readonly amount: Money 
 export type DeletedDocument = { readonly paperlessId: number; readonly billId?: string; readonly ways: readonly ("move" | "undo_attach")[] };
 /**
  * Retag documents in paperless-ngx, with the port's Annotation names (addTags, removeTags): every document of an Expense
- * (expenseId; the Reaction finds them), or one Bill's (billId, paperlessId).
+ * (expenseId; the Reaction finds them, its Payment proofs included), one Bill's (billId, paperlessId), or one Payment proof's (paperlessId).
  */
 export type SetTags = { readonly addTags: readonly string[]; readonly removeTags: readonly string[] } & (
   /** but those of exceptBillIds: left on their Claim by an earlier close, which keep the tags that close gave them */
   | { readonly expenseId: string; readonly exceptBillIds?: readonly string[]; /** Dues' custom fields written empty (Delete) */ readonly clearFields?: true }
   | { readonly billId: string; readonly paperlessId: number }
+  /** A Payment proof that is not the Bill (W3 step 3: no Bill row; the Reaction finds its Expense). */
+  | { readonly paperlessId: number }
   /**
    * Every document of a Claim, its Bills' and its form's, in one call, but those of exceptBillIds (cancelled or left on
    * it: not claimed); fields: custom fields to set (the Claim field).
@@ -2104,7 +2106,19 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   const lines = [...draftLinesChanged(slice, after), ...gaps.filter((e) => !(e.type === "SentLineDiffers" && e.way === "claimed_twice" && onSent(e.expenseId) === e.amount.paise))];
   const ended = picksEnded(slice, after);
   if (!Array.isArray(ended)) return ended;
-  return emptied.length || spent.length || lines.length || ended.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], [...decision.jobs]) : decision;
+  const jobs = [...decision.jobs, ...proofJobs(slice, after)];
+  return emptied.length || spent.length || lines.length || ended.length || jobs.length > decision.jobs.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], jobs) : decision;
+}
+
+/**
+ * W3 step 3: a Payment proof that is not the Bill loses `inbox` and carries its Expense ID, written again whenever it lands
+ * on another Expense (attached, Same payment and its Undo, a part added or removed). The one place that sees every such
+ * move: the proofs before and after the decision. A deleted Expense's are its own job's (DeleteExpense, clearFields).
+ */
+function proofJobs(before: Slice, after: Slice): Job[] {
+  const where = (slice: Slice) => new Map(Object.values(slice.expenses).flatMap((e) => (e.proofs ?? []).map((p) => [p.paperlessId, e.id] as const)));
+  const was = where(before);
+  return [...where(after)].filter(([id, expenseId]) => was.get(id) !== expenseId).map(([paperlessId]): Job => ({ name: "paperless.setTags", data: { paperlessId, addTags: [], removeTags: ["inbox"] } }));
 }
 
 /** A payment the document logged asks "What was it for?" by push (document-intake "Needs-description nudge"). */

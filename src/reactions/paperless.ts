@@ -3,7 +3,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgBoss, WorkOptions } from "pg-boss";
 import type { Tx } from "@/src/books/books";
 import type { Job, SetTags } from "@/src/books/core";
-import { bills, claims, expenses } from "@/src/db/schema";
+import { bills, claims, documents, expenses } from "@/src/db/schema";
 import { intakeKey } from "@/src/intake/jobs";
 import { monetary, money } from "@/src/money/money";
 import type { Paperless } from "@/src/paperless/paperless";
@@ -20,38 +20,48 @@ export type WriteBackDeps = { db: NodePgDatabase; paperless: Paperless };
 export const writeBack = ({ db, paperless }: WriteBackDeps) =>
   async (job: SetTags): Promise<void> => {
     const except = "exceptBillIds" in job && job.exceptBillIds?.length ? notInArray(bills.id, [...job.exceptBillIds]) : undefined;
-    const target = "billId" in job ? eq(bills.id, job.billId) : "claimId" in job ? eq(bills.claimId, job.claimId) : eq(bills.expenseId, job.expenseId);
-    const rows = await db
-      .select({ paperlessId: bills.paperlessId, kind: bills.kind, billRef: bills.reference, billNo: bills.billNo, amount: bills.amountPaise, currency: bills.currency, expenseRef: expenses.reference, vendor: expenses.vendor })
-      .from(bills)
-      .innerJoin(expenses, eq(expenses.id, bills.expenseId))
-      // Never a colleague's merged copy (PB3): it shares the Payback's Bill's document, which is the payer's to write.
-      .where(and(target, except, isNotNull(bills.paperlessId), isNull(bills.paidBackInto)));
-    for (const row of rows) {
-      const result = await paperless.annotate(row.paperlessId!, {
+    // A deleted Expense's documents lose Dues' fields (clearFields): each written empty.
+    const clear = "clearFields" in job && !!job.clearFields;
+    const target = "billId" in job ? eq(bills.id, job.billId) : "claimId" in job ? eq(bills.claimId, job.claimId) : "expenseId" in job ? eq(bills.expenseId, job.expenseId) : undefined;
+    const rows = target
+      ? await db
+          .select({ paperlessId: bills.paperlessId, kind: bills.kind, billRef: bills.reference, billNo: bills.billNo, amount: bills.amountPaise, currency: bills.currency, expenseRef: expenses.reference, vendor: expenses.vendor })
+          .from(bills)
+          .innerJoin(expenses, eq(expenses.id, bills.expenseId))
+          // Never a colleague's merged copy (PB3): it shares the Payback's Bill's document, which is the payer's to write.
+          .where(and(target, except, isNotNull(bills.paperlessId), isNull(bills.paidBackInto)))
+      : [];
+    // Payment proofs that are not the Bill (W3 step 3, no Bill row): an Expense's, or the one named; a Bill's or Claim's job has none.
+    const proofTarget = "billId" in job || "claimId" in job ? undefined : "expenseId" in job ? eq(documents.expenseId, job.expenseId) : eq(documents.paperlessId, job.paperlessId);
+    const proofs = proofTarget
+      ? await db
+          .select({ paperlessId: documents.paperlessId, expenseRef: expenses.reference, vendor: expenses.vendor })
+          .from(documents)
+          .innerJoin(expenses, eq(expenses.id, documents.expenseId))
+          .where(and(proofTarget, isNull(documents.billId)))
+      : [];
+    const writes = [
+      ...rows.map((row) => ({
+        paperlessId: row.paperlessId!,
         addTags: job.addTags,
-        removeTags: job.removeTags,
-        ...(row.kind && TYPES[row.kind] && { type: TYPES[row.kind] }),
-        ...(row.vendor && { correspondent: row.vendor }),
-        // A deleted Expense's documents lose Dues' fields (clearFields): each written empty.
-        fields:
-          "clearFields" in job && job.clearFields
-            ? { "Expense ID": null, "Bill ID": null, Amount: null, "Bill no": null }
-            : {
-                "Expense ID": row.expenseRef,
-                "Bill ID": row.billRef,
-                Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!),
-                "Bill no": row.billNo,
-                ...("fields" in job && job.fields),
-              },
-      });
+        type: row.kind ? TYPES[row.kind] : undefined,
+        vendor: row.vendor,
+        fields: clear
+          ? { "Expense ID": null, "Bill ID": null, Amount: null, "Bill no": null }
+          : { "Expense ID": row.expenseRef, "Bill ID": row.billRef, Amount: row.amount === null ? null : monetary(money(row.amount, row.currency)!), "Bill no": row.billNo, ...("fields" in job && job.fields) },
+      })),
+      // Its Expense ID only, and never a reimb:* tag: a proof that is not the Bill is never claimed.
+      ...proofs.map((p) => ({ paperlessId: p.paperlessId, addTags: job.addTags.filter((t) => !t.startsWith("reimb:")), type: TYPES.payment_proof, vendor: p.vendor, fields: { "Expense ID": clear ? null : p.expenseRef } })),
+    ];
+    for (const { paperlessId, addTags, type, vendor, fields } of writes) {
+      const result = await paperless.annotate(paperlessId, { addTags, removeTags: job.removeTags, ...(type && { type }), ...(vendor && { correspondent: vendor }), fields });
       // Deleted in paperless, or hidden from the service account (a missing object-level grant answers the same, task
       // 3.13): no retry brings it back, so the others go on, and the heartbeat counts it.
       if (result.status === "not_found") {
         notFound++;
-        console.warn(`paperless write-back: document ${row.paperlessId} not found, skipped`);
+        console.warn(`paperless write-back: document ${paperlessId} not found, skipped`);
       }
-      else if (result.status !== "ok") throw new Error(`paperless write-back to document ${row.paperlessId}: ${JSON.stringify(result)}`);
+      else if (result.status !== "ok") throw new Error(`paperless write-back to document ${paperlessId}: ${JSON.stringify(result)}`);
     }
   };
 
@@ -84,7 +94,9 @@ async function claimantOf(tx: Tx, job: SetTags): Promise<string> {
       ? await tx.select({ id: expenses.claimantId }).from(bills).innerJoin(expenses, eq(expenses.id, bills.expenseId)).where(eq(bills.id, job.billId))
       : "claimId" in job
         ? await tx.select({ id: claims.claimantId }).from(claims).where(eq(claims.id, job.claimId))
-        : await tx.select({ id: expenses.claimantId }).from(expenses).where(eq(expenses.id, job.expenseId));
+        : "expenseId" in job
+          ? await tx.select({ id: expenses.claimantId }).from(expenses).where(eq(expenses.id, job.expenseId))
+          : await tx.select({ id: documents.claimantId }).from(documents).where(eq(documents.paperlessId, job.paperlessId));
   // ponytail: Books enqueues in the transaction that holds the row, so it is always found; a stray job shares one key.
   return row?.id ?? "unknown";
 }
