@@ -1263,6 +1263,7 @@ function WhatForSheet({ list, s, opener, onClose }: { list: readonly WhatForPay[
       if (!r.ok) return setErr(W.FAILED);
       if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
       if (r.replay?.notSaved) notes.current.push(r.replay.saved, r.replay.notSaved);
+      notes.current.push(...r.lines); // what else it changed, said again in the toast (fix round 1, 4)
       setSaved(saved + 1);
       next(saved + 1);
     } catch {

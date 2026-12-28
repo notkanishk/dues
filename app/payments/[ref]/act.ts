@@ -274,7 +274,8 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         break;
     }
     // the payment a removed part became, as the part stood: said by the PartRemoved line
-    if (e.type === "ExpenseCorrected") return e.expenseId === mine.id && e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : [];
+    // A Kind answer's lines (this payment's payback, the other payments to its payee) are Home's (changeAt)
+    if (e.type === "ExpenseCorrected") return [...(e.expenseId === mine.id && e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : []), ...changeAt(command, events, i, refs, tense)];
     // part of a bill to come coming back: word sheet #111, by the amount cancelled ("E-12 waits for ₹100.00 less.")
     if (e.type === "ExpectedBillReduced" && command.type === "ExpectRefund") return [W.waitsLess(refs.expense(e.expenseId), command.amount, past)];
     if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {

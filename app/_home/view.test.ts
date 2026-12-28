@@ -443,7 +443,26 @@ describe("People on Home (SPEC-people §5, §6; 5.8a)", () => {
       "Daisy joins the names everyone can pick.",
       "E-213 becomes a payback: Dues waits for a ₹900.00 bill from any shop.",
       "From now on, Dues treats payments to Daisy as paying someone back.",
-      "E-214 to Daisy takes the same answer.",
+      "E-214 to Daisy becomes a payback, ordered by Daisy: Dues waits for a ₹900.00 bill from any shop.",
+      "There's no Undo for this.",
+    ]);
+    expect(changesBeyond(command, events, refs, "past").slice(-1).map(W.plain)).toEqual(["To change one back, open it and use Edit."]);
+  });
+
+  it("each other payment an answer changes is listed by reference with what changes (fix round 1, 4)", () => {
+    const refs: W.Refs = { bill: () => null, expense: (id) => ({ "e-1": "E-213", "e-2": "E-214", "e-3": "E-215" })[id] ?? null, purpose: () => null, payee: () => "Daisy" };
+    const command = { type: "CorrectExpense", expenseId: "e-1", kind: "service" } as const;
+    const events = [
+      { type: "ExpenseCorrected", expenseId: "e-1", changes: { kind: { from: "shop", to: "service" } } },
+      { type: "PayeeKindSet", expenseId: "e-1", payee: "Daisy", kind: "service" },
+      { type: "ExpenseCorrected", expenseId: "e-2", changes: { kind: { from: "shop", to: "service" } } },
+      { type: "ExpenseCorrected", expenseId: "e-3", changes: { kind: { from: "online", to: "service" } } },
+    ] as unknown as W.ChangeEvent[];
+    expect(changesBeyond(command, events, refs, "now").map(W.plain)).toEqual([
+      "From now on, Dues treats payments to Daisy as a service.",
+      "E-214 to Daisy changes from Shop to Service.",
+      "E-215 to Daisy changes from Online order to Service.",
+      "There's no Undo for this.",
     ]);
   });
 });

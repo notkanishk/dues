@@ -99,7 +99,10 @@ export function changeAt(command: AnyCommand, events: Events, i: number, refs: W
   }
   if (itself.includes(e.type)) return [];
   const l = W.changeLine(e, refs, tense, { name, was, again, logged: command.type === "LogExpense" || command.type === "LogNoBillEntry", ...(command.type === "CorrectExpense" && { self: command.expenseId }) });
-  return l ? [l] : [];
+  // A Kind answer that changed other payments has no Undo (fix round 1, 4): said once, after the last of them.
+  const other = (x: W.ChangeEvent) => command.type === "CorrectExpense" && x.type === "ExpenseCorrected" && x.expenseId !== command.expenseId && !!(x.changes.kind || x.changes.payback);
+  const tail = other(e) && !events.slice(i + 1).some(other) ? [[tense === "now" ? W.NO_UNDO : W.CHANGE_BACK] as W.Line] : [];
+  return l ? [l, ...tail] : tail;
 }
 
 /**

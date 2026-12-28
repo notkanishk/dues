@@ -111,6 +111,8 @@ export const GO_AHEAD = "Go ahead";
 export const UNDO = "Undo";
 /** Said before Go ahead on a change no Undo can reverse (Different bills, Move). */
 export const NO_UNDO = "There's no Undo for this.";
+/** After an answer changed other payments (no Undo): how one goes back (fix round 1, 4). */
+export const CHANGE_BACK = "To change one back, open it and use Edit.";
 export const UNDONE: Line = ["Undone. It is back under Needs you."];
 export const FAILED = "That didn't go through. Nothing changed. Try again.";
 export const OFFLINE = "You're offline. Nothing changed.";
@@ -365,10 +367,15 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "PayeeKindSet": return [`From now on, Dues treats payments to ${e.payee} as ${KIND_AS[e.kind]}.`];
     case "ExpenseCorrected": {
       if (!e.changes.kind && !e.changes.payback) return null; // the sheet's own correction
-      if (ctx.self !== e.expenseId) return line([E(e.expenseId), ` to ${refs.payee?.(e.expenseId) ?? "them"}`, t(tense, " takes the same answer.", " took the same answer.")]);
-      if (!e.changes.payback?.to) return null;
+      // another payment to the payee taking the answer (fix round 1, 4): by reference, with what changes, its Orderer too
+      const to = refs.payee?.(e.expenseId) ?? null;
+      const other = ctx.self !== e.expenseId;
+      const kind = e.changes.kind;
+      if (other && !e.changes.payback?.to && kind?.from && kind.to) return line([E(e.expenseId), ` to ${to ?? "them"}`, t(tense, " changes from ", " changed from "), `${KIND[kind.from]} to ${KIND[kind.to]}.`]);
+      if (!e.changes.payback?.to) return other ? line([E(e.expenseId), ` to ${to ?? "them"}`, t(tense, " changes too.", " changed too.")]) : null;
       const paid = refs.paid?.(e.expenseId);
-      return line([E(e.expenseId), t(tense, " becomes a payback: Dues waits for a ", " became a payback: Dues waits for a "), ...(paid ? [amountPart(paid), " "] : []), "bill from any shop."]);
+      const head: Part[] = other ? [E(e.expenseId), ` to ${to ?? "them"}`, t(tense, " becomes a payback", " became a payback"), ...(e.changes.ordererId?.to && to ? [`, ordered by ${to}`] : []), ": Dues waits for a "] : [E(e.expenseId), t(tense, " becomes a payback: Dues waits for a ", " became a payback: Dues waits for a ")];
+      return line([...head, ...(paid ? [amountPart(paid), " "] : []), "bill from any shop."]);
     }
     case "PaybackOfferCleared": if (e.reason === "withdrawn") return line([`${ctx.name ?? "They"} won't be asked whether you paid them back.`]); return null;
     case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":

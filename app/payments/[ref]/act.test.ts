@@ -248,6 +248,28 @@ describe("Edit: Kind and Ordered by (SPEC-people §1, §2)", () => {
   });
 });
 
+describe("Edit: a Kind answer on the other payments to that person (fix round 1, 4)", () => {
+  it("the preview lists each other payment by its number with what changes and says there is no Undo; the result says how one goes back", async () => {
+    const mickey = await person("Mickey");
+    const daisy = `Daisy ${randomUUID().slice(0, 8)}`;
+    const shot = async (rupees: number) => {
+      const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read: { type: "payment", amount: rs(rupees), paidOn: "2026-12-15", payee: daisy, payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() }, payeeIsPerson: true }));
+      const e = r.events.find((x) => x.type === "ExpenseLogged");
+      if (e?.type !== "ExpenseLogged") throw new Error("expected a payment");
+      const x = await books.expense(mickey, e.expenseId);
+      if (!x.ok) throw new Error("expected the payment");
+      return { id: e.expenseId, ref: x.expense.reference };
+    };
+    const [first, other] = [await shot(300), await shot(400)];
+    const command = { type: "CorrectExpense", expenseId: first.id, kind: "service" };
+    const p = await act(mickey, first.ref, command, undefined, randomUUID());
+    expect(said(p)).toEqual([`From now on, Dues treats payments to ${daisy} as a service.`, `${other.ref} to ${daisy} changes from Shop to Service.`, W.NO_UNDO]);
+    const done = await run(mickey, first.ref, command);
+    expect(said(done)).toContain(W.CHANGE_BACK);
+    expect(said(done)).toContain(`${other.ref} to ${daisy} changed from Shop to Service.`);
+  }, 30_000);
+});
+
 describe("money 2: what you paid, edited, takes its bill to come along", () => {
   for (const kind of ["shop", "online"] as const)
     for (const to of [2000, 3000])
