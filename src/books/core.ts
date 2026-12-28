@@ -1375,6 +1375,8 @@ const paidOnRefusal = (field: string, s: unknown, links: Links | undefined, now:
   !isDate(s) ? rejectField(field) : (s as string) > todayIn(links?.timeZone ?? DEFAULT_TIME_ZONE, now) ? rejectField(field, "future") : null;
 export const isPayment = (m: Money | undefined) =>
   m?.currency === "INR" && Number.isSafeInteger(m.paise) && m.paise > 0;
+/** A Payment made of these parts, or null where its total would pass the safe range: refused as too large an amount. */
+const paidTotal = (amounts: readonly Money[]) => (Number.isSafeInteger(amounts.reduce((t, m) => t + m.paise, 0)) ? sum(amounts) : null);
 
 /** The informal bill's automatic remark (expense-tracking "Bill kinds and remarks"). */
 export const INFORMAL_REMARK = "Informal/raw bill attached";
@@ -2224,7 +2226,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const method = methodOf(slice.links ?? NO_LINKS, expense.paymentMethodId, command.paymentMethodId);
       if (!method.ok) return method;
       // The command's amount is the first part's; the Payment is it plus the added parts (owner P1).
-      const total = command.amount && sum([command.amount, ...(expense.parts ?? []).map((p) => p.amount)]);
+      const total = command.amount && paidTotal([command.amount, ...(expense.parts ?? []).map((p) => p.amount)]);
+      if (total === null) return rejectField("amount");
       const changes = {
         ...changed("amount", expense.amount, total),
         ...changed("payee", expense.payee, command.payee),
@@ -2262,7 +2265,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (refused) return refused;
       const typed = from ? { ok: true as const, facts: { amount: from.amount!, paidOn: from.paidOn!, paymentMethodId: from.paymentMethodId } } : partFacts(slice, null, command as Partial<PartFacts>, now);
       if (!typed.ok) return typed;
-      const paid = { from: expense.amount, to: sum([expense.amount, typed.facts.amount]) };
+      const to = paidTotal([expense.amount, typed.facts.amount]);
+      if (!to) return rejectField("amount");
+      const paid = { from: expense.amount, to };
       const moved = paymentChanged(expense, paid.from, paid.to);
       if (!Array.isArray(moved)) return moved;
       return ok([
@@ -2286,7 +2291,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // On a sent claim only amounts change (owner N10): the sent lines stay as sent, any difference a Mismatch.
       if (onSubmittedClaim(expense) && Object.keys(changes).some((k) => k !== "amount")) return reject("locked");
       if (!changes.amount) return ok([{ type: "PartCorrected", expenseId: expense.id, partId: part.id, changes }]);
-      const paid = { from: expense.amount!, to: sum([minus(expense.amount!, part.amount), typed.facts.amount]) };
+      const to = paidTotal([minus(expense.amount!, part.amount), typed.facts.amount]);
+      if (!to) return rejectField("amount");
+      const paid = { from: expense.amount!, to };
       const moved = paymentChanged(expense, paid.from, paid.to);
       if (!Array.isArray(moved)) return moved;
       return ok([{ type: "PartCorrected", expenseId: expense.id, partId: part.id, changes, paid }, ...moved]);

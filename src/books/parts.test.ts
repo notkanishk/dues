@@ -108,6 +108,19 @@ describe("CorrectExpense and CorrectPart on a payment with parts", () => {
   });
 });
 
+describe("a part too large to add up (fix round 1, P3)", () => {
+  // Each amount is a safe integer, but the Payment's total would not be: refused as a too-large amount, never a throw.
+  const huge = rupees(Number.MAX_SAFE_INTEGER);
+  const two = () => run(paid(), typed(), ["p-1"]).slice;
+  const refused = { ok: false, reason: "validation", field: "amount" };
+
+  it("AddPart, CorrectPart and CorrectExpense each refuse it as the amount", () => {
+    expect(run(paid(), { ...typed(), amount: huge }, ["p-1"]).decision).toEqual(refused);
+    expect(run(two(), { type: "CorrectPart", partId: "p-1", amount: huge }).decision).toEqual(refused);
+    expect(run(two(), { type: "CorrectExpense", expenseId: "e-1", amount: huge }).decision).toEqual(refused);
+  });
+});
+
 describe("RemovePart, and Undo by the other command", () => {
   it("removing a typed part with no screenshot drops the total; Undo (AddPart with the same facts) puts the slice back exactly", () => {
     const before = paid();
