@@ -135,8 +135,9 @@ describe("Withdraw an offer (28 Dec)", () => {
     // Dexter's item is gone, and nothing of his says he was asked
     expect(await asked(dexter)).toHaveLength(0);
     expect(JSON.stringify(await mine(dexter))).not.toMatch(/offered/);
-    expect(await mine(mickey)).toMatchObject([{ next: "offer" }]);
-    expect((await mine(mickey))[0]).not.toHaveProperty("offered");
+    const after = await mine(mickey); // one Home read for both checks: each is a full read
+    expect(after).toMatchObject([{ next: "offer" }]);
+    expect(after[0]).not.toHaveProperty("offered");
   });
 
   it("the payer's Undo asks again: Dexter is asked once more", async () => {
