@@ -75,6 +75,17 @@
 .pay .res .done-l p { text-wrap: balance; }
 .pay .res .done-l p + p { margin-top: 2px; }
 .pay .res .acts .tbtn:first-child { margin-left: -6px; }
+/* Move to another payment (owner H2): each payment a row on the bill row's own columns, its amount on the plate's decimal column */
+.pay .mv:focus { outline: 0; } /* held only until its first row takes focus */
+.pay .mv .lbl { margin: 12px 0 2px; }
+.pay .mvl li + li { border-top: 1px solid var(--divider); }
+.pay .mvl button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; width: 100%; min-height: 44px; padding: 10px 0; text-align: left; color: var(--ink); border-radius: 8px; }
+.pay .mvl .l1 { font: 500 14px/1.35 var(--f-t); overflow-wrap: anywhere; }
+.pay .mvl .a { font: 600 14px/1.35 var(--f-t); text-align: right; font-variant-numeric: lining-nums tabular-nums; }
+.pay .mvl .fine { grid-column: 1 / -1; margin-top: 2px; }
+.pay .mvl button:hover .l1 { text-decoration: underline; text-underline-offset: 3px; }
+.pay .mvl button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.pay .mv > .tbtn { min-height: 44px; margin-left: -6px; padding: 0 6px; white-space: nowrap; }
 @media (pointer: coarse) {
   .pay .br .bm::after { inset: -12px -8px; }
   .pay .ml .tbtn { position: relative; }

@@ -3,6 +3,7 @@
 import { homeActor, homeBooks } from "@/app/_home/load";
 import { claimants } from "@/src/claimants";
 import { type PayResult, payAct } from "./act";
+import { moveTargets as targets } from "./load";
 
 /** The payment page's one way to change anything: the signed-in person, on their own payment (ref, the address's). */
 export async function act(ref: string, command: unknown, fingerprint?: string, key?: string): Promise<PayResult> {
@@ -10,4 +11,10 @@ export async function act(ref: string, command: unknown, fingerprint?: string, k
   if (typeof ref !== "string") return { ok: false };
   const ctx = { profile: await claimants().profile(actor), now: new Date() };
   return payAct(homeBooks(), actor, ctx, ref, command, typeof fingerprint === "string" ? fingerprint : undefined, typeof key === "string" ? key : undefined);
+}
+
+/** Move to another payment's picker (owner H2): the signed-in person's other open payments, read once when it opens. */
+export async function moveTargets(ref: string) {
+  if (typeof ref !== "string") return null;
+  return targets(homeBooks(), await homeActor(), ref);
 }

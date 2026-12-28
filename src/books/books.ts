@@ -9,7 +9,7 @@ import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
 import { compareBills } from "./bill-numbers";
 import { decideDuplicate, duplicateEntries, type DuplicateEvent, duplicateOwners, type Held, type Incoming, heldTwice, heldTwiceAmong, isDuplicateCommand, uploaderHoldsFile, liveBillsLike, loadDuplicateSlice, openWarnings, pairKey, type ResolveDuplicate, returnedCopies, sellerColumns, sharedBills, writeDuplicate } from "./duplicates";
-import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices, readyFigures } from "./reminders";
+import { type AttentionExpense, type AttentionItem, type AttentionSnapshot, attentionItems, homeLists, notices, readyFigures, waitingForInvoice } from "./reminders";
 import { formatRupees, type Money, money, sum, zero } from "@/src/money/money";
 import type { CandidateExpense } from "./matching";
 import {
@@ -2917,6 +2917,21 @@ export function createBooks({ db, now, enqueue }: Deps) {
     async home(actor: Actor, view: View = "own") {
       if (!mayEnter(actor)) return forbidden;
       return { ok: true as const, ...(await homeOver(await attentionSnapshots(db, actor, view))).read };
+    },
+
+    /**
+     * The Actor's OWN open payments, from Home's snapshot read (an admin's own too): each with what the payment page's Move
+     * to another payment shows, and whether it is in Waiting for invoice (waitingForInvoice, the one rule). Read on demand.
+     */
+    async openPayments(actor: Actor) {
+      if (!mayEnter(actor)) return forbidden;
+      const { snapshots, referenceOf } = await attentionSnapshots(db, actor, "own");
+      const payments = snapshots.flatMap(({ snapshot }) =>
+        snapshot.expenses
+          .filter((e) => deriveExpense(e).status === "open")
+          .map((e) => ({ id: e.id, reference: referenceOf(e.id), amount: e.amount, payee: e.vendor ?? e.payee, whatFor: e.whatFor, paidOn: e.paidOn, waiting: waitingForInvoice(e) })),
+      );
+      return { ok: true as const, payments };
     },
 
     /**
