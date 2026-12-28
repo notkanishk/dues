@@ -11,6 +11,7 @@
 !worker/
 !scripts/start-web.ts
 !scripts/intake-resend.ts
+!scripts/page-text.ts
 !drizzle/
 **/*.test.ts
 **/*.test.tsx

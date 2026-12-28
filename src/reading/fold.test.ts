@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Money } from "../money/money";
 import type { RawExtraction } from "./extractor";
-import { fold, type Confirmed, type FieldProposal, type FoldInput, type Reading } from "./fold";
+import { fold, foldFile, type Confirmed, type FieldProposal, type FoldInput, type Reading } from "./fold";
 import { printedRupees } from "./printed";
 import type { Located } from "./locator";
 import type { Page, Word } from "./page-text";
@@ -801,4 +801,16 @@ describe("Readings store and wiring (3.2b)", () => {
   it.todo('Books ReviseExtraction: "Books accepts a revised extraction for a document and updates only unconfirmed fields" (ADR 0006)');
   it.todo('"a value the Claimant confirmed, or a Bill on a submitted Claim, MUST NOT change" (document-intake): a Bill on a submitted Claim passes all its fields as confirmed');
   it.todo('"Reading arrives while the Bill is open": "the values on screen stay as they are" and "that field becomes a stop before the Bill can be confirmed" (review UI over this fold)');
+});
+
+describe("foldFile: one file's Readings, as Intake and bill review fold them", () => {
+  it("runs every configured validator: a real reading's values are located with their boxes, and a GSTIN with a wrong check digit stops", () => {
+    const pages = [page(line(20, "Courage", "Hardware"), line(40, "GSTIN:", "29ABCDE1234F1ZX"), line(100, "Grand", "Total", "₹4,331.00"))];
+    const [p] = foldFile({ readings: [reading("r1", invoice({ vendor_gstin: "29ABCDE1234F1ZX" }))], pages, today, payment: paid(433100) });
+    const gstin = open(p.fields.vendor_gstin);
+    expect(gstin.located).toMatchObject({ status: "located", exact: true, boxes: [{ page: 0 }] });
+    expect(gstin.signals).toEqual({ "grounded-in-text": "pass", "gstin-check-digit": "fail" });
+    expect(gstin.reasons).toContain("gstin-check-digit");
+    expect(open(p.fields.grand_total)).toMatchObject({ status: "clean", signals: { "grounded-in-text": "pass", plausibility: "pass" } });
+  });
 });

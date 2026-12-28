@@ -631,6 +631,10 @@ function apply(c: Claim, r: Rec, cmd: Exclude<ReviewCommand, { type: "undo-last"
       if (b.confirmed) Object.assign(b, { confirmed: false, reopened: true });
       return { entry: "reason", field: null };
     }
+    case "keep-value": // its own path in act: no undo step
+    case "use-newer": // the fictional bills have no newer file
+    case "keep-first":
+      return bad("total");
     case "undo-confirm": {
       if (!b.confirmed) return { why: "nothing-to-undo" };
       if (r.pre) b.fields = r.pre;
@@ -693,6 +697,14 @@ export const fixtureReview: BillReview = {
     const refuse = (refusal: Refusal): ActResult => ({ ok: false, refusal, bills: [view(c, r)] });
     if (c.locked.has(r.bill.ref)) return refuse({ why: "locked" });
     if (cmd.version !== r.bill.version) return refuse({ why: "stale" });
+    if (cmd.type === "keep-value") {
+      // the typed values that are not on the page are the ones kept: the marks go, and nothing to undo (as Books)
+      const off = FIELD_KEYS.filter((k) => r.bill.fields[k].differs);
+      if (!off.length) return refuse({ why: "invalid", field: "total", what: "action" });
+      for (const k of off) r.bill.fields[k].differs = false;
+      r.bill.version++;
+      return { ok: true, bills: [view(c, r)] };
+    }
     const before = snap(r.bill);
     const preBefore = copy(r.pre);
     const out = apply(c, r, cmd);

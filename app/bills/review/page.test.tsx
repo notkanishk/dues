@@ -75,7 +75,7 @@ describe("/bills/review", () => {
     expect([res.status, res.headers.get("content-type"), res.headers.get("cache-control")]).toEqual([200, "image/jpeg", "private, max-age=86400"]);
     expect((await file("B-999", "1")).status).toBe(404);
     const { files } = (await import("./live")) as unknown as { files: unknown[][] };
-    expect(files.at(-1)).toEqual([state.actor, "B-999", 1]); // asked as the signed-in person
+    expect(files.at(-1)).toEqual([state.actor, "B-999", 1, false]); // asked as the signed-in person, for its first file
     state.actor = "forbidden";
     await expect(act(cmd)).rejects.toThrow("redirect:/login?refused=1");
     await expect(reload("v")).rejects.toThrow("redirect:/login?refused=1");

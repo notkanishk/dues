@@ -100,6 +100,8 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
     if (s.reason === "ask-back" && s.editing) return root.current?.querySelector<HTMLInputElement>(`input[name="${s.editing}"]`)?.focus();
     // S4: Enter on "Say why you paid more" puts the caret in the reason's field
     if (s.reason === "why") return root.current?.querySelector<HTMLInputElement>("#why-in")?.focus();
+    // a newer file waits: the primary brings focus to its first choice (fix round 2, item 1)
+    if (s.reason === "newer") return root.current?.querySelector<HTMLElement>(".newer-acts .btn")?.focus();
     // a closed dialog gave focus back to what opened it (the undo history does): it stays there
     const back = document.activeElement;
     if (s.reason === "focus-back" && back && back !== document.body && root.current?.contains(back)) return;
@@ -173,6 +175,12 @@ export function Review({ batch, start }: { batch: ReviewBatch; start: string | n
           return c.notOnBill(k);
         case "pick":
           return c.pick(k, Number(a.dataset.n));
+        case "keepvalue":
+          return c.keepValue();
+        case "usenewer":
+          return c.useNewer();
+        case "keepfirst":
+          return c.keepFirst();
         case "confirm":
           return c.doPrimary();
         case "openbill": {

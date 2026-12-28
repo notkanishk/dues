@@ -214,3 +214,43 @@ describe("S4: the question under the total", () => {
     expect(html).toContain('aria-label="Total, ₹18,643.42, On the page, you paid ₹50.00 more than the bill, over ₹10,000.00"');
   });
 });
+
+describe("brief 28 Dec: differs from the document, and a newer file", () => {
+  it("a value that differs from the document says so at rest, with Keep naming the value kept", async () => {
+    const bs = await bills();
+    const b0 = bs[0];
+    const b = { ...b0, fields: { ...b0.fields, billNo: { ...b0.fields.billNo, value: "DC/26-27/01848", state: "unlocated" as const, box: null, confirmed: true, differs: true } } };
+    const html = renderToStaticMarkup(<Row v={{ b, ctx: { bills: bs }, ui: ui(false, { focus: "total" }) }} k="billNo" ed={ed} />);
+    expect(html).toContain("Confirmed · differs from the document");
+    expect(html).toMatch(/<button[^>]*data-act="keepvalue"[^>]*>Keep DC\/26-27\/01848<\/button>/);
+    const open = { ...b, fields: { ...b.fields, billNo: { ...b.fields.billNo, confirmed: false } } };
+    expect(renderToStaticMarkup(<Row v={{ b: open, ctx: { bills: bs }, ui: ui(false, { focus: "total" }) }} k="billNo" ed={ed} />)).toContain("Differs from the document");
+    expect(renderToStaticMarkup(<Row v={{ b: b0, ctx: { bills: bs }, ui: ui(false) }} k="billNo" ed={ed} />)).not.toContain("keepvalue");
+  });
+
+  it("a newer file shows beside the first: Books' words, its pages, and its two choices (one when Dues won't use it)", async () => {
+    const bs = await bills();
+    const { Rail } = await import("./rail");
+    const newer = { title: "Bill B-431 has a newer file in Paperless", text: "Use the newer file, or keep the first file.", use: "Use the newer file", keep: "Keep the first file", pages: [{ number: 1, src: "/bills/review/file/B-431/1?c=ab&f=newer", width: 1240, height: 1754, words: null }] };
+    const b: ReviewBill = { ...bs[0], newer };
+    const html = renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />);
+    expect(html).toMatch(/<section class="newer" aria-labelledby="newer-t"><h2 id="newer-t"[^>]*>Bill B-431 has a newer file in Paperless<\/h2>/);
+    expect(html).toMatch(/<img[^>]*src="\/bills\/review\/file\/B-431\/1\?c=ab&amp;f=newer"[^>]*alt="Newer file of bill B-431, p.1"/);
+    expect(html).toMatch(/data-act="usenewer"[^>]*>Use the newer file</);
+    expect(html).toMatch(/data-act="keepfirst"[^>]*>Keep the first file</);
+    const refused = renderToStaticMarkup(<Rail v={{ b: { ...b, newer: { ...newer, use: null } }, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />);
+    expect(refused).not.toContain("usenewer");
+  });
+
+  it("fix round 2: differs with no field to name is one line for the bill, at rest, with its Keep; with a field named, none", async () => {
+    const bs = await bills();
+    const { Rail, Column } = await import("./rail");
+    const b: ReviewBill = { ...bs[0], differs: true };
+    for (const html of [renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />), renderToStaticMarkup(<Column v={{ b, ctx: { bills: bs }, ui: ui(false, { phone: true }) }} ed={ed} canUndo={false} next={null} noText={false} />)]) {
+      expect(html).toMatch(/<p class="newer bill-differs">Changed by hand after the bill came in. <button[^>]*data-act="keepvalue"[^>]*>Keep these values<\/button><\/p>/);
+      expect(html.match(/data-act="keepvalue"/g)).toHaveLength(1);
+    }
+    const named = { ...b, fields: { ...b.fields, billNo: { ...b.fields.billNo, differs: true } } };
+    expect(renderToStaticMarkup(<Rail v={{ b: named, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />)).not.toContain("bill-differs");
+  });
+});
