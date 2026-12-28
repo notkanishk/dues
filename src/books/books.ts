@@ -933,10 +933,10 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const matchable = loaded.filter((e) => (ref && isReferenced(e.state.id)) || (open.has(e.state.id) && deriveExpense(e.state).status === "open"));
   const matchableIds = matchable.map((e) => e.state.id);
   const proofs = matchableIds.length ? await tx.select().from(documents).where(inArray(documents.expenseId, matchableIds)).orderBy(documents.createdAt) : [];
-  // Each payment's joined goes' shops (vendor and payee): a document paid to one is paid to the payment (payeeStandsFor).
+  // Each joined go's shops (vendor and payee), on the part it became: a screenshot paid to one is paid for that part only.
   const goShops = matchableIds.length
     ? await tx
-        .select({ expenseId: paymentParts.expenseId, vendor: expenses.vendor, payee: expenses.payee })
+        .select({ partId: paymentParts.id, vendor: expenses.vendor, payee: expenses.payee })
         .from(paymentParts)
         .innerJoin(expenses, eq(expenses.id, paymentParts.fromExpenseId))
         .where(and(eq(paymentParts.claimantId, actor.claimantId), eq(expenses.claimantId, actor.claimantId), inArray(paymentParts.expenseId, matchableIds)))
@@ -944,7 +944,6 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const candidates = matchable.map(({ row, state }): CandidateExpense => {
     const own = proofs.filter((p) => p.expenseId === row.id);
     const noRef = own.filter((p) => !p.upiRef);
-    const shops = goShops.filter((g) => g.expenseId === row.id).flatMap((g) => [g.vendor, g.payee].filter((s): s is string => !!s));
     return {
       id: row.id,
       kind: state.kind ?? "shop",
@@ -953,13 +952,17 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       openAmount: coverable(state), // what a bill can still cover; a blank amount matches no bill
       payee: row.payee,
       vendor: row.vendor,
-      payeeStandsFor: [...new Set(shops)], // ponytail: learned payee aliases arrive with payee memory (3.8b)
+      payeeStandsFor: [], // ponytail: payee aliases arrive with payee memory (3.8b)
       orderRef: order && isReferenced(row.id) ? order : row.orderRef, // the joined go's, when the bill names it
       payback: row.payback,
       invoiceOnly: row.source === "document" && own.length === 0,
       upiRefs: [...new Set([row.upiRef, ...own.map((p) => p.upiRef), ...(ref && isReferenced(row.id) ? [ref] : [])].filter((r): r is string => !!r))],
       proofReceivedAt: noRef.length ? noRef[noRef.length - 1]!.createdAt.toISOString() : null,
-      waitingParts: partsOf(state).flatMap((p) => (p.id && p.amount && p.paidOn && !p.proofs.length ? [{ id: p.id, amount: p.amount, paidOn: p.paidOn }] : [])),
+      waitingParts: partsOf(state).flatMap((p) => {
+        if (!p.id || !p.amount || !p.paidOn || p.proofs.length) return [];
+        const shops = goShops.flatMap((g) => (g.partId === p.id ? [g.vendor, g.payee].filter((s): s is string => !!s) : []));
+        return [{ id: p.id, amount: p.amount, paidOn: p.paidOn, ...(shops.length && { shops }) }];
+      }),
     };
   });
   const sameFile = command.read.type === "bill" && command.checksum ? await fileHolder(tx, actor.claimantId, command.checksum) : undefined;

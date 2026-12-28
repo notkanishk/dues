@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, documents, expenses, paymentMethods, paymentParts } from "@/src/db/schema";
+import { auditLog, claims, documents, expenses, paymentMethods, paymentParts } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type Event, MAKERSPACE } from "./core";
 
@@ -195,6 +195,45 @@ describe("a payment Dues already has becomes a part", () => {
       const shot = await screenshot(mickey, 300000);
       expect(shot.events).toMatchObject([{ type: "PaymentProofAttached", expenseId: id, partId, changes: {} }]);
       expect(await liveIds(mickey)).toEqual([id]);
+    });
+
+    // r2 P2: E-214's shop counts only for the part it became, only while it waits, only for screenshots.
+    it("a ₹1,200.00 screenshot paid to Sample Tools never goes to E-213's typed ₹1,200.00 part: a new payment", async () => {
+      const mickey = claimant();
+      const { id } = await joined(mickey, orderRef());
+      ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(120000), paidOn: "2026-12-19" }));
+      const shot = await screenshot(mickey, 120000);
+      const logged = find(shot.events, "ExpenseLogged");
+      expect(logged).toBeDefined();
+      expect(await liveIds(mickey)).toEqual(expect.arrayContaining([id, logged.expenseId]));
+    });
+
+    it("a ₹6,000.00 Sample Tools bill fitting E-213 and another payment raises a Check, as on main", async () => {
+      const mickey = claimant();
+      const { id } = await joined(mickey, orderRef());
+      const other = find(ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(600000), paidOn: "2026-12-15", payee: "Courage Hardware" })).events, "ExpenseLogged").expenseId;
+      const events = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read: { type: "bill", total: rupees(600000), billDate: "2026-12-20", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null } })).events;
+      expect(find(events, "CheckRaised")?.couldAlsoBe).toHaveLength(1);
+      expect([find(events, "CheckRaised").expenseId, ...find(events, "CheckRaised").couldAlsoBe].sort()).toEqual([id, other].sort());
+      expect(events.map((e) => e.type)).not.toContain("AutoAttached");
+    });
+
+    // Kept on purpose (r2): Amazon splits one order into several invoices, so a second invoice for one order is often real.
+    // A bill naming a joined go's order number whose payment is settled is a new payment, as a payment's own order number is.
+    it("a bill naming E-214's order number, once E-213 is settled, is a new payment", async () => {
+      const mickey = claimant();
+      const ref = orderRef();
+      const { id } = await joined(mickey, ref);
+      const own = { type: "bill" as const, total: rupees(600000), billDate: "2026-12-20", vendor: "Fizzy Hardware", platform: null, orderRef: null, expenseId: id };
+      const { billId } = find(ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read: own })).events, "BillDocumentAttached");
+      const { claimId } = find(ok(await books.execute(mickey, { type: "CreateClaim", billIds: [billId] })).events, "ClaimCreated");
+      await db.update(claims).set({ name: `2026/December-${randomUUID().slice(0, 8)}`, nameMonth: "2026-12" }).where(eq(claims.id, claimId)); // no command names a draft yet
+      ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-12-21" }));
+      ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-24" }));
+      expect(await read(mickey, id)).toMatchObject({ status: "settled" });
+      const logged = find(ok(await invoice(mickey, ref)).events, "ExpenseLogged");
+      expect(logged).toBeDefined();
+      expect(await liveIds(mickey)).toEqual(expect.arrayContaining([id, logged.expenseId]));
     });
 
     it("another Claimant's joined go never counts: their order number and shop find nothing of Dexter's", async () => {
