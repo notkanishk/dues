@@ -2487,6 +2487,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const found = closable(slice, command.expenseId);
       if (!found.ok) return found;
       const { expense } = found;
+      // Closed, its parts can't be removed, so a payment that became one could never come back (D3): remove those first.
+      if (expense.parts?.some((p) => p.fromExpenseId)) return { ...reject("invalid_transition"), detail: "parts" };
       if (!CLOSE_REASONS.includes(command.reason)) return rejectField("reason");
       // One answer for each expected Refund Dues waits for, and nothing else: claimed in full is never written off (O4).
       const expected = expense.refunds.filter(awaited);

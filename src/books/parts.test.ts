@@ -228,6 +228,15 @@ describe("AddPart from a payment Dues already has (fromExpenseId)", () => {
     expect(e1(slice).amount).toEqual(rupees(300000));
   });
 
+  it("CloseExpense on E-213 is refused while E-214 is its part (fix round 1, P3): closed, E-214 could never come back", () => {
+    const joined = run(both(), join, ["p-1"]).slice;
+    // E-213's bill to come (b-1, no document) asks for no choice.
+    const close = { type: "CloseExpense", expenseId: "e-1", reason: "written_off", refunds: {} } as const;
+    expect(run(joined, close).decision).toEqual({ ok: false, reason: "invalid_transition", detail: "parts" });
+    // A typed part strands no other payment: E-213 closes as before.
+    expect(run(run(paid(), typed(), ["p-1"]).slice, close).decision.ok).toBe(true);
+  });
+
   it("UndoDeleteExpense on E-214 while it is a part is refused: remove the part on E-213 instead", () => {
     const joined = run(both(), join, ["p-1"]).slice;
     expect(run(joined, { type: "UndoDeleteExpense", expenseId: "e-2" }).decision).toEqual({ ok: false, reason: "invalid_transition", detail: "part", expenseId: "e-1" });
