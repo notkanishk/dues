@@ -316,6 +316,10 @@ describe("An unnamed screenshot goes to the one part waiting for it", () => {
     ["two equal fits fall through", shot(), [twoGoes([part("p1"), part("p2")])], NEW_EXPENSE],
     ["two equal fits on two payments fall through", shot(), [twoGoes([part("p1")]), twoGoes([part("p2")], { id: "E-214" })], NEW_EXPENSE],
     ["the same UPI reference still wins", shot({ upiRef: "612345678901" }), [twoGoes([part("p1")]), expense("E-801", { upiRefs: ["612345678901"] })], { type: "attachProof", expenseId: "E-801" }],
+    // Review P1 (28 Dec): a waiting part and a payment waiting for its screenshot compete as equals.
+    ["a part and a bill-first payment that fit equally: neither, a new payment", shot(), [twoGoes([part("p1")]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-08" })], NEW_EXPENSE],
+    ["a bill-first payment that fits better than the part wins", shot(), [twoGoes([part("p1", { amount: rs(2999) })]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-08" })], { type: "attachProof", expenseId: "E-220" }],
+    ["a part that fits better than a bill-first payment wins", shot(), [twoGoes([part("p1")]), invoiceOnly("E-220", { payment: rs(3000), paidOn: "2026-03-01" })], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
   ])("%s", (_, facts, candidates, expected) => {
     expect(propose(facts, candidates)).toEqual(expected);
   });

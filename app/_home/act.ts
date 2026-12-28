@@ -13,7 +13,7 @@ import * as W from "./words";
 export type ActResult =
   | { readonly ok: true; readonly state: "preview"; readonly lines: readonly W.Line[]; readonly fingerprint: string }
   | { readonly ok: true; readonly state: "done"; readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly replay?: { readonly saved: W.Line; readonly notSaved: W.Line | null } }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly said?: string };
 
 const id = z.string().min(1).max(64);
 const rupees = z.object({ paise: z.number().int(), currency: z.literal("INR") });
@@ -226,7 +226,14 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     extra = notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null));
   }
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name);
-  if (ran.state === "refused") return { ok: false };
+  if (ran.state === "refused") {
+    // "Same" on a payment paid in several goes (the one asking closes; one with parts always has its amount)
+    if (command.type === "AnswerSamePayment" && ran.detail === "parts") {
+      const e = (await readExpenses(books, actor, [command.expenseId])).get(command.expenseId);
+      if (e) return { ok: false, said: W.NEED.samePaymentParts(e.reference, e.parts.length) };
+    }
+    return { ok: false };
+  }
   if (ran.state === "preview") return { ok: true, ...ran };
   const { events, refs, past } = ran;
   const r = { events };

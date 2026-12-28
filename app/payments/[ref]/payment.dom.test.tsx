@@ -43,7 +43,7 @@ Object.assign(HTMLDialogElement.prototype, {
 
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
 /** Its one part, as the read gives it (partsOf): the whole Payment. */
-const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [] }] });
+const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
   onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [{ id: "b-1", reference: "B-431", kind: "invoice", amount: rs(4870), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(4870), confirmed: true }], refunds: [], ...more } as unknown as ExpenseRead);
 const view = (e = expense(), offers?: Offers) =>
@@ -97,7 +97,7 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
       offers,
       name: "Kim Possible",
       today: "2026-12-23",
-      expense: expense({ amount: rs(6000), paidOn: "2026-12-15", paymentMethodId: "m-upi", parts: [{ id: null, amount: rs(3000), paidOn: "2026-12-15", paymentMethodId: "m-upi", fromExpenseId: null, proofs: [71] }, { id: "p-2", amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: "m-card", fromExpenseId: null, proofs: [] }] }),
+      expense: expense({ amount: rs(6000), paidOn: "2026-12-15", paymentMethodId: "m-upi", parts: [{ id: null, amount: rs(3000), paidOn: "2026-12-15", paymentMethodId: "m-upi", fromExpenseId: null, proofs: [71], screenshot: 71 }, { id: "p-2", amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: "m-card", fromExpenseId: null, proofs: [], screenshot: null }] }),
       home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never,
       funds: [{ id: "f-1", name: "Makerspace" }] as never,
       prompt: { funds: [{ id: "f-1", name: "Makerspace", chip: "Makerspace" }] } as never,
@@ -109,7 +109,10 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
   it("the head says Paid in 2 goes; Details lists each part in columns, with a Screenshot link only where there is one", async () => {
     const host = await mount(<Payment view={twoGoes()} />);
     expect(host.querySelector(".hero .goes")!.textContent).toBe("Paid in 2 goes");
-    expect(host.querySelector(".pgo > span")!.textContent).toBe("Paid in 2 goes");
+    // r2 15: said once, under the amount; the list itself is labelled for screen readers only
+    expect(host.querySelector(".pgo > span")).toBeNull();
+    expect(host.querySelector("#details")!.textContent).not.toContain("Paid in 2 goes");
+    expect(host.querySelector(".pgo ul")!.getAttribute("aria-label")).toBe("Parts");
     expect(parts(host)).toEqual([["₹3,000.00", "15 Dec", "UPI", "Screenshot"], ["₹3,000.00", "19 Dec", "HDFC card"]]);
     expect(host.querySelector<HTMLAnchorElement>(".pgo .ss")!.getAttribute("href")).toBe("/payments/E-213/screenshot/71");
     expect([...host.querySelectorAll("#details .dr > span:first-child")].map((x) => x.textContent)).not.toContain("Paid on");
@@ -161,13 +164,19 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
     expect(reads).toEqual(["parts:E-213"]);
     const sheet = document.querySelector("dialog")!;
     expect(sheet.querySelector("h2")!.textContent).toBe("Add a part");
-    expect(sheet.querySelector(".mvl button")!.textContent).toBe("E-214₹3,000.00paid 19 Dec");
-    expect(document.activeElement).toBe(sheet.querySelector(".mvl button"));
+    // r2 14: each one a choice, in the look of Paid with's chips; picked, then Add part joins it
+    const pick = sheet.querySelector<HTMLInputElement>('.chips input[name="part-from"]')!;
+    expect(pick.closest(".chip")!.textContent).toBe("E-214, ₹3,000.00, paid 19 Dec");
+    expect(document.activeElement).toBe(pick);
     await type(sheet.querySelector<HTMLInputElement>("#pt-amt")!, "3,000.00");
     await type(sheet.querySelector<HTMLInputElement>("#pt-on")!, "2026-12-19");
     expect(sheet.querySelector(".warn")!.textContent).toBe("E-214 is also ₹3,000.00 paid 19 Dec. If it is this part, pick it above.");
+    await click(pick);
+    expect(pick.checked).toBe(true);
+    expect(sheet.querySelector(".warn")!.textContent).toBe(""); // picked: the nudge has done its job
+    expect(calls).toEqual([]); // a pick is a choice, not a send
     queue.push({ ok: true, state: "preview", lines: [["This payment is paid in 3 goes."]], fingerprint: "fp" });
-    await click(sheet.querySelector(".mvl button")!);
+    await run(async () => void document.querySelector<HTMLFormElement>("#ap-form")!.requestSubmit());
     expect(calls.at(-1)!.command).toEqual({ type: "AddPart", expenseId: "e-1", fromExpenseId: "e-214" });
     expect(host.querySelector("#slot")!.textContent).toContain("This payment is paid in 3 goes.");
     queue.push({ ok: true, state: "done", lines: [["₹9,000.00 paid in 3 goes."]], undo: { type: "RemovePart", partId: "p-3" } });
@@ -180,6 +189,11 @@ describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
     const host = await mount(<Payment view={view(expense({ reference: "E-214", status: "deleted", reason: null, partOf: { reference: "E-213" } }))} />);
     expect(host.querySelector("#stat .hd")!.textContent).toBe("Part of E-213");
     expect(host.querySelector<HTMLAnchorElement>("#stat .pacts a")!.getAttribute("href")).toBe("/payments/E-213");
+    // r2 12: its bills are E-213's: one quiet line, never a bill to come with a clock
+    expect(host.querySelector("#bills .empty")!.textContent).toBe("The bill is on E-213.");
+    expect(host.querySelector<HTMLAnchorElement>("#bills .empty a")!.getAttribute("href")).toBe("/payments/E-213");
+    expect(host.querySelector("#bills .br")).toBeNull();
+    expect(host.querySelector("#bills .cnt")).toBeNull();
     expect(button(host, "More")).toBeUndefined();
     expect(button(host, "Edit")).toBeUndefined();
   });

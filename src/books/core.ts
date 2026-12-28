@@ -1140,19 +1140,25 @@ export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type PartFacts = { readonly amount: Money; readonly paidOn: string; readonly paymentMethodId: string | null };
 /** An added Payment part (payment_parts): its facts, and the payment it was (AddPart from a payment). */
 export type PartState = PartFacts & { readonly id: string; readonly fromExpenseId: string | null };
-/** A part as partsOf gives it: id null and amount, day or method possibly blank for the first, and its screenshots. */
-export type PaymentPart = { readonly id: string | null; readonly amount: Money | null; readonly paidOn: string | null; readonly paymentMethodId: string | null; readonly fromExpenseId: string | null; readonly proofs: readonly number[] };
+/**
+ * A part as partsOf gives it: id null and amount, day or method possibly blank for the first, and its screenshots.
+ * screenshot: the first of them Dues can show (its file's checksum is known; one from before 0036 has none), else null.
+ */
+export type PaymentPart = { readonly id: string | null; readonly amount: Money | null; readonly paidOn: string | null; readonly paymentMethodId: string | null; readonly fromExpenseId: string | null; readonly proofs: readonly number[]; readonly screenshot: number | null };
 /**
  * The one getter for a Payment's parts (owner P1, ADR 0011): the first (the go it was recorded with: the Expense's own day
  * and method, its amount the Payment less every added part, stored nowhere), then the added ones by day.
  */
 export function partsOf(expense: ExpenseState): PaymentPart[] {
   const added = [...(expense.parts ?? [])].sort((a, b) => (a.paidOn < b.paidOn ? -1 : a.paidOn > b.paidOn ? 1 : a.id < b.id ? -1 : 1));
-  const proofsOf = (id: string | null) => (expense.proofs ?? []).filter((p) => (p.partId ?? null) === id).map((p) => p.paperlessId);
+  const shots = (id: string | null) => {
+    const own = (expense.proofs ?? []).filter((p) => (p.partId ?? null) === id);
+    return { proofs: own.map((p) => p.paperlessId), screenshot: own.find((p) => p.checksum)?.paperlessId ?? null };
+  };
   const first = expense.amount && minus(expense.amount, sum([zero, ...added.map((p) => p.amount)]));
   return [
-    { id: null, amount: first, paidOn: expense.paidOn, paymentMethodId: expense.paymentMethodId, fromExpenseId: null, proofs: proofsOf(null) },
-    ...added.map((p) => ({ ...p, proofs: proofsOf(p.id) })),
+    { id: null, amount: first, paidOn: expense.paidOn, paymentMethodId: expense.paymentMethodId, fromExpenseId: null, ...shots(null) },
+    ...added.map((p) => ({ ...p, ...shots(p.id) })),
   ];
 }
 export type ClaimState = {
@@ -1207,7 +1213,7 @@ export type ExpenseState = {
   vendor?: string | null;
   orderRef?: string | null;
   /** Its Payment proofs (documents with no Bill), each with the Expense "Same payment" moved it from and its added part (absent: the first); absent: none. */
-  proofs?: readonly { readonly paperlessId: number; readonly movedFrom: string | null; readonly partId?: string }[];
+  proofs?: readonly { readonly paperlessId: number; readonly movedFrom: string | null; readonly partId?: string; readonly checksum?: string }[];
   /** Its added Payment parts (payment_parts), in no order; read them through partsOf. Absent: none. */
   parts?: readonly PartState[];
   /** Deleted as a Payment part of that Expense (ExpenseDeleted.partOf); absent: not. */
@@ -3145,21 +3151,36 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const tied = tiedUp(slice, expense, payback);
       if (tied) return tied;
       if (expense.duplicateOf) return { ok: false, reason: "invalid_transition", detail: "same_thing" };
+      // A part that was a payment of its own is never deleted with it (r2 4): it is a payment of its own again first, as
+      // RemovePart gives it back, so its money and screenshot stay. Typed parts go with it, and come back with its Undo.
+      let left = slice;
+      const released: Event[] = [];
+      const releasedJobs: Job[] = [];
+      for (const p of expense.parts ?? []) {
+        if (!p.fromExpenseId || !slice.expenses[p.fromExpenseId]) continue;
+        const back = decideOne(left, { type: "RemovePart", partId: p.id }, actor, now);
+        if (!back.ok) return back;
+        released.push(...back.events);
+        releasedJobs.push(...back.jobs);
+        left = back.events.reduce(apply, left);
+      }
+      const deleting = left.expenses[expense.id]!;
       // Postgres keeps each of its documents taken, so Intake never logs one again while the Expense could still come back.
       const documents: DeletedDocument[] = [
-        ...expense.bills
+        ...deleting.bills
           .filter((b) => b.paperlessId !== null)
           .map((b): DeletedDocument => ({
             paperlessId: b.paperlessId!,
             billId: b.id,
-            ways: [...(movable(expense, b) ? (["move"] as const) : []), ...(b.autoAttach && !attachRefusal(slice, expense, b) ? (["undo_attach"] as const) : [])],
+            ways: [...(movable(deleting, b) ? (["move"] as const) : []), ...(b.autoAttach && !attachRefusal(left, deleting, b) ? (["undo_attach"] as const) : [])],
           })),
-        ...(expense.proofs ?? []).map((p): DeletedDocument => ({ paperlessId: p.paperlessId, ways: [] })),
+        ...(deleting.proofs ?? []).map((p): DeletedDocument => ({ paperlessId: p.paperlessId, ways: [] })),
       ];
-      const parts = (expense.parts ?? []).map((p) => p.id); // they go with it, and come back with its Undo
+      const parts = (deleting.parts ?? []).map((p) => p.id); // they go with it, and come back with its Undo
       return ok(
-        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }), ...(parts.length && { parts }) }],
+        [...released, ...offDraft(expense.id, deleting.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }), ...(parts.length && { parts }) }],
         [
+          ...releasedJobs,
           { name: "paperless.setTags", data: { expenseId: expense.id, addTags: ["inbox"], removeTags: CLOSE_TAGS.removeTags, clearFields: true } },
           // A document refused as the same file as one of its Bills is held no longer: Intake takes it in now.
           ...(slice.parked ?? []).map((paperlessId): Job => ({ name: "intake", data: { paperlessId, attempt: 1 } })),

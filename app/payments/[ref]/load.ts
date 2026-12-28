@@ -232,7 +232,7 @@ export async function screenshotOf(deps: { books: Books; db: NodePgDatabase; ima
   const id = await deps.books.ownExpenseId(actor, ref);
   if (!id.ok || !Number.isSafeInteger(paperlessId)) return null;
   const read = await deps.books.expense(actor, id.id);
-  if (!read.ok || !read.expense.parts.some((p) => p.proofs.includes(paperlessId))) return null;
+  if (!read.ok || !read.expense.parts.some((p) => p.screenshot === paperlessId)) return null;
   const [doc] = await deps.db.select({ checksum: documents.checksum }).from(documents).where(and(eq(documents.paperlessId, paperlessId), eq(documents.expenseId, id.id)));
   if (!doc?.checksum || !(await deps.images.pages(paperlessId, doc.checksum))) return null;
   return deps.images.page(doc.checksum, 1);

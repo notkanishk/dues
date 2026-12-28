@@ -163,7 +163,7 @@ async function closeRefused(books: Books, actor: Actor, c: CloseExpense): Promis
 }
 
 type Events = readonly HW.ChangeEvent[];
-type Mine = { readonly id: string; readonly bills: readonly { readonly id: string; readonly kind: string | null; readonly status: string; readonly amount?: Money | null; readonly claimable?: Money | null }[]; readonly parts?: readonly unknown[] };
+type Mine = { readonly id: string; readonly bills: readonly { readonly id: string; readonly kind: string | null; readonly status: string; readonly amount?: Money | null; readonly claimable?: Money | null }[]; readonly parts?: readonly unknown[]; readonly openAmount?: Money | null };
 /** The events that are the command itself, said by its own result line, never as "This also happens". */
 const ITSELF: Partial<Record<PayCommand["type"], readonly HW.ChangeEvent["type"][]>> = {
   CloseOrder: ["ExpectedBillClosedOut"],
@@ -187,6 +187,18 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
   const paidTo = events.flatMap((e) => (!("expenseId" in e) || e.expenseId !== mine.id ? [] : e.type === "ExpenseCorrected" && e.changes.amount?.to ? [e.changes.amount.to.paise] : (e.type === "PartAdded" || e.type === "PartCorrected" || e.type === "PartRemoved") && e.paid ? [e.paid.to.paise] : []))[0];
   const itself = ITSELF[command.type as PayCommand["type"]] ?? [];
   const made = events.find((e) => e.type === "ExpenseLogged");
+  /**
+   * A part off or smaller that leaves the bills over what was paid (r2 13): the Open amount after, from the one before and
+   * these events (what you paid, less what its bill to come followed). Said only when it added up before.
+   */
+  const short = (paid: { readonly from: Money; readonly to: Money }): HW.Line[] => {
+    const before = mine.openAmount?.paise;
+    if (before === undefined || before < 0) return [];
+    const followed = events.reduce((n, x) => n + ((x.type === "ExpectedBillReduced" || x.type === "ExpectedBillIncreased") && x.expenseId === mine.id ? x.amount.paise - (mine.bills.find((b) => b.id === x.billId)?.amount?.paise ?? x.amount.paise) : 0), 0);
+    const after = before + paid.to.paise - paid.from.paise - followed;
+    const bills = mine.bills.filter((b) => b.status !== "cancelled" && b.amount).length;
+    return after < 0 ? [W.PARTS.shortNow({ ...paid.to, paise: -after }, bills, past)] : [];
+  };
   // A close that keeps bills holds the payment open (r2, item 4): said first, whenever it changes anything
   const kept = command.type === "CloseExpense" ? Object.entries(command.bills ?? {}).filter(([, c]) => c.choice === "keep").map(([id]) => refs.bill(id) ?? "a bill") : [];
   const open = kept.length && events.length && !events.some((e) => e.type === "ExpenseClosed") ? [W.CLOSE.staysOpen(refs.expense(mine.id) ?? "This payment", kept, past)] : [];
@@ -197,10 +209,12 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
       case "PartAdded":
         return [...(past ? [] : [W.PARTS.isPaidIn((mine.parts?.length ?? 1) + 1)]), W.paidChange(e.paid.from, e.paid.to)];
       case "PartCorrected":
-        return e.paid ? [W.paidChange(e.paid.from, e.paid.to)] : [];
+        return e.paid ? [W.paidChange(e.paid.from, e.paid.to), ...short(e.paid)] : [];
       case "PartRemoved": {
         const back = e.toExpenseId && events.some((x) => x.type === "ExpenseRestored" && x.expenseId === e.toExpenseId);
-        return [W.PARTS.comesOff(e.amount, e.paidOn, past), ...(back ? [W.PARTS.ownAgain(refs.expense(e.toExpenseId!))] : e.toExpenseId ? [W.PARTS.ownNew(past)] : []), W.paidChange(e.paid.from, e.paid.to)];
+        // a Delete gives back the payments its parts were (r2 4): only that is said, the rest goes with it
+        if (command.type === "DeleteExpense") return back ? [W.PARTS.ownAgain(refs.expense(e.toExpenseId!))] : [];
+        return [W.PARTS.comesOff(e.amount, e.paidOn, past), ...(back ? [W.PARTS.ownAgain(refs.expense(e.toExpenseId!))] : e.toExpenseId ? [W.PARTS.ownNew(past)] : []), W.paidChange(e.paid.from, e.paid.to), ...short(e.paid)];
       }
       case "ExpenseDeleted":
         if (e.partOf) return [W.PARTS.becomes(refs.expense(e.expenseId), past)];
@@ -243,7 +257,7 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         if (command.type === "MoveBill" && command.toExpenseId === mine.id) return [];
         break;
       case "ExpenseRestored":
-        if (command.type === "RemovePart") return []; // said by its PartRemoved line
+        if (command.type === "RemovePart" || command.type === "DeleteExpense") return []; // said by its PartRemoved line
         break;
       case "ExpenseLogged":
         if (command.type === "RemovePart") return [];
@@ -255,6 +269,7 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
     // part of a bill to come coming back: word sheet #111, by the amount cancelled ("E-12 waits for ₹100.00 less.")
     if (e.type === "ExpectedBillReduced" && command.type === "ExpectRefund") return [W.waitsLess(refs.expense(e.expenseId), command.amount, past)];
     if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
+      if (command.type === "DeleteExpense" && e.expenseId === mine.id) return []; // it goes, bill to come and all
       // this payment's own bill to come: following what you paid, or lowered by a part of it cancelled (part 2)
       if (e.expenseId === mine.id && (e.amount.paise === paidTo || (paidTo === undefined && mine.bills.some((b) => b.id === e.billId && b.status === "expected")))) return [W.billToCome(e.amount, past)];
       const own = e.expenseId === mine.id ? mine.bills.find((b) => b.id === e.billId) : undefined;
@@ -275,6 +290,14 @@ const wordOn =
 
 /** What a command acts on: its bill, refund, part or payment. */
 const target = (c: AnyCommand) => ("billId" in c ? c.billId : "refundId" in c ? c.refundId : "partId" in c ? c.partId : "expenseId" in c ? c.expenseId : null);
+/**
+ * The key a command runs under: the page's own, and for Add a part what was asked too (the payment joined, or the typed
+ * amount, day and method), so a different part after a lost answer runs, and a retry of the same one replays (r2 2).
+ */
+const keyOf = (c: PayCommand, key: string | undefined) =>
+  key && c.type === "AddPart" ? `${key}:${"fromExpenseId" in c ? c.fromExpenseId : `${c.amount.paise}:${c.paidOn}:${c.paymentMethodId ?? ""}`}` : key;
+/** The fields an Edit or a part's sheet may have typed since the save that went through (said "not saved"). */
+const typed = (c: PayCommand) => (c.type === "CorrectExpense" ? (Object.keys(W.FIELD_NAMES) as (keyof typeof W.FIELD_NAMES)[]) : c.type === "CorrectPart" ? (["amount", "paidOn", "paymentMethodId"] as const) : []);
 /** The command a key already ran is this one's, on the same bill, refund or payment (its fields may differ: typed since). */
 const sameAction = (was: AnyCommand, now: PayCommand) => was.type === now.type && target(was) === target(now);
 /** Every bill and refund a command names is on this payment (an admin's too: own only); a bill moved away may come back (its Undo). */
@@ -291,21 +314,25 @@ export type PayCtx = { readonly profile: { readonly name: string; readonly timeZ
  * which must be the person's own, open (only Undo on a deleted one) and the one the command names. key: one per action,
  * reused until it succeeds; a key that already ran (its answer lost) says what it did, from what ran, instead of trying again.
  */
-export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: string, raw: unknown, fingerprint?: string, key?: string): Promise<PayResult> {
+export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: string, raw: unknown, fingerprint?: string, asked?: string): Promise<PayResult> {
   const command = parsePayCommand(raw);
   if (!command) return { ok: false };
+  const key = keyOf(command, asked);
   const own = await books.ownExpenseId(actor, ref, { withDeleted: command.type === "DeleteExpense" || command.type === "UndoDeleteExpense" });
   if (!own.ok) return { ok: false };
   const read = await books.expense(actor, own.id, { withDeleted: true });
   if (!read.ok) return { ok: false };
   const e = read.expense;
   if (!onThis(command, e)) return { ok: false };
-  // The payment a part comes from (Add a part from one) or goes back to (Remove a part that was one): its number, named
-  // while it is a part too, and whether its bill to come goes with it
-  const fromId = command.type === "AddPart" && "fromExpenseId" in command ? command.fromExpenseId : command.type === "RemovePart" ? e.parts.find((p) => p.id === command.partId)?.fromExpenseId : null;
-  const from = fromId ? await books.expense(actor, fromId, { withDeleted: true }) : null;
-  const billGoes = command.type === "AddPart" && !!from?.ok && from.expense.bills.some((b) => b.status === "expected");
-  const word = wordOn(e, from?.ok ? { [from.expense.id]: from.expense.reference } : {});
+  // The payments a part comes from (Add a part from one) or goes back to (Remove a part that was one, or Delete of a payment
+  // whose parts were): their numbers, named while they are parts too, and whether Add's bill to come goes with it
+  const fromIds =
+    command.type === "AddPart" && "fromExpenseId" in command ? [command.fromExpenseId]
+    : command.type === "RemovePart" || command.type === "DeleteExpense" ? e.parts.flatMap((p) => (p.fromExpenseId && (command.type === "DeleteExpense" || p.id === command.partId) ? [p.fromExpenseId] : []))
+    : [];
+  const froms = (await Promise.all(fromIds.map((x) => books.expense(actor, x, { withDeleted: true })))).flatMap((r) => (r.ok ? [r.expense] : []));
+  const billGoes = command.type === "AddPart" && !!froms[0]?.bills.some((b) => b.status === "expected");
+  const word = wordOn(e, Object.fromEntries(froms.map((x) => [x.id, x.reference])));
   const refund = "refundId" in command ? e.refunds.find((r) => r.id === command.refundId) : undefined;
   const after: Finish = {
     ref,
@@ -321,8 +348,11 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     undoKeep: (events) => undoKeepWhich(books, actor, events),
     status: async () => (await readPayment(books, actor, ref, ctx.profile, ctx.now, { offers: false }))?.status.text ?? [HW.NOTHING],
     short: (refundId) => takes(books, actor, { type: "ClaimRefundShortfall", refundId }),
-    // the page's own guard (an open payment) and the engine's preview of the Undo, read after the change
-    parts: e.parts.length,
+    // its parts as the change left them (a replay's too): one read, after
+    parts: async () => {
+      const now = await books.expense(actor, own.id);
+      return now.ok ? now.expense.parts.length : 1;
+    },
     billGoes,
     undoable: async (u) => {
       const now = await books.expense(actor, own.id);
@@ -341,7 +371,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     const { billAmount: _, ...refs } = await refsFor(books, actor, events); // read after the change: not what it was before
     const past = word([was], [{ events }], refs, "past", null);
     // a field typed since the save that went through was not saved: say which, and the next change goes with a new key
-    const differs = was.type === "CorrectExpense" && command.type === "CorrectExpense" ? (Object.keys(W.FIELD_NAMES) as (keyof typeof W.FIELD_NAMES)[]).filter((k) => !isDeepStrictEqual(was[k], command[k])) : [];
+    const differs = typed(command).filter((k) => !isDeepStrictEqual((was as Record<string, unknown>)[k], (command as Record<string, unknown>)[k]));
     return done(was, events, past, after, differs.length ? HW.notSaved(differs.map((k) => W.FIELD_NAMES[k])) : null);
   }
   // Closed, settled and deleted payments are a record: nothing runs on them but the Undo of a Delete.
@@ -403,8 +433,8 @@ type Finish = {
   readonly short: (refundId: string) => Promise<boolean>;
   /** Whether this Undo would run now: the payment still open and the engine taking it. */
   readonly undoable: (u: PayUndo) => Promise<boolean>;
-  /** Its parts before the change (partsOf: 1 for a payment of one go). */
-  readonly parts: number;
+  /** Its parts after the change (partsOf: 1 for a payment of one go). */
+  readonly parts: () => Promise<number>;
   /** An Add a part from a payment whose bill to come goes with it. */
   readonly billGoes: boolean;
 };
@@ -447,7 +477,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "AddPart": {
       const added = events.find((x) => x.type === "PartAdded");
       if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: past, undo: null };
-      const said = [W.PARTS.paidIn(added.paid.to, f.parts + 1), ...past, ...(f.billGoes ? [W.PARTS.billGoes(true)] : [])];
+      const said = [W.PARTS.paidIn(added.paid.to, await f.parts()), ...past, ...(f.billGoes ? [W.PARTS.billGoes(true)] : [])];
       const u: PayUndo = { type: "RemovePart", partId: added.partId };
       return { ok: true, state: "done", lines: [...said, await then(said)], undo: (await f.undoable(u)) ? u : null };
     }

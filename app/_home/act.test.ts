@@ -297,3 +297,18 @@ describe("The advance foots (round 3, A1)", () => {
     expect(view.ready).toEqual([expect.objectContaining({ fund: "Makerspace", amount: rs(459_000), line: "4 bills: 2\u00a0to check, 2\u00a0need your answer." })]);
   });
 });
+
+// Fix round 2 of payment parts (r2 16): "Same" on a payment paid in several goes is refused in specific, true words.
+describe("Same payment twice? on a payment paid in 2 goes", () => {
+  const rs = (paise: number) => ({ paise, currency: "INR" as const });
+  it("is refused naming the payment, its goes, and where to remove them", async () => {
+    const mickey = await named("Mickey");
+    const log = async () => ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(300_000), paidOn: "2026-11-19", payee: "Sample Tools" })).events[0] as { expenseId: string };
+    const [asker, other] = [(await log()).expenseId, (await log()).expenseId];
+    ok(await books.execute(mickey, { type: "AddPart", expenseId: asker, amount: rs(100_000), paidOn: "2026-11-20" }));
+    await db.update(expenses).set({ samePaymentAs: other }).where(eq(expenses.id, asker));
+    const [row] = await db.select({ ref: expenses.reference }).from(expenses).where(eq(expenses.id, asker));
+    expect(await act(books, mickey, { type: "AnswerSamePayment", expenseId: asker, answer: "same" })).toEqual({ ok: false, said: `${row!.ref} was paid in 2 goes, so it can't close as the same payment. Remove its parts on ${row!.ref} first.` });
+  });
+});
+

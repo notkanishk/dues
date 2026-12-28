@@ -137,6 +137,8 @@ export const NEED = {
     text: [refPart(ref), " and ", refPart(other), " look like one payment", ...(p?.amount ? [": ", amountPart(p.amount), p.payee ? ` to ${p.payee}.` : "."] : ["."])] as Line,
     answers: ["Same", "Different"] as const,
   }),
+  /** "Same" refused: the one that would close was paid in several goes (payment parts; its parts come off on its page). */
+  samePaymentParts: (ref: string, n: number) => `${ref} was paid in ${n} goes, so it can't close as the same payment. Remove its parts on ${ref} first.`,
   duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }) => ({
     title: "Same bill twice?", // #37, #38
     text: (by.claimed !== undefined ? [`${someone(by.claimed)} already claimed a bill like `, refPart(ref), "."] : by.held !== undefined ? [`${someone(by.held)} has a bill like `, refPart(ref), "."] : [refPart(ref), " looks like ", refPart(other ?? ""), "."]) as Line,

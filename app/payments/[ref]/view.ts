@@ -165,8 +165,10 @@ export type PaymentView = {
   readonly rows: readonly (BillRow | RefundRow)[];
   readonly billsTitle: string;
   readonly billCount: number | null;
+  /** A payment that became a part: its bills are that payment's (r2 12), said in one line in place of the rows; else null. */
+  readonly billsOn: { readonly ref: string; readonly href: string } | null;
   readonly details: readonly Detail[];
-  /** "Paid in 2 goes": under the amount, and the title of the parts in Details; null: one go. */
+  /** "Paid in 2 goes": under the amount only (r2 15); null: one go. */
   readonly goes: string | null;
   /** Its parts in Details, in partsOf's order; empty for a payment of one part (then Paid on and Paid with, as before). */
   readonly parts: readonly PartRow[];
@@ -320,7 +322,8 @@ export function paymentView(raw: Raw): PaymentView {
         day: p.paidOn && W.short(p.paidOn),
         methodId: p.paymentMethodId,
         method: raw.methods.find((m) => m.id === p.paymentMethodId)?.label ?? null,
-        screenshot: p.proofs.length ? `/payments/${encodeURIComponent(e.reference)}/screenshot/${p.proofs[0]}` : null,
+        // one Dues can show, on the person's own page only (a look has no file links, as its bills have none)
+        screenshot: p.screenshot !== null && !look ? `/payments/${encodeURIComponent(e.reference)}/screenshot/${p.screenshot}` : null,
       }))
     : [];
   const details: Detail[] = [
@@ -348,9 +351,10 @@ export function paymentView(raw: Raw): PaymentView {
     amount: e.amount,
     open,
     status: withShort,
-    rows,
+    rows: e.partOf ? [] : rows,
     billsTitle: e.refunds.length ? W.BILLS_AND_REFUNDS : W.BILLS,
-    billCount: e.refunds.length || !real ? null : real,
+    billCount: e.refunds.length || !real || e.partOf ? null : real,
+    billsOn: e.partOf ? { ref: e.partOf.reference, href: `/payments/${encodeURIComponent(e.partOf.reference)}` } : null,
     details,
     goes: several ? W.PARTS.goes(e.parts.length) : null,
     parts,

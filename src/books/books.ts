@@ -273,7 +273,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       ...(row.source === "document" && { source: "document" as const }),
       vendor: row.vendor,
       orderRef: row.orderRef,
-      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom, ...(d.partId && { partId: d.partId }) })),
+      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom, ...(d.partId && { partId: d.partId }), ...(d.checksum && { checksum: d.checksum }) })),
       ...(partsOfRow.has(row.id) && {
         parts: partsOfRow.get(row.id)!.map((p) => ({ id: p.id, amount: money(p.amountPaise, p.currency)!, paidOn: p.paidOn, paymentMethodId: p.paymentMethodId, fromExpenseId: p.fromExpenseId })),
       }),
@@ -595,6 +595,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const { rows } = await tx.execute<{ id: string }>(sql`select uuidv7() as id from generate_series(1, ${count})`);
   const loaded = await loadExpenses(tx, actor, expenseIds, { withDocuments: NEEDS_DOCUMENTS.has(command.type), withDeleted: command.type === "UndoDeleteExpense" || command.type === "ReadNewerFile" || command.type === "RemovePart" });
   const expenses = Object.fromEntries(loaded.map((e) => [e.state.id, e.state]));
+  // Delete: the payments its parts were, each a payment of its own again first (r2 4), loaded as RemovePart loads them.
+  const deleting = command.type === "DeleteExpense" ? own(expenses, command.expenseId) : undefined;
+  const sources = (deleting?.parts ?? []).flatMap((p) => (p.fromExpenseId ? [p.fromExpenseId] : []));
+  if (sources.length) for (const e of await loadExpenses(tx, actor, sources, { withDocuments: true, withDeleted: true })) expenses[e.state.id] ??= e.state;
   const side = await paybackSide(tx, actor, command);
   if (side && !own(expenses, side.expenseId)) for (const e of await loadExpenses(tx, actor, [side.expenseId], { everyones: true })) expenses[e.state.id] = e.state;
   // Another Claimant's first copy of the document's file, on their draft, with its draft and that draft's Bills (D3).
@@ -703,7 +707,6 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
       : undefined;
   // Delete: the documents Intake parked as the same file as one of its Bills, taken in once it is gone. Its Undo: a live Bill
   // of its Claimant that holds one of its Bills' files now.
-  const deleting = command.type === "DeleteExpense" ? own(expenses, command.expenseId) : undefined;
   const parked = deleting?.bills.length
     ? (await tx.select({ id: documentProblems.paperlessId }).from(documentProblems).where(inArray(documentProblems.billId, deleting.bills.map((b) => b.id))).orderBy(documentProblems.paperlessId)).map((r) => r.id)
     : undefined;

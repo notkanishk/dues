@@ -156,9 +156,11 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     if (!hoverable()) window.setTimeout(() => closeHeld([k]), ms);
   };
 
-  const fail = (row: string) => {
-    setErrors((e) => ({ ...e, [row]: failWords() }));
-    say(failWords());
+  /** said: the engine's refusal in words, where there are any; else the failure words. */
+  const fail = (row: string, said?: string) => {
+    const words = said ?? failWords();
+    setErrors((e) => ({ ...e, [row]: words }));
+    say(words);
   };
   const holdRow = (row: string, lines: readonly W.Line[], undo: HomeCommand | null, gone = false) => {
     const el = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
@@ -182,7 +184,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
       return fail(row);
     }
     setBusy(null);
-    if (!r.ok) return fail(row);
+    if (!r.ok) return fail(row, r.said);
     if (r.state === "preview") {
       setAsking({ row, answer, command, lines: r.lines, fingerprint: r.fingerprint, key: k });
       say(`${W.ALSO}: ${W.plainAll(r.lines)}`);

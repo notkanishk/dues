@@ -1285,6 +1285,35 @@ describe("payment parts on the page", () => {
     expect((await read(mickey, ref))?.amount).toEqual(rs(2770));
   });
 
+  it("r2 2, 3: a lost-answer Add a part replays its own result (2 goes, not 3); a different Add a part with that key runs", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    const key = randomUUID();
+    const first = { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" };
+    const r = done(await run(mickey, ref, first, key));
+    expect(W.plain(r.lines[0]!)).toBe("₹5,770.00 paid in 2 goes.");
+    const again = done(await run(mickey, ref, first, key));
+    expect(again.lines.map(W.plain)).toEqual(r.lines.map(W.plain));
+    expect((await read(mickey, ref))?.amount).toEqual(rs(5770));
+    const second = { ...first, amount: rs(1000), paidOn: "2026-12-20" };
+    expect(W.plain(done(await run(mickey, ref, second, key)).lines[0]!)).toBe("₹6,770.00 paid in 3 goes.");
+    expect((await read(mickey, ref))?.amount).toEqual(rs(6770));
+    // one joined from another payment is another ask again
+    const other = await paid(mickey, 500);
+    expect(W.plain(done(await run(mickey, ref, { type: "AddPart", expenseId: id, fromExpenseId: other.id }, key)).lines[0]!)).toBe("₹7,270.00 paid in 4 goes.");
+  });
+
+  it("r2 2: a lost-answer CorrectPart, then another field with that key, says the first save and what was not saved", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
+    const partId = (await read(mickey, ref))!.parts[1]!.id!;
+    const key = randomUUID();
+    done(await run(mickey, ref, { type: "CorrectPart", partId, amount: rs(3200) }, key));
+    expect(said(await run(mickey, ref, { type: "CorrectPart", partId, amount: rs(3200), paidOn: "2026-12-20" }, key)).at(-1)).toBe("Your later change to paid on was not saved.");
+    expect((await read(mickey, ref))?.parts[1]?.paidOn).toBe("2026-12-19");
+  });
+
   it("a part's sheet: CorrectPart says what you paid, with no Undo; a part of another payment is refused", async () => {
     const mickey = await person("Mickey");
     const { id, ref } = await paid(mickey);
@@ -1313,6 +1342,21 @@ describe("payment parts on the page", () => {
     expect(r.undo).toEqual({ type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: null });
     done(await run(mickey, ref, r.undo));
     expect(await amounts(mickey, id)).toEqual(before);
+  });
+
+  it("r2 13: Remove a part under a bill that has come: the preview and the result say it will no longer add up", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
+    const bill = (await read(mickey, ref))!;
+    await db.update(bills).set({ kind: "invoice", billNo: `ST-${randomUUID().slice(0, 8)}`, paperlessId: Math.floor(Math.random() * 1e9), fulfilledOn: "2026-12-19" }).where(eq(bills.expenseId, id));
+    expect(bill.amount).toEqual(rs(5770));
+    const partId = (await read(mickey, ref))!.parts[1]!.id!;
+    const p = await act(mickey, ref, { type: "RemovePart", partId });
+    const said = ["₹3,000.00 paid 19 Dec comes off this payment.", "What you paid: ₹5,770.00 to ₹2,770.00.", "It will no longer add up: the bill is ₹3,000.00 more than you paid."];
+    expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual(said);
+    const r = done(await run(mickey, ref, { type: "RemovePart", partId }));
+    expect(r.lines.map(W.plain).slice(0, 3)).toEqual(["₹3,000.00 paid 19 Dec came off this payment.", "What you paid: ₹5,770.00 to ₹2,770.00.", "It no longer adds up: the bill is ₹3,000.00 more than you paid."]);
   });
 
   it("Remove a part that was a payment: it is a payment of its own again; Undo joins it again", async () => {
@@ -1368,7 +1412,26 @@ describe("payment parts on the page", () => {
     const other = await paid(mickey, 3000);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other.id }));
     expect(await run(mickey, ref, { type: "CloseExpense", expenseId: id, reason: "written_off", refunds: {} })).toEqual({ ok: false, said: `${ref} was paid in 2 goes. Remove its parts first.` });
+    // r2 4: deleting it gives the joined payment back (no Undo: that is not a plain delete)
+    const p = await act(mickey, ref, { type: "DeleteExpense", expenseId: id });
+    expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual([`${other.ref} is a payment of its own again.`]);
+    const r = done(await run(mickey, ref, { type: "DeleteExpense", expenseId: id }));
+    expect(r.lines.map(W.plain)).toEqual([`${ref} was deleted. ${other.ref} is a payment of its own again. Nothing for you to do.`]);
+    expect(r.undo).toBeNull();
+    expect((await read(mickey, other.ref))?.status.title).not.toBe(`Part of ${ref}`);
+    expect((await read(mickey, other.ref))?.amount).toEqual(rs(3000));
+  });
+
+  it("r2 10: Delete of a payment with typed parts: they go with it, said before and after; Undo brings them back", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
+    const before = await amounts(mickey, id);
     const p = await act(mickey, ref, { type: "DeleteExpense", expenseId: id });
     expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual(["Its 2 parts go with it."]);
+    const r = done(await run(mickey, ref, { type: "DeleteExpense", expenseId: id }));
+    expect(r.lines.map(W.plain)).toEqual([`${ref} was deleted. Its 2 parts went with it. Nothing for you to do.`]);
+    done(await run(mickey, ref, r.undo));
+    expect(await amounts(mickey, id)).toEqual(before);
   });
 });

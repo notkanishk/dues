@@ -555,7 +555,12 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             </h2>
             {view.billCount !== null && <span className="cnt">{view.billCount}</span>}
           </div>
-          {view.rows.length ? (
+          {view.billsOn ? (
+            <p className="empty">
+              {W.PARTS.billOn}
+              <a href={view.billsOn.href}>{view.billsOn.ref}</a>.
+            </p>
+          ) : view.rows.length ? (
             <div className="plate">
               {view.rows.map((r) =>
                 r.kind === "bill" ? (
@@ -591,8 +596,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
           <div className="plate">
             {view.parts.length > 0 && (
               <div className="dr pgo">
-                <span id="pgo-h">{view.goes}</span>
-                <ul aria-labelledby="pgo-h">
+                <ul aria-label={W.PARTS.list}>
                   {view.parts.map((p) => {
                     const cells = (
                       <>
@@ -1608,6 +1612,8 @@ function PartSheet({ view, part, opener, onClose, onRemove }: { view: PaymentVie
 function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLElement; onClose(c?: PayCommand): void }) {
   const [picks, setPicks] = useState<PartPick[] | null | undefined>(undefined);
   const [f, setF] = useState<PartDraft>({ amount: "", on: view.edit.today, methodId: null });
+  /** A payment Dues has, picked (r2 14): Add part joins it; typing a part again clears the pick. */
+  const [from, setFrom] = useState<string | null>(null);
   const [bad, setBad] = useState<{ amount?: boolean; on?: boolean }>({});
   const amountRef = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLFormElement>(null);
@@ -1626,11 +1632,12 @@ function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HT
   // once the list is read: focus to its first row, else the amount; never taken from a field the person is in
   useLayoutEffect(() => {
     if (picks === undefined || document.activeElement !== body.current) return;
-    (body.current?.querySelector<HTMLElement>(".mvl button") ?? amountRef.current)?.focus({ preventScroll: true });
+    (body.current?.querySelector<HTMLElement>('input[name="part-from"]') ?? amountRef.current)?.focus({ preventScroll: true });
   }, [picks]);
   const valid = amountOf(f.amount);
-  const like = valid ? picks?.find((p) => p.amount.paise === valid.paise && p.paidOn === f.on) : undefined;
+  const like = valid && !from ? picks?.find((p) => p.amount.paise === valid.paise && p.paidOn === f.on) : undefined;
   const add = () => {
+    if (from) return onClose({ type: "AddPart", expenseId: view.id, fromExpenseId: from });
     if (!valid || !dayOk(f.on, view.edit.today)) {
       setBad({ amount: !valid, on: !!valid });
       if (!valid) amountRef.current?.focus();
@@ -1657,21 +1664,21 @@ function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HT
               <p className="lbl" id="ap-already">
                 {W.PARTS.already}
               </p>
-              <ul className="mvl" aria-labelledby="ap-already">
+              <div className="chips" role="radiogroup" aria-labelledby="ap-already">
                 {picks.map((p) => (
-                  <li key={p.id}>
-                    <button type="button" onClick={() => onClose({ type: "AddPart", expenseId: view.id, fromExpenseId: p.id })}>
-                      <span className="l1">{p.ref}</span>
-                      <span className="a">{formatRupees(p.amount)}</span>
-                      <span className="fine">{W.PARTS.paid(p.paidOn)}</span>
-                    </button>
-                  </li>
+                  <label className="chip" key={p.id}>
+                    <input type="radio" name="part-from" value={p.id} checked={from === p.id} onChange={() => setFrom(p.id)} />
+                    <span className="seat">
+                      <G n="tick" c="g10" />
+                    </span>
+                    {W.PARTS.pick(p.ref, p.amount, p.paidOn)}
+                  </label>
                 ))}
-              </ul>
+              </div>
             </>
           )
         )}
-        <PartFields view={view} f={f} setF={(x) => (setF(x), setBad({}))} bad={bad} amountRef={amountRef} amountLabel={HW.FIELD.amount} />
+        <PartFields view={view} f={f} setF={(x) => (setF(x), setBad({}), setFrom(null))} bad={bad} amountRef={amountRef} amountLabel={HW.FIELD.amount} />
         <div className="warn" aria-live="polite">
           {like && (
             <p>

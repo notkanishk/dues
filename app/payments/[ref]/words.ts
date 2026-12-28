@@ -183,6 +183,12 @@ export const PARTS = {
   title: "Add a part",
   add: "Add part",
   already: "Already in Dues?",
+  /** One of them, as a choice (r2 14): "E-214, ₹3,000.00, paid 19 Dec". */
+  pick: (ref: string, amount: Money, on: string) => `${ref}, ${formatRupees(amount)}, paid ${short(on)}`,
+  /** The parts list in Details, for screen readers (r2 15: "Paid in 2 goes" is said once, under the amount). */
+  list: "Parts",
+  /** A payment that became a part, in place of its bills (r2 12): "The bill is on E-213." */
+  billOn: "The bill is on ",
   paid: (on: string) => `paid ${short(on)}`,
   loading: "Finding your payments…",
   /** A typed part like a payment Dues has: a warning, never a block. */
@@ -199,6 +205,8 @@ export const PARTS = {
   comesOff: (amount: Money, on: string, past: boolean): Line => [amountPart(amount), ` paid ${short(on)} ${past ? "came" : "comes"} off this payment.`],
   ownAgain: (ref: string | null): Line => [...(ref ? [refPart(ref)] : ["It"]), " is a payment of its own again."],
   ownNew: (past: boolean): Line => [past ? "It became a payment of its own, with its screenshot." : "It becomes a payment of its own, with its screenshot."],
+  /** A part off or smaller under bills that stay (r2 13): the status change it makes, said before and after. */
+  shortNow: (by: Money, bills: number, past: boolean): Line => [past ? "It no longer adds up: " : "It will no longer add up: ", bills === 1 ? "the bill is " : "the bills come to ", amountPart(by), " more than you paid."],
   removed: "Part removed",
   goWith: (n: number, past: boolean): Line => [`Its ${n} parts ${past ? "went" : "go"} with it.`],
   partOf: (ref: string) => ({ title: `Part of ${ref}`, text: [`It is one of the goes ${ref} was paid in. ${NOTHING}`] as Line }),
@@ -344,8 +352,9 @@ export const ASK = {
         : detail === "money_back" ? "it has money back or an amount not claimed on it"
         : detail === "payback" ? "it is you paying someone back"
         : detail === "kept" ? "another payment was closed into it, and that one's Undo needs it open"
-        : detail === "parts" ? "it was paid in more than one go"
         : "its bill came from an order you closed out. Undo that close-out instead"; // undo_close_out
+      // paid in several goes (payment parts): its parts come off on its own page, where removal is open
+      if (detail === "parts") return `${who} was paid in more than one go, so it can't close as the same payment. ${keepOther ? `Keep ${who.toLowerCase()} instead.` : `Remove its parts on ${closingThis ? "this page" : "its page"} first.`}`;
       return `${who} can't close as the same payment: ${why}. ${keepOther ? `Keep ${who.toLowerCase()} instead.` : "Keeping the other one doesn't work either."}`;
     },
   },

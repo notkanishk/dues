@@ -9,7 +9,7 @@ import * as W from "./words";
 const rs = (rupees: number) => ({ paise: Math.round(rupees * 100), currency: "INR" as const });
 const bill = (id: string, more: Record<string, unknown> = {}) => ({ id, reference: `B-${id}`, kind: "invoice", amount: rs(2100), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(2100), confirmed: true, ...more });
 /** Its one part, as the read gives it (partsOf): the whole Payment. */
-const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [] }] });
+const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
   onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
 const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): Raw => ({
@@ -247,7 +247,7 @@ describe("r3 3: a share refused for a reason other than parts over the bill says
 // and ₹3,000.00 on 19 Dec by card for one ₹6,000.00 bill.
 describe("payment parts on the page", () => {
   const methods = [{ id: "m-upi", label: "UPI", archived: false }, { id: "m-card", label: "HDFC card", archived: false }] as never;
-  const part = (id: string | null, rupees: number, paidOn: string, paymentMethodId: string | null, proofs: number[] = []) => ({ id, amount: rs(rupees), paidOn, paymentMethodId, fromExpenseId: null, proofs });
+  const part = (id: string | null, rupees: number, paidOn: string, paymentMethodId: string | null, proofs: number[] = [], screenshot: number | null = proofs[0] ?? null) => ({ id, amount: rs(rupees), paidOn, paymentMethodId, fromExpenseId: null, proofs, screenshot });
   const twoGoes = (more: Record<string, unknown> = {}) =>
     expense({ amount: rs(6000), paidOn: "2026-12-15", paymentMethodId: "m-upi", upiRef: "612345678901", parts: [part(null, 3000, "2026-12-15", "m-upi", [71]), part("p-2", 3000, "2026-12-19", "m-card")], ...more });
   const page = (e: ExpenseRead, more: Partial<Raw> = {}) => paymentView(raw(e, [], { methods, ...more }));
@@ -267,6 +267,17 @@ describe("payment parts on the page", () => {
       ["p-3", "₹500.00", "21 Dec", null, null],
     ]);
     expect(v.goes).toBe("Paid in 3 goes");
+  });
+
+  it("r2 5, 6: no Screenshot link for a file Dues can't show (no checksum, before 0036), nor on an admin's look", () => {
+    const shots = twoGoes({ parts: [part(null, 3000, "2026-12-15", "m-upi", [71]), part("p-2", 3000, "2026-12-19", "m-card", [72], null)] });
+    expect(page(shots).parts.map((p) => p.screenshot)).toEqual(["/payments/E-213/screenshot/71", null]);
+    expect(page(shots, { look: { name: "Goofy" } }).parts.map((p) => p.screenshot)).toEqual([null, null]);
+  });
+
+  it("r2 16: Same bill twice refused because the payment that would close was paid in several goes: what is true, then what to do", () => {
+    expect(W.ASK.duplicate.cant(false, "parts", true)).toBe("The other payment was paid in more than one go, so it can't close as the same payment. Keep the other payment instead.");
+    expect(W.ASK.duplicate.cant(false, "parts", false)).toBe("The other payment was paid in more than one go, so it can't close as the same payment. Remove its parts on its page first.");
   });
 
   it("the Edit sheet's amount is the first go", () => {
