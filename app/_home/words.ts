@@ -81,7 +81,7 @@ export const SHEET = {
   pay: { title: "Payment", sub: "For a payment whose bill comes later.", to: "e.g. Sample Tools", whatFor: "e.g. Solder wire, 2 rolls" },
   nobill: { title: "Payment with no bill", sub: "For cash with no paper, like an auto fare.", to: "e.g. Auto", whatFor: "e.g. Auto to Sample Tools" },
 } as const;
-export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from", kind: "Kind of payment", paidWith: "Paid with" };
+export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from", kind: "Kind of payment", paidWith: "Paid with", orderedBy: "Ordered by" };
 /** The sheet's kinds of payment, in the order the chips show; the fourth makes a Payback (SPEC-people §1, owner Q2). */
 export const KIND = { shop: "Shop", online: "Online order", service: "Service", payback: "Paying someone back" } as const;
 /** How "From now on, Dues treats payments to Daisy as …" names each kind. */

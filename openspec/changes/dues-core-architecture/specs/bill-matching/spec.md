@@ -255,7 +255,7 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 - **THEN** the order number match attaches it, a Fulfilled Bill of ₹1,200.00 is created and the expected Bill is ₹1,800.00 (see "A smaller invoice splits the Order")
 
 ### Requirement: Confirmed matches teach payee aliases
-The system SHALL, whenever the Claimant confirms or moves a match, remember the payee-to-vendor alias (for example a gateway name stands for a shop) and use it in later matches.
+The system SHALL, whenever the Claimant confirms a Check, moves a bill to a payment its Check offered, or moves an automatically attached bill (Home's Move), remember that payment's payee as an alias of the bill's shop (for example a gateway name stands for a shop) and use it in later matches. An alias is per Claimant, never learned when the payee is the shop or for a Payback, and said before and after: "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools."
 
 #### Scenario: Alias learned
 - **WHEN** the Claimant confirms a bill from Sample Tools against an Expense whose payee is "GatewayPay Merchant 77"

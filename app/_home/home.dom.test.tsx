@@ -335,6 +335,29 @@ describe("saving a sheet", () => {
     expect(calls[0].command).toMatchObject({ kind: "online" });
   });
 
+  it("2.8a: + Payment with no bill has Ordered by (Me first, then Someone else), sends the name picked, and hides it for Paying someone back", async () => {
+    const groupOf = (host: HTMLElement, label: string) => [...host.querySelectorAll('[role="radiogroup"]')].find((g) => document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent === label);
+    const pick = (host: HTMLElement, label: string, chip: string) => click([...groupOf(host, label)!.querySelectorAll("label")].find((l) => l.textContent === chip)!.querySelector("input")!);
+    expect(groupOf(await open("pay"), W.ORDERED.label)).toBeUndefined(); // + Payment asks it in its What for? step
+    const host = await open("nobill");
+    expect([...groupOf(host, W.ORDERED.label)!.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Me", "Someone else"]); // none picked yet
+    expect(groupOf(host, W.ORDERED.label)!.querySelector<HTMLInputElement>("input:checked")!.parentElement!.textContent).toBe("Me");
+    queue.push(preview([], "fp-0"), done());
+    await press(host);
+    expect(calls[0].command).not.toHaveProperty("orderedBy"); // Me
+    calls.length = 0;
+    const other = await open("nobill");
+    await pick(other, W.ORDERED.label, "Someone else");
+    await type(other.querySelector<HTMLInputElement>("#nb-name")!, "Courage");
+    queue.push(preview([["Courage joins the names everyone can pick."]], "fp-1"), done());
+    await press(other);
+    expect(calls[0].command).toMatchObject({ type: "LogNoBillEntry", orderedBy: "Courage" });
+    await pick(other, W.FIELD.kind, "Paying someone back");
+    expect(groupOf(other, W.ORDERED.label)).toBeUndefined();
+    queue.push(preview([], "fp-2"), done());
+    await press(other); // saved: the next test's sheet starts afresh
+  });
+
   it("SPEC-people §1: Paying someone back logs a Payback, bought at a shop", async () => {
     queue.push(preview([], "fp-0"), done());
     const host = await open("pay");

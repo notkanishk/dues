@@ -24,6 +24,14 @@ _Avoid_: Contact, user, people list
 What a Claimant said a payee is: a shop, an online order, a service, or someone they paid back. Asked once for a payee the reader calls a person, then remembered for that Claimant's later payments to them; each Claimant's answer is their own. A payee no one asked about counts as a shop.
 _Avoid_: Payee type, category
 
+**Alias**:
+A Claimant's own note that a payee stands for a shop, such as a payment gateway's name for the shop paid through it. Learned only when the Claimant confirms a Check, moves a bill a Check offered, or moves an automatically attached bill, and the payee is not that shop; said as "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools." Matching then counts the payee as the shop.
+_Avoid_: Mapping, nickname
+
+**Order confirmation**:
+A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (amount within ₹1, within 10 days, the shop or its Alias; or its order number), filling the order number if none is set; never a Bill. One that matches no payment is not added.
+_Avoid_: Order receipt, invoice
+
 **Owner**:
 The Claimant whose Expense a change touches. Not always the person making the change: an admin acting on a Claimant's books changes that Claimant's data, and the Claimant stays the Owner. For a change to a Fund itself, the Owner is the Fund's creator; a Fund no Claimant created, such as Makerspace, is owned by the admin making the change. A Claimant's own version, order or hiding of a Fund is that Claimant's.
 _Avoid_: Holder, account owner, the actor

@@ -40,7 +40,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
   UNDO_KEEP_WHICH,
   z.object({ type: z.literal("LogExpense"), ...logged }),
-  z.object({ type: z.literal("LogNoBillEntry"), ...logged }),
+  z.object({ type: z.literal("LogNoBillEntry"), ...logged, orderedBy: z.string().max(200).optional() }),
 ]);
 export const parseCommand = (c: unknown): HomeCommand | null => {
   const r = COMMAND.safeParse(c);
@@ -245,6 +245,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
           ["fund", (was.fundId ?? null) !== (command.fundId ?? null)],
           ["kind", was.kind !== command.kind || !!was.payback !== !!command.payback],
           ["paidWith", (was.paymentMethodId ?? null) !== (command.paymentMethodId ?? null)],
+          ["orderedBy", (("orderedBy" in was && was.orderedBy) || null) !== (("orderedBy" in command && command.orderedBy) || null)],
         ] as const
       ).flatMap(([k, d]) => (d ? [W.FIELD[k].replace(/\?$/, "").toLowerCase()] : []));
       return { ok: true, state: "done", lines: [], undo: null, replay: { saved: W.replaySaved(was.amount, was.payee ?? null), notSaved: differs.length ? W.notSaved(differs) : null } };
