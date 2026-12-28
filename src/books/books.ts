@@ -659,8 +659,8 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const document = command.type === "LogDocument" ? await documentSlice(tx, actor, command) : undefined;
   for (const e of document?.loaded ?? []) expenses[e.state.id] = e.state;
   // The team list for the commands that name or link a Person, with the payment's Claimant's payee kinds.
-  // A plain LogExpense or LogNoBillEntry names no Person: only a payback's payee does.
-  const needsPeople = PEOPLE.has(command.type) && !((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !command.payback);
+  // A plain LogExpense or LogNoBillEntry names no Person: only a payback's payee does, or the entry's Ordered by.
+  const needsPeople = PEOPLE.has(command.type) && !((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !command.payback && !("orderedBy" in command && command.orderedBy));
   const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" || command.type === "MarkAsPayback" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
@@ -1475,6 +1475,8 @@ export type HandoverReason = "handover_refused" | "handover_no_user" | "handover
 const OWNER_REASONS: readonly ParkedReason[] = ["no_owner", "owner_no_email", "unknown_owner", "owner_email_shared"];
 const HANDOVER_REASONS: readonly HandoverReason[] = ["handover_refused", "handover_no_user", "handover_email_shared", "handover_failed"];
 
+/** LogDocument's refusal of an order confirmation that matches no payment (core.ts orderConfirmation), as Intake stores it. */
+const NO_PAYMENT = "not_found: order";
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
  * again, by the admin's Send again on this note (Everyone) or the same root command on the Dues host (scripts/intake-resend.ts,
@@ -1494,7 +1496,7 @@ const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, $
  * always"): what is true now, and what fixes it and who acts, or that nothing is needed. Never the code. Keyed by the
  * stored codes, so a code renamed in DocumentReason fails the typecheck here.
  */
-const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | typeof NO_PAYMENT | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
   // Each fix ends in the resend, which takes it in once its owner is the person (a resend while Dues owns it changes nothing).
   handover_refused: (id, name) =>
     `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${RESEND}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
@@ -1516,6 +1518,9 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" 
   // read on the next call, which Paperless makes by itself once its "Document Updated" trigger is on (owner P4).
   too_big: (id, name) =>
     `Its file is over ${MAX_MB} MB, the most Dues reads, so Dues didn't read it. ${name ?? "Its owner"} adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, ${RESEND}. This note goes once Dues adds it.`,
+  // An order confirmation is only ever Payment proof (SPEC-people §4); one matching no payment logs none (owner Q4 open).
+  [NO_PAYMENT]: (id, name) =>
+    `It is an order confirmation, and no payment of ${name ? `${name}'s` : "its owner's"} matches it (amount, date and shop, or its order number), so Dues didn't add it. Once its payment is in Dues, ${RESEND}.`,
   paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${RESEND}.`,
   // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>

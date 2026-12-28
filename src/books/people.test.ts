@@ -429,3 +429,27 @@ describe("Aliases (3.8b)", () => {
     expect((await invoice(minnie, paise)).some((e) => e.type === "CheckRaised")).toBe(true);
   });
 });
+
+// 2.8a's Orderer: "+ Payment with no bill" takes Ordered by as the What for? step does (SPEC-people §2), one way for both.
+describe("Ordered by on a payment with no bill (2.8a)", () => {
+  const entry = (actor: Actor, orderedBy: string | null, extra: { payback?: true; payee?: string } = {}) =>
+    books.execute(actor, { type: "LogNoBillEntry", kind: "shop", amount: rupees(12_000), paidOn: "2026-11-20", whatFor: "Glue", payee: "Gizmo Parts Bazaar", orderedBy, ...extra });
+  const loggedId = (r: Result) => (ok(r).events.find((e) => e.type === "ExpenseLogged") as { expenseId: string }).expenseId;
+
+  it("stores the Person picked; a new name joins the list; the preview is the result", async () => {
+    const mickey = await named(`Mickey ${tag()}`);
+    const courage = `Courage ${tag()}`;
+    const preview = await books.preview(mickey, { type: "LogNoBillEntry", kind: "shop", amount: rupees(12_000), paidOn: "2026-11-20", whatFor: "Glue", orderedBy: courage });
+    expect(ok(preview).events).toContainEqual(expect.objectContaining({ type: "PersonAdded", name: courage }));
+    const id = loggedId(await entry(mickey, courage));
+    expect(await read(mickey, id)).toMatchObject({ orderer: courage, bills: [{ kind: "no_bill" }] });
+  });
+
+  it("their own name and null are Me; refused on a Payback, whose Orderer is its payee", async () => {
+    const mickey = await named(`Mickey ${tag()}`);
+    const me = (await db.select({ name: claimants.name }).from(claimants).where(eq(claimants.id, mickey.claimantId)))[0]!.name;
+    expect((await read(mickey, loggedId(await entry(mickey, me)))).orderer).toBeNull();
+    expect((await read(mickey, loggedId(await entry(mickey, null)))).orderer).toBeNull();
+    expect(await entry(mickey, `Daisy ${tag()}`, { payback: true, payee: `Daisy ${tag()}` })).toEqual({ ok: false, reason: "validation", field: "orderedBy" });
+  });
+});

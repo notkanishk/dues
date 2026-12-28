@@ -43,6 +43,15 @@ export type PaymentFacts = {
   readonly receivedAt: string; // ISO instant the confirmation arrived (the "now" of this decision)
 };
 
+/** What was read from an online order confirmation (SPEC-people §4): Payment proof, never a Bill. */
+export type OrderFacts = {
+  readonly type: "order";
+  readonly amount: Money | null;
+  readonly orderedOn: string | null;
+  readonly shop: string | null;
+  readonly orderRef: string | null;
+};
+
 export type DocumentFacts = BillFacts | PaymentFacts;
 
 /** The slice of one of the Claimant's Expenses that matching reads. */
@@ -244,4 +253,19 @@ function proposeForBill(facts: BillFacts, candidates: readonly CandidateExpense[
   if (chosen) return { type: "attach", expenseId: chosen.e.id };
   const [best, ...rest] = fits;
   return { type: "attachWithCheck", expenseId: best.e.id, others: rest.map((f) => f.e.id) };
+}
+
+/**
+ * The one payment an order confirmation is Payment proof of (SPEC-people §4): the one with its order number; else the one
+ * whose Payment is within ±₹1, paid within ±10 days of the order, to the shop (or a payee that stood for it). A payment
+ * with another order number already set is never it, nor a Payback (its payee is a person). Two that fit: null, never a guess.
+ */
+export function proposeForOrder(facts: OrderFacts, candidates: readonly CandidateExpense[], config: MatchingConfig = MATCHING): string | null {
+  const mine = candidates.filter((e) => !e.payback && (readable(e.orderRef) === null || readable(facts.orderRef) === null || sameId(e.orderRef, facts.orderRef)));
+  const byNumber = mine.filter((e) => sameId(e.orderRef, facts.orderRef));
+  const { amount, orderedOn } = facts;
+  const fits = byNumber.length
+    ? byNumber
+    : mine.filter((e) => !!amount && !!orderedOn && !!e.payment && Math.abs(minus(amount, e.payment).paise) <= config.proofTolerancePaise && daysApart(e.paidOn, orderedOn) <= config.proofWindowDays && shopMatches(readable(facts.shop), e));
+  return fits.length === 1 ? fits[0]!.id : null;
 }
