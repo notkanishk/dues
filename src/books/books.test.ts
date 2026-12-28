@@ -1680,7 +1680,7 @@ describe("Authorization at the Actor Seam", () => {
   it("property: an admin acts as the owner would; another Claimant and a role-less Actor never see or change the owner's data", async () => {
     const names = Object.keys(everyCommand({ expenseId: "x", expectedBillId: "x", fulfilledBillId: "x", refundId: "x", purposeId: "x", claimId: "x", claimedBillId: "x", readyBillId: "x", sentClaimId: "x" })) as Command["type"][];
     const ids = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[EBRO]-\d+\b/gi;
-    const same = (x: unknown) => JSON.stringify(x).replace(ids, "#").replace(/"paperlessId":\d+/g, '"paperlessId":#'); // each LogDocument names a fresh document
+    const same = (x: unknown) => JSON.stringify(x).replace(ids, "#").replace(/"paperlessId":\d+/g, '"paperlessId":#').replace(/"proofs":\[[\d,]+\]/g, (m) => m.replace(/\d+/g, "#")); // each LogDocument names a fresh document, and may land on a waiting part
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
     const outcomes = new Set<string>();
     const setUp = async () => {
