@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 // The payment page in a real DOM (happy-dom), driven as a person would: spec tests 2, 4, 5, 7 and 11.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act as run } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -799,5 +801,16 @@ describe("Add the bill (owner P2 = A)", () => {
     expect(host.querySelector("#stat use")!.getAttribute("href")).toBe("#g-low");
     expect(host.querySelector("#stat svg")!.getAttribute("class")).toContain("c-low");
     expect(host.querySelector("#stat")!.textContent).toMatch(/Nothing for you to do\.$/);
+  });
+});
+
+// happy-dom has no layout: the rule is read from the sheet (measured in Chrome, 28 Dec).
+describe("the parts list keeps the Details rows' rhythm", () => {
+  const css = readFileSync(join(process.cwd(), "app/payments/[ref]/payment.css"), "utf8");
+  it("every part row, wrapped or not, has a Details row's padding, and the list adds none around them", () => {
+    const row = /\.pay \.dr \{[^}]*?padding: (\d+px) 16px/.exec(css)![1];
+    expect(css).toContain(`.pay .dr.pgo { flex-direction: column; align-items: stretch; gap: 4px; padding-block: 0; }`);
+    expect(css).toMatch(new RegExp(`\\.pay \\.pgo \\.pgr \\{[^}]*padding: ${row} 0;`));
+    expect(css).not.toMatch(/\[data-own\] \.pgr \{[^}]*padding/);
   });
 });

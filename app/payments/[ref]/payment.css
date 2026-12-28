@@ -102,15 +102,15 @@
 /* payment parts (owner P1, 28 Dec): "Paid in 2 goes" under the Figure, and the parts in Details on the rows' own edges:
  * amount, day and method as columns, the Screenshot link on the value edge; each part a row to tap (its sheet) */
 .pay .goes { font: 500 13px/1.4 var(--f-t); color: var(--ink-2); margin-top: 4px; }
-.pay .dr.pgo { flex-direction: column; align-items: stretch; gap: 4px; }
+.pay .dr.pgo { flex-direction: column; align-items: stretch; gap: 4px; padding-block: 0; }
 .pay .pgo ul { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content; column-gap: 12px; }
 .pay .pgo li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 44px; }
 .pay .pgo li + li { border-top: 1px solid var(--divider); }
-.pay .pgo .pgr { display: grid; grid-column: 1 / 4; grid-template-columns: subgrid; align-items: center; min-height: 44px; text-align: left; color: var(--ink); font: inherit; background: none; border: 0; padding: 0; border-radius: 8px; }
+.pay .pgo .pgr { display: grid; grid-column: 1 / 4; grid-template-columns: subgrid; align-items: center; min-height: 44px; text-align: left; color: var(--ink); font: inherit; background: none; border: 0; padding: 13px 0; border-radius: 8px; } /* a Details row's own space, one line or two */
 .pay .pgo .pa { font-weight: 500; text-align: right; font-variant-numeric: lining-nums tabular-nums; }
 .pay .pgo .pm { min-width: 0; white-space: nowrap; color: var(--ink-2); } /* one line (r2 11), never cut (r3 3) */
 .pay .pgo li[data-own] .pm { grid-column: 1 / -1; grid-row: 2; white-space: normal; } /* too long: whole, on its own line under amount and day */
-.pay .pgo li[data-own] .pgr { padding: 12px 0; } /* two lines keep a one-line row's space above and below */
+.pay .pgo li[data-own] .pgr { row-gap: 2px; }
 .pay .pgo button.pgr:hover .pa { text-decoration: underline; text-underline-offset: 3px; }
 .pay .pgo .pgr:focus-visible, .pay .pgo .ss:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pay #bills .empty a { white-space: nowrap; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; } /* a joined payment's "The bill is on E-213." (r2 12) */

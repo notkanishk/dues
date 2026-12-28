@@ -2,7 +2,7 @@
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
 import * as HW from "../../_home/words";
-import { amountPart, type Line, NOTHING, refPart, refundAwaited } from "../../_home/words";
+import { ago, amountPart, type Line, NOTHING, refPart, refundAwaited } from "../../_home/words";
 
 export { amountPart, refPart, NOTHING };
 
@@ -70,7 +70,7 @@ export const LOOK_STATUS = {
     };
   },
   refund: (amount: Money, from: string | null) => ({ title: "Refund to come", text: [amountPart(amount), ` is coming back from ${from ?? "the shop"}. ${NOTHING}`] as Line }),
-  waiting: (days: number) => [`Paid ${days} ${days === 1 ? "day" : "days"} ago. No bill has come for it yet. ${NOTHING}`] as Line,
+  waiting: (days: number) => [`Paid ${ago(days)}. No bill has come for it yet. ${NOTHING}`] as Line,
   ready: () => ({ title: "Ready to claim", text: [`Nothing is missing on this payment. ${NOTHING}`] as Line }),
   nextClaim: (n: string) => ({ title: `On ${n}'s next claim`, text: LOOK_STATUS.ready().text }),
   nothing: (n: string) => ({ title: `Nothing needs ${n}`, text: [NOTHING] as Line }),
@@ -195,7 +195,7 @@ export const PARTS = {
   alsoIs: (ref: string, amount: Money, on: string): Line => [refPart(ref), " is also ", amountPart(amount), ` paid ${short(on)}. If it is this part, pick it above.`],
   isPaidIn: (n: number): Line => [`This payment is paid in ${n} goes.`],
   becomes: (ref: string | null, past: boolean): Line => [...(ref ? [refPart(ref)] : ["That payment"]), past ? " became part of this payment and left your lists." : " becomes part of this payment and leaves your lists."],
-  billGoes: (past: boolean): Line => [past ? "Its bill to come went with it." : "Its bill to come goes with it."],
+  billGoes: (ref: string, past: boolean): Line => [refPart(ref), past ? "'s bill to come went with it." : "'s bill to come goes with it."],
   added: "Part added",
   paidIn: (total: Money, n: number): Line => [amountPart(total), ` paid in ${n} goes.`],
   /** A part's own sheet; the first part's amount is the Edit sheet's "First go". */
