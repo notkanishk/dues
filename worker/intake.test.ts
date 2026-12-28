@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { PgBoss } from "pg-boss";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { claimants } from "@/src/db/schema";
-import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, sendIntake, whyNotTaken } from "@/src/intake/jobs";
+import { createIntakeQueues, INBOX_SWEEP, INBOX_SWEEP_CRON, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, sendIntake, sweepInbox, whyNotTaken } from "@/src/intake/jobs";
 import { createWriteBackQueue, WRITE_BACK } from "@/src/reactions/paperless";
-import { intakeBooks } from "./intake";
+import { intakeBooks, startIntake } from "./intake";
 
 // The worker's Books for Intake queue the first-link write-back in LogDocument's own transaction (design D8).
 
@@ -62,6 +62,30 @@ describe("the intake queue (pg-boss)", () => {
     expect(await sendIntake(boss, id)).toBeNull();
     expect(await boss.findJobs(INTAKE_QUEUE, { key: `document:${id}` })).toHaveLength(1);
     expect(await sendIntake(boss, nextId++)).not.toBeNull(); // another document is its own
+  });
+
+  it("the Inbox sweep leaves alone a document whose job is running, so that job's retry keeps its slot", async () => {
+    await createIntakeQueues(boss);
+    const id = nextId++;
+    await sendIntake(boss, id);
+    const [running] = await boss.fetch<IntakeJob>(INTAKE_QUEUE, { batchSize: 50 }).then((jobs) => jobs.filter((j) => j.data.paperlessId === id));
+    expect(running).toBeDefined();
+    const nothingNoted = { documentTaken: async () => false, documentProblem: async () => null };
+    await sweepInbox({ listInbox: async () => ({ status: "ok", value: [id] }) }, nothingNoted, boss, () => new Date());
+    expect(await boss.findJobs(INTAKE_QUEUE, { key: `document:${id}` })).toHaveLength(1);
+    await boss.complete(INTAKE_QUEUE, running!.id);
+  });
+
+  it("intake off (no PAPERLESS_*): the Inbox sweep's schedule an earlier start left is removed", async () => {
+    await createIntakeQueues(boss);
+    await boss.schedule(INBOX_SWEEP, INBOX_SWEEP_CRON);
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await startIntake(boss, { NODE_ENV: "test" })).toBeNull();
+    } finally {
+      warned.mockRestore();
+    }
+    expect(await boss.getSchedules(INBOX_SWEEP)).toEqual([]);
   });
 
   it("keeps dead jobs 60 days", async () => {

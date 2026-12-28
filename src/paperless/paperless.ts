@@ -79,6 +79,6 @@ export type Paperless = {
     meta: UploadMeta,
   ): Promise<Result<DocumentId> | { status: "rejected"; detail: string; duplicateOf?: DocumentId }>;
   findByChecksum(sha256: string): Promise<Result<DocumentId | null>>;
-  /** Documents still tagged `inbox` that were added before `olderThan`. */
-  listInbox(olderThan: Date): Promise<Result<DocumentId[]>>;
+  /** Documents still tagged `inbox`, added between the two moments, that Dues' own account does not own. */
+  listInbox(addedAfter: Date, addedBefore: Date): Promise<Result<DocumentId[]>>;
 };

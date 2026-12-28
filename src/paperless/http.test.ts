@@ -258,21 +258,35 @@ describe("findByChecksum", () => {
 });
 
 describe("listInbox", () => {
-  it("asks once, at paperless's largest page, for inbox document ids added before the cut-off", async () => {
-    const { url, seen } = fixtureServer({ "GET /api/documents/": { fixture: "inbox" } });
-    expect(await adapter(url).listInbox(new Date("2026-03-04T00:00:00Z"))).toEqual({ status: "ok", value: [101, 102, 104] });
-    expect(seen).toHaveLength(1);
-    expect(Object.fromEntries(seen[0].query)).toEqual({
+  const from = new Date("2026-03-02T00:00:00Z");
+  const to = new Date("2026-03-04T00:00:00Z");
+  // Dues' own account (profile.json's email) is paperless user 3 here; Mickey (7) is a member.
+  const users = { json: { ...fixture("users"), results: fixture("users").results.map((u: { id: number }) => (u.id === 3 ? { ...u, email: "dues@lab.example.org" } : u)) } };
+
+  it("asks once, at paperless's largest page, for inbox documents added inside the window and not Dues' own uploads", async () => {
+    const { url, seen } = fixtureServer({ "GET /api/documents/": { fixture: "inbox" }, "GET /api/profile/": { fixture: "profile" }, "GET /api/users/": users });
+    expect(await adapter(url).listInbox(from, to)).toEqual({ status: "ok", value: [101, 102, 104] });
+    const asked = seen.filter((s) => s.path === "/api/documents/");
+    expect(asked).toHaveLength(1);
+    expect(Object.fromEntries(asked[0]!.query)).toEqual({
       tags__name__iexact: "inbox",
+      added__gt: "2026-03-02T00:00:00.000Z",
       added__lt: "2026-03-04T00:00:00.000Z",
+      owner__id__none: "3",
       fields: "id",
       page_size: "100000",
     });
   });
 
+  it("leaves out no owner when no paperless user has Dues' own email", async () => {
+    const { url, seen } = fixtureServer({ "GET /api/documents/": { fixture: "inbox" }, "GET /api/profile/": { fixture: "profile" }, "GET /api/users/": { fixture: "users" } });
+    expect(await adapter(url).listInbox(from, to)).toEqual({ status: "ok", value: [101, 102, 104] });
+    expect(seen.find((s) => s.path === "/api/documents/")!.query.has("owner__id__none")).toBe(false);
+  });
+
   it("never answers a 404 as not_found: the list exists, so paperless misread the request", async () => {
-    const { url } = fixtureServer({ "GET /api/documents/": { status: 404, json: { detail: "Invalid page." } } });
-    expect(await adapter(url).listInbox(new Date("2026-03-04T00:00:00Z"))).toMatchObject({ status: "contract_mismatch" });
+    const { url } = fixtureServer({ "GET /api/documents/": { status: 404, json: { detail: "Invalid page." } }, "GET /api/profile/": { fixture: "profile" }, "GET /api/users/": users });
+    expect(await adapter(url).listInbox(from, to)).toMatchObject({ status: "contract_mismatch" });
   });
 });
 
