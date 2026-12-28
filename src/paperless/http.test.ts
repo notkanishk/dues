@@ -121,6 +121,7 @@ describe("getDocument", () => {
         id: 101,
         owner: 7,
         ownerEmail: "mickey@lab.example.org",
+        ownedByDues: false,
         checksum: "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321",
         mime: "image/png",
         text: "Payment successful\nPaid ₹2,500 to Sample Electronics\nUPI Ref 123456789012\n3 Mar 2026, 10:14 am",
@@ -164,6 +165,11 @@ describe("getDocument", () => {
   it("has no owner email when the paperless user has none", async () => {
     const { url } = fixtureServer({ ...library, "GET /api/users/7/": { json: { ...fixture("user-7"), email: "" } } });
     expect(await adapter(url).getDocument(101)).toMatchObject({ status: "ok", value: { owner: 7, ownerEmail: null } });
+  });
+
+  it("knows a document Dues' own account owns: its owner's email is Dues' own (paperless's profile), in any case", async () => {
+    const { url } = fixtureServer({ ...library, "GET /api/users/7/": { json: { ...fixture("user-7"), email: "Dues@Lab.example.org" } } });
+    expect(await adapter(url).getDocument(101)).toMatchObject({ status: "ok", value: { owner: 7, ownedByDues: true } });
   });
 
   it("is refused when the service account may not see the owner", async () => {
@@ -331,6 +337,31 @@ describe("annotate", () => {
     expect(seen.find((s) => s.method === "PATCH")?.json).toEqual({ custom_fields: [{ field: 2, value: "E-214" }] });
   });
 
+  it("hands the document to the paperless user with that email (any case): its owner, in the one PATCH", async () => {
+    const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" } });
+    expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "ok", value: undefined });
+    expect(seen.filter((s) => s.method === "PATCH").map((s) => s.json)).toEqual([{ owner: 7 }]);
+  });
+
+  it("is refused when paperless refuses the change of owner (403)", async () => {
+    const { url } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" }, "PATCH /api/documents/101/": { status: 403, json: { detail: "Insufficient permissions." } } });
+    expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "refused" });
+  });
+
+  it("writes nothing when no paperless user has that email: no_user", async () => {
+    const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" } });
+    expect(await adapter(url).annotate(101, { owner: "dexter@lab.example.org" })).toEqual({ status: "no_user" });
+    expect(seen.some((s) => s.method === "PATCH")).toBe(false);
+  });
+
+  it("writes nothing when more than one paperless user has that email, in any case: users_share_email", async () => {
+    const users = fixture("users");
+    users.results.push({ ...users.results[1], id: 8, username: "mickey2", email: "MICKEY@lab.example.org" });
+    const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { json: users } });
+    expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "users_share_email" });
+    expect(seen.some((s) => s.method === "PATCH")).toBe(false);
+  });
+
   it("writes nothing when a custom field does not exist in paperless", async () => {
     const { url, seen } = fixtureServer(library);
     expect(await adapter(url).annotate(101, { addTags: ["reimb:ready"], fields: { Claim: "C-12" } })).toMatchObject({ status: "contract_mismatch" });
@@ -362,6 +393,23 @@ describe("upload", () => {
     const polls = seen.filter((s) => s.path === "/api/tasks/");
     expect(polls).toHaveLength(3);
     for (const p of polls) expect(p.query.get("task_id")).toBe("5d2f6c3e-8a41-4b7e-9f0d-2c6a1e9b7f30");
+  });
+
+  it("sends custom fields by id, as one JSON object, so Intake reads them on the new document", async () => {
+    const { url, seen } = fixtureServer({
+      ...library,
+      "POST /api/documents/post_document/": { fixture: "post-document" },
+      "GET /api/tasks/": { fixture: "task-success" },
+    });
+    expect(await adapter(url, { pollMs: 5 }).upload(form, { ...meta, fields: { "Expense ID": "E-214" } })).toEqual({ status: "ok", value: 118 });
+    const post = seen.find((s) => s.path === "/api/documents/post_document/");
+    expect(JSON.parse(String(post?.form?.get("custom_fields")))).toEqual({ "2": "E-214" });
+  });
+
+  it("posts nothing when a custom field does not exist in paperless", async () => {
+    const { url, seen } = fixtureServer({ ...library, "POST /api/documents/post_document/": { fixture: "post-document" } });
+    expect(await adapter(url).upload(form, { ...meta, fields: { Claim: "C-12" } })).toMatchObject({ status: "contract_mismatch" });
+    expect(seen.some((s) => s.method === "POST")).toBe(false);
   });
 
   it("is rejected, with paperless's reason, when consumption fails", async () => {

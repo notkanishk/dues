@@ -35,6 +35,10 @@ import type {
 } from "@/src/books/core";
 import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { minus, type Money } from "@/src/money/money";
+import { same } from "@/src/paperless/http";
+import type { Paperless } from "@/src/paperless/paperless";
+import { sha256Of } from "@/src/books/funds";
+import { checkBillFile } from "./bill-file";
 import { readPayment } from "./load";
 import * as W from "./words";
 
@@ -547,4 +551,61 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "DetachBill":
       return { ok: true, state: "done", lines: await row(...past), undo: null };
   }
+}
+
+/** Add the bill's outcome: what to say. ok: Paperless has the file; yours: made the person's there too. */
+export type AddResult = { readonly ok: true; readonly yours: boolean; readonly lines: readonly HW.Line[] } | { readonly ok: false; readonly said?: string };
+/** send: queues the document's intake job (sendIntake, as intake-resend does): never a second while one waits. */
+export type AddDeps = { readonly paperless: Paperless | null; readonly send: (paperlessId: number) => Promise<unknown> };
+/** Why a handover failed, as the admin's note keeps it (books.ts HandoverReason). */
+const HANDOVER = { refused: "handover_refused", no_user: "handover_no_user", users_share_email: "handover_email_shared" } as const;
+
+/**
+ * "Add the bill" (owner P2 = A, 28 Dec 2026), on the person's OWN payment while it waits for a bill (the read that shows
+ * the button): the file checked (bill-file.ts), sent to Paperless with this payment's Expense ID (Intake links it here),
+ * handed to the person there (their Paperless user, by email: Intake takes the Claimant only from the owner), then queued
+ * for Intake. A file Paperless already holds is never sent twice; held with this payment's Expense ID, it is this
+ * person's earlier upload (one that timed out, or was not handed over), and goes on as if just sent. Paperless's own
+ * "Document Added" call may come while Dues still owns it: Intake notes it as not handed over yet, the queued take
+ * clears that, and it never replaces a handover note (books.ts noteDocument).
+ */
+export async function addBill(books: Books, actor: Actor, ctx: PayCtx & { readonly profile: { readonly email: string } }, ref: string, file: File | null, { paperless, send }: AddDeps): Promise<AddResult> {
+  const page = await readPayment(books, actor, ref, ctx.profile, ctx.now, { offers: false });
+  if (!page) return { ok: false };
+  if (page.status.main?.kind !== "add") return { ok: false, said: W.ADD_BILL.notWaiting };
+  const kind = file ? await checkBillFile(file) : "wrong_type";
+  if (kind === "too_big") return { ok: false, said: W.ADD_BILL.tooBig };
+  if (kind === "wrong_type" || !file) return { ok: false, said: W.ADD_BILL.wrongType };
+  if (!paperless) return { ok: false, said: W.ADD_BILL.down };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // Paperless keeps a duplicate unless told to refuse it (PAPERLESS_CONSUMER_DELETE_DUPLICATES), so Dues looks first.
+  const held = await paperless.findByChecksum(sha256Of(bytes));
+  if (held.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
+  if (held.status !== "ok") return { ok: false };
+  const up =
+    held.value !== null
+      ? ({ status: "rejected", detail: "", duplicateOf: held.value } as const)
+      : await paperless.upload(bytes, { filename: file.name || "bill", mime: kind.mime, title: `Bill for ${ref}`, fields: { "Expense ID": ref } });
+  if (up.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
+  if (up.status === "rejected" && up.duplicateOf !== undefined) {
+    const got = await paperless.getDocument(up.duplicateOf);
+    if (got.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
+    const doc = got.status === "ok" ? got.value : null;
+    // goes on only as this person's earlier upload: this payment's Expense ID, and Dues' own or already theirs in Paperless
+    if (!(doc && doc.fields["Expense ID"] === ref && (doc.ownedByDues || same(doc.ownerEmail, ctx.profile.email)))) {
+      // the number only for the person's own: their Paperless owner's, or their bill's in Dues
+      const bill = await books.ownDocumentBill(actor, up.duplicateOf);
+      const theirs = bill || same(doc?.ownerEmail, ctx.profile.email);
+      return { ok: false, said: theirs ? W.ADD_BILL.duplicate(up.duplicateOf, bill) : W.ADD_BILL.notThisPayment };
+    }
+  }
+  const doc = up.status === "ok" ? up.value : up.status === "rejected" ? up.duplicateOf : undefined;
+  if (doc === undefined) return { ok: false };
+  const handed = await paperless.annotate(doc, { owner: ctx.profile.email });
+  if (handed.status !== "ok") {
+    await books.documentNotTaken(doc, HANDOVER[handed.status as keyof typeof HANDOVER] ?? "handover_failed", actor.claimantId);
+    return { ok: true, yours: false, lines: [[W.ADD_BILL.notYours]] };
+  }
+  await send(doc);
+  return { ok: true, yours: true, lines: [[W.ADD_BILL.sent]] };
 }

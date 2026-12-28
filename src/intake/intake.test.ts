@@ -66,7 +66,7 @@ const read = (r: Read): ExtractResult => ({
 /** A document owned by the paperless user with this email (null: no owner), read as `answer`. */
 function arrives(owner: string | null, answer: ExtractResult, extra: Partial<PaperlessDocument> = {}): DocumentId {
   const id = nextId++;
-  const doc = { id, owner: owner === null ? null : 3, ownerEmail: owner, checksum: `${id}`.padStart(64, "0"), mime: "image/jpeg", text: "", type: "Payment proof", tags: ["inbox"], fields: {}, created: "2026-12-10", ...extra };
+  const doc = { id, owner: owner === null ? null : 3, ownerEmail: owner, ownedByDues: false, checksum: `${id}`.padStart(64, "0"), mime: "image/jpeg", text: "", type: "Payment proof", tags: ["inbox"], fields: {}, created: "2026-12-10", ...extra };
   docs.set(id, { ...doc, newest: extra.newest ?? { checksum: doc.checksum, version: id } }); // no newer version unless given
   answers.set(id, answer);
   return id;
@@ -1434,6 +1434,58 @@ describe("Intake: a file too big to read, replaced (22 Dec 2026)", () => {
     expect(await problemOf(id)).toBeUndefined();
     expect(await notTaken(id)).toEqual([]);
     expect(await expensesOf(actor)).toHaveLength(1);
+  });
+});
+
+describe("Intake: a bill added from Dues, being handed to its person (owner P2 = A, 28 Dec 2026)", () => {
+  const DUES = "dues-service@lab.example.org"; // Dues' own Paperless account
+  const bill = () => read({ kind: "tax_invoice", vendor_name: "Acme Hardware", grand_total: "₹413.00", bill_number: `AC-${randomUUID().slice(0, 6)}`, bill_date: "9 Dec 2026" });
+  const RESEND = "whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js";
+
+  it("the race: Paperless calls while Dues still owns it (not handed over yet); the take once it is the person's clears that note", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(DUES, bill(), { type: null, ownedByDues: true });
+    expect(await handle(id)).toMatchObject({ kind: "parked", reason: "handover_failed" });
+    docs.set(id, { ...docs.get(id)!, ownerEmail: username, ownedByDues: false }); // the handover lands
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    expect(await problemOf(id)).toBeUndefined();
+    expect(await notTaken(id)).toEqual([]);
+    expect((await expensesOf(actor)).length).toBe(1);
+  });
+
+  it("Dues' own account is never a Claimant, even when its email is one's: its document is not handed over yet", async () => {
+    const { actor } = await claimant(`dues-${randomUUID().slice(0, 8)}@lab.example.org`, "Courage");
+    const [{ email }] = await db.select({ email: claimants.email }).from(claimants).where(eq(claimants.id, actor.claimantId));
+    const id = arrives(email, bill(), { type: null, ownedByDues: true });
+    expect(await handle(id)).toMatchObject({ kind: "parked", reason: "handover_failed" });
+    expect(await expensesOf(actor)).toEqual([]);
+  });
+
+  it("a refused handover's note stands when Paperless calls late, and its fix works: set the owner, send it again, the note goes", async () => {
+    const { actor, username } = await claimant(undefined, "Courage");
+    const id = arrives(DUES, bill(), { type: null, ownedByDues: true });
+    await books.documentNotTaken(id, "handover_refused", actor.claimantId);
+    expect(await handle(id)).toMatchObject({ kind: "parked", reason: "handover_failed" });
+    expect(await problemOf(id)).toBe("handover_refused");
+    expect(await notTaken(id)).toMatchObject([
+      {
+        title: `Couldn't add Paperless document #${id}`,
+        text: `Dues sent it to Paperless for Courage, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to Courage, then ${RESEND} ${id}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
+      },
+    ]);
+    docs.set(id, { ...docs.get(id)!, ownerEmail: username, ownedByDues: false }); // the admin sets its owner in Paperless
+    expect(await handle(id)).toMatchObject({ kind: "logged" }); // the resend
+    expect(await notTaken(id)).toEqual([]);
+  });
+
+  it("no Paperless user with the person's email, or two: the note says so and its fix", async () => {
+    const { actor } = await claimant(undefined, "Courage");
+    const none = arrives(DUES, bill(), { ownedByDues: true });
+    const two = arrives(DUES, bill(), { ownedByDues: true });
+    await books.documentNotTaken(none, "handover_no_user", actor.claimantId);
+    await books.documentNotTaken(two, "handover_email_shared", actor.claimantId);
+    expect((await notTaken(none))[0]?.text).toBe(`No Paperless user has Courage's email, so Dues couldn't make it theirs there. Make one with that email, set it as this document's owner, then ${RESEND} ${none}.`);
+    expect((await notTaken(two))[0]?.text).toBe(`More than one Paperless user has Courage's email, so Dues couldn't tell which is theirs. Give each Paperless user their own email, set Courage's as this document's owner, then ${RESEND} ${two}.`);
   });
 });
 

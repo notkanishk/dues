@@ -1,0 +1,9 @@
+{
+  "count": 2,
+  "next": null,
+  "previous": null,
+  "results": [
+    { "id": 3, "username": "dues", "email": "", "first_name": "", "last_name": "", "is_staff": false, "is_active": true, "is_superuser": false, "groups": [], "user_permissions": [] },
+    { "id": 7, "username": "mickey", "email": "Mickey@Lab.example.org", "first_name": "Mickey", "last_name": "Mouse", "is_staff": false, "is_active": true, "is_superuser": false, "groups": [2], "user_permissions": [] }
+  ]
+}

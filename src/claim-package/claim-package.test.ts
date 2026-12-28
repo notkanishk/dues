@@ -76,7 +76,7 @@ const labelOf = async (actor: Actor, claimId: string) => {
 const paperlessWith = (gone = false): PackageDeps["paperless"] => ({
   async getDocument(id) {
     const newest = { checksum: sha256Of(fileOf(id)), version: id }; // no newer version
-    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12", newest } };
+    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, ownedByDues: false, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-11-12", newest } };
   },
   async download(id, kind) {
     if (kind !== "original") throw new Error("the mail carries originals");

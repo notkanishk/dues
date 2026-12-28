@@ -100,9 +100,10 @@ describe("the status", () => {
     expect(HW.plain(over.text)).toBe("The bills come to ₹100.00 more than you paid. If you paid the rest in another go, add a part. Else correct a bill or what you paid.");
   });
 
-  it("10: with the upload path absent, a payment waiting for its bill has no main button and its sentence ends Add the bill.", () => {
+  it("10: a payment waiting for its bill has Add the bill as its main button (owner P2 = A), its sentence ending Add the bill.", () => {
     const s = status(expense({ reason: { code: "bill_missing" }, paidOn: "2026-12-06", whatFor: "Soldering stations", amount: rs(6400) }));
-    expect(s.main).toBeNull();
+    expect(s.main).toEqual({ kind: "add" });
+    expect(status(expense({ reason: { code: "awaiting_goods" } })).main).toEqual({ kind: "add" });
     expect(HW.plain(s.text)).toBe("₹6,400.00 for Soldering stations, paid 17 days ago. Add the bill.");
     expect(s.tone).toBe("c-low"); // over 14 days
   });

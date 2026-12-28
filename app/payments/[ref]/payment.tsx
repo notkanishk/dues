@@ -12,9 +12,10 @@ import { Toast } from "@/app/_shared/toast";
 import { Defs, Err, Fig, failWords, Foot, G, hoverable, initials, key, Mark, useSheet } from "@/app/_home/home";
 import type { CloseChoice } from "@/src/books/core";
 import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
-import { act, moveTargets, partSources } from "./actions";
+import { act, addBill, moveTargets, partSources } from "./actions";
+import { checkBillFile } from "./bill-file";
 import type { MovePick, PartPick } from "./load";
-import type { PayCommand, PayResult } from "./act";
+import type { AddResult, PayCommand, PayResult } from "./act";
 import { amountText, type BillAsk, type BillRow, type CloseAsk, type More, type PartRow, type PaymentView, type RefundRow } from "./view";
 import { LookPlate } from "@/app/everyone/look";
 import * as EW from "@/app/everyone/words";
@@ -30,7 +31,8 @@ const send = async (ref: string, command: PayCommand, fingerprint?: string, k?: 
 const HEAD = "head";
 type Done = (r: Extract<PayResult, { state: "done" }>) => void;
 type Ask = { readonly at: string; readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly onDone: Done };
-type Held = { readonly title: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean; readonly short?: { readonly refundId: string; readonly amount: Money } | null };
+/** partial: done, but not all of it (Add the bill sent but not made theirs): the warning look. */
+type Held = { readonly title: string; readonly partial?: boolean; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean; readonly short?: { readonly refundId: string; readonly amount: Money } | null };
 type Open = "more" | "refund" | null;
 /** A bill row's open block: its More list, or one of its steps that asks something first. */
 type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" | "move" };
@@ -60,6 +62,9 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   const gone = (at: string) => answered.of === view && answered.at.includes(at);
   const answer = (at: string) => setAnswered((a) => ({ of: view, at: a.of === view ? [...a.at, at] : [at] }));
   const [busy, setBusy] = useState(false);
+  /** Add the bill: a picked file on its way to Paperless. */
+  const [sending, setSending] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<{ at: string; text: string } | null>(null);
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const [closing, setClosing] = useState<HTMLElement | null>(null);
@@ -199,6 +204,41 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
       land({ title: done, lines: r.lines, undo: r.undo, deleted: false });
       router.refresh();
     });
+
+  /** Add the bill (owner P2 = A): the picked file checked here as the action checks it, then sent; the result in the head. */
+  const addFile = async (file: File) => {
+    if (busy) return;
+    reset();
+    const kind = await checkBillFile(file);
+    if (kind === "too_big" || kind === "wrong_type") {
+      const words = kind === "too_big" ? W.ADD_BILL.tooBig : W.ADD_BILL.wrongType;
+      setError({ at: HEAD, text: words });
+      say(words);
+      return;
+    }
+    setBusy(true);
+    setSending(true);
+    say(W.ADD_BILL.sending);
+    const form = new FormData();
+    form.append("file", file);
+    let r: AddResult;
+    try {
+      r = await addBill(view.ref, form);
+    } catch {
+      r = { ok: false, said: failWords() };
+    }
+    setBusy(false);
+    setSending(false);
+    if (!r.ok) {
+      const words = r.said ?? failWords();
+      setError({ at: HEAD, text: words });
+      say(words);
+      return;
+    }
+    land({ title: r.yours ? W.ADD_BILL.action : W.ADD_BILL.notYoursTitle, partial: !r.yours, lines: r.lines, undo: null, deleted: false });
+    router.refresh();
+  };
+
   const doDelete = () =>
     run({ type: "DeleteExpense", expenseId: view.id }, W.DELETE.title, (r) => land({ title: W.DELETED, lines: r.lines, undo: r.undo, deleted: true }));
   const undo = (u: PayCommand, at: string = HEAD) =>
@@ -415,7 +455,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             {held ? (
               <>
                 <div className="hdr s1">
-                  <G n="ok" c="c-ok" />
+                  {held.partial ? <G n="low" c="c-low" /> : <G n="ok" c="c-ok" />}
                   <h2 className="hd">{held.title}</h2>
                 </div>
                 {held.lines.map((l, i) => (
@@ -476,6 +516,34 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                       <a className="btn acc" href={main.href}>
                         {W.MAIN.check}
                       </a>
+                    )}
+                    {main?.kind === "add" && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn acc"
+                          aria-disabled={busy || undefined}
+                          onClick={(e) => {
+                            if (busy) return;
+                            opener.current = e.currentTarget;
+                            picker.current?.click();
+                          }}
+                        >
+                          {W.ADD_BILL.action}
+                        </button>
+                        {/* the system picker: files, and the camera on a phone */}
+                        <input
+                          ref={picker}
+                          type="file"
+                          accept="application/pdf,image/*"
+                          hidden
+                          onChange={(e) => {
+                            const file = e.currentTarget.files?.[0];
+                            e.currentTarget.value = "";
+                            if (file) void addFile(file);
+                          }}
+                        />
+                      </>
                     )}
                     {main?.kind === "correct" && (
                       <button type="button" className="btn acc" onClick={(e) => setSheet(e.currentTarget)}>
@@ -543,6 +611,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
               ) : open === "refund" && main?.kind === "refund" ? (
                 <RefundBlock expected={main.amount} today={view.edit.today} busy={busy} onGo={(on, amount) => received(main.refundId, on, amount)} onCancel={close} />
               ) : null}
+              {sending && <p className="sen">{W.ADD_BILL.sending}</p>}
               {error?.at === HEAD && <Err text={error.text} />}
             </div>
           </div>

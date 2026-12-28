@@ -101,6 +101,8 @@ export type Main =
   | { readonly kind: "check"; readonly href: string }
   | { readonly kind: "partOf"; readonly href: string; readonly ref: string }
   | { readonly kind: "correct" }
+  /** Add the bill (owner P2 = A): the file picker, then Paperless. */
+  | { readonly kind: "add" }
   | { readonly kind: "refund"; readonly refundId: string; readonly amount: Money }
   | { readonly kind: "short"; readonly refundId: string; readonly amount: Money }
   | null;
@@ -221,10 +223,10 @@ export function paymentView(raw: Raw): PaymentView {
       if (r) return { glyph: "age", tone: "c-low", ...(look ? W.LOOK_STATUS.refund(r.amount, name) : W.STATUS.refund(r.amount, name)), main: { kind: "refund", refundId: r.id, amount: r.amount } };
     }
     if (reason === "awaiting_goods" || reason === "bill_missing") {
-      // Until "Add the bill" is built (owner question 5): Home's own words, and no main button.
+      // Home's own words, and Add the bill (owner P2 = A); a look adds nothing for another person.
       const waits = raw.home.waitingForInvoice.find((w) => w.expenseId === e.id)?.amount;
       const lead = HW.lead({ amount: waits?.paise ? waits : e.amount, whatFor: e.whatFor, payee: name });
-      return { glyph: "age", tone: late ? "c-low" : "c-i3", title: reason === "bill_missing" ? W.STATUS.needsBill : W.STATUS.notArrived, text: look ? W.LOOK_STATUS.waiting(waited) : HW.NEED.invoiceWaiting(lead, waited).text, main: null };
+      return { glyph: "age", tone: late ? "c-low" : "c-i3", title: reason === "bill_missing" ? W.STATUS.needsBill : W.STATUS.notArrived, text: look ? W.LOOK_STATUS.waiting(waited) : HW.NEED.invoiceWaiting(lead, waited).text, main: look ? null : { kind: "add" } };
     }
     if (reason === "ready_to_file") return done(look ? W.LOOK_STATUS.ready() : W.STATUS.ready());
     // waiting for money once any bill is on a sent claim; bills only on the next claim aren't sent yet

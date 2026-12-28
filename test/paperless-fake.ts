@@ -57,6 +57,7 @@ export const library: Record<string, Route> = {
   "GET /api/documents/101/": { fixture: "document-101" },
   "PATCH /api/documents/101/": { fixture: "document-101" },
   "GET /api/users/7/": { fixture: "user-7" },
+  "GET /api/profile/": { fixture: "profile" },
   "GET /api/tags/": list("tags-1-9"),
   "POST /api/tags/": { status: 201, fixture: "tag-created" },
   "GET /api/document_types/": list("document-types-3"),

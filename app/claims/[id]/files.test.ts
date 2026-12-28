@@ -50,7 +50,7 @@ const draft = async (actor: Actor, ...billIds: string[]) => {
 };
 const paperless = (gone = false): FilesDeps["paperless"] => ({
   async getDocument(id) {
-    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-12-12", newest: { checksum: sha256Of(fileOf(id)), version: id } } };
+    return gone ? { status: "not_found" } : { status: "ok", value: { id, owner: null, ownerEmail: null, ownedByDues: false, checksum: "0".repeat(64), mime: "application/pdf", text: "", type: null, tags: [], fields: {}, created: "2026-12-12", newest: { checksum: sha256Of(fileOf(id)), version: id } } };
   },
   async download(id) {
     return gone ? { status: "not_found" } : { status: "ok", value: fileOf(id) };
