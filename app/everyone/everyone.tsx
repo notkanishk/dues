@@ -6,7 +6,7 @@
 // on a bill several people hold, and "It's a different bill: add it" on the one document whose words ask for it.
 import { useRouter } from "next/navigation";
 import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { sayDifferentBill } from "@/app/admin/documents/actions";
+import { sayDifferentBill, sendAgain } from "@/app/admin/documents/actions";
 import { Also, Say } from "@/app/_shared/also";
 import { plainAll, type Line } from "@/app/_shared/words";
 import { Defs, Err, Foot, G, failWords, hoverable, initials } from "@/app/_home/home";
@@ -128,7 +128,13 @@ export function Everyone({ view, open }: { view: EveryoneView; open: readonly st
                           <G n="chev" c="chev" />
                         </summary>
                         {d.text && <p className="full">{d.text}</p>}
-                        {d.adding ? <p className="dif add">{W.ADDING}</p> : d.different !== null && <Different gen={gen} d={d} paperlessId={d.different} />}
+                        {d.adding ? (
+                          <p className="dif add">{W.ADDING}</p>
+                        ) : d.different !== null ? (
+                          <AskFirst gen={gen} d={d} label={W.DIFFERENT} go={(c) => sayDifferentBill(d.different!, c)} end={[[W.NOTHING]]} />
+                        ) : (
+                          d.resend !== null && <AskFirst gen={gen} d={d} label={W.SEND_AGAIN} quiet go={(c) => sendAgain(d.resend!, c)} end={[]} />
+                        )}
                       </details>
                     ))}
                   </div>
@@ -456,8 +462,12 @@ function Need({ n, rowKey, gen, tone = "c-low" }: { n: NeedRow; rowKey: string; 
   );
 }
 
-/** "It's a different bill: add it" on a document refused as a bill its owner already claimed: Books' own words, asked first. */
-function Different({ d, paperlessId, gen }: { d: Doc; paperlessId: number; gen: number }) {
+/**
+ * An admin's step on a document, asked first: Books' own words, then Go ahead, then what it did. "It's a different bill:
+ * add it" on a document refused as a bill its owner already claimed; "Send again" (28 Dec) where its note ends in sending
+ * it again (intake-resend's one path). A refusal says why where there are words for it.
+ */
+function AskFirst({ d, gen, label, quiet, go, end }: { d: Doc; gen: number; label: string; quiet?: true; go(confirm: boolean): Promise<{ ok: true; changes: readonly string[] } | { ok: false; said?: string }>; end: readonly Line[] }) {
   const page = useContext(PageCtx);
   const button = useRef<HTMLButtonElement>(null);
   const [changes, setChanges] = useState<readonly string[] | null>(null);
@@ -476,17 +486,18 @@ function Different({ d, paperlessId, gen }: { d: Doc; paperlessId: number; gen: 
     if (busy) return;
     setBusy(true);
     try {
-      const r = await sayDifferentBill(paperlessId, confirm);
+      const r = await go(confirm);
       if (!r.ok) {
+        const why = r.said ?? failWords();
         setChanges(null);
-        setRefused(failWords());
-        page.say(failWords());
+        setRefused(why);
+        page.say(why);
       } else if (!confirm) {
         setRefused(null);
         setChanges(r.changes);
         page.asking(key, true);
       } else {
-        const lines: Line[] = [...r.changes.map((t) => [t]), [W.NOTHING]];
+        const lines: Line[] = [...r.changes.map((t) => [t]), ...end];
         page.asking(key, false);
         setDone(lines);
         page.say(plainAll(lines));
@@ -503,8 +514,8 @@ function Different({ d, paperlessId, gen }: { d: Doc; paperlessId: number; gen: 
   return (
     <div className="dif" onKeyDown={(e) => e.key === "Escape" && changes && (e.preventDefault(), close())}>
       <div className="acts">
-        <button type="button" className="btn out" data-different ref={button} aria-expanded={changes !== null} onClick={() => (changes ? close() : void ask(false))}>
-          {W.DIFFERENT}
+        <button type="button" className={quiet ? "tbtn" : "btn out"} data-different={quiet ? undefined : true} ref={button} aria-expanded={changes !== null} onClick={() => (changes ? close() : void ask(false))}>
+          {label}
         </button>
       </div>
       {refused && <Err text={refused} />}

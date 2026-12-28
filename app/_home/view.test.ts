@@ -264,6 +264,12 @@ describe("Done for you", () => {
     expect([d!.title, d!.text.map(W.plain), d!.ok, d!.undo]).toEqual(["Different bills", ["Mickey said your bill B-40 and a bill of theirs are different bills. Dues stopped asking about them. If they are the same, tell an admin."], { type: "AcknowledgeNotice", billId: "b-3", pair: "p-1" }, null]);
   });
 
+  it("Move on a bill Dues added (MoveAttach): where it is now, for the picker; none on any other message, or with its payment unread", () => {
+    const expenses = new Map([["e-1", expense("e-1", "E-1")]]);
+    expect(homeView(raw([], { notices: [added("b-1"), sameFile], expenses })).done.map((d) => d.move)).toEqual([{ billId: "b-1", ref: "E-1" }, null]);
+    expect(homeView(raw([], { notices: [{ ...added("b-1"), expenseId: "e-404" } as NoticeRead] })).done[0]!.move).toBeNull();
+  });
+
   it("6: every Undo Home can offer is one of the six undo commands", () => {
     const view = homeView(raw([payback, mismatch], { notices: [added("b-1"), added("b-2"), sameFile] }));
     const undos = view.done.flatMap((d) => (d.undo ? [d.undo.type] : []));

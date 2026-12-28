@@ -21,6 +21,8 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {}, push:
 vi.mock("@/app/claims/[id]/actions", () => ({
   prepare: async (fundId: string, key: string) => (prepared.push({ fundId, key }), prepared.length === 1 ? { ok: false } : { ok: true, claimId: "c-7", said: "2 bills went on your next claim from Makerspace." }),
 }));
+const targets = { waiting: [{ id: "e-9", ref: "E-9", amount: { paise: 210_000, currency: "INR" }, payee: "Duckburg Components", whatFor: "Wire", paidOn: "2026-11-20" }], open: [] };
+vi.mock("@/app/payments/[ref]/actions", () => ({ moveTargets: async () => targets }));
 vi.mock("./actions", () => ({
   act: async (command: Record<string, unknown>, fingerprint?: string, key?: string) => {
     calls.push({ command, fingerprint, key });
@@ -105,6 +107,39 @@ describe("Done for you", () => {
   it("7: OK to all shows over three messages, not at three", async () => {
     expect(button(await mount(<Home view={homeView(raw([], [1, 2, 3].map(notice)))} />), W.OK_ALL)).toBeUndefined();
     expect(button(await mount(<Home view={homeView(raw([], [1, 2, 3, 4].map(notice)))} />), W.OK_ALL)).toBeDefined();
+  });
+});
+
+describe("Move on a bill Dues added", () => {
+  const added = { notice: "invoice_added", title: "Invoice added", expenseId: "e-1", billId: "b-1", amount: rs(2100), vendor: "Sample Tools", whatFor: "Solder", stillExpected: rs(2770), changed: [], onUndo: [], reference: "B-40" } as unknown as NoticeRead;
+  const withPayment = () => ({ ...raw([], [added]), expenses: new Map([["e-1", { id: "e-1", reference: "E-1", bills: [], fundId: "f-1" }]]) }) as unknown as Raw;
+  it("picks another open payment, previews the MoveAttach, and Go ahead lands its result, with no Undo", async () => {
+    const host = await mount(<Home view={homeView(withPayment())} />);
+    const move = button(host, W.DONE.MOVE)!;
+    expect(move.className).toBe("tbtn");
+    await click(move);
+    await run(async () => {}); // the picker's list arrives
+    expect(host.textContent).toContain("Which payment is it for?");
+    expect(document.activeElement?.textContent).toContain("E-9");
+    answer = preview([["The ₹2,100.00 bill moves from E-1 to E-9."]]);
+    await click(document.activeElement as HTMLElement);
+    expect(calls[0]!.command).toEqual({ type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
+    expect(host.textContent).not.toContain("Which payment is it for?");
+    expect(document.activeElement?.textContent).toBe(W.GO_AHEAD);
+    answer = { ok: true, state: "done", lines: [["The ₹2,100.00 bill moved from E-1 to E-9."], ["To move it back, use Move bill on ", { m: "E-9" }, "."]], undo: null };
+    await click(button(host, W.GO_AHEAD)!);
+    expect(calls[1]).toMatchObject({ command: { type: "MoveAttach" }, fingerprint: "fp-1" });
+    expect(host.textContent).toContain("The ₹2,100.00 bill moved from E-1 to E-9.");
+    expect(host.textContent).toContain("To move it back, use Move bill on E-9.");
+    expect(button(host, W.UNDO)).toBeUndefined(); // Move has no Undo (round 2)
+  });
+  it("Esc closes the picker and gives focus back to Move", async () => {
+    const host = await mount(<Home view={homeView(withPayment())} />);
+    await click(button(host, W.DONE.MOVE)!);
+    await run(async () => {});
+    await run(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(host.textContent).not.toContain("Which payment is it for?");
+    expect(document.activeElement).toBe(button(host, W.DONE.MOVE));
   });
 });
 

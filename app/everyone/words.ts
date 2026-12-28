@@ -122,6 +122,8 @@ export const CHOOSE = {
 
 // ---- It's a different bill: add it (row 16; Books' own words) ----
 export const DIFFERENT = "It's a different bill: add it";
+/** An admin's quiet step on a document whose note ends in sending it again (28 Dec): what intake-resend does. */
+export const SEND_AGAIN = "Send again";
 /** Once an admin said so, until Dues takes the document in (new words, pending the owner's yes). */
 export const ADDING = `Dues is adding it. ${NOTHING}`;
 

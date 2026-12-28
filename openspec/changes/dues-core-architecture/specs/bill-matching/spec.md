@@ -202,6 +202,12 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 - **WHEN** the Claimant moves the ₹2,100.00 invoice to E-13, a ₹1,500.00 shop Expense
 - **THEN** it is an extra Bill on E-13, Dues says E-13's Bills now exceed its Payment by ₹2,100.00, E-13 shows a Mismatch, and its Bills still file, each at its own amount
 
+#### Scenario: Move has no Undo
+- **WHEN** the Claimant moves the ₹2,100.00 invoice to E-12 (round 2, 28 Dec 2026)
+- **THEN** before Go ahead Dues names the bill by its own amount ("The ₹2,100.00 bill moves from E-11 to E-12.") and says "There's no Undo for this.", since moving it back is no exact reverse
+- **AND** the result ends "To move it back, use Move bill on E-12." and offers no Undo
+- **AND** where it lands on an entry on a Draft Claim, which keeps the entry's own amount, Dues also says "The bill on E-12 waits for you to check it."
+
 #### Scenario: Undo after confirming
 - **WHEN** the Claimant has confirmed the Bill's total, or it is on a submitted Claim
 - **THEN** Undo and Move are refused and the message is no longer shown

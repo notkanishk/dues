@@ -342,7 +342,7 @@ export const ASK = {
     done: "Same bill",
     /** "Different" (duplicate-guard "Resolving a warning"): remembered for good, so no Undo, and the preview says so. */
     different: "Different bills",
-    differentLine: "Dues won't ask about these two again. There's no Undo for this.",
+    differentLine: `Dues won't ask about these two again. ${HW.NO_UNDO}`,
     differentDone: "You said these are different bills. Dues won't ask about them again.",
     /** Their bill was claimed since the page asked (r2 4): an admin's step now (P5a). */
     claimedNow: `The other bill was claimed just now, so Dues can't take Different bills here. ${HW.ASK_ADMIN_DIFFERENT}`,

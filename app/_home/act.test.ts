@@ -404,3 +404,69 @@ describe("Same payment twice? on a payment paid in 2 goes", () => {
   });
 });
 
+
+// Move on the "invoice added" notice (bill-matching "after an automatic attach"; brief 28 Dec home gaps): the engine's
+// MoveAttach through Home's one action. Mickey's Sample Tools order waits for ₹4,870.00; a ₹2,100.00 invoice attached to it.
+describe("Move on the invoice-added notice", () => {
+  const rs = (paise: number) => ({ paise, currency: "INR" as const });
+  const refOf = async (id: string) => (await db.select({ r: expenses.reference }).from(expenses).where(eq(expenses.id, id)))[0]!.r;
+  const attached = async () => {
+    const mickey = await named("Mickey");
+    const order = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rs(487_000), paidOn: "2026-11-19", payee: "Sample Tools", whatFor: "Solder" })).events[0] as { expenseId: string };
+    const read = { type: "bill" as const, total: rs(210_000), billDate: "2026-11-21", vendor: "Sample Tools", platform: null, orderRef: "ORD-88", expenseId: null };
+    const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read, billKind: "invoice", billNo: `SI-${randomInt(10 ** 6)}` }));
+    const billId = (r.events.findLast((x) => x.type === "BillAdded" || x.type === "BillDocumentAttached") as { billId: string }).billId;
+    const wire = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(210_000), paidOn: "2026-11-20", payee: "Duckburg Components", whatFor: "Wire" })).events[0] as { expenseId: string };
+    return { mickey, billId, from: order.expenseId, to: wire.expenseId, fromRef: await refOf(order.expenseId), toRef: await refOf(wire.expenseId) };
+  };
+  const waiting = async (actor: Actor, id: string) => {
+    const r = await books.expense(actor, id);
+    if (!r.ok) throw new Error("expected the payment");
+    return r.expense.bills.map((b) => [b.amount?.paise ?? null, b.status]);
+  };
+
+  it("previews the move, what else changes and that it has no Undo; then says it in the past tense with how to move it back", async () => {
+    const { mickey, billId, from, to, fromRef, toRef } = await attached();
+    const move = { type: "MoveAttach", billId, toExpenseId: to };
+    const p = await act(books, mickey, move);
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moves from ${fromRef} to ${toRef}.`, `${fromRef} waits for ₹2,100.00 more.`, `${toRef} gets order number ORD-88.`, "There's no Undo for this."]);
+    expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]); // the preview changed nothing
+    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, `To move it back, use Move bill on ${toRef}.`]);
+    expect(await waiting(mickey, from)).toEqual([[487_000, "expected"]]);
+    // MoveBill back is no exact reverse (the other payment kept with no bill, the auto-attach record lost): no Undo
+    expect(done.undo).toBeNull();
+  });
+
+  it("onto a ₹1,000.00 entry on a Draft Claim: names the bill by its own ₹2,100.00, and says it waits for checking", async () => {
+    const { mickey, billId, fromRef } = await attached();
+    const [e, b] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "shop", amount: rs(100_000), paidOn: "2026-11-20", whatFor: "Soldering tips", payee: "Gizmo Parts Bazaar" })).events;
+    if (e?.type !== "ExpenseLogged" || b?.type !== "BillAdded") throw new Error("expected an entry");
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [b.billId] }));
+    const ref = await refOf(e.expenseId);
+    const move = { type: "MoveAttach", billId, toExpenseId: e.expenseId };
+    const p = await act(books, mickey, move);
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines.map(W.plain)).toEqual(expect.arrayContaining([`The ₹2,100.00 bill moves from ${fromRef} to ${ref}.`, `The bill on ${ref} waits for you to check it.`]));
+    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toEqual(expect.arrayContaining([`The ₹2,100.00 bill moved from ${fromRef} to ${ref}.`, `The bill on ${ref} waits for you to check it.`]));
+  });
+
+  it("over what the other payment was: says by how much its bills now exceed it", async () => {
+    const { mickey, billId } = await attached();
+    const small = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(150_000), paidOn: "2026-11-20", payee: "Duckburg Components", whatFor: "Wire" })).events[0] as { expenseId: string };
+    const ref = await refOf(small.expenseId);
+    const p = await act(books, mickey, { type: "MoveAttach", billId, toExpenseId: small.expenseId });
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines.map(W.plain)).toContain(`The bills on ${ref} come to ₹2,100.00 more than you paid.`);
+  });
+
+  it("a payment the engine won't move it to is refused in its words, and nothing changes", async () => {
+    const { mickey, billId, from } = await attached();
+    expect(await act(books, mickey, { type: "MoveAttach", billId, toExpenseId: from })).toEqual({ ok: false, said: "That payment can't take this bill now. Pick another one." });
+    expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]);
+  });
+});

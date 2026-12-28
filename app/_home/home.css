@@ -219,6 +219,18 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .acts > .tbtn:first-child { margin-left: -6px; } /* a lone text button (Withdraw, a result's Undo) starts on the text column */
 .home .also { position: relative; z-index: 1; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .home .also li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
+.home .also .q { font: 400 14px/1.5 var(--f-t); color: var(--ink); margin-bottom: 4px; text-wrap: balance; }
+/* Move to another payment (owner H2; Home's Move on an added bill too): each payment a row on the bill row's own columns, its amount on the plate's decimal column */
+.home .mv:focus { outline: 0; } /* held only until its first row takes focus */
+.home .mv .lbl { margin: 12px 0 2px; }
+.home .mvl li + li { border-top: 1px solid var(--divider); }
+.home .mvl button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; width: 100%; min-height: 44px; padding: 10px 0; text-align: left; color: var(--ink); border-radius: 8px; }
+.home .mvl .l1 { font: 500 14px/1.35 var(--f-t); overflow-wrap: anywhere; }
+.home .mvl .a { font: 600 14px/1.35 var(--f-t); text-align: right; font-variant-numeric: lining-nums tabular-nums; }
+.home .mvl .fine { grid-column: 1 / -1; margin-top: 2px; }
+.home .mvl button:hover .l1 { text-decoration: underline; text-underline-offset: 3px; }
+.home .mvl button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.home .mv > .tbtn { min-height: 44px; margin-left: -6px; padding: 0 6px; white-space: nowrap; }
 .home .dn .acts { gap: 0 4px; }
 .home .nr.all { grid-template-columns: 1fr auto; align-items: center; }
 .home .nr.gone > * { visibility: hidden; }

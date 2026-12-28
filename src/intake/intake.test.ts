@@ -1414,7 +1414,7 @@ describe("Intake: a file too big to read (22 Dec 2026)", () => {
     expect(await notTaken(id)).toEqual([
       expect.objectContaining({
         title: `Couldn't add Paperless document #${id}`,
-        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js ${id}. This note goes once Dues adds it.`,
+        text: `Its file is over 50 MB, the most Dues reads, so Dues didn't read it. Dexter adds a smaller copy (a lighter scan or photo) to this same document in Paperless as a new version; if Dues hasn't added it within a few minutes, choose Send again. This note goes once Dues adds it.`,
       }),
     ]);
   });
@@ -1440,7 +1440,7 @@ describe("Intake: a file too big to read, replaced (22 Dec 2026)", () => {
 describe("Intake: a bill added from Dues, being handed to its person (owner P2 = A, 28 Dec 2026)", () => {
   const DUES = "dues-service@lab.example.org"; // Dues' own Paperless account
   const bill = () => read({ kind: "tax_invoice", vendor_name: "Acme Hardware", grand_total: "₹413.00", bill_number: `AC-${randomUUID().slice(0, 6)}`, bill_date: "9 Dec 2026" });
-  const RESEND = "whoever runs the Dues server sends it again with: docker compose --env-file .image.env exec worker bun intake-resend.js";
+  const RESEND = "choose Send again";
 
   it("the race: Paperless calls while Dues still owns it (not handed over yet); the take once it is the person's clears that note", async () => {
     const { actor, username } = await claimant();
@@ -1470,7 +1470,7 @@ describe("Intake: a bill added from Dues, being handed to its person (owner P2 =
     expect(await notTaken(id)).toMatchObject([
       {
         title: `Couldn't add Paperless document #${id}`,
-        text: `Dues sent it to Paperless for Courage, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to Courage, then ${RESEND} ${id}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
+        text: `Dues sent it to Paperless for Courage, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to Courage, then ${RESEND}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
       },
     ]);
     docs.set(id, { ...docs.get(id)!, ownerEmail: username, ownedByDues: false }); // the admin sets its owner in Paperless
@@ -1484,8 +1484,8 @@ describe("Intake: a bill added from Dues, being handed to its person (owner P2 =
     const two = arrives(DUES, bill(), { ownedByDues: true });
     await books.documentNotTaken(none, "handover_no_user", actor.claimantId);
     await books.documentNotTaken(two, "handover_email_shared", actor.claimantId);
-    expect((await notTaken(none))[0]?.text).toBe(`No Paperless user has Courage's email, so Dues couldn't make it theirs there. Make one with that email, set it as this document's owner, then ${RESEND} ${none}.`);
-    expect((await notTaken(two))[0]?.text).toBe(`More than one Paperless user has Courage's email, so Dues couldn't tell which is theirs. Give each Paperless user their own email, set Courage's as this document's owner, then ${RESEND} ${two}.`);
+    expect((await notTaken(none))[0]?.text).toBe(`No Paperless user has Courage's email, so Dues couldn't make it theirs there. Make one with that email, set it as this document's owner, then ${RESEND}.`);
+    expect((await notTaken(two))[0]?.text).toBe(`More than one Paperless user has Courage's email, so Dues couldn't tell which is theirs. Give each Paperless user their own email, set Courage's as this document's owner, then ${RESEND}.`);
   });
 });
 

@@ -10,10 +10,15 @@ import { everyoneView, type Raw } from "./view";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
-const calls: { choose: unknown[][]; different: unknown[][] } = { choose: [], different: [] };
+const calls: { choose: unknown[][]; different: unknown[][]; again: unknown[][] } = { choose: [], different: [], again: [] };
+const againAnswer: { refused: boolean } = { refused: false };
 const answers: { choose: (billId: string, fp?: string) => unknown } = { choose: () => ({ ok: false, line: ["That didn't go through. Nothing changed. Try again."] }) };
 vi.mock("./actions", () => ({ chooseWhoClaims: async (...a: [string, string?]) => (calls.choose.push(a.filter((x) => x !== undefined)), answers.choose(...a)) }));
 vi.mock("@/app/admin/documents/actions", () => ({
+  sendAgain: async (id: number, confirm: boolean) => (
+    calls.again.push([id, confirm]),
+    againAnswer.refused ? { ok: false, reason: "refused", said: `Paperless document #${id} is already in Dues, so nothing was sent.` } : { ok: true, changes: confirm ? [`Paperless document #${id} is sent to Dues again.`, "This note goes once Dues adds it."] : [`Dues reads Paperless document #${id} again.`] }
+  ),
   sayDifferentBill: async (id: number, confirm: boolean) => (calls.different.push([id, confirm]), { ok: true, action: "It's a different bill: add it", changes: confirm ? ["Dues took it back in.", "Your name was kept with it."] : ["Dues adds it.", "Dee Dee is told."] }),
 }));
 
@@ -261,6 +266,36 @@ describe("the Everyone page", () => {
       const host2 = await mount([], { ...vNo, nobody: vNo.nobody.map((d) => ({ ...d, different: null })) });
       expect(host2.querySelector("[data-different]")).toBeNull();
       expect(host2.querySelector(".nd .dif")).toBeNull();
+    });
+  });
+
+  describe("Send again (28 Dec)", () => {
+    const stuck = { rule: "document_not_taken", title: "Couldn't add Paperless document #52", text: "Dues couldn't reach Paperless.", paperlessId: 52, since: null, claimedBefore: false, adding: false, resend: true, claimantId: null } as unknown as Raw["read"]["nobody"][number];
+    const page = () => everyoneView({ name: "Daisy Duck", today: "2026-12-25", zone: "Asia/Kolkata", read: { people: [], nobody: [stuck], funds: [] } });
+    const click = (el: Element) => run(async () => void (el as HTMLElement).click());
+    const again = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>(".nd button")].find((b) => b.textContent === "Send again")!;
+
+    it("a quiet button that asks first (nothing sent), then sends, saying what happened and the next step", async () => {
+      calls.again.length = 0;
+      againAnswer.refused = false;
+      const host = await mount([], page());
+      const b = again(host);
+      expect(b.className).toBe("tbtn");
+      await click(b);
+      expect(calls.again).toEqual([[52, false]]);
+      expect([...host.querySelectorAll(".nd .also li")].map((l) => l.textContent)).toEqual(["Dues reads Paperless document #52 again."]);
+      await click(host.querySelector(".nd [data-go]")!);
+      expect(calls.again).toEqual([[52, false], [52, true]]);
+      expect(host.querySelector(".nd .nr.res")!.textContent).toBe("Paperless document #52 is sent to Dues again.This note goes once Dues adds it.");
+    });
+
+    it("refused: the words why, and nothing asked", async () => {
+      againAnswer.refused = true;
+      const host = await mount([], page());
+      await click(again(host));
+      expect(host.querySelector(".nd .also")).toBeNull();
+      expect(host.querySelector(".nd")!.textContent).toContain("Paperless document #52 is already in Dues, so nothing was sent.");
+      againAnswer.refused = false;
     });
   });
 });

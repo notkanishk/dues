@@ -93,15 +93,17 @@ export async function whyNotTaken(boss: Pick<PgBoss, "findJobs">, paperlessId: n
 export const documentNumber = (text: string | undefined) => (text && /^\s*\d+\s*$/.test(text) && Number(text) > 0 && Number.isSafeInteger(Number(text)) ? Number(text) : null);
 
 /**
- * intake-resend (scripts/intake-resend.ts; books.ts RESEND_COMMAND): a document an admin's item says Dues could not take
+ * intake-resend (scripts/intake-resend.ts; books.ts RESEND_COMMAND) and an admin's Send again (Everyone): a document an admin's item says Dues could not take
  * is sent to Intake again once its cause is fixed, as paperless's webhook sent it (the backup once Document Updated calls
  * too, owner P4). Only a
  * document Dues has a note on, and not one taken since; a job already waiting for it is not doubled (sendIntake's key).
  */
-export async function resendIntake(books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, paperlessId: number) {
+export async function resendIntake(books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, paperlessId: number, { dryRun = false } = {}) {
   const doc = `Paperless document #${paperlessId}`;
-  if (await books.documentTaken(paperlessId)) return { sent: false, message: `${doc} is already in Dues, so nothing was sent.` };
+  if (await books.documentTaken(paperlessId)) return { sent: false, taken: true as const, message: `${doc} is already in Dues, so nothing was sent.` };
   if ((await books.documentProblem(paperlessId)) === null) return { sent: false, message: `Dues has no note on ${doc}, so nothing was sent. Check the number: it is the one in the admin's item.` };
+  // An admin's Send again asks first (dryRun): the same checks, nothing sent, and what sending does
+  if (dryRun) return { sent: false, would: true as const, message: `Dues reads ${doc} again and tries to add it. If what its note says isn't fixed yet, it stops the same way.` };
   if ((await sendIntake(boss, paperlessId)) === null) return { sent: false, message: `${doc} is already being added, so nothing more was sent.` };
   return { sent: true, message: `${doc} is sent to Dues again; the worker adds it shortly.` };
 }

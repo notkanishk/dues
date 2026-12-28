@@ -223,4 +223,10 @@ describe("the admin's two jobs (slice 3)", () => {
     // Books' sentence tells the admin to choose the button; once said, the button is gone, so the sentence goes too.
     expect(v.nobody.map((d) => d.text)).toEqual(["…", "…", null]);
   });
+
+  it("Send again (28 Dec): on a document whose note ends in sending it again, by its number; never while Dues is adding it", () => {
+    const doc = (paperlessId: number, resend: boolean, adding = false) => ({ rule: "document_not_taken", title: `Couldn't add Paperless document #${paperlessId}`, text: "…", paperlessId, since: null, claimedBefore: adding, adding, resend, claimantId: null });
+    const v = everyoneView(raw([mickey], [doc(51, true), doc(52, false), doc(53, true, true), { rule: "reader_signed_out", title: "Bill reader signed out", text: "…", claimantId: null }] as Read["nobody"]));
+    expect(v.nobody.map((d) => d.resend)).toEqual([null, 51, null, null]);
+  });
 });
