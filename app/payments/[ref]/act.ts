@@ -209,6 +209,10 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         return [W.PART2.sharedReturned(refs.bill(e.billId), past)];
       case "MarkedAsPayback":
         return [W.ASK.payback.marked(refs.expense(e.expenseId), past)];
+      case "BillMoved":
+        // a move back here is Undo itself, said by its own result line
+        if (command.type === "MoveBill" && command.toExpenseId === mine.id) return [];
+        break;
       case "ExpenseLogged":
         if (command.type === "DetachBill") return [W.PART2.ownPayment(refs.bill(command.billId), made ? refs.expense(made.expenseId) : null, past)];
         break;
@@ -266,6 +270,10 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   const after: Finish = {
     ref,
     here: e.id,
+    bill: async (billId) => {
+      const now = await books.expense(actor, own.id);
+      return (now.ok && now.expense.bills.find((b) => b.id === billId)?.reference) || null;
+    },
     by: e.vendor ?? e.payee,
     expected: refund?.amount ?? null,
     refund: refund ?? null,
@@ -336,6 +344,8 @@ type Finish = {
   readonly ref: string;
   /** This payment's id. */
   readonly here: string;
+  /** A bill's number, read after the change. */
+  readonly bill: (billId: string) => Promise<string | null>;
   readonly by: string | null;
   readonly expected: Money | null;
   readonly refund: ExpenseRead["refunds"][number] | null;
@@ -425,7 +435,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines: await row([W.UNDONE], ...past), undo: null };
     case "MoveBill": {
       // a move back here is the Undo of a move away (owner H2)
-      if (command.toExpenseId === f.here) return { ok: true, state: "done", lines: [run([W.UNDONE], ...past)], undo: null };
+      if (command.toExpenseId === f.here) return { ok: true, state: "done", lines: [run([W.UNDONE], W.MOVE.back((await f.bill(command.billId)) ?? "The bill", f.ref), ...past)], undo: null };
       const u: PayUndo = { type: "MoveBill", billId: command.billId, toExpenseId: f.here };
       return { ok: true, state: "done", lines: [...past, await then(past)], undo: (await f.undoable(u)) ? u : null };
     }

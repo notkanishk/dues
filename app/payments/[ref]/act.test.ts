@@ -1186,9 +1186,11 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     expect((await state(mickey, there.id)).bills.some((b) => b.id === here.billId)).toBe(true);
     // Undo from this page, where the bill is no longer: back exactly
     if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
+    // the move back is the Undo itself: nothing else to list, so it runs at once
+    expect(await act(mickey, here.ref, done.undo)).toMatchObject({ ok: true, state: "preview", lines: [] });
     const back = await run(mickey, here.ref, done.undo);
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
-    expect(said(back)[0]).toMatch(/^Undone\./);
+    expect(said(back)).toEqual([`Undone. ${here.billRef} is back on ${here.ref}.`]);
     expect(await state(mickey, here.id)).toEqual(was);
     expect(await state(mickey, there.id)).toEqual(wasThere);
   });

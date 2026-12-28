@@ -207,6 +207,8 @@ export const MOVE = {
   loading: "Finding your payments…",
   paid: (on: string) => `Paid ${short(on)}`,
   done: "Bill moved",
+  /** Its Undo: the bill back where it was. */
+  back: (bill: string, ref: string): Line => [refPart(bill), " is back on ", refPart(ref), "."],
   refundStays: `Money came back on this bill, so it stays with this payment. ${NOTHING}`,
   cant: "That payment can't take this bill now. Pick another one.",
 };
