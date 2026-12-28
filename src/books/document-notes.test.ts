@@ -3,13 +3,19 @@
 // true now, with a remedy a person can carry out. That no item carries a raw code is proved once, through items(), in
 // src/intake/intake.test.ts.
 import { describe, expect, it } from "vitest";
-import { documentNote, NAMED_NOT_MINE, RESEND_COMMAND, WHOEVER_RUNS_DUES } from "@/src/books/books";
+import { documentNote, NAMED_NOT_MINE, RESEND_COMMAND, resends, WHOEVER_RUNS_DUES } from "@/src/books/books";
 
 const note = (reason: string, heldBy?: { reference: string; released: boolean }) => documentNote({ paperlessId: 12, reason, heldBy: heldBy ?? null });
 const COULDNT = "Couldn't add Paperless document #12";
 const resend = `${WHOEVER_RUNS_DUES} sends it again with: ${RESEND_COMMAND} 12`;
 
 describe("documentNote: an admin's words for a document Dues could not take", () => {
+  it("Send again (28 Dec) is offered on exactly the notes whose words end in sending it again", () => {
+    const reasons = ["signed_out", "queued", NAMED_NOT_MINE, "same_file", "no_owner", "owner_no_email", "unknown_owner", "owner_email_shared", "not_found", "too_big", "paperless_unavailable", "failed", "validation: amount", "validation: total", "handover_refused", "handover_no_user", "handover_email_shared", "handover_failed", "blocked_duplicate: ledger", "blocked_duplicate: on_claim", "blocked_duplicate: shared", "blocked_duplicate: picked", "something new"];
+    expect(reasons.filter(resends)).toEqual(reasons.filter((r) => note(r).text.includes(`${RESEND_COMMAND} 12`)));
+    expect(reasons.filter(resends)).toHaveLength(14);
+  });
+
   it("the resend command is the one an operator types on the host (deploy/README.md)", () => {
     expect(WHOEVER_RUNS_DUES).toBe("whoever runs the Dues server");
     expect(RESEND_COMMAND).toBe("docker compose --env-file .image.env exec worker bun intake-resend.js");

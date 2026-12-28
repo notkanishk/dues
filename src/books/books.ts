@@ -1464,6 +1464,9 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" 
   "blocked_duplicate: picked": () => `Dues didn't add it: an admin chose another person to claim this bill, so it isn't claimed here. Nothing to do.`,
 };
 
+/** Whether a note's words end in sending the document again (an admin's Send again, the resend command): a near-certain duplicate's never. */
+export const resends = (reason: string) => Object.hasOwn(DOCUMENT_WORDS, reason) && !reason.startsWith("blocked_duplicate:");
+
 /** "bill B-12 (₹640.00)": a bill as the words name it, its amount after it when it has one (WORDS-22dec rules 1, 5). */
 const MAX_MB = MAX_BYTES / 1024 / 1024;
 const billWords = (reference: string, amount: Money | null) => (amount ? `bill ${reference} (${formatRupees(amount)})` : `bill ${reference}`);
@@ -2353,6 +2356,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
         // adding: an admin said so, and it stays listed until Intake takes it in (the page offers no second say-so)
         claimedBefore: p.reason === CLAIMED_BEFORE,
         adding: p.reason === CLAIMED_BEFORE && p.differentBy !== null,
+        resend: resends(p.reason),
         claimantId: null,
       }));
     const reader = signedOut ? [{ rule: "reader_signed_out" as const, ...READER_SIGNED_OUT, claimantId: null }] : [];

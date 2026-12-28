@@ -74,6 +74,8 @@ docker compose --env-file .image.env exec worker bun intake-resend.js <N>
 
 It sends only a document Dues has a note on and has not taken since, and never doubles a job already waiting for it; it says which, and exits 0 only when it sent. The worker then takes the document in as a new one.
 
+An admin can do the same from the item on the Everyone view: "Send again" asks first, then sends through the same function, refused alike.
+
 ### The Paperless workflow change for "document updated" (owner P4, 22 Dec 2026)
 
 One change, in Paperless, by whoever runs it (a Paperless admin), once this build is on prod. Back up the workflow first (Workflows → the Dues workflow → note its triggers, action and body, or export it).

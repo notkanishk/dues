@@ -1,7 +1,7 @@
 // Home as data: Books' reads in, the page's rows out (pure, so order, words and which actions exist are tested without a
 // database). Only "own" reads come in (Q12: Home never widens, an admin's included).
 import type { createBooks } from "@/src/books/books";
-import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink, WithdrawPaybackOffer } from "@/src/books/core";
+import type { AcknowledgeNotice, AnswerPaybackLink, AnswerSamePayment, ConfirmMatch, CorrectExpense, LogExpense, LogNoBillEntry, MoveAttach, MoveBill, OfferPaybackLink, UndoAttach, UndoKeepWhich, UndoPaybackLink, WithdrawPaybackOffer } from "@/src/books/core";
 import { minus, type Money, sum } from "@/src/money/money";
 import { fileNow, readyFigures, toCheckBills } from "@/src/books/reminders";
 import type { Parts } from "./tube";
@@ -19,7 +19,7 @@ export type ClaimRead = { readonly id: string; readonly label: string; readonly 
 export type PromptRead = Omit<Ok<ReturnType<Books["prompt"]>>, "ok">;
 
 /** The only commands Home sends (the server action checks every one again). */
-export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch | MoveBill | OfferPaybackLink | WithdrawPaybackOffer | CorrectExpense | AcknowledgeNotice | UndoAttach | UndoPaybackLink | UndoKeepWhich | LogExpense | LogNoBillEntry;
+export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch | MoveAttach | MoveBill | OfferPaybackLink | WithdrawPaybackOffer | CorrectExpense | AcknowledgeNotice | UndoAttach | UndoPaybackLink | UndoKeepWhich | LogExpense | LogNoBillEntry;
 /** The six commands that undo (facts 4). Home offers Undo through these, it reaches three of them, and through OfferPaybackLink, a withdrawn offer's Undo. */
 export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "UndoPaybackLink", "UndoKeepWhich", "UndoDeleteExpense", "UndoAttach"] as const;
 
@@ -32,7 +32,7 @@ export const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2
 export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
 /** A Needs-you row. href: the page it opens: bill review (Check N bills), or the payment's page for the rows it answers (payment spec, "Home rows that open this page"). */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
-export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null };
+export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null; readonly move: { readonly billId: string; readonly ref: string } | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
 export type WaitRow = { readonly key: string; readonly href?: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
@@ -230,31 +230,37 @@ export function homeView(raw: Raw): HomeView {
     .sort((a, b) => GROUP_ORDER[a.r.group] - GROUP_ORDER[b.r.group] || (a.r.group === "late" ? b.r.days - a.r.days : 0) || a.n - b.n)
     .map(({ r: { days: _d, ...r } }) => r);
 
+  // Move (MoveAttach) shows where Undo does (the notice stands only while attachRefusal allows both); the picker lists
+  // the payment's others by its reference, and the engine decides on the one picked.
+  const movable = (expenseId: string, billId: string) => {
+    const r = ex(expenseId)?.reference;
+    return r ? { billId, ref: r } : null;
+  };
   const done = raw.notices.map((n): DoneRow => {
     const ok: AcknowledgeNotice =
       n.notice === "same_file" ? { type: "AcknowledgeNotice", billId: n.billId, paperlessId: n.paperlessId } : n.notice === "said_different" ? { type: "AcknowledgeNotice", billId: n.billId, pair: n.pair } : { type: "AcknowledgeNotice", billId: n.billId };
     const key = `${n.notice}:${n.billId}:${"paperlessId" in n ? n.paperlessId : "pair" in n ? n.pair : ""}`;
     switch (n.notice) {
       case "invoice_added":
-        return { key, title: null, text: [W.DONE.billAdded(n.amount, n.vendor, n.whatFor, n.stillExpected), ...n.changed.map((c) => W.DONE.changed(c.amount, c.change, c.billIs === "claimed_without_bill"))], ok, undo: { type: "UndoAttach", billId: n.billId } };
+        return { key, title: null, text: [W.DONE.billAdded(n.amount, n.vendor, n.whatFor, n.stillExpected), ...n.changed.map((c) => W.DONE.changed(c.amount, c.change, c.billIs === "claimed_without_bill"))], ok, undo: { type: "UndoAttach", billId: n.billId }, move: movable(n.expenseId, n.billId) };
       case "same_file": {
         const w = W.DONE.sameFile(n.reference);
-        return { key, title: w.title, text: [w.text], ok, undo: null };
+        return { key, title: w.title, text: [w.text], ok, undo: null, move: null };
       }
       case "different_bill":
       case "said_different":
-        return { key, title: n.title, text: [[n.text]], ok, undo: null };
+        return { key, title: n.title, text: [[n.text]], ok, undo: null, move: null };
       case "picked_you": {
         const w = W.DONE.pickedYou(n.pickedBy, n.reference, ("shareCleared" in n && n.shareCleared) || null, ex(n.expenseId)?.bills.find((b) => b.id === n.billId)?.amount ?? null);
-        return { key, title: w.title, text: [w.text], ok, undo: null };
+        return { key, title: w.title, text: [w.text], ok, undo: null, move: null };
       }
       case "picked_other": {
         const w = W.DONE.pickedOther(n.claimedBy, n.reference, "takenOffDraft" in n && !!n.takenOffDraft);
-        return { key, title: w.title, text: [w.text], ok, undo: null };
+        return { key, title: w.title, text: [w.text], ok, undo: null, move: null };
       }
       case "pick_ended": {
         const w = W.DONE.pickEnded(n.reference);
-        return { key, title: w.title, text: [w.text], ok, undo: null };
+        return { key, title: w.title, text: [w.text], ok, undo: null, move: null };
       }
     }
   });

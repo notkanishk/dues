@@ -26,6 +26,7 @@ The system SHALL receive a webhook from paperless-ngx for every added or updated
 - **WHEN** the cause of a document Dues could not take is fixed, and whoever runs the Dues server runs `intake-resend <N>` in the worker (deploy/README.md), the backup once Paperless also calls on "Document Updated"
 - **THEN** the document is sent to Intake again as a new one, and its sentence names that command
 - **AND** a document Dues has no note on, or has taken since, is refused plainly and nothing is sent; a job already waiting for it is not doubled
+- **AND** an admin can do the same from the item with a quiet "Send again" (28 Dec 2026), on every note whose sentence ends in sending it again (never a near-certain duplicate's): it says first what sending does, sends only after Go ahead, then says what happened and the next step; it and the command are one path, refused alike; anyone not an admin by session is refused
 
 #### Scenario: Fixed in Paperless
 - **WHEN** a document Dues could not take is changed in Paperless (its owner set, say), and Paperless calls again

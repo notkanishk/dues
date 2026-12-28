@@ -10,6 +10,9 @@ import { BILL_LIMIT } from "@/src/review/state";
 import { Also, Say } from "../_shared/also";
 import { handOff, takeHandOff, Toast } from "../_shared/toast";
 import { prepare } from "../claims/[id]/actions";
+import { moveTargets } from "../payments/[ref]/actions";
+import type { MovePick } from "../payments/[ref]/load";
+import { MOVE } from "../payments/[ref]/words";
 import { PREPARE } from "../claims/[id]/words";
 import { act } from "./actions";
 import type { ActResult } from "./act";
@@ -396,7 +399,9 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
                     error={errors[k]}
                     onOk={() => okOne(r, k)}
                     onUndo={() => r.undo && run(k, r.undo)}
-                    onGo={() => asking && run(k, asking.command, 0, asking)}
+                    onMove={(toExpenseId) => r.move && run(k, { type: "MoveAttach", billId: r.move.billId, toExpenseId }, 1)}
+                    onUndoHeld={(u) => undoHeld(k, u)}
+                    onGo={() => asking && run(k, asking.command, asking.answer, asking, held[k] ? undoDone(k) : undefined)}
                     onCancel={cancelAsk}
                   />
                 ))}
@@ -646,9 +651,19 @@ function NeedItem(p: {
   );
 }
 
-function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: Asking | null; busy: boolean; error: string | undefined; onOk(): void; onUndo(): void; onGo(): void; onCancel(): void }) {
+function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: Asking | null; busy: boolean; error: string | undefined; onOk(): void; onUndo(): void; onMove(toExpenseId: string): void; onUndoHeld(u: HomeCommand): void; onGo(): void; onCancel(): void }) {
   const { row } = p;
-  if (p.held && !p.held.gone) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={() => {}} />;
+  // Move's picker: open until the engine's preview (This also happens) takes its place; a refusal keeps it open to pick again
+  const [picking, setPicking] = useState(false);
+  const moveRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (p.asking) setPicking(false);
+  }, [p.asking]);
+  const closePicker = () => {
+    setPicking(false);
+    moveRef.current?.focus({ preventScroll: true });
+  };
+  if (p.held && !p.held.gone) return <Result k={p.k} held={p.held} busy={p.busy} onUndo={p.onUndoHeld} asking={p.asking} onGo={p.onGo} onCancel={p.onCancel} error={p.error} />;
   return (
     <div className={`nr dn${p.held?.gone ? " gone" : ""}`} data-row={p.k} style={p.held?.gone ? { height: p.held.height } : undefined}>
       <G n="ok" c="c-ok" />
@@ -664,13 +679,102 @@ function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: 
             {W.OK}
           </button>
           {row.undo && (
-            <button type="button" className="tbtn" data-answer={0} aria-pressed={p.asking ? true : undefined} aria-disabled={p.busy || undefined} onClick={() => !p.busy && !p.asking && p.onUndo()}>
+            <button type="button" className="tbtn" data-answer={0} aria-pressed={p.asking?.answer === 0 || undefined} aria-disabled={p.busy || undefined} onClick={() => !p.busy && !p.asking && !picking && p.onUndo()}>
               {W.UNDO}
             </button>
           )}
+          {row.move && (
+            <button type="button" className="tbtn" data-answer={1} ref={moveRef} aria-expanded={picking || p.asking?.answer === 1} aria-disabled={p.busy || undefined} onClick={() => !p.busy && !p.asking && (picking ? closePicker() : setPicking(true))}>
+              {W.DONE.MOVE}
+            </button>
+          )}
         </div>
+        {picking && !p.asking && row.move && (
+          <div onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), closePicker())}>
+            <MoveTo payRef={row.move.ref} busy={p.busy} onPick={(m) => p.onMove(m.id)} onCancel={closePicker} />
+          </div>
+        )}
         {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} />}
         {p.error && <Err text={p.error} />}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Move to another payment (owner H2, 28 Dec): the person's other open payments, read once on open; those waiting for a
+ * bill first, every other open one after "Show all open payments". A pick is previewed by the engine, never here. The payment
+ * page's Move bill and Home's Move on an added bill: one picker.
+ */
+export function MoveTo({ payRef, busy, onPick, onCancel }: { payRef: string; busy: boolean; onPick(p: MovePick): void; onCancel(): void }) {
+  const [t, setT] = useState<Awaited<ReturnType<typeof moveTargets>> | undefined>(undefined);
+  const [all, setAll] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  /** Focus to the first row of a list just shown (on open, or after the extra click), never left on a control that went. */
+  const first = useRef<"waiting" | "open" | null>("waiting");
+  useLayoutEffect(() => box.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    let on = true;
+    moveTargets(payRef).then(
+      (r) => on && setT(r),
+      () => on && setT(null),
+    );
+    return () => {
+      on = false;
+    };
+  }, [payRef]);
+  useLayoutEffect(() => {
+    // focus still in the picker, or on nothing (the extra click's button just went): never taken from elsewhere
+    const [at, el] = [document.activeElement, box.current];
+    if (!t || !el || !first.current || !(el.contains(at) || !at || at === document.body)) return;
+    const b = el.querySelector<HTMLButtonElement>(`[data-list="${first.current}"] button`) ?? el.querySelector<HTMLButtonElement>("button");
+    first.current = null;
+    b?.focus({ preventScroll: true });
+  }, [t, all]);
+  const list = (of: "waiting" | "open", picks: readonly MovePick[]) => (
+    <ul className="mvl" data-list={of}>
+      {picks.map((p) => (
+        <li key={p.id}>
+          <button type="button" aria-disabled={busy || undefined} onClick={() => !busy && onPick(p)}>
+            <span className="l1">{[p.ref, p.payee].filter(Boolean).join(" · ")}</span>
+            <span className="a">{p.amount ? formatRupees(p.amount) : ""}</span>
+            <span className="fine">{[p.whatFor, p.paidOn && MOVE.paid(p.paidOn)].filter(Boolean).join(" · ")}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="also mv" ref={box} tabIndex={-1}>
+      <p className="q">{MOVE.pick}</p>
+      {t === undefined ? (
+        <p className="fine">{MOVE.loading}</p>
+      ) : t === null ? (
+        <Err text={failWords()} />
+      ) : !t.waiting.length && !t.open.length ? (
+        <p className="fine">{MOVE.noneOpen}</p>
+      ) : (
+        <>
+          <p className="lbl">{MOVE.waiting}</p>
+          {t.waiting.length ? list("waiting", t.waiting) : <p className="fine">{MOVE.none}</p>}
+          {all ? (
+            <>
+              <p className="lbl">{MOVE.others}</p>
+              {list("open", t.open)}
+            </>
+          ) : (
+            t.open.length > 0 && (
+              <button type="button" className="tbtn" onClick={() => ((first.current = "open"), setAll(true))}>
+                {MOVE.all}
+              </button>
+            )
+          )}
+        </>
+      )}
+      <div className="acts">
+        <button type="button" className="btn gh sm" onClick={onCancel}>
+          {W.CANCEL}
+        </button>
       </div>
     </div>
   );

@@ -222,6 +222,10 @@ export const DONE = {
     title: `You claim all of bill ${ref}`, // #64
     text: [`${by ? `${by} (admin)` : "An admin"} chose you to claim the whole `, ...(amount ? [amountPart(amount), "."] : ["bill."]), ...(cleared ? [" Your part of ", amountPart(cleared), " no longer counts."] : [])] as Line, // #65
   }),
+  /** Move on the invoice-added notice (bill-matching, MoveAttach): the button, the move itself, and how far it lands over. */
+  MOVE: "Move",
+  moved: (amount: Money, from: string, to: string, past: boolean): Line => ["The ", amountPart(amount), past ? " bill moved from " : " bill moves from ", refPart(from), " to ", refPart(to), "."],
+  over: (to: string, by: Money, past: boolean): Line => ["The bills on ", refPart(to), past ? " now come to " : " come to ", amountPart(by), " more than you paid."],
   pickEnded: (ref: string) => ({ title: `The admin's choice for ${ref} no longer stands`, text: ["Say how much you paid, or ask an admin to choose again."] as Line }), // #66
 };
 
@@ -304,6 +308,7 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "BillMoved": case "BillMovedFromDuplicate": return line([B(e.billId), t(tense, " moves to ", " moved to "), E(e.toExpenseId), "."]); // #117
     case "ExpenseClosed": return line([E(e.expenseId), t(tense, " is closed.", " was closed.")]); // #118
     case "ExpenseClosedAsDuplicate": return line([E(e.expenseId), t(tense, " is closed as the same payment as ", " was closed as the same payment as "), E(e.keptExpenseId), "."]); // #118
+    case "OrderRefSaved": return line([E(e.expenseId), t(tense, " gets order number ", " now has order number "), e.orderRef, "."]);
     case "ProofMovedFromDuplicate": return line([t(tense, "Its proof of payment moves to ", "Its proof of payment moved to "), E(e.toExpenseId), "."]);
     case "PaybackLinked": return line([E(e.expenseId), t(tense, ` is closed: ${ctx.name ?? "they"} paid you back.`, ` was closed: ${ctx.name ?? "they"} paid you back.`)]); // #123, from this side
     case "BillMerged": case "BillMergedAsDuplicate": return line(["Your copy of ", B(e.billId), t(tense, " joins the other one.", " joined the other one.")]); // #123

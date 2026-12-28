@@ -8,6 +8,7 @@ import type { AnyCommand } from "@/src/books/books";
 import type { Actor, UndoKeepWhich } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
 import type { Books, ExpenseRead, HomeCommand, Next } from "./view";
+import { MOVE } from "@/app/payments/[ref]/words";
 import * as W from "./words";
 
 export type ActResult =
@@ -34,6 +35,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500) }),
   z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional(), pair: z.string().max(64).optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
+  z.object({ type: z.literal("MoveAttach"), billId: id, toExpenseId: id }),
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
   UNDO_KEEP_WHICH,
   z.object({ type: z.literal("LogExpense"), ...logged }),
@@ -59,6 +61,8 @@ type EventType = W.ChangeEvent["type"];
  */
 export const ITSELF: Partial<Record<AnyCommand["type"], readonly EventType[]>> = {
   UndoAttach: ["DocumentUnlinked", "BillDocumentDetached", "BillWithdrawn", "ExpectedBillReopened", "ExpectedBillReduced", "ExpectedBillIncreased", "BillCancelled", "OrderRefCleared", "ExpenseLogged", "BillAdded"],
+  // the move itself, said by its own line (moveWords); the order number goes with it, said where it lands
+  MoveAttach: ["DocumentUnlinked", "BillDocumentDetached", "BillWithdrawn", "OrderRefCleared", "BillAdded", "BillDocumentAttached"],
   UndoPaybackLink: ["DocumentReturned", "BillMergeUndone", "PaybackLinkUndone"],
   UndoKeepWhich: ["BillMoveFromDuplicateUndone", "BillMergeAsDuplicateUndone", "ProofMoveFromDuplicateUndone", "DuplicateReopened"],
   LogExpense: ["BillAdded"],
@@ -186,6 +190,16 @@ function wordAll(commands: readonly AnyCommand[], each: readonly { readonly even
   return commands.flatMap((c, i) => changesBeyond(c, each[i]!.events, refs, tense, name, false, amounts));
 }
 
+/** Move's words (MoveAttach): the move first, then how far it lands over what was paid, then the rest; the same in both tenses. */
+const moveWords: Word = (commands, each, refs, tense, name) => {
+  const events = each[0]!.events;
+  const off = events.find((e) => e.type === "DocumentUnlinked");
+  const landed = events.findLast((e) => e.type === "BillAdded" || e.type === "BillDocumentAttached");
+  if (off?.type !== "DocumentUnlinked" || !landed || !("amount" in landed) || !landed.amount) return wordAll(commands, each, refs, tense, name);
+  const [from, to, past] = [refs.expense(off.expenseId) ?? "", refs.expense(off.toExpenseId) ?? "", tense === "past"];
+  return [W.DONE.moved(landed.amount, from, to, past), ...(off.over ? [W.DONE.over(to, off.over, past)] : []), ...wordAll(commands, each, refs, tense, name)];
+};
+
 /**
  * Preview, then (only with the fingerprint of the preview the books give now) execute. No fingerprint, or one that no
  * longer matches because the books moved, returns the preview instead. key makes a repeated execute harmless.
@@ -238,7 +252,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     const refs = await readExpenses(books, actor, [notice.expenseId]);
     extra = notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null));
   }
-  const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name);
+  const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name, command.type === "MoveAttach" ? moveWords : wordAll);
   if (ran.state === "refused") {
     // "Same" on a payment paid in several goes (the one asking closes; one with parts always has its amount)
     if (command.type === "AnswerSamePayment" && ran.detail === "parts") {
@@ -251,6 +265,8 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       return { ok: false, said: notYours ? W.NEED.payback.notYours : W.NEED.payback.answered };
     }
     if (command.type === "OfferPaybackLink") return { ok: false, said: W.NEED.payback.cantAsk(name) };
+    // Move: the bill may still move (Undo would be taken), so it is that payment the engine refuses
+    if (command.type === "MoveAttach" && (await takes(books, actor, { type: "UndoAttach", billId: command.billId }))) return { ok: false, said: MOVE.cant };
     return { ok: false };
   }
   if (ran.state === "preview") return { ok: true, ...ran };
@@ -289,6 +305,13 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       return { ok: true, state: "done", lines: [W.UNDONE], undo: null };
     case "MoveBill":
       return { ok: true, state: "done", lines: [...past, end], undo: null };
+    case "MoveAttach": {
+      // Its Undo is the payment page's (owner H2): the bill moved back, offered only when the engine takes it now
+      const landed = events.findLast((e) => e.type === "BillAdded" || e.type === "BillDocumentAttached");
+      const off = events.find((e) => e.type === "DocumentUnlinked");
+      const back: HomeCommand | null = landed && "billId" in landed && off?.type === "DocumentUnlinked" ? { type: "MoveBill", billId: landed.billId, toExpenseId: off.expenseId } : null;
+      return { ok: true, state: "done", lines: [...past, end], undo: back && (await takes(books, actor, back)) ? back : null };
+    }
     default: // the sheets (the screen adds "Payment added." and the next step), What for, OK
       return { ok: true, state: "done", lines: past, undo: null };
   }
