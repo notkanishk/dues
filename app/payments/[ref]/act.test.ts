@@ -11,6 +11,8 @@ import type { ExpenseRead } from "@/app/_home/view";
 import { pageLines, payAct } from "./act";
 import { nameFor, undoKeepWhich } from "@/app/_home/act";
 import { moveTargets, readPayment } from "./load";
+import { editCommand } from "./payment";
+import { parseAmount } from "@/src/money/money";
 
 // One payment's page against a real Postgres (payment spec, tests 7, 11, 12, 16; the money checklist: own only, preview =
 // result, retry-safe Edit and Delete, Undo of Delete restores exactly). Fresh people in every test; invented shops.
@@ -183,6 +185,25 @@ describe("Edit (CorrectExpense)", () => {
     const again = await run(mickey, ref, edit, key);
     expect(again).toEqual(done); // the words of what ran, never recomputed ("now waits for ₹0.00 more")
     expect((await read(mickey, ref))?.amount).toEqual(rs(3000));
+  });
+});
+
+describe("Edit on a payment with parts (parts fix round 1, P1)", () => {
+  it("the sheet holds the first part: a typo there fixed changes only it, the added part stays, the total counts each once", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 2770);
+    ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(1000), paidOn: "2026-12-19", paymentMethodId: null }));
+    const v = await read(mickey, ref);
+    expect(v?.amount).toEqual(rs(3770));
+    expect(v?.edit.amount).toEqual(rs(2770)); // the first part, never the whole total
+    const e = v!.edit;
+    const draft = { amount: "2,700.00", to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false };
+    const command = editCommand(v!, draft, parseAmount(draft.amount));
+    expect(command).toEqual({ type: "CorrectExpense", expenseId: id, amount: rs(2700) });
+    expect(await run(mickey, ref, command)).toMatchObject({ ok: true, state: "done" });
+    const after = await books.expense(mickey, id);
+    expect(after.ok && after.expense.amount).toEqual(rs(3700));
+    expect(after.ok && after.expense.parts.map((p) => p.amount)).toEqual([rs(2700), rs(1000)]);
   });
 });
 

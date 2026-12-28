@@ -7,8 +7,10 @@ import * as W from "./words";
 // Payment spec tests 1, 3, 8, 9 and 10, and the brief's bill-to-come words, on the page as data. Fictional shops and money.
 const rs = (rupees: number) => ({ paise: Math.round(rupees * 100), currency: "INR" as const });
 const bill = (id: string, more: Record<string, unknown> = {}) => ({ id, reference: `B-${id}`, kind: "invoice", amount: rs(2100), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(2100), confirmed: true, ...more });
+/** Its one part, as the read gives it (partsOf): the whole Payment. */
+const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [] }] });
 const expense = (more: Record<string, unknown> = {}) =>
-  ({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more }) as unknown as ExpenseRead;
+  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
 const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): Raw => ({
   name: "Kim Possible",
   today: "2026-12-23",

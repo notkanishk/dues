@@ -318,7 +318,8 @@ export function paymentView(raw: Raw): PaymentView {
     billCount: e.refunds.length || !real ? null : real,
     details,
     edit: {
-      amount: e.amount,
+      // CorrectExpense's amount is the first part's (owner P1); with no parts added, that is the whole Payment.
+      amount: e.parts[0]!.amount,
       payee: e.payee ?? "",
       paidOn: e.paidOn ?? raw.today,
       whatFor: e.whatFor ?? "",
