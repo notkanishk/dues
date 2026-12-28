@@ -974,10 +974,10 @@ describe("I paid them back (MarkAsPayback)", () => {
     const [mine] = await sharedInvoice(mickey, dexter);
     const mark = { type: "MarkAsPayback", expenseId: mine.id };
     const pre = await act(mickey, mine.ref, mark);
-    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain)).toEqual([`${mine.ref} is marked as you paying them back.`]);
+    expect(pre.ok && pre.state === "preview" && pre.lines.map(W.plain).filter((l) => !l.endsWith("joins the names everyone can pick."))).toEqual([`${mine.ref} is marked as you paying them back.`]); // the team list is shared: "joins" only the first time
     const done = await run(mickey, mine.ref, mark);
     expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id } });
-    expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]);
+    expect(said(done).map((l) => l.replace("Sample Tools joined the names everyone can pick. ", ""))).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]); // shared team list: joined only the first time
     expect((await state(mickey, mine.id)).payback).toBe(true);
   });
 
@@ -1242,7 +1242,7 @@ describe("r2 2: I paid them back has its Undo; the next step names them", () => 
     const before = await state(mickey, mine.id);
     const done = await run(mickey, mine.ref, { type: "MarkAsPayback", expenseId: mine.id });
     expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoMarkAsPayback", expenseId: mine.id } });
-    expect(said(done)).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]);
+    expect(said(done).map((l) => l.replace("Sample Tools joined the names everyone can pick. ", ""))).toEqual([`${mine.ref} was marked as you paying them back.`, "Next, on Home, ask Dexter to confirm it."]); // shared team list: joined only the first time
     const back = await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id });
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
     expect(said(back)[0]).toMatch(/^Undone\./);
