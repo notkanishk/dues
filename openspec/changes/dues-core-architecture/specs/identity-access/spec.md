@@ -194,11 +194,15 @@ The system SHALL store an IANA time zone for each Claimant, defaulting to Asia/K
 - **THEN** the Claim's submission month is December
 
 ### Requirement: Notification preferences
-The system SHALL store per Claimant whether Web Push is on or off and the time of the daily nudge, and MUST NOT send a push while it is off. See reminders for what is sent.
+The system SHALL store per device whether Web Push is on (one push subscription per device, turned on and off in Settings, "Reminders on this device"), and per Claimant the time of the daily nudge (09:00 until set), and MUST NOT send a push to a device where it is off. A Claimant has push off when no device has it on. See reminders for what is sent.
 
 #### Scenario: Push off
 - **WHEN** a Claimant has Web Push off
 - **THEN** no push is sent to that Claimant
+
+#### Scenario: Browser says no
+- **WHEN** a Claimant turns reminders on and the browser refuses permission
+- **THEN** reminders stay off on that device and Settings says how to allow notifications
 
 #### Scenario: Daily time
 - **WHEN** a Claimant sets the daily nudge to 09:00

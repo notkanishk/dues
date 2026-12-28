@@ -8,7 +8,8 @@ import { type BillFacts, type CandidateExpense, type PaymentFacts, propose } fro
 export type Actor = {
   readonly claimantId: string;
   readonly roles: readonly string[];
-  readonly via: "session" | "mcp" | "intake";
+  /** job: a worker job acting for one Claimant (the daily nudge), their own books only. */
+  readonly via: "session" | "mcp" | "intake" | "job";
 };
 /** The one admin-scope test (design D6): an admin signed in by session reaches every Claimant's rows; by MCP or Intake, only their own. */
 export const isAdmin = (actor: Actor) => actor.via === "session" && actor.roles.includes("admin");
@@ -954,7 +955,11 @@ export type Event =
 export type Job =
   | { readonly name: "paperless.setTags"; readonly data: SetTags }
   /** A document Intake parked, taken in again (the intake queue's first job, as paperless's webhook sends it). */
-  | { readonly name: "intake"; readonly data: { readonly paperlessId: number; readonly attempt: 1 } };
+  | { readonly name: "intake"; readonly data: { readonly paperlessId: number; readonly attempt: 1 } }
+  /** "₹2,500 to Sample Electronics logged. What was it for?" (document-intake "Needs-description nudge"). */
+  | { readonly name: "nudge.logged"; readonly data: LoggedNudge };
+/** A payment Intake logged: whose, how much and to whom (null where it couldn't be read). */
+export type LoggedNudge = { readonly claimantId: string; readonly amount: Money | null; readonly to: string | null };
 /** A deleted Expense's document, and what puts it elsewhere before the delete (ExpenseDeleted.fromDocument). */
 export type DeletedDocument = { readonly paperlessId: number; readonly billId?: string; readonly ways: readonly ("move" | "undo_attach")[] };
 /**
@@ -2083,10 +2088,19 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   return emptied.length || spent.length || lines.length || ended.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], [...decision.jobs]) : decision;
 }
 
+/** A payment the document logged asks "What was it for?" by push (document-intake "Needs-description nudge"). */
+function nudged(command: LogDocument, decision: Decision): Decision {
+  if (!decision.ok || command.read.type !== "payment") return decision;
+  const nudges = decision.events.flatMap((e): Job[] =>
+    e.type === "ExpenseLogged" && !described(e.whatFor) ? [{ name: "nudge.logged", data: { claimantId: e.claimantId, amount: e.amount, to: e.payee ?? e.vendor } }] : [],
+  );
+  return nudges.length ? { ...decision, jobs: [...decision.jobs, ...nudges] } : decision;
+}
+
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   switch (command.type) {
     case "LogDocument":
-      return sameFileOff(slice, command, logDocument(slice, command, actor, now));
+      return nudged(command, sameFileOff(slice, command, logDocument(slice, command, actor, now)));
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");

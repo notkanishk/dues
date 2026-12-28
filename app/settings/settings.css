@@ -25,6 +25,13 @@
 .set .plate .sub { display: block; padding: 14px var(--rx) 0; border-top: 1px solid var(--divider); color: var(--ink-3); }
 .set .plate .sub + .row { border-top: 0; }
 
+/* Reminders: a row's control on the buttons' edge; the whole row is its label, so the row is the target */
+.set .row.rm { align-items: center; min-height: 56px; padding-block: 6px; cursor: pointer; }
+.set .row.rm input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: var(--accent-dense); cursor: pointer; }
+.set .row.rm .tm { height: 44px; padding: 0 10px; margin-right: -10px; font: 500 15px/1 var(--f-t); font-variant-numeric: tabular-nums; color: var(--ink); background: none; border: 0; border-radius: 8px; color-scheme: light dark; }
+.set .row.rm .tm:focus-visible, .set .row.rm input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.set .rm-note { margin-top: 10px; }
+
 /* sheets */
 .set .sh-body .fine.fl { margin-top: 6px; }
 .set .fld.ta { height: auto; padding: 12px 16px; }
@@ -57,13 +64,14 @@
 /* laptop: Home's page and columns (home.css): You and Paid with where Home has its advances, Claim from and Trips in its rail */
 @media (min-width: 1180px) {
   .set { --rx: 20px; }
-  .set .page { grid-template-rows: auto auto auto 1fr auto; }
+  .set .page { grid-template-rows: auto auto auto auto 1fr auto; }
   .set .ttl { grid-column: 1; grid-row: 2; padding: 0; margin-top: 36px; }
   .set #you { grid-column: 1; grid-row: 3; }
   .set #paid-with { grid-column: 1; grid-row: 4; }
-  .set .c2 { grid-column: 2; grid-row: 3 / span 2; }
+  .set #reminders { grid-column: 1; grid-row: 5; }
+  .set .c2 { grid-column: 2; grid-row: 3 / span 3; }
   .set .region { margin-top: 36px; }
-  .set .foot { grid-row: 5; }
+  .set .foot { grid-row: 6; }
   .set :is(.dr, .nr) { padding-inline: var(--rx); }
   .set .row .l1 { font-size: 14px; }
 }

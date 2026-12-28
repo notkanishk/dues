@@ -13,7 +13,7 @@ import * as W from "./words";
 type Ok<T> = Extract<Awaited<T>, { ok: true }>;
 export type FundRead = Ok<ReturnType<Books["funds"]>>["funds"][number];
 export type PurposeRead = Ok<ReturnType<Books["purposes"]>>["purposes"][number];
-export type ProfileRead = { readonly name: string; readonly fullName: string; readonly employeeCode: string; readonly designation: string; readonly timeZone: string };
+export type ProfileRead = { readonly name: string; readonly fullName: string; readonly employeeCode: string; readonly designation: string; readonly timeZone: string; readonly nudgeAt: string };
 
 /** What a fund's sheet shows and edits: the team's mail for an editor, the person's own copy (or the team's) for anyone else. */
 export type FundRow = {
@@ -35,7 +35,7 @@ export type FundRow = {
 };
 export type SettingsView = {
   readonly name: string;
-  readonly you: { readonly fullName: string; readonly employeeCode: string; readonly designation: string; readonly timeZone: string; readonly time: string };
+  readonly you: { readonly fullName: string; readonly employeeCode: string; readonly designation: string; readonly timeZone: string; readonly time: string; readonly nudgeAt: string };
   readonly methods: { readonly rows: readonly { readonly id: string; readonly label: string }[] };
   /** In the person's own order (the chip order on payments), those not in use included. */
   readonly funds: readonly FundRow[];
@@ -51,7 +51,7 @@ export function settingsView(raw: { readonly profile: ProfileRead; readonly clai
   const fundName = new Map(raw.funds.map((f) => [f.id, f.name]));
   return {
     name: profile.name,
-    you: { fullName: profile.fullName, employeeCode: profile.employeeCode, designation: profile.designation, timeZone: profile.timeZone, time },
+    you: { fullName: profile.fullName, employeeCode: profile.employeeCode, designation: profile.designation, timeZone: profile.timeZone, time, nudgeAt: profile.nudgeAt },
     methods: { rows: prompt.paymentMethods },
     funds: raw.funds.map((f) => {
       const team = f.sharing === "team";

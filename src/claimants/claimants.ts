@@ -45,6 +45,8 @@ export type Profile = {
   readonly employeeCode: string;
   readonly designation: string;
   readonly timeZone: string;
+  /** The daily nudge's time, HH:MM in timeZone (identity-access "Notification preferences"). */
+  readonly nudgeAt: string;
   readonly complete: boolean;
 };
 /** What updateProfile changes: only the fields given. Text is trimmed; blank or null clears a form field. A time zone is an IANA name. */
@@ -53,8 +55,11 @@ export type ProfileChanges = {
   readonly employeeCode?: string | null;
   readonly designation?: string | null;
   readonly timeZone?: string;
+  readonly nudgeAt?: string;
 };
 const TEXT_MAX = 120;
+/** A daily time, as `<input type="time">` gives it. */
+const isNudgeAt = (v: unknown): v is string => typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 
 const CALLBACK_PATH = "/auth/callback";
 const FLOW_SECONDS = 600;
@@ -110,6 +115,15 @@ export async function claimantsForPaperlessUser(db: NodePgDatabase, email: strin
   const wanted = email.trim().toLowerCase();
   if (!wanted) return [];
   const rows = await db.select({ id: claimants.id }).from(claimants).where(sql`lower(${claimants.email}) = ${wanted}`).limit(2);
+  return rows.map((r) => r.id);
+}
+
+/**
+ * The Claimants whose daily nudge is due at `now`: those whose own zone's clock reads their nudge time, to the minute
+ * (identity-access "Daily time"). The daily job runs once a minute.
+ */
+export async function claimantsDueAt(db: NodePgDatabase, now: Date): Promise<string[]> {
+  const rows = await db.select({ id: claimants.id }).from(claimants).where(sql`to_char(${now.toISOString()}::timestamptz at time zone ${claimants.timeZone}, 'HH24:MI') = ${claimants.nudgeAt}`);
   return rows.map((r) => r.id);
 }
 
@@ -206,7 +220,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       return { ok: false, reason: "not_found" };
     }
     const form = { fullName: row.fullName ?? "", employeeCode: row.employeeCode ?? "", designation: row.designation ?? "" };
-    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, complete: profileComplete(form) };
+    return { name: row.name, email: row.email, ...form, timeZone: row.timeZone, nudgeAt: row.nudgeAt, complete: profileComplete(form) };
   }
 
   return {
@@ -242,7 +256,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
      */
     async updateProfile(actor: Actor, changes: ProfileChanges, claimantId = actor.claimantId): Promise<{ readonly ok: true } | Rejected> {
       if (claimantId !== actor.claimantId && !isAdmin(actor)) return { ok: false, reason: "not_found" };
-      const set: Partial<Record<(typeof PROFILE_FIELDS)[number] | "timeZone", string | null>> = {};
+      const set: Partial<Record<(typeof PROFILE_FIELDS)[number] | "timeZone" | "nudgeAt", string | null>> = {};
       for (const field of PROFILE_FIELDS) {
         const value = changes[field];
         if (value === undefined) continue;
@@ -254,6 +268,10 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       if (changes.timeZone !== undefined) {
         if (!isTimeZone(changes.timeZone)) return { ok: false, reason: "validation", field: "timeZone" };
         set.timeZone = canonicalZone(changes.timeZone);
+      }
+      if (changes.nudgeAt !== undefined) {
+        if (!isNudgeAt(changes.nudgeAt)) return { ok: false, reason: "validation", field: "nudgeAt" };
+        set.nudgeAt = changes.nudgeAt;
       }
       return db.transaction(async (tx) => {
         const [was] = await tx.select().from(claimants).where(eq(claimants.id, claimantId)).for("update");

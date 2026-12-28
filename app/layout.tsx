@@ -9,6 +9,7 @@ const mono = Martian_Mono({ subsets: ["latin"], variable: "--f-m", axes: ["wdth"
 
 export const metadata = {
   title: "Dues",
+  manifest: "/manifest.webmanifest",
   icons: [
     { rel: "icon", url: "/favicon.svg", type: "image/svg+xml", sizes: "32x32" },
     { rel: "icon", url: "/favicon-16.svg", type: "image/svg+xml", sizes: "16x16" },
