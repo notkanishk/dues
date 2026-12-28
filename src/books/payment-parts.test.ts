@@ -153,6 +153,25 @@ describe("a payment Dues already has becomes a part", () => {
     expect(await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, mickey.claimantId), isNull(expenses.deletedAt)))).toEqual([{ id }]);
   });
 
+  it("a typed part joined from a payment with no UPI ref: its unnamed screenshot attaches to the part and no new payment appears", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    const other = find(ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-19", payee: "Sample Tools" })).events, "ExpenseLogged").expenseId;
+    const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other })).events, "PartAdded");
+    const shot = await screenshot(mickey, 300000);
+    expect(shot.events).toMatchObject([{ type: "PaymentProofAttached", expenseId: id, partId, changes: {} }]);
+    expect((await read(mickey, id)).parts[1]).toMatchObject({ id: partId, proofs: [shot.paperlessId] });
+    expect(await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, mickey.claimantId), isNull(expenses.deletedAt)))).toEqual([{ id }]);
+  });
+
+  it("two parts waiting with the same amount and day: an unnamed screenshot is a new payment, as today", async () => {
+    const mickey = claimant();
+    const id = await paid(mickey);
+    for (let i = 0; i < 2; i++) ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" }));
+    const shot = await screenshot(mickey, 300000);
+    expect(shot.events.map((e) => e.type)).toContain("ExpenseLogged");
+  });
+
   it("a named upload for a part still waiting goes to that part; removing it then makes a payment of its own with the screenshot", async () => {
     const mickey = claimant();
     const id = await paid(mickey);

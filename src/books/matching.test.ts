@@ -300,6 +300,27 @@ const payment = (over: Partial<PaymentFacts> = {}): PaymentFacts => ({
 const invoiceOnly = (id: string, over: Partial<CandidateExpense> = {}) =>
   expense(id, { paidOn: "2026-03-04", vendor: "Sample Tools", openAmount: rs(0), invoiceOnly: true, ...over });
 
+// Payment parts D4 (owner P1, 28 Dec): E-213 was paid in 2 goes; its ₹3,000.00 part of 19 Dec has no screenshot yet.
+describe("An unnamed screenshot goes to the one part waiting for it", () => {
+  const part = (id: string, over: Partial<{ amount: ReturnType<typeof rs>; paidOn: string }> = {}) => ({ id, amount: rs(3000), paidOn: "2026-03-08", ...over });
+  const twoGoes = (parts: ReturnType<typeof part>[], over: Partial<CandidateExpense> = {}) => expense("E-213", { payment: rs(6000), openAmount: rs(0), payee: "Sample Tools", waitingParts: parts, ...over });
+  const shot = (over: Partial<PaymentFacts> = {}) => payment({ amount: rs(3000), upiRef: null, ...over });
+  it.each<[string, PaymentFacts, CandidateExpense[], Proposal]>([
+    ["fits: same amount, 2 days off, same payee", shot(), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    ["₹1 off is inside", shot({ amount: rs(2999) }), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    ["₹1.01 off is outside", shot({ amount: rs(3001, 1) }), [twoGoes([part("p1")])], NEW_EXPENSE],
+    ["day 10 is inside", shot({ paidOn: "2026-03-18" }), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    ["day 11 is outside", shot({ paidOn: "2026-03-19" }), [twoGoes([part("p1")])], NEW_EXPENSE],
+    ["an unreadable payee rules nothing out", shot({ payee: null }), [twoGoes([part("p1")])], { type: "attachProof", expenseId: "E-213", partId: "p1" }],
+    ["another payee rules it out", shot({ payee: "Fizzy Hardware" }), [twoGoes([part("p1")])], NEW_EXPENSE],
+    ["two equal fits fall through", shot(), [twoGoes([part("p1"), part("p2")])], NEW_EXPENSE],
+    ["two equal fits on two payments fall through", shot(), [twoGoes([part("p1")]), twoGoes([part("p2")], { id: "E-214" })], NEW_EXPENSE],
+    ["the same UPI reference still wins", shot({ upiRef: "612345678901" }), [twoGoes([part("p1")]), expense("E-801", { upiRefs: ["612345678901"] })], { type: "attachProof", expenseId: "E-801" }],
+  ])("%s", (_, facts, candidates, expected) => {
+    expect(propose(facts, candidates)).toEqual(expected);
+  });
+});
+
 describe("Same UPI ref means same Payment", () => {
   it("a second confirmation with the same UPI reference attaches as Payment proof, whatever it reads", () => {
     const candidates = [expense("E-801", { upiRefs: ["612345678901"], payee: "Fizzy Hardware" })];

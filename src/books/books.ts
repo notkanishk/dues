@@ -935,6 +935,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
       invoiceOnly: row.source === "document" && own.length === 0,
       upiRefs: [...new Set([row.upiRef, ...own.map((p) => p.upiRef), ...(referenced.some((r) => r.id === row.id) ? [ref] : [])].filter((r): r is string => !!r))],
       proofReceivedAt: noRef.length ? noRef[noRef.length - 1]!.createdAt.toISOString() : null,
+      waitingParts: partsOf(state).flatMap((p) => (p.id && p.amount && p.paidOn && !p.proofs.length ? [{ id: p.id, amount: p.amount, paidOn: p.paidOn }] : [])),
     };
   });
   const sameFile = command.read.type === "bill" && command.checksum ? await fileHolder(tx, actor.claimantId, command.checksum) : undefined;

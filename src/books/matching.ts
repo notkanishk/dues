@@ -60,12 +60,14 @@ export type CandidateExpense = {
   readonly invoiceOnly: boolean; // logged from an invoice; no Payment proof yet
   readonly upiRefs: readonly string[]; // UPI references, UTRs or transaction IDs of its Payment proofs
   readonly proofReceivedAt: string | null; // ISO instant its confirmation without a UPI ref arrived
+  /** Its added Payment parts still waiting for a screenshot (partsOf, D4); absent: none. */
+  readonly waitingParts?: readonly { readonly id: string; readonly amount: Money; readonly paidOn: string }[];
 };
 
 export type Proposal =
   | { readonly type: "attach"; readonly expenseId: string }
   | { readonly type: "attachWithCheck"; readonly expenseId: string; readonly others: readonly string[] }
-  | { readonly type: "attachProof"; readonly expenseId: string }
+  | { readonly type: "attachProof"; readonly expenseId: string; readonly partId?: string }
   | { readonly type: "samePaymentSuggestion"; readonly expenseId: string }
   | { readonly type: "mergeSuggestion"; readonly expenseIds: readonly string[] }
   | { readonly type: "newExpense"; readonly askVendor: boolean };
@@ -125,8 +127,18 @@ function proposeForPayment(facts: PaymentFacts, candidates: readonly CandidateEx
   const same = sorted.find((e) => e.upiRefs.some((r) => sameId(facts.upiRef, r)));
   if (same) return { type: "attachProof", expenseId: same.id };
 
-  // Invoice before payment: a late confirmation completes an invoice-only Expense.
+  // Payment parts (D4): a screenshot that fits exactly one part still waiting for one is that part's, never a new payment.
+  // Fits: the amount within ±₹1, the day within the proof window, the payee not ruled out. Two fits: a guess, so fall through.
   const { amount, paidOn } = facts;
+  if (amount && paidOn) {
+    const payeeOpen = (e: CandidateExpense) => readable(facts.payee) === null || (e.vendor === null && e.payee === null) || shopMatches(facts.payee, e) || payeeMatches(facts, e);
+    const fits = sorted.flatMap((e) =>
+      payeeOpen(e) ? (e.waitingParts ?? []).filter((p) => Math.abs(minus(amount, p.amount).paise) <= config.proofTolerancePaise && daysApart(p.paidOn, paidOn) <= config.proofWindowDays).map((p) => ({ e, p })) : [],
+    );
+    if (fits.length === 1) return { type: "attachProof", expenseId: fits[0]!.e.id, partId: fits[0]!.p.id };
+  }
+
+  // Invoice before payment: a late confirmation completes an invoice-only Expense.
   if (amount && paidOn) {
     const off = (e: CandidateExpense) => Math.abs(minus(amount, e.payment ?? amount).paise);
     const fit = (a: CandidateExpense, b: CandidateExpense) => off(a) - off(b) || daysApart(a.paidOn, paidOn) - daysApart(b.paidOn, paidOn);

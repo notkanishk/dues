@@ -1419,8 +1419,9 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
       const expense = slice.expenses[proposal.expenseId]!;
       const candidate = slice.candidates?.find((c) => c.id === expense.id);
       // A named upload of an added part waiting for its screenshot goes to that part (goFor), filling nothing.
-      // Unnamed, matched by the reference of a payment that became one of its parts: that part's (joinedPart).
-      const partId = named ? goFor(expense, read.amount) : expense.parts?.find((p) => p.id === slice.joinedPart)?.id;
+      // Unnamed, matched by the reference of a payment that became one of its parts: that part's (joinedPart); else the
+      // one part waiting for it that Matching found (D4).
+      const partId = named ? goFor(expense, read.amount) : (expense.parts?.find((p) => p.id === slice.joinedPart)?.id ?? proposal.partId);
       // An open Expense's blanks are filled; a settled or closed one is only given its proof (the same reference again).
       const fills = !partId && deriveExpense(expense).status === "open";
       // An invoice-only Expense's paid-on is the bill's date until its payment says when it was paid (W4.4).
@@ -4153,7 +4154,6 @@ export function bareRefusal(slice: Slice, expense: ExpenseState): Rejected | nul
  * Which part a named upload's screenshot is of (D4, goFor): the one added part with no screenshot yet whose amount is the
  * amount read; else the first part (undefined), as before parts.
  */
-// ponytail: unnamed uploads still go to the payment, not a waiting part (D4's second half, waits for the owner).
 function goFor(expense: ExpenseState, amount: Money | null): string | undefined {
   const waiting = partsOf(expense).filter((p) => p.id && !p.proofs.length && amount && p.amount?.paise === amount.paise);
   return waiting.length === 1 ? waiting[0]!.id! : undefined;
