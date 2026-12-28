@@ -2983,6 +2983,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .from(expenses)
         .where(and(eq(expenses.duplicateOf, row.id), isNotNull(expenses.notes)))
         .orderBy(expenses.id);
+      // A payment that became a part (AddPart from a payment): the one it is part of, by its number.
+      const [partOf] = state.partOf ? await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, state.partOf)) : [];
       await auditRead(actor, "expense", row); // after every other read: a read that throws records no look
       return {
         ok: true as const,
@@ -2997,6 +2999,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
           amount: state.amount,
           /** Its Payment parts (partsOf): the first, then the added ones by day, each with its screenshots. */
           parts: partsOf(state),
+          partOf: partOf ?? null,
           kind: row.kind,
           paidOn: row.paidOn,
           payee: row.payee,

@@ -18,10 +18,11 @@ const must = <T extends { ok: boolean }>(r: T) => {
  * shortfall claim and the Close sheet may offer, asked of the engine (false when only the status is wanted).
  */
 export async function readPayment(books: Books, actor: Actor, ref: string, profile: { readonly name: string; readonly timeZone: string }, now: Date, opts: { offers?: boolean } = {}): Promise<PaymentView | null> {
-  const id = await books.ownExpenseId(actor, ref);
+  // a deleted payment is not found, but for one that became a part: its page says which payment it is part of
+  const id = (await books.ownExpenseId(actor, ref, { withDeleted: true }));
   if (!id.ok) return null;
-  const read = await books.expense(actor, id.id);
-  if (!read.ok) return null;
+  const read = await books.expense(actor, id.id, { withDeleted: true });
+  if (!read.ok || (read.expense.status === "deleted" && !read.expense.partOf)) return null;
   return readPaymentView(books, actor, async () => read.expense, actor.claimantId, profile, now, null, opts.offers === false ? NO_OFFERS : offersFor(books, actor, read.expense, now));
 }
 
@@ -64,6 +65,30 @@ export async function moveTargets(books: Books, actor: Actor, ref: string): Prom
     .sort((a, b) => (b.paidOn ?? "").localeCompare(a.paidOn ?? "") || b.reference.localeCompare(a.reference, "en", { numeric: true }));
   const pick = ({ waiting: _, reference, ...p }: (typeof picks)[number]): MovePick => ({ ...p, ref: reference });
   return { waiting: picks.filter((p) => p.waiting).map(pick), open: picks.filter((p) => !p.waiting).map(pick) };
+}
+
+/** A payment that can become a part of this one (payment parts D2): what its row shows. */
+export type PartPick = { readonly id: string; readonly ref: string; readonly amount: Money; readonly paidOn: string };
+/** Within this many days either side of this payment's day (design D2). */
+const PART_DAYS = 30;
+/**
+ * The "Already in Dues?" list of Add a part (owner P1, 28 Dec), read once when the sheet opens: the person's other open
+ * payments paid within 30 days either side, nearest day first, that the engine would take as a part of this one (each
+ * asked with a preview of AddPart: bareRefusal decides, never guessed here). null: not the person's own payment.
+ */
+export async function partSources(books: Books, actor: Actor, ref: string): Promise<PartPick[] | null> {
+  const here = await books.ownExpenseId(actor, ref);
+  if (!here.ok) return null;
+  const r = must(await books.openPayments(actor));
+  const day = r.payments.find((p) => p.id === here.id)?.paidOn;
+  if (!day) return [];
+  const apart = (d: string) => Math.abs(Date.parse(d) - Date.parse(day)) / 86_400_000;
+  const near = r.payments.filter((p): p is typeof p & { amount: Money; paidOn: string } => p.id !== here.id && !!p.amount && !!p.paidOn && apart(p.paidOn) <= PART_DAYS);
+  const taken = await Promise.all(near.map((p) => mayI(books, actor, { type: "AddPart", expenseId: here.id, fromExpenseId: p.id })));
+  return near
+    .filter((_, i) => taken[i])
+    .sort((a, b) => apart(a.paidOn) - apart(b.paidOn) || a.reference.localeCompare(b.reference, "en", { numeric: true }))
+    .map((p) => ({ id: p.id, ref: p.reference, amount: p.amount, paidOn: p.paidOn }));
 }
 
 const PROBE = { paise: 1, currency: "INR" as const };
@@ -127,7 +152,9 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
     close("duplicate"),
   ]);
   const asks = await questionsFor(books, actor, e, await items);
-  return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null, asks };
+  // Add a part, probed with the smallest part on the payment's own day (never a day in the future)
+  const addPart = !!e.paidOn && (await takes({ type: "AddPart", expenseId: e.id, amount: PROBE, paidOn: e.paidOn }));
+  return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null, asks, addPart };
 }
 
 /** link_as_payback's next steps this page answers (owner H3/H4/PS10); the rest stay on Home. */
@@ -159,6 +186,8 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Aw
             const command = { type: "KeepWhich" as const, billId: i.billId, otherId: i.otherId, keep: k };
             const p = await books.preview(actor, command);
             // refused: the plain reason, and whether keeping the other one works (spec)
+            // this payment's parts can come off here: the words say so (payment parts D3)
+            if (!p.ok && p.detail === "parts" && k !== i.billId) return { refused: W.PARTS.removeFirst(e.reference, e.parts.length) };
             if (!p.ok) return p.detail ? { refused: W.ASK.duplicate.cant(k !== i.billId, p.detail, "keepOther" in p && !!p.keepOther) } : {};
             const closed = p.events.find((x) => x.type === "ExpenseClosedAsDuplicate");
             if (closed?.type !== "ExpenseClosedAsDuplicate") return {};

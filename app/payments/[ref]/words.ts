@@ -37,7 +37,7 @@ export const STATUS = {
       title: `Doesn't add up by ${formatRupees(by)}`,
       text: (open.paise > 0
         ? [amountPart(by), " of what you paid has no bill or refund. Add a bill, record a refund, or correct what you paid."]
-        : ["The bills come to ", amountPart(by), " more than you paid. Correct a bill or what you paid."]) as Line,
+        : ["The bills come to ", amountPart(by), " more than you paid. If you paid the rest in another go, add a part. Else correct a bill or what you paid."]) as Line,
     };
   },
   refund: (amount: Money, from: string | null) => ({ title: "Refund to come", text: [amountPart(amount), ` is coming back from ${from ?? "the shop"}. Mark it received when it lands.`] as Line }),
@@ -173,6 +173,39 @@ export const keptBack = (amount: Money, by: string | null, ref: string, past: bo
   refPart(ref),
   ".",
 ];
+
+// ---- Payment parts (owner P1, 28 Dec; design section 4, proposed words) ----
+export const PARTS = {
+  goes: (n: number) => `Paid in ${n} goes`,
+  screenshot: "Screenshot",
+  /** Its More item, and the Add sheet. */
+  more: { name: "Add a part", line: "You paid for this in more than one go." },
+  title: "Add a part",
+  add: "Add part",
+  already: "Already in Dues?",
+  paid: (on: string) => `paid ${short(on)}`,
+  loading: "Finding your payments…",
+  /** A typed part like a payment Dues has: a warning, never a block. */
+  alsoIs: (ref: string, amount: Money, on: string): Line => [refPart(ref), " is also ", amountPart(amount), ` paid ${short(on)}. If it is this part, pick it above.`],
+  isPaidIn: (n: number): Line => [`This payment is paid in ${n} goes.`],
+  becomes: (ref: string | null, past: boolean): Line => [...(ref ? [refPart(ref)] : ["That payment"]), past ? " became part of this payment and left your lists." : " becomes part of this payment and leaves your lists."],
+  billGoes: (past: boolean): Line => [past ? "Its bill to come went with it." : "Its bill to come goes with it."],
+  added: "Part added",
+  paidIn: (total: Money, n: number): Line => [amountPart(total), ` paid in ${n} goes.`],
+  /** A part's own sheet; the first part's amount is the Edit sheet's "First go". */
+  sheet: (on: string) => `Part paid ${short(on)}`,
+  firstGo: "First go",
+  remove: "Remove this part",
+  comesOff: (amount: Money, on: string, past: boolean): Line => [amountPart(amount), ` paid ${short(on)} ${past ? "came" : "comes"} off this payment.`],
+  ownAgain: (ref: string | null): Line => [...(ref ? [refPart(ref)] : ["It"]), " is a payment of its own again."],
+  ownNew: (past: boolean): Line => [past ? "It became a payment of its own, with its screenshot." : "It becomes a payment of its own, with its screenshot."],
+  removed: "Part removed",
+  goWith: (n: number, past: boolean): Line => [`Its ${n} parts ${past ? "went" : "go"} with it.`],
+  partOf: (ref: string) => ({ title: `Part of ${ref}`, text: [`It is one of the goes ${ref} was paid in. ${NOTHING}`] as Line }),
+  /** Close, Same and Keep refused for its parts (detail parts). */
+  removeFirst: (ref: string, n: number) => `${ref} was paid in ${n} goes. Remove its parts first.`,
+  undoPart: (ref: string, of: string) => `Can't bring ${ref} back here: it is part of ${of}. Remove that part on ${of} instead.`,
+};
 
 // ---- Refusals (word sheet B7 #98, B8 #105–#107) ----
 export const REFUSED = {
@@ -311,6 +344,7 @@ export const ASK = {
         : detail === "money_back" ? "it has money back or an amount not claimed on it"
         : detail === "payback" ? "it is you paying someone back"
         : detail === "kept" ? "another payment was closed into it, and that one's Undo needs it open"
+        : detail === "parts" ? "it was paid in more than one go"
         : "its bill came from an order you closed out. Undo that close-out instead"; // undo_close_out
       return `${who} can't close as the same payment: ${why}. ${keepOther ? `Keep ${who.toLowerCase()} instead.` : "Keeping the other one doesn't work either."}`;
     },

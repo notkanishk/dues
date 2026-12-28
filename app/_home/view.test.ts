@@ -139,6 +139,18 @@ describe("words", () => {
     const refs = { bill: () => null, expense: () => "E-2", purpose: () => null };
     expect(W.plain(W.changeLine({ type: "ProofMovedFromDuplicate", paperlessId: 1, fromExpenseId: "e-1", toExpenseId: "e-2" } as never, refs, "now")!)).toBe("Its proof of payment moves to E-2.");
   });
+  it("payment parts (owner P1, 28 Dec): each part event has its own line, never the default 'changes too'", () => {
+    const refs = { bill: () => null, expense: (id: string) => ({ "e-213": "E-213", "e-214": "E-214" })[id] ?? null, purpose: () => null };
+    const facts = { expenseId: "e-213", partId: "p-1", amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: null, paid: { from: rs(3000), to: rs(6000) } };
+    const say = (e: object, tense: "now" | "past" = "now") => { const l = W.changeLine(e as never, refs, tense); return l && W.plain(l); };
+    expect(say({ type: "ExpenseDeleted", expenseId: "e-214", partOf: "e-213" })).toBe("E-214 becomes part of E-213 and leaves your lists.");
+    expect(say({ type: "ExpenseDeleted", expenseId: "e-214", partOf: "e-213" }, "past")).toBe("E-214 became part of E-213 and left your lists.");
+    expect(say({ type: "PartAdded", ...facts, fromExpenseId: "e-214" })).toBeNull(); // said by its ExpenseDeleted line
+    expect(say({ type: "PartAdded", ...facts })).toBe("₹3,000.00 goes on E-213 as another part.");
+    expect(say({ type: "PartCorrected", expenseId: "e-213", partId: "p-1", changes: {}, paid: { from: rs(6000), to: rs(6500) } }, "past")).toBe("What you paid on E-213 changed to ₹6,500.00.");
+    expect(say({ type: "PartCorrected", expenseId: "e-213", partId: "p-1", changes: { paidOn: { from: "2026-12-19", to: "2026-12-18" } } })).toBe("A part of E-213 changes.");
+    expect(say({ type: "PartRemoved", ...facts, paid: { from: rs(6000), to: rs(3000) } }, "past")).toBe("₹3,000.00 came off E-213.");
+  });
   it("word sheet #115 and #116: a refund no longer waited for, and the part of a payment that won't be claimed, named by its payment", () => {
     const refs = { bill: () => "B-12", expense: () => "E-12", purpose: () => null };
     const off = { type: "RefundWrittenOff", refundId: "r-1", expenseId: "e-1", amount: rs(200) } as const;

@@ -12,10 +12,10 @@ import { Toast } from "@/app/_shared/toast";
 import { Defs, Err, Fig, failWords, Foot, G, hoverable, initials, key, Mark, useSheet } from "@/app/_home/home";
 import type { CloseChoice } from "@/src/books/core";
 import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
-import { act, moveTargets } from "./actions";
-import type { MovePick } from "./load";
+import { act, moveTargets, partSources } from "./actions";
+import type { MovePick, PartPick } from "./load";
 import type { PayCommand, PayResult } from "./act";
-import { amountText, type BillAsk, type BillRow, type CloseAsk, type More, type PaymentView, type RefundRow } from "./view";
+import { amountText, type BillAsk, type BillRow, type CloseAsk, type More, type PartRow, type PaymentView, type RefundRow } from "./view";
 import { LookPlate } from "@/app/everyone/look";
 import * as EW from "@/app/everyone/words";
 import * as W from "./words";
@@ -63,6 +63,9 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   const [error, setError] = useState<{ at: string; text: string } | null>(null);
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
   const [closing, setClosing] = useState<HTMLElement | null>(null);
+  /** Add a part's sheet, and a part's own sheet, each with what opened it. */
+  const [adding, setAdding] = useState<HTMLElement | null>(null);
+  const [editing, setEditing] = useState<{ part: PartRow; opener: HTMLElement } | null>(null);
   const [toast, setToast] = useState<{ t: number; lines: readonly HW.Line[] } | null>(null);
   const live = useRef<HTMLDivElement>(null);
   const stat = useRef<HTMLDivElement>(null);
@@ -82,11 +85,11 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   useEffect(() => {
     if (look) return; // a look records each read: it never reads again by itself
     const f = () => {
-      if (!open && !step && !ask && !held && !rowHeld && !sheet && !closing) router.refresh();
+      if (!open && !step && !ask && !held && !rowHeld && !sheet && !closing && !adding && !editing) router.refresh();
     };
     window.addEventListener("focus", f);
     return () => window.removeEventListener("focus", f);
-  }, [open, step, ask, held, rowHeld, sheet, closing, router, look]);
+  }, [open, step, ask, held, rowHeld, sheet, closing, adding, editing, router, look]);
 
   const close = useCallback(() => {
     // a question's answer is drawn again when its preview closes: focus goes to the slot's first control, never the page
@@ -103,13 +106,13 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   // Esc closes the open block and gives focus back to what opened it (the sheets close themselves).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || sheet || closing || (!open && !step && !ask)) return;
+      if (e.key !== "Escape" || sheet || closing || adding || editing || (!open && !step && !ask)) return;
       e.preventDefault();
       close();
     };
     document.addEventListener("keydown", k);
     return () => document.removeEventListener("keydown", k);
-  }, [open, step, ask, sheet, closing, close]);
+  }, [open, step, ask, sheet, closing, adding, editing, close]);
   // focus follows: Go ahead when "This also happens" opens; the result when it lands
   useLayoutEffect(() => {
     if (ask) document.querySelector<HTMLElement>(`[data-at="${ask.at}"] [data-go]`)?.focus({ preventScroll: true });
@@ -166,7 +169,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
     if (busy) return;
     setBusy(true);
     setError(null);
-    const action = `${command.type}:${"billId" in command ? command.billId : "refundId" in command ? command.refundId : ""}`;
+    const action = `${command.type}:${"billId" in command ? command.billId : "refundId" in command ? command.refundId : "partId" in command ? command.partId : ""}`;
     const k = (keys.current[action] ??= key());
     let r: PayResult;
     try {
@@ -190,6 +193,12 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
     onDone(r);
   };
 
+  /** Add a part and Remove this part: from their sheet into the head, previewed there, the result held with its Undo. */
+  const runPart = (command: PayCommand, title: string, done: string) =>
+    run(command, title, (r) => {
+      land({ title: done, lines: r.lines, undo: r.undo, deleted: false });
+      router.refresh();
+    });
   const doDelete = () =>
     run({ type: "DeleteExpense", expenseId: view.id }, W.DELETE.title, (r) => land({ title: W.DELETED, lines: r.lines, undo: r.undo, deleted: true }));
   const undo = (u: PayCommand, at: string = HEAD) =>
@@ -401,6 +410,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             {view.payee ? view.whatFor : <b>{view.whatFor ?? view.ref}</b>}
           </h1>
           {view.amount && <Fig m={view.amount} />}
+          {view.goes && <p className="goes">{view.goes}</p>}
           <div className="stat" id="stat" ref={stat} tabIndex={-1}>
             {held ? (
               <>
@@ -453,6 +463,13 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
                     <Say l={s.text} />
                   )}
                 </p>
+                {main?.kind === "partOf" && (
+                  <div className="pacts">
+                    <a className="btn out" href={main.href}>
+                      {main.ref}
+                    </a>
+                  </div>
+                )}
                 {controls && (
                   <div className="pacts">
                     {main?.kind === "check" && (
@@ -491,6 +508,14 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
               ) : open === "more" ? (
                 <div className="also">
                   <ul className="ml">
+                    {view.addPart && (
+                      <li>
+                        <button type="button" className="tbtn" aria-disabled={busy || undefined} onClick={(e) => !busy && setAdding(e.currentTarget)}>
+                          {W.PARTS.more.name}
+                        </button>
+                        <span className="fine">{W.PARTS.more.line}</span>
+                      </li>
+                    )}
                     {view.close && (
                       <li>
                         <button
@@ -564,6 +589,40 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             )}
           </div>
           <div className="plate">
+            {view.parts.length > 0 && (
+              <div className="dr pts">
+                <span id="pts-h">{view.goes}</span>
+                <ul aria-labelledby="pts-h">
+                  {view.parts.map((p) => {
+                    const cells = (
+                      <>
+                        <span className="pa">{p.amount ? formatRupees(p.amount) : ""}</span>
+                        <span>{p.day}</span>
+                        <span className="pm">{p.method}</span>
+                      </>
+                    );
+                    return (
+                      <li key={p.id ?? "first"}>
+                        {controls ? (
+                          <button type="button" className="pt" aria-haspopup="dialog" onClick={(e) => setEditing({ part: p, opener: e.currentTarget })}>
+                            {cells}
+                          </button>
+                        ) : (
+                          <span className="pt">{cells}</span>
+                        )}
+                        {p.screenshot ? (
+                          <a className="ss" href={p.screenshot}>
+                            {W.PARTS.screenshot}
+                          </a>
+                        ) : (
+                          <span />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
             {view.details.map((d) => (
               <div className={`dr${d.wrap ? " wrap" : ""}`} key={d.label}>
                 <span>{d.label}</span>
@@ -603,6 +662,35 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
               say(HW.plainAll(lines));
               router.refresh();
             }
+          }}
+        />
+      )}
+      {adding && (
+        <AddPartSheet
+          view={view}
+          opener={adding}
+          onClose={(c) => {
+            setAdding(null);
+            if (c) runPart(c, W.PARTS.title, W.PARTS.added);
+          }}
+        />
+      )}
+      {editing && (
+        <PartSheet
+          view={view}
+          part={editing.part}
+          opener={editing.opener}
+          onClose={(lines) => {
+            setEditing(null);
+            if (lines) {
+              setToast({ t: Date.now(), lines });
+              say(HW.plainAll(lines));
+              router.refresh();
+            }
+          }}
+          onRemove={(partId) => {
+            setEditing(null);
+            runPart({ type: "RemovePart", partId }, W.PARTS.remove, W.PARTS.removed);
           }}
         />
       )}
@@ -1185,31 +1273,23 @@ export function editCommand(view: PaymentView, f: Draft, amount: Money | null): 
   return Object.keys(c).length ? { type: "CorrectExpense", expenseId: view.id, ...c } : null;
 }
 
-function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLElement; onClose(lines?: readonly HW.Line[]): void }) {
-  const e = view.edit;
-  const [f, setF] = useState<Draft>({ amount: amountText(e.amount), to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false });
-  const [err, setErr] = useState<{ amount?: boolean; on?: boolean; failed?: string }>({});
+/**
+ * A sheet's change (Edit, a part's sheet): what is typed now, previewed once typing pauses ("This also happens" before
+ * Save changes), then saved with one idempotency key for the draft, kept across retries until a save goes through.
+ */
+function useSaved(ref: string, command: PayCommand | null, valid: boolean, onClose: (lines?: readonly HW.Line[]) => void) {
   /** The engine's preview of exactly what is typed now (sig), and its fingerprint. */
   const [pending, setPending] = useState<{ sig: string; lines: readonly HW.Line[]; fingerprint: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  /** One idempotency key for this draft, kept across retries until a save goes through. */
+  const [failed, setFailed] = useState<string | null>(null);
   const draftKey = useRef(key());
-  const amountRef = useRef<HTMLInputElement>(null);
-  const onRef = useRef<HTMLInputElement>(null);
-  const sheet = useSheet(opener, () => onClose());
-  useLayoutEffect(() => amountRef.current?.focus({ preventScroll: true }), []);
-  const parsed = parseAmount(f.amount);
-  const valid = parsed && parsed.paise > 0 ? parsed : null;
-  const command = editCommand(view, f, valid);
   const sig = JSON.stringify(command);
-
-  // What is typed now, previewed once typing pauses: "This also happens" is listed before Save changes.
   useEffect(() => {
     if (!valid || !command) return;
     let stale = false;
     const t = window.setTimeout(async () => {
       try {
-        const r = await act(view.ref, command);
+        const r = await act(ref, command);
         if (!stale && r.ok && r.state === "preview") setPending({ sig, lines: r.lines, fingerprint: r.fingerprint });
       } catch {
         /* said on save */
@@ -1221,14 +1301,80 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
     };
     // sig is the command
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sig, view.ref]);
+  }, [sig, ref]);
+  const shown = pending?.sig === sig ? pending : null;
+  const save = async () => {
+    if (busy || !command) return;
+    setFailed(null);
+    setBusy(true);
+    try {
+      const r = await send(ref, command, shown?.fingerprint, draftKey.current);
+      setBusy(false);
+      if (!r.ok) return setFailed(r.said ?? HW.FAILED);
+      // the books moved since the preview shown: show the new one; Save changes runs it
+      if (r.state === "preview") return setPending({ sig, lines: r.lines, fingerprint: r.fingerprint });
+      onClose(r.lines);
+    } catch {
+      setBusy(false);
+      setFailed(failWords());
+    }
+  };
+  /** "This also happens": the preview, or why there is none yet. */
+  const also: readonly HW.Line[] | null = !valid ? null : !command ? [[W.SHEET.changeFirst]] : shown ? (shown.lines.length ? shown.lines : [[W.SHEET.nothingElse]]) : null;
+  return { busy, failed, save, also };
+}
+
+/** The sheet's foot: "This also happens", a refusal, and Cancel beside the main button (Edit, a part's sheet, Add a part). */
+function SheetFoot({ also, failed, busy, form, go, onCancel, children }: { also: readonly HW.Line[] | null; failed: string | null; busy: boolean; form: string; go: string; onCancel(): void; children?: ReactNode }) {
+  return (
+    <div className="sh-foot">
+      <div className="sh-also" aria-live="polite">
+        {also && (
+          <>
+            <div className="lbl">{HW.ALSO}</div>
+            <ul>
+              {also.map((l, i) => (
+                <li key={i}>
+                  <Say l={l} />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {children}
+      </div>
+      {failed && <Err text={failed} />}
+      <div className="pin">
+        <button type="button" className="btn gh" style={{ flex: 1 }} onClick={onCancel}>
+          {HW.CANCEL}
+        </button>
+        <button type="submit" form={form} className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
+          {go}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLElement; onClose(lines?: readonly HW.Line[]): void }) {
+  const e = view.edit;
+  const [f, setF] = useState<Draft>({ amount: amountText(e.amount), to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false });
+  const [err, setErr] = useState<{ amount?: boolean; on?: boolean }>({});
+  const amountRef = useRef<HTMLInputElement>(null);
+  const onRef = useRef<HTMLInputElement>(null);
+  const sheet = useSheet(opener, () => onClose());
+  useLayoutEffect(() => amountRef.current?.focus({ preventScroll: true }), []);
+  const parsed = parseAmount(f.amount);
+  const valid = parsed && parsed.paise > 0 ? parsed : null;
+  const command = editCommand(view, f, valid);
+  const saved = useSaved(view.ref, command, !!valid, onClose);
 
   const set = (k: "amount" | "to" | "on" | "whatFor") => (ev: React.ChangeEvent<HTMLInputElement>) => {
     setF({ ...f, [k]: ev.target.value });
     if (k === "amount" || k === "on") setErr((x) => ({ ...x, [k]: false }));
   };
-  const save = async () => {
-    if (busy) return;
+  const save = () => {
+    if (saved.busy) return;
     if (!valid) {
       setErr({ amount: true });
       amountRef.current?.focus();
@@ -1241,22 +1387,9 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
     }
     if (!command) return onClose(); // nothing changed: nothing is sent
     setErr({});
-    setBusy(true);
-    try {
-      const shown = pending?.sig === sig ? pending : null;
-      const r = await send(view.ref, command, shown?.fingerprint, draftKey.current);
-      setBusy(false);
-      if (!r.ok) return setErr({ failed: r.said ?? HW.FAILED });
-      // the books moved since the preview shown: show the new one; Save changes runs it
-      if (r.state === "preview") return setPending({ sig, lines: r.lines, fingerprint: r.fingerprint });
-      onClose(r.lines);
-    } catch {
-      setBusy(false);
-      setErr({ failed: failWords() });
-    }
+    saved.save();
   };
-  const shown = pending?.sig === sig ? pending : null;
-  const also: readonly HW.Line[] | null = !valid ? [[W.SHEET.amountFirst]] : !command ? [[W.SHEET.changeFirst]] : shown ? (shown.lines.length ? shown.lines : [[W.SHEET.nothingElse]]) : null;
+  const also: readonly HW.Line[] | null = !valid ? [[W.SHEET.amountFirst]] : saved.also;
   const purposeShown = e.purpose && !f.purposeOff && f.fundId === e.fundId;
 
   return (
@@ -1276,7 +1409,7 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
           {W.SHEET.title}
         </h2>
         <label className="lbl" htmlFor="amt">
-          {HW.FIELD.amount}
+          {e.amountLabel}
         </label>
         <div className={`fld amt${err.amount ? " bad" : ""}`}>
           <span className="r" aria-hidden="true">
@@ -1362,31 +1495,192 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
           </>
         )}
       </form>
-      <div className="sh-foot">
-        <div className="sh-also" aria-live="polite">
-          {also && (
+      <SheetFoot also={also} failed={saved.failed} busy={saved.busy} form="ed-form" go={W.SHEET.save} onCancel={() => onClose()} />
+    </dialog>
+  );
+}
+
+// ---------- payment parts (owner P1, 28 Dec; design D2, D3): Add a part, and a part's own sheet ----------
+
+type PartDraft = { amount: string; on: string; methodId: string | null };
+const dayOk = (on: string, today: string) => /^\d{4}-\d{2}-\d{2}$/.test(on) && on <= today;
+const amountOf = (text: string) => {
+  const m = parseAmount(text);
+  return m && m.paise > 0 ? m : null;
+};
+
+/** A part's own facts as the sheets type them: what you paid, the day, and Paid with (the Edit sheet's labels). */
+function PartFields({ view, f, setF, bad, amountRef, amountLabel }: { view: PaymentView; f: PartDraft; setF(f: PartDraft): void; bad: { amount?: boolean; on?: boolean }; amountRef: React.RefObject<HTMLInputElement | null>; amountLabel: string }) {
+  const e = view.edit;
+  return (
+    <>
+      <label className="lbl" htmlFor="pt-amt">
+        {amountLabel}
+      </label>
+      <div className={`fld amt${bad.amount ? " bad" : ""}`}>
+        <span className="r" aria-hidden="true">
+          ₹
+        </span>
+        <input ref={amountRef} id="pt-amt" name="amount" inputMode="decimal" autoComplete="off" spellCheck={false} placeholder={HW.AMOUNT_PLACEHOLDER} aria-describedby="pt-amt-m" aria-invalid={bad.amount || undefined} value={f.amount} onChange={(x) => setF({ ...f, amount: x.target.value })} />
+      </div>
+      <div id="pt-amt-m">{bad.amount && <Err text={HW.AMOUNT_ERROR} />}</div>
+      <label className="lbl" htmlFor="pt-on">
+        {HW.FIELD.on}
+      </label>
+      <div className={`fld${bad.on ? " bad" : ""}`}>
+        <input id="pt-on" name="paid-on" type="date" max={e.today} value={f.on} aria-invalid={bad.on || undefined} aria-describedby="pt-on-m" onChange={(x) => setF({ ...f, on: x.target.value })} />
+      </div>
+      <div id="pt-on-m">{bad.on && <Err text={HW.DATE_ERROR} />}</div>
+      {e.methods.length > 0 && (
+        <>
+          <div className="lbl" id="pt-pw">
+            {W.DETAIL.paidWith}
+          </div>
+          <div className="chips" role="radiogroup" aria-labelledby="pt-pw">
+            {e.methods.map((m) => (
+              <label className="chip" key={m.id}>
+                <input type="radio" name="part-method" value={m.id} checked={f.methodId === m.id} onChange={() => setF({ ...f, methodId: m.id })} />
+                <span className="seat">
+                  <G n="tick" c="g10" />
+                </span>
+                {m.name}
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * Tap a part: its sheet. The first part's facts are CorrectExpense's, an added part's CorrectPart's (one setter each); no
+ * Undo, as for every correction here. An added part can be removed: its preview and result, with Undo, land in the head.
+ */
+// ponytail: the first part can't be removed (owner Q2): to drop the whole payment, Delete it.
+function PartSheet({ view, part, opener, onClose, onRemove }: { view: PaymentView; part: PartRow; opener: HTMLElement; onClose(lines?: readonly HW.Line[]): void; onRemove(partId: string): void }) {
+  const [f, setF] = useState<PartDraft>({ amount: amountText(part.amount), on: part.paidOn ?? view.edit.today, methodId: part.methodId });
+  const [bad, setBad] = useState<{ amount?: boolean; on?: boolean }>({});
+  const amountRef = useRef<HTMLInputElement>(null);
+  const sheet = useSheet(opener, () => onClose());
+  useLayoutEffect(() => amountRef.current?.focus({ preventScroll: true }), []);
+  const valid = amountOf(f.amount);
+  const changes = { ...(valid && valid.paise !== part.amount?.paise && { amount: valid }), ...(f.on !== part.paidOn && { paidOn: f.on }), ...(f.methodId !== part.methodId && { paymentMethodId: f.methodId }) };
+  const command: PayCommand | null = !Object.keys(changes).length ? null : part.id ? { type: "CorrectPart", partId: part.id, ...changes } : { type: "CorrectExpense", expenseId: view.id, ...changes };
+  const saved = useSaved(view.ref, command, !!valid, onClose);
+  const save = () => {
+    if (saved.busy) return;
+    if (!valid || !dayOk(f.on, view.edit.today)) {
+      setBad({ amount: !valid, on: !!valid });
+      if (!valid) amountRef.current?.focus();
+      else document.getElementById("pt-on")?.focus();
+      return;
+    }
+    if (!command) return onClose();
+    setBad({});
+    saved.save();
+  };
+  return (
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="pt-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+      <i className="pool" />
+      <div className="grab" aria-hidden="true" />
+      <form className="sh-body" id="pt-form" noValidate onSubmit={(x) => (x.preventDefault(), save())}>
+        <h2 className="ttl18" id="pt-t">
+          {part.paidOn ? W.PARTS.sheet(part.paidOn) : W.SHEET.title}
+        </h2>
+        <PartFields view={view} f={f} setF={(x) => (setF(x), setBad({}))} bad={bad} amountRef={amountRef} amountLabel={HW.FIELD.amount} />
+        {part.id && (
+          <button type="button" className="tbtn rm" onClick={() => onRemove(part.id!)}>
+            {W.PARTS.remove}
+          </button>
+        )}
+      </form>
+      <SheetFoot also={!valid ? [[W.SHEET.amountFirst]] : saved.also} failed={saved.failed} busy={saved.busy} form="pt-form" go={W.SHEET.save} onCancel={() => onClose()} />
+    </dialog>
+  );
+}
+
+/**
+ * More → Add a part: first the person's payments Dues already has that could be this part ("Already in Dues?", read once
+ * on open), then the typed fields. A typed part like one of those is warned about, never blocked. Either way the command
+ * goes back to the head, where it is previewed and its result held with Undo.
+ */
+function AddPartSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLElement; onClose(c?: PayCommand): void }) {
+  const [picks, setPicks] = useState<PartPick[] | null | undefined>(undefined);
+  const [f, setF] = useState<PartDraft>({ amount: "", on: view.edit.today, methodId: null });
+  const [bad, setBad] = useState<{ amount?: boolean; on?: boolean }>({});
+  const amountRef = useRef<HTMLInputElement>(null);
+  const body = useRef<HTMLFormElement>(null);
+  const sheet = useSheet(opener, () => onClose());
+  useLayoutEffect(() => body.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    let on = true;
+    partSources(view.ref).then(
+      (r) => on && setPicks(r),
+      () => on && setPicks(null),
+    );
+    return () => {
+      on = false;
+    };
+  }, [view.ref]);
+  // once the list is read: focus to its first row, else the amount; never taken from a field the person is in
+  useLayoutEffect(() => {
+    if (picks === undefined || document.activeElement !== body.current) return;
+    (body.current?.querySelector<HTMLElement>(".mvl button") ?? amountRef.current)?.focus({ preventScroll: true });
+  }, [picks]);
+  const valid = amountOf(f.amount);
+  const like = valid ? picks?.find((p) => p.amount.paise === valid.paise && p.paidOn === f.on) : undefined;
+  const add = () => {
+    if (!valid || !dayOk(f.on, view.edit.today)) {
+      setBad({ amount: !valid, on: !!valid });
+      if (!valid) amountRef.current?.focus();
+      else document.getElementById("pt-on")?.focus();
+      return;
+    }
+    onClose({ type: "AddPart", expenseId: view.id, amount: valid, paidOn: f.on, paymentMethodId: f.methodId });
+  };
+  return (
+    <dialog className="sheet" ref={sheet.ref} aria-labelledby="ap-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+      <i className="pool" />
+      <div className="grab" aria-hidden="true" />
+      <form className="sh-body ap" id="ap-form" ref={body} tabIndex={-1} noValidate onSubmit={(x) => (x.preventDefault(), add())}>
+        <h2 className="ttl18" id="ap-t">
+          {W.PARTS.title}
+        </h2>
+        {picks === undefined ? (
+          <p className="fine">{W.PARTS.loading}</p>
+        ) : picks === null ? (
+          <Err text={failWords()} />
+        ) : (
+          picks.length > 0 && (
             <>
-              <div className="lbl">{HW.ALSO}</div>
-              <ul>
-                {also.map((l, i) => (
-                  <li key={i}>
-                    <Say l={l} />
+              <p className="lbl" id="ap-already">
+                {W.PARTS.already}
+              </p>
+              <ul className="mvl" aria-labelledby="ap-already">
+                {picks.map((p) => (
+                  <li key={p.id}>
+                    <button type="button" onClick={() => onClose({ type: "AddPart", expenseId: view.id, fromExpenseId: p.id })}>
+                      <span className="l1">{p.ref}</span>
+                      <span className="a">{formatRupees(p.amount)}</span>
+                      <span className="fine">{W.PARTS.paid(p.paidOn)}</span>
+                    </button>
                   </li>
                 ))}
               </ul>
             </>
+          )
+        )}
+        <PartFields view={view} f={f} setF={(x) => (setF(x), setBad({}))} bad={bad} amountRef={amountRef} amountLabel={HW.FIELD.amount} />
+        <div className="warn" aria-live="polite">
+          {like && (
+            <p>
+              <Say l={W.PARTS.alsoIs(like.ref, like.amount, like.paidOn)} />
+            </p>
           )}
         </div>
-        {err.failed && <Err text={err.failed} />}
-        <div className="pin">
-          <button type="button" className="btn gh" style={{ flex: 1 }} onClick={() => onClose()}>
-            {HW.CANCEL}
-          </button>
-          <button type="submit" form="ed-form" className="btn acc" style={{ flex: 2 }} aria-disabled={busy || undefined}>
-            {W.SHEET.save}
-          </button>
-        </div>
-      </div>
+      </form>
+      <SheetFoot also={null} failed={null} busy={false} form="ap-form" go={W.PARTS.add} onCancel={() => onClose()} />
     </dialog>
   );
 }
