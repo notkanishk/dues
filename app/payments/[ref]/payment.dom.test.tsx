@@ -505,6 +505,29 @@ describe("Home's questions under their bill", () => {
     expect(calls.at(-1)).toMatchObject({ command: { type: "SetBillShare", billId: "b-1", share: null }, fingerprint: "fp-u" });
   });
 
+  it("r3 6: after a Keep or Different bills result the stale question is gone at once, not when the result settles", async () => {
+    const different = { type: "ResolveDuplicate", billId: "b-1", otherId: "b-9", as: "different" } as const;
+    const q = { kind: "duplicate", ref: "B-431", other: "B-12", by: {}, keep: [{ command: keepThis, kept: true, other: "E-77" }], refused: null, different } as const;
+    const kept = await mount(<Payment view={asked(q)} />);
+    queue.push({ ok: true, state: "preview", lines: [["E-77 is closed."]], fingerprint: "fp-k" });
+    await click(button(slot(kept), "Keep this payment"));
+    queue.push({ ok: true, state: "done", lines: [["E-77 was closed."]], undo: { type: "UndoKeepWhich", expenseId: "e-77" } });
+    await click(button(slot(kept), "Go ahead"));
+    expect(slot(kept).textContent).not.toContain("Same bill twice?");
+    vi.useFakeTimers();
+    try {
+      const diff = await mount(<Payment view={asked(q)} />);
+      queue.push({ ok: true, state: "preview", lines: [["Dues won't ask about these two again. There's no Undo for this."]], fingerprint: "fp-d" });
+      await click(button(slot(diff), "Different bills"));
+      queue.push({ ok: true, state: "done", lines: [["You said these are different bills. Dues won't ask about them again."], ["Nothing for you to do."]], undo: null });
+      await click(button(slot(diff), "Go ahead"));
+      await run(async () => void vi.advanceTimersByTime(1700)); // the result settles (touch and keys)
+      expect(slot(diff).textContent).not.toContain("Same bill twice?");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("nothing to press: the question ends Nothing for you to do., with no button or field", async () => {
     const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: null, by: { held: "Dexter" }, keep: [], refused: null, different: null })} />);
     expect(slot(host).querySelector(".q")!.textContent).toBe("Dexter has a bill like B-431. Nothing for you to do.");

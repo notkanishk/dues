@@ -54,6 +54,10 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
   const [ask, setAsk] = useState<Ask | null>(null);
   const [held, setHeld] = useState<Held | null>(null);
   const [rowHeld, setRowHeld] = useState<RowHeld | null>(null);
+  // Bills whose question was just answered (Keep, Different bills): off the page at once, until the next view (r3 6)
+  const [answered, setAnswered] = useState<{ readonly of: PaymentView; readonly at: readonly string[] }>({ of: view, at: [] });
+  const gone = (at: string) => answered.of === view && answered.at.includes(at);
+  const answer = (at: string) => setAnswered((a) => ({ of: view, at: a.of === view ? [...a.at, at] : [at] }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ at: string; text: string } | null>(null);
   const [sheet, setSheet] = useState<HTMLElement | null>(null);
@@ -286,7 +290,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
         </div>
       );
     if (step?.at !== at)
-      return r.ask ? (
+      return r.ask && !gone(at) ? (
         <>
           <Question
             a={r.ask}
@@ -295,7 +299,8 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             onAnswer={(c, el) => {
               opener.current = el;
               // Same bill twice may close this payment itself: its result and Undo stay in the head, which outlives the row
-              if (c.type === "KeepWhich") run(c, W.ASK.duplicate.done, (x) => { land({ title: W.ASK.duplicate.done, lines: x.lines, undo: x.undo, deleted: false }); router.refresh(); }, undefined, at);
+              if (c.type === "KeepWhich") run(c, W.ASK.duplicate.done, (x) => { answer(at); land({ title: W.ASK.duplicate.done, lines: x.lines, undo: x.undo, deleted: false }); router.refresh(); }, undefined, at);
+              else if (c.type === "ResolveDuplicate") run(c, r.ask!.title, (x) => { answer(at); landRow(at, x.lines, x.undo); }, undefined, at);
               else runRow(at, c, r.ask!.title);
             }}
             onShare={(share) => runRow(at, { type: "SetBillShare", billId: at, share }, r.ask!.title)}
