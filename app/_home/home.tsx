@@ -936,7 +936,12 @@ const drafts: Record<string, Draft> = {};
 
 export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobill"; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(lines?: readonly W.Line[]): void }) {
   const words = W.SHEET[mode];
-  const [f, setF] = useState<Draft>(() => drafts[mode] ?? { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, methodId: s.paymentMethodId, kind: "shop", key: key() });
+  const [f, setF] = useState<Draft>(() => {
+    const kept = drafts[mode];
+    if (!kept) return { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, methodId: s.paymentMethodId, kind: "shop", key: key() };
+    // a method stopped since the draft was kept is no choice any more: the one new payments start with instead
+    return kept.methodId && !s.methods.some((m) => m.id === kept.methodId) ? { ...kept, methodId: s.paymentMethodId } : kept;
+  });
   const [err, setErr] = useState<{ amount?: boolean; on?: boolean; failed?: string }>({});
   /** The engine's preview of this exact command, shown under This also happens until anything is changed. */
   const [pending, setPending] = useState<{ lines: readonly W.Line[]; fingerprint: string } | null>(null);

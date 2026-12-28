@@ -6,6 +6,7 @@ import { z } from "zod";
 import { changeAt, previewThenExecute, type Ran, readExpenses, refsFor, type Word } from "@/app/_home/act";
 import { type Books, shortDate } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
+import { same } from "@/app/_shared/same";
 import type { AnyCommand } from "@/src/books/books";
 import type { Actor, AddBill, DiscardClaim, MarkReimbursed, RecallClaim, RemoveBill, SubmitClaim } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
@@ -107,11 +108,6 @@ const done = (command: ClaimCommand, events: Events, past: readonly HW.Line[]): 
   const end = command.type === "DiscardClaim" ? [[W.AGAIN_FROM_HOME]] : command.type === "SubmitClaim" ? [[W.UNTIL_MONEY]] : [];
   return { ok: true, state: "done", lines: [...past, ...end], gone };
 };
-/** Any value with its keys in one order, nested too, so a command stored and read back compares as sent. */
-const stable = (v: unknown): unknown =>
-  Array.isArray(v) ? v.map(stable) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, stable(x)])) : v;
-/** The same command, every field (brief r2: a key replays only the exact command it ran). */
-const same = (a: AnyCommand, b: ClaimCommand) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
 
 /** What only the page's action knows: today in the person's zone, and the digest of the files made on this visit. */
 export type Context = { readonly today?: string; readonly made?: string | null };

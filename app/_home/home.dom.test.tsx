@@ -332,6 +332,18 @@ describe("Paid with on the sheet (settings spec 28 Dec, section 8)", () => {
   });
 });
 
+describe("Paid with in a kept draft (brief r2 item 7)", () => {
+  it("a draft whose method was stopped since starts from the one new payments start with", async () => {
+    const both = { paymentMethods: [{ id: "m-1", label: "Cash" }, { id: "m-2", label: "HDFC card" }], preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    const host = await mount(<PaymentSheet mode="nobill" s={homeView(raw([], [], both)).sheet} opener={null} onClose={() => {}} />);
+    await run(async () => void host.querySelector<HTMLInputElement>('input[name="method"][value="m-2"]')!.click());
+    // HDFC card stopped in Settings; the sheet opens again with the draft kept
+    const cashOnly = { paymentMethods: [{ id: "m-1", label: "Cash" }], preselectedPaymentMethodId: "m-1" } as Partial<Raw["prompt"]>;
+    const again = await mount(<PaymentSheet mode="nobill" s={homeView(raw([], [], cashOnly)).sheet} opener={null} onClose={() => {}} />);
+    expect(again.querySelector<HTMLInputElement>('input[name="method"]:checked')?.value).toBe("m-1");
+  });
+});
+
 describe("the What for? sheet", () => {
   it("1: a retry sends the same key for the same payment; the next payment gets its own", async () => {
     const e = (id: string, ref: string) => [id, { id, reference: ref, amount: rs(260), payee: "Auto", vendor: null, whatFor: null, fundId: "f-1", paidOn: "2026-12-20", bills: [] }] as const;

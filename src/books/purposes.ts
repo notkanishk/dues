@@ -113,6 +113,10 @@ export function preselect(fundIds: readonly string[], active: readonly { readonl
   return { fundId, purposeId: active.length === 1 ? active[0]!.id : null };
 }
 
+/** The method new payments start with (decision P1): the oldest (keys are UUIDv7) whose label, trimmed, is "cash" in any case. */
+export const startingMethod = <T extends { readonly id: string; readonly label: string }>(methods: readonly T[]): T | null =>
+  methods.filter((m) => m.label.trim().toLowerCase() === "cash").sort((a, b) => (a.id < b.id ? -1 : 1))[0] ?? null;
+
 /**
  * The prompt for the Actor's own payments, and the entry-without-a-bill sheet, which preselects the same Fund and
  * Payment method: the Funds they are offered, in their order, with the hint in effect for
@@ -121,15 +125,14 @@ export function preselect(fundIds: readonly string[], active: readonly { readonl
  */
 export async function promptOf(q: Q, actor: Actor) {
   const { offered, active, ...chosen } = await choicesOf(q, actor);
-  // Default Cash (decision P1): the Actor's own active method labelled "Cash", case-insensitive and trimmed; none if
-  // they have none. The oldest when several are (keys are UUIDv7). Nothing is seeded, so a new Claimant has none. The prompt's only: a
+  // Default Cash (decision P1): the Actor's own active method `startingMethod` picks; none if they have none. Nothing is seeded, so a new Claimant has none. The prompt's only: a
   // command takes the method it names, checked under the lock (an archived one is refused), so writes never read this.
   const methods = await q
     .select({ id: paymentMethods.id, label: paymentMethods.label })
     .from(paymentMethods)
     .where(and(eq(paymentMethods.claimantId, actor.claimantId), eq(paymentMethods.archived, false)))
     .orderBy(paymentMethods.id);
-  const cash = methods.find((m) => m.label.trim().toLowerCase() === "cash");
+  const cash = startingMethod(methods);
   return {
     // The chip (expense-tracking "Funds on the upload prompt"): "Makerspace", or "Makerspace · Advance" with the Actor's own Advance on.
     funds: offered.map((f) => ({ id: f.id, name: f.name, chip: f.advance ? `${f.name} · Advance` : f.name, whatForHint: f.effective.whatForHint })),

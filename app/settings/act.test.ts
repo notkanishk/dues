@@ -76,6 +76,63 @@ describe("Paid with", () => {
   });
 });
 
+describe("Paid with: a retry, and the method new payments start with (brief r2)", () => {
+  /** Go ahead whose answer was lost, then the same press again: the same command, fingerprint and key. */
+  const retried = async (actor: Actor, commands: unknown[]) => {
+    const key = randomUUID();
+    const first = await act(deps, actor, commands, undefined, key);
+    if (!first.ok || first.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(first)}`);
+    const done = await act(deps, actor, commands, first.fingerprint, key);
+    const again = await act(deps, actor, commands, first.fingerprint, key);
+    return { preview: first.lines.map(plain), done: said(done), again: said(again) };
+  };
+  const method = async (actor: Actor, label: string) => {
+    await goAhead(actor, [{ type: "CreatePaymentMethod", label }]);
+    return (await view(actor)).methods.rows.findLast((m) => m.label === label)!.id;
+  };
+
+  it("item 2: a retried Stop using says what it did, not \"can't find that\"", async () => {
+    const mickey = await named("Mickey");
+    const card = await method(mickey, "HDFC card");
+    const r = await retried(mickey, [{ type: "ArchivePaymentMethod", paymentMethodId: card }]);
+    expect(r.again).toEqual(r.done);
+    expect(r.again[0]).toBe("Stopped using HDFC card.");
+  });
+
+  it("item 1: a retry replays, whatever order the stored command's keys come back in", async () => {
+    const mickey = await named("Mickey");
+    const card = await method(mickey, "HDFC card");
+    const renamed = await retried(mickey, [{ type: "EditPaymentMethod", paymentMethodId: card, label: "Petty" }]);
+    expect(renamed.done[0]).toBe("Renamed HDFC card to Petty.");
+    expect(renamed.again).toEqual(renamed.done);
+    // the database gives {type, total, fundId} back for {type, fundId, total}
+    const fundId = (await view(mickey)).funds[0]!.id;
+    const advance = await retried(mickey, [{ type: "SetAdvance", fundId, total: { paise: 5_000_000, currency: "INR" } }]);
+    expect(advance.done[0]).toMatch(/^Turned on your .+ advance: ₹50,000\.00\.$/);
+    expect(advance.again).toEqual(advance.done);
+  });
+
+  it("item 4: renaming a method to Cash makes it the one new payments start with, and says so first", async () => {
+    const mickey = await named("Mickey");
+    const petty = await method(mickey, "Petty");
+    const r = await goAhead(mickey, [{ type: "EditPaymentMethod", paymentMethodId: petty, label: "Cash" }]);
+    expect(r.preview).toEqual(["New payments start with Cash."]);
+    expect(said(r.done)).toEqual(["Renamed Petty to Cash.", "New payments now start with Cash.", "Nothing for you to do."]);
+  });
+
+  it("item 4: renaming or stopping the oldest Cash while another Cash is left says nothing about starting", async () => {
+    const mickey = await named("Mickey");
+    const oldest = await method(mickey, "Cash");
+    await method(mickey, "Cash");
+    const renamed = await goAhead(mickey, [{ type: "EditPaymentMethod", paymentMethodId: oldest, label: "Petty" }]);
+    expect(renamed.preview).toEqual([]);
+    const other = (await view(mickey)).methods.rows.find((m) => m.label === "Cash")!.id;
+    await goAhead(mickey, [{ type: "EditPaymentMethod", paymentMethodId: oldest, label: "Cash" }]);
+    const stop = await goAhead(mickey, [{ type: "ArchivePaymentMethod", paymentMethodId: other }]);
+    expect(stop.preview).toEqual(["Past payments keep Cash.", "New payments can't choose it. To use it again, add it again."]);
+  });
+});
+
 describe("Claim from", () => {
   const MAKERSPACE = "00000000-0000-7000-8000-000000000001";
   it("adds a fund, turns its advance on, makes it first and hides it, each change beyond it said before Go ahead", async () => {

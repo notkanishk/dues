@@ -4,7 +4,7 @@
 // question 3), so every row here is one the person may act on.
 import type { AnyCommand } from "@/src/books/books";
 import type { Mail } from "@/src/books/funds";
-import { preselect } from "@/src/books/purposes";
+import { preselect, startingMethod } from "@/src/books/purposes";
 import type { Money } from "@/src/money/money";
 import type { Books, PromptRead } from "../_home/view";
 import type { Line } from "../_shared/words";
@@ -36,7 +36,7 @@ export type FundRow = {
 export type SettingsView = {
   readonly name: string;
   readonly you: { readonly fullName: string; readonly employeeCode: string; readonly designation: string; readonly timeZone: string; readonly time: string };
-  readonly methods: { readonly rows: readonly { readonly id: string; readonly label: string }[]; readonly cashId: string | null };
+  readonly methods: { readonly rows: readonly { readonly id: string; readonly label: string }[] };
   /** In the person's own order (the chip order on payments), those not in use included. */
   readonly funds: readonly FundRow[];
   /** The person's own active trips, alphabetical; funds: what a new trip may claim from, in order (Claim from chips). */
@@ -52,7 +52,7 @@ export function settingsView(raw: { readonly profile: ProfileRead; readonly clai
   return {
     name: profile.name,
     you: { fullName: profile.fullName, employeeCode: profile.employeeCode, designation: profile.designation, timeZone: profile.timeZone, time },
-    methods: { rows: prompt.paymentMethods, cashId: prompt.preselectedPaymentMethodId },
+    methods: { rows: prompt.paymentMethods },
     funds: raw.funds.map((f) => {
       const team = f.sharing === "team";
       const first = !f.archived && f.id === prompt.preselectedFundId;
@@ -111,6 +111,16 @@ function after(c: Choices, events: readonly Ev[]): Choices {
   return { funds, trips };
 }
 
+/** The methods after the events: a rename takes its new label, a stopped one goes. */
+const methodsAfter = (rows: SettingsView["methods"]["rows"], events: readonly Ev[]) =>
+  events.reduce(
+    (ms, e) =>
+      e.type === "PaymentMethodArchived" ? ms.filter((m) => m.id !== e.paymentMethodId)
+      : e.type === "PaymentMethodEdited" ? ms.map((m) => (m.id === e.paymentMethodId ? { ...m, label: (e.changes as { label?: { to: string } }).label?.to ?? m.label } : m))
+      : ms,
+    rows,
+  );
+
 /**
  * "This also happens" (tense "now") and the same changes in the past for the result, one line per change, in order. Only
  * what changes is said: the preselection line comes from `preselect` before and after.
@@ -140,22 +150,21 @@ export function alsoLines(v: SettingsView, events: readonly Ev[], tense: "now" |
       }
       case "PaymentMethodArchived": {
         const m = v.methods.rows.find((x) => x.id === e.paymentMethodId)!;
-        const cash = m.id === v.methods.cashId ? [[W.METHOD.cash(m.label, past)]] : [];
-        return past ? cash : [[W.METHOD.keep(m.label)], [W.METHOD.cantChoose], ...cash];
-      }
-      case "PaymentMethodEdited": {
-        const m = v.methods.rows.find((x) => x.id === e.paymentMethodId)!;
-        const to = (e.changes as { label?: { to: string } }).label?.to;
-        // ponytail: the engine's Cash rule (purposes.ts promptOf), read on its label alone: a rename away from "Cash".
-        return m.id === v.methods.cashId && to !== undefined && to.trim().toLowerCase() !== "cash" ? [[W.METHOD.cash(m.label, past)]] : [];
+        return past ? [] : [[W.METHOD.keep(m.label)], [W.METHOD.cantChoose]];
       }
       default:
         return [];
     }
   });
-  const was: Choices = { funds: v.funds, trips: v.trips.rows };
-  const before = chosen(was);
-  const now = chosen(after(was, events));
+  // the method new payments start with, by the engine's own rule before and after; said only when there is one and then
+  // none, or none and then one (another "Cash" taking over looks the same)
+  const was = startingMethod(v.methods.rows);
+  const will = startingMethod(methodsAfter(v.methods.rows, events));
+  if (was && !will) lines.push([W.METHOD.cash(was.label, past)]);
+  if (!was && will) lines.push([W.METHOD.starts(will.label, past)]);
+  const choices: Choices = { funds: v.funds, trips: v.trips.rows };
+  const before = chosen(choices);
+  const now = chosen(after(choices, events));
   if (before.fundId !== now.fundId || before.purposeId !== now.purposeId) {
     const to = now.purposeId ? v.trips.rows.find((t) => t.id === now.purposeId)?.name : fund(now.fundId)?.name;
     if (to) lines.push([W.FUND.goesTo(to, past)]);

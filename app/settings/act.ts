@@ -5,6 +5,7 @@
 import { z } from "zod";
 import type { AnyCommand } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
+import { same } from "../_shared/same";
 import type { Line } from "../_shared/words";
 import { FAILED } from "../_home/words";
 import { previewThenExecute, type Word } from "../_home/act";
@@ -61,6 +62,17 @@ const refused = (r: { reason: string; field?: string }): SettingsResult => {
   return { ok: false, said: W.REFUSED[r.reason as keyof typeof W.REFUSED] ?? FAILED };
 };
 
+/** The view with the person's own stopped methods and ended trips too, so a replay names what that save stopped or ended. */
+async function named(deps: Deps, actor: Actor, v: SettingsView): Promise<SettingsView> {
+  const [m, p] = await Promise.all([deps.books.paymentMethods(actor), deps.books.purposes(actor)]);
+  const mine = <T extends { id: string; claimantId: string }>(all: readonly T[], shown: readonly { id: string }[]) => all.filter((x) => x.claimantId === actor.claimantId && !shown.some((r) => r.id === x.id));
+  return {
+    ...v,
+    methods: { rows: [...v.methods.rows, ...(m.ok ? mine(m.paymentMethods, v.methods.rows) : [])] },
+    trips: { ...v.trips, rows: [...v.trips.rows, ...(p.ok ? mine(p.purposes, v.trips.rows).map((t) => ({ ...t, line: "" })) : [])] },
+  };
+}
+
 /**
  * Preview, then (only with the fingerprint of the preview the books give now) execute. key makes a repeated execute of
  * one command harmless; a step of several (a fund's sheet) sets values only, so running it again changes nothing more.
@@ -78,14 +90,14 @@ export async function act(deps: Deps, actor: Actor, raw: unknown, fingerprint?: 
   if (!step.success) return { ok: false, said: FAILED };
   const commands = step.data as AnyCommand[];
   const v = await readSettings(deps, actor);
-  if (!step.data.every((c) => own(v, c))) return refused({ reason: "not_found" });
-
   const one = commands.length === 1 ? key : undefined;
-  // A save that went through but whose answer was lost: say what it did, never "already done".
+  // A save that went through but whose answer was lost: say what it did, never "already done". Before the own check,
+  // which a method stopped or a trip ended by that save no longer passes. books.keyed is the person's own keys only.
   if (one) {
     const seen = await deps.books.keyed(actor, one);
-    if (seen && JSON.stringify(seen.command) === JSON.stringify(commands[0])) return { ok: true, state: "done", lines: resultLines(v, commands, seen.result.events, []) };
+    if (seen && same(seen.command, commands[0])) return { ok: true, state: "done", lines: resultLines(await named(deps, actor, v), commands, seen.result.events, []) };
   }
+  if (!step.data.every((c) => own(v, c))) return refused({ reason: "not_found" });
   const word: Word = (_c, each, _refs, tense) => alsoLines(v, each.flatMap((x) => x.events), tense);
   const ran = await previewThenExecute(deps.books, actor, commands, fingerprint, one, [], null, word);
   if (ran.state === "refused") return refused(ran);

@@ -59,6 +59,7 @@ export const METHOD = {
   keep: (l: string) => `Past payments keep ${l}.`,
   cantChoose: "New payments can't choose it. To use it again, add it again.",
   cash: (l: string, past: boolean) => (past ? `New payments no longer start with ${l}.` : `New payments stop starting with ${l}.`),
+  starts: (l: string, past: boolean) => (past ? `New payments now start with ${l}.` : `New payments start with ${l}.`),
   stopped: (l: string) => `Stopped using ${l}.`,
 };
 
@@ -67,6 +68,8 @@ export const CLAIM_FROM = "Claim from";
 export const NOT_IN_USE = "Not in use";
 export const PAST_KEEP_IT = "Past payments keep it.";
 export const USE_AGAIN = "Use again";
+/** A fund sheet's More while typed changes are unsaved (brief r2 item 3): it waits for them. */
+export const SAVE_FIRST = "Save your changes first.";
 export const editFund = (name: string) => `Edit ${name}`;
 /** A row button's spoken name, with what it acts on: "Stop using Cash". */
 export const named = (action: string, what: string) => `${action} ${what}`;

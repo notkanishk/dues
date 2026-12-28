@@ -185,6 +185,10 @@ The system SHALL store an IANA time zone for each Claimant, defaulting to Asia/K
 - **WHEN** a Claimant's browser reports Europe/Berlin on first sign-in
 - **THEN** the system suggests Europe/Berlin and applies it only after the Claimant confirms
 
+#### Scenario: One spelling stored
+- **WHEN** a Claimant saves a zone by an old name, as a browser lists it or reports the device's, such as Asia/Calcutta
+- **THEN** the system stores its IANA name, Asia/Kolkata
+
 #### Scenario: Zone decides the month
 - **WHEN** a Claimant in Asia/Kolkata submits at 01:00 IST on 1 December, which is 19:30 UTC on 30 November
 - **THEN** the Claim's submission month is December

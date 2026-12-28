@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Money, parseAmount } from "@/src/money/money";
 import { Also, Say } from "../_shared/also";
+import { same } from "../_shared/same";
 import { Toast } from "../_shared/toast";
 import { type Line, plainAll } from "../_shared/words";
 import { Account, Chips, Defs, Err, Foot, failWords, G, hoverable, key, Mark, useSheet } from "../_home/home";
@@ -54,11 +55,9 @@ export function Settings({ view }: { view: SettingsView }) {
     setToast({ t: Date.now(), lines });
     say(plainAll(lines));
   };
-  // rows the server no longer lists stop being dismissed
-  useEffect(() => {
-    const keys = new Set([...view.methods.rows.map((m) => `m|${m.id}`), ...view.funds.map((f) => `f|${f.id}`), ...view.trips.rows.map((t) => `t|${t.id}`)]);
-    setDismissed((d) => new Set([...d].filter((k) => keys.has(k))));
-  }, [view]);
+  // a closed result's row stays out only until the page has the books' new view: then the view says what is listed (a
+  // fund used again is back, under its new place)
+  useEffect(() => setDismissed(new Set()), [view]);
 
   /** Held results close (pointer left the plate, or 1.6 s after a touch or key); focus, if it was there, goes to the section's Add. */
   const closeHeld = useCallback(() => {
@@ -249,54 +248,56 @@ export function Settings({ view }: { view: SettingsView }) {
           )}
         </section>
 
-        <section className="region" id="claim-from" aria-labelledby="claim-from-h">
-          {head("claim-from", W.CLAIM_FROM, addButton({ kind: "fund" }))}
-          <div className="plate" onPointerLeave={leave}>
-            {active.map((f) =>
-              row(
-                `f|${f.id}`,
-                <div className="nb">
-                  <h3 className="l1">{f.name}</h3>
-                  <p className="l2">{f.line}</p>
-                </div>,
-                <button type="button" className="tbtn" aria-label={W.editFund(f.name)} onClick={open({ kind: "fund", fund: f })}>
-                  {W.EDIT}
-                </button>,
-              ),
-            )}
-            {notInUse.length > 0 && <p className="lbl sub">{W.NOT_IN_USE}</p>}
-            {notInUse.map((f) =>
-              row(
-                `f|${f.id}`,
-                <div className="nb">
-                  <h3 className="l1">{f.name}</h3>
-                  <p className="l2">{W.PAST_KEEP_IT}</p>
-                </div>,
-                f.mayEdit && ask(`f|${f.id}`, W.USE_AGAIN, [{ type: "UnarchiveFund", fundId: f.id }], W.named(W.USE_AGAIN, f.name)),
-              ),
-            )}
-          </div>
-        </section>
-
-        <section className="region" id="trips" aria-labelledby="trips-h">
-          {head("trips", W.TRIPS, addButton({ kind: "trip" }))}
-          {view.trips.rows.length ? (
+        <div className="c2">
+          <section className="region" id="claim-from" aria-labelledby="claim-from-h">
+            {head("claim-from", W.CLAIM_FROM, addButton({ kind: "fund" }))}
             <div className="plate" onPointerLeave={leave}>
-              {view.trips.rows.map((t) =>
+              {active.map((f) =>
                 row(
-                  `t|${t.id}`,
+                  `f|${f.id}`,
                   <div className="nb">
-                    <h3 className="l1">{t.name}</h3>
-                    <p className="l2">{t.line}</p>
+                    <h3 className="l1">{f.name}</h3>
+                    <p className="l2">{f.line}</p>
                   </div>,
-                  ask(`t|${t.id}`, W.END, [{ type: "EndPurpose", purposeId: t.id }], W.named(W.END, t.name)),
+                  <button type="button" className="tbtn" aria-label={W.editFund(f.name)} onClick={open({ kind: "fund", fund: f })}>
+                    {W.EDIT}
+                  </button>,
+                ),
+              )}
+              {notInUse.length > 0 && <p className="lbl sub">{W.NOT_IN_USE}</p>}
+              {notInUse.map((f) =>
+                row(
+                  `f|${f.id}`,
+                  <div className="nb">
+                    <h3 className="l1">{f.name}</h3>
+                    <p className="l2">{W.PAST_KEEP_IT}</p>
+                  </div>,
+                  f.mayEdit && ask(`f|${f.id}`, W.USE_AGAIN, [{ type: "UnarchiveFund", fundId: f.id }], W.named(W.USE_AGAIN, f.name)),
                 ),
               )}
             </div>
-          ) : (
-            <p className="empty">{W.TRIPS_EMPTY}</p>
-          )}
-        </section>
+          </section>
+
+          <section className="region" id="trips" aria-labelledby="trips-h">
+            {head("trips", W.TRIPS, addButton({ kind: "trip" }))}
+            {view.trips.rows.length ? (
+              <div className="plate" onPointerLeave={leave}>
+                {view.trips.rows.map((t) =>
+                  row(
+                    `t|${t.id}`,
+                    <div className="nb">
+                      <h3 className="l1">{t.name}</h3>
+                      <p className="l2">{t.line}</p>
+                    </div>,
+                    ask(`t|${t.id}`, W.END, [{ type: "EndPurpose", purposeId: t.id }], W.named(W.END, t.name)),
+                  ),
+                )}
+              </div>
+            ) : (
+              <p className="empty">{W.TRIPS_EMPTY}</p>
+            )}
+          </section>
+        </div>
 
         <Foot home />
       </div>
@@ -364,7 +365,7 @@ function useSave(onClose: (lines?: readonly Line[]) => void) {
       setFailed(failWords());
     }
   };
-  return { save, busy, failed, pending, clear: () => setPending(null), err: (...names: string[]) => (field && names.includes(field.name) ? field.said : null) };
+  return { save, busy, failed, pending, clear: () => setPending(null), refuse: setFailed, err: (...names: string[]) => (field && names.includes(field.name) ? field.said : null) };
 }
 type Save = ReturnType<typeof useSave>;
 
@@ -394,8 +395,8 @@ function Shell({ title, sub, onClose, opener, s, go, onSubmit, children }: { tit
       <div className="sh-foot">
         <div className="sh-also" aria-live="polite">
           {s.pending && s.pending.lines.length > 0 && <Also lines={s.pending.lines} busy={s.busy} onGo={() => s.save(s.pending!.commands, s.pending!.fingerprint)} onCancel={s.clear} />}
+          {s.failed && <Err text={s.failed} />}
         </div>
-        {s.failed && <Err text={s.failed} />}
         <div className="pin">
           <button type="button" className="btn gh" style={{ flex: 1 }} onClick={onClose}>
             {HW.CANCEL}
@@ -508,7 +509,6 @@ const list = (t: string) =>
     .filter(Boolean);
 /** The mail as typed: none when every part is blank. */
 const mailOf = (m: { to: string; cc: string; subject: string; body: string }) => (m.to.trim() || m.cc.trim() || m.subject.trim() || m.body.trim() ? { to: list(m.to), cc: list(m.cc), subject: m.subject.trim(), body: m.body } : null);
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * A fund's sheet: an editor's name, notes and claim mail; anyone else's own copy of a team fund's mail; everyone's own
@@ -523,6 +523,7 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
   const set = (k: keyof typeof f) => (v: string) => {
     setF({ ...f, [k]: v });
     s.clear(); // a changed step is previewed again
+    s.refuse(null);
     if (k === "advance") setBadAdvance(false);
   };
   const editor = !fund || fund.mayEdit;
@@ -557,7 +558,13 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
     if (!c.length) return onClose();
     s.save(c);
   };
-  const more = (commands: Command[]) => () => !s.busy && s.save(commands);
+  // More saves on its own: while typed changes are unsaved it waits and says so, so neither is lost (brief r2 item 3)
+  const dirty = (Object.keys(start) as (keyof typeof start)[]).some((k) => f[k] !== start[k]);
+  const more = (commands: Command[], children: ReactNode, className = "tbtn") => (
+    <button type="button" className={className} aria-disabled={dirty || undefined} onClick={() => (dirty ? s.refuse(W.SAVE_FIRST) : !s.busy && s.save(commands))}>
+      {children}
+    </button>
+  );
   const fid = fund?.id ?? "";
   const mail = (
     <>
@@ -584,12 +591,8 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
               <span>{W.TEAM_CHANGED}</span>
             </div>
             <div className="more">
-              <button type="button" className="tbtn" onClick={more([{ type: "ResetToTeamVersion", fundId: fid }])}>
-                {W.USE_TEAMS}
-              </button>
-              <button type="button" className="tbtn" onClick={more([{ type: "SetPersonalVersion", fundId: fid }])}>
-                {W.KEEP_MINE}
-              </button>
+              {more([{ type: "ResetToTeamVersion", fundId: fid }], W.USE_TEAMS)}
+              {more([{ type: "SetPersonalVersion", fundId: fid }], W.KEEP_MINE)}
             </div>
           </div>
         )
@@ -606,11 +609,7 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
           <summary>{editor ? W.CLAIM_MAIL : W.MY_MAIL}</summary>
           {!editor && <p className="fine">{W.MY_MAIL_FINE}</p>}
           {mail}
-          {!editor && fund.mine && (
-            <button type="button" className="tbtn" onClick={more([{ type: "ResetToTeamVersion", fundId: fid }])}>
-              {W.USE_TEAMS_AGAIN}
-            </button>
-          )}
+          {!editor && fund.mine && more([{ type: "ResetToTeamVersion", fundId: fid }], W.USE_TEAMS_AGAIN)}
         </details>
       )}
       {fund && (
@@ -630,25 +629,17 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
           </div>
           <p className="lbl">{W.MORE}</p>
           <div className="more">
-            {!fund.first && (
-              <button type="button" className="tbtn" onClick={more([{ type: "OrderFunds", fundIds: [fid, ...order.filter((x) => x !== fid)] }])}>
-                {W.MAKE_FIRST}
-              </button>
+            {!fund.first && more([{ type: "OrderFunds", fundIds: [fid, ...order.filter((x) => x !== fid)] }], W.MAKE_FIRST)}
+            {more(
+              [{ type: "HideFund", fundId: fid, hidden: !fund.hidden }],
+              <>
+                <span>{fund.hidden ? W.SHOW : W.HIDE}</span>
+                <span aria-hidden="true">{fund.hidden ? W.HIDE : W.SHOW}</span>
+              </>,
+              "tbtn swap",
             )}
-            <button type="button" className="tbtn swap" onClick={more([{ type: "HideFund", fundId: fid, hidden: !fund.hidden }])}>
-              <span>{fund.hidden ? W.SHOW : W.HIDE}</span>
-              <span aria-hidden="true">{fund.hidden ? W.HIDE : W.SHOW}</span>
-            </button>
-            {fund.mayEdit && !fund.team && (
-              <button type="button" className="tbtn" onClick={more([{ type: "ShareFund", fundId: fid }])}>
-                {W.SHARE}
-              </button>
-            )}
-            {fund.mayEdit && (
-              <button type="button" className="tbtn" onClick={more([{ type: "ArchiveFund", fundId: fid }])}>
-                {W.STOP_USING}
-              </button>
-            )}
+            {fund.mayEdit && !fund.team && more([{ type: "ShareFund", fundId: fid }], W.SHARE)}
+            {fund.mayEdit && more([{ type: "ArchiveFund", fundId: fid }], W.STOP_USING)}
           </div>
         </>
       )}

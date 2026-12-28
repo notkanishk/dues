@@ -95,11 +95,18 @@ describe("Claimant profile", () => {
     expect(await claimants.profile(dexter)).toMatchObject({ fullName: edge });
   });
 
-  it("the zone is stored by its canonical name, and one the runtime knows only by another spelling keeps what was typed", async () => {
+  it("the zone is stored by its canonical name, whatever its case", async () => {
     await claimants.updateProfile(dexter, { timeZone: " asia/kolkata " });
-    expect((await claimants.profile(dexter)).timeZone).toBe(new Intl.DateTimeFormat("en", { timeZone: "asia/kolkata" }).resolvedOptions().timeZone);
+    expect((await claimants.profile(dexter)).timeZone).toBe("Asia/Kolkata");
     await claimants.updateProfile(dexter, { timeZone: "europe/berlin" });
     expect((await claimants.profile(dexter)).timeZone).toBe("Europe/Berlin");
+  });
+
+  it("an old spelling, as a browser's zone list or the device gives it, is stored by its IANA name (brief r2 item 8)", async () => {
+    for (const [typed, stored] of [["Asia/Calcutta", "Asia/Kolkata"], ["asia/calcutta", "Asia/Kolkata"], ["Europe/Kiev", "Europe/Kyiv"], ["Asia/Saigon", "Asia/Ho_Chi_Minh"]]) {
+      expect(await claimants.updateProfile(dexter, { timeZone: typed! })).toEqual({ ok: true });
+      expect((await claimants.profile(dexter)).timeZone).toBe(stored);
+    }
   });
 
   it("a stored zone the runtime does not know gives the default's today, not a throw", () => {
