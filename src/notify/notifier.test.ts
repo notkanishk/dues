@@ -9,7 +9,7 @@ import { notifierFromEnv, type Push, type Subscription, webPush } from "./notifi
 
 const KEYS = { publicKey: "public", privateKey: "private", subject: "mailto:admin@example.org" };
 const PUSH: Push = { title: "Dues", body: "2 things need you", url: "/#needs" };
-const device = (): Subscription => ({ endpoint: `https://push.example.org/${randomUUID()}`, keys: { p256dh: "p256dh", auth: "auth" } });
+const device = (endpoint = `https://fcm.googleapis.com/fcm/send/${randomUUID()}`): Subscription => ({ endpoint, keys: { p256dh: "p256dh", auth: "auth" } });
 const claimant = async (name: string) => {
   const id = randomUUID();
   await db.insert(claimants).values({ id, sub: randomUUID(), name, email: `${name.toLowerCase()}-${id}@example.org` });
@@ -55,12 +55,12 @@ describe("Web Push Notifier", () => {
     expect(push.sent).toEqual([]);
   });
 
-  it("a gone subscription (404 or 410) is removed; another failure keeps it and is never the caller's error", async () => {
+  it("a gone subscription (404 or 410) or one made with other keys (401 or 403) is removed; another failure keeps it and is never the caller's error", async () => {
     const me = await claimant("Dexter");
-    const [gone, missing, busy] = [device(), device(), device()];
-    const push = service({ [gone.endpoint]: 410, [missing.endpoint]: 404, [busy.endpoint]: 500 });
+    const [gone, missing, unauthorized, forbidden, busy] = [device(), device(), device(), device(), device()];
+    const push = service({ [gone.endpoint]: 410, [missing.endpoint]: 404, [unauthorized.endpoint]: 401, [forbidden.endpoint]: 403, [busy.endpoint]: 500 });
     const notifier = webPush({ db, keys: KEYS, send: push.send });
-    for (const d of [gone, missing, busy]) await notifier.subscribe(me, d);
+    for (const d of [gone, missing, unauthorized, forbidden, busy]) await notifier.subscribe(me, d);
     expect(await notifier.notify(me, PUSH)).toBe("no_subscription");
     push.sent.length = 0;
     await notifier.notify(me, PUSH);
@@ -76,6 +76,33 @@ describe("Web Push Notifier", () => {
     expect(await notifier.notify(dexter, PUSH)).toBe("sent");
     await notifier.unsubscribe(dexter, phone.endpoint);
     expect(await notifier.notify(dexter, PUSH)).toBe("no_subscription");
+  });
+
+  it("only a browser's push service is stored; any other address is refused the same way, whether or not it exists", async () => {
+    const me = await claimant("Dexter");
+    const notifier = webPush({ db, keys: KEYS, send: service().send });
+    const allowed = [
+      `https://fcm.googleapis.com/fcm/send/${randomUUID()}`,
+      `https://updates.push.services.mozilla.com/wpush/v2/${randomUUID()}`,
+      `https://web.push.apple.com/${randomUUID()}`,
+      `https://wns2-par02p.notify.windows.com/w/?token=${randomUUID()}`,
+    ];
+    const refused = ["https://10.0.0.5/push", "https://localhost/push", "https://169.254.169.254/latest", "https://fcm.googleapis.com.example.org/x", "http://fcm.googleapis.com/fcm/send/x", "https://evilpush.apple.com.example.org/x"];
+    for (const e of allowed) expect(await notifier.subscribe(me, device(e))).toBe(true);
+    for (const e of refused) expect(await notifier.subscribe(me, device(e))).toBe(false);
+    for (const e of refused) expect(await notifier.subscribed(me, e)).toBe(false);
+  });
+
+  it("this device is on only for the person who last turned it on", async () => {
+    const [me, other] = [await claimant("Dexter"), await claimant("Mandark")];
+    const phone = device();
+    const notifier = webPush({ db, keys: KEYS, send: service().send });
+    expect(await notifier.subscribed(me, phone.endpoint)).toBe(false);
+    await notifier.subscribe(me, phone);
+    expect(await notifier.subscribed(me, phone.endpoint)).toBe(true);
+    await notifier.subscribe(other, phone);
+    expect(await notifier.subscribed(me, phone.endpoint)).toBe(false);
+    expect(await notifier.subscribed(other, phone.endpoint)).toBe(true);
   });
 
   it("push off: with no VAPID keys there is no Notifier", () => {

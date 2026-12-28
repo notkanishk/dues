@@ -1,3 +1,4 @@
+import { SignOutPush } from "./sign-out-push";
 import { Martian_Mono, Stack_Sans_Notch, Stack_Sans_Text } from "next/font/google";
 
 // Argon's type, self-hosted: next/font downloads the files at build time and serves them from Dues; nothing is
@@ -19,7 +20,10 @@ export const metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${notch.variable} ${text.variable} ${mono.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        <SignOutPush />
+      </body>
     </html>
   );
 }

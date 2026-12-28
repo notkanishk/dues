@@ -194,7 +194,7 @@ The system SHALL store an IANA time zone for each Claimant, defaulting to Asia/K
 - **THEN** the Claim's submission month is December
 
 ### Requirement: Notification preferences
-The system SHALL store per device whether Web Push is on (one push subscription per device, turned on and off in Settings, "Reminders on this device"), and per Claimant the time of the daily nudge (09:00 until set), and MUST NOT send a push to a device where it is off. A Claimant has push off when no device has it on. See reminders for what is sent.
+The system SHALL store per device whether Web Push is on (one push subscription per device, turned on and off in Settings, "Reminders on this device"), and per Claimant the time of the daily nudge (09:00 until set), and MUST NOT send a push to a device where it is off. A Claimant has push off when no device has it on. A device's push is on for the person who last turned it on there, and Settings shows it on only when Dues has this browser stored for the signed-in person. Signing out turns it off on that device. See reminders for what is sent.
 
 #### Scenario: Push off
 - **WHEN** a Claimant has Web Push off
@@ -206,7 +206,11 @@ The system SHALL store per device whether Web Push is on (one push subscription 
 
 #### Scenario: Daily time
 - **WHEN** a Claimant sets the daily nudge to 09:00
-- **THEN** the daily nudge is due at 09:00 in that Claimant's zone
+- **THEN** the daily nudge is due from 09:00 in that Claimant's zone, once that day
+
+#### Scenario: Sign-out
+- **WHEN** a Claimant signs out on a device with reminders on
+- **THEN** reminders are off on that device and no push reaches it
 
 ### Requirement: People for Orderers and Payback payees
 The system SHALL keep a list of Persons (name, optional UPI handle, optional link to a Claimant) for use as Orderer and as Payback payee.

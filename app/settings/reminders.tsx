@@ -3,7 +3,7 @@
 // Reminders (reminders "Web Push delivery"; identity-access "Notification preferences"): this device's push on or off,
 // and the daily time, which is the person's own on every device. Turning on asks the browser first; a no says how to allow it.
 import { useEffect, useState } from "react";
-import { act, subscribePush, unsubscribePush } from "./actions";
+import { act, pushOn, subscribePush, unsubscribePush } from "./actions";
 import * as W from "./words";
 
 /** The VAPID public key as the bytes pushManager.subscribe takes (base64url in, every browser's form out). */
@@ -19,12 +19,14 @@ export function Reminders({ pushKey, nudgeAt, say }: { pushKey: string; nudgeAt:
   const [time, setTime] = useState(nudgeAt);
   const [saved, setSaved] = useState(nudgeAt);
 
+  // On only when this browser's subscription is stored for the signed-in person, not merely present in the browser.
   useEffect(() => {
     if (!supported()) return setOn(false);
     navigator.serviceWorker
       .getRegistration()
       .then((r) => r?.pushManager.getSubscription())
-      .then((s) => setOn(!!s && Notification.permission === "granted"), () => setOn(false));
+      .then((s) => (s && Notification.permission === "granted" ? pushOn(s.endpoint) : false))
+      .then(setOn, () => setOn(false));
   }, []);
 
   const tell = (text: string, shown = "") => {
@@ -39,7 +41,15 @@ export function Reminders({ pushKey, nudgeAt, say }: { pushKey: string; nudgeAt:
       if (want) {
         if ((await Notification.requestPermission()) !== "granted") return tell(W.BLOCKED, W.BLOCKED);
         const reg = await registration();
-        const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(pushKey) }));
+        const key = keyBytes(pushKey);
+        // A subscription made with another key (the keys were changed) can't be sent to: end it and make a new one.
+        let sub = await reg.pushManager.getSubscription();
+        const made = sub?.options.applicationServerKey;
+        if (sub && !(made && new Uint8Array(made).join() === key.join())) {
+          await sub.unsubscribe();
+          sub = null;
+        }
+        sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
         if (!(await subscribePush(sub.toJSON()))) throw new Error("not stored");
       } else {
         const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();

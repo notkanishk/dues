@@ -585,6 +585,8 @@ export const claimants = pgTable("claimants", {
   timeZone: text("time_zone").notNull().default(DEFAULT_TIME_ZONE),
   // The daily nudge's time, HH:MM in time_zone (identity-access "Notification preferences").
   nudgeAt: text("nudge_at").notNull().default("09:00"),
+  // The Claimant's own date (in time_zone) of the last daily nudge claimed for them: at most one a day.
+  nudgedOn: date("nudged_on"),
   fullName: text("full_name"),
   employeeCode: text("employee_code"),
   designation: text("designation"),

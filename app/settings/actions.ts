@@ -16,14 +16,24 @@ export async function act(command: unknown, fingerprint?: string, key?: string):
 const endpoint = z.url({ protocol: /^https$/ }).max(2000);
 const SUBSCRIPTION = z.object({ endpoint, keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }) });
 
-/** "Reminders on this device": this device's push subscription, the signed-in person's own. False: push is off here or the shape was wrong. */
+/**
+ * "Reminders on this device": this device's push subscription, now the signed-in person's own (the last to turn it on
+ * owns the device). False: push is off here, the shape was wrong, or it is no browser's push service.
+ */
 export async function subscribePush(subscription: unknown): Promise<boolean> {
   const actor = await homeActor();
   const parsed = SUBSCRIPTION.safeParse(subscription);
   const notifier = notifierFromEnv(process.env, db);
   if (!parsed.success || !notifier) return false;
-  await notifier.subscribe(actor.claimantId, parsed.data);
-  return true;
+  return notifier.subscribe(actor.claimantId, parsed.data);
+}
+
+/** Whether this device's push is on for the signed-in person: its endpoint is stored as theirs. */
+export async function pushOn(device: unknown): Promise<boolean> {
+  const actor = await homeActor();
+  const parsed = endpoint.safeParse(device);
+  const notifier = notifierFromEnv(process.env, db);
+  return parsed.success && !!notifier && notifier.subscribed(actor.claimantId, parsed.data);
 }
 
 export async function unsubscribePush(device: unknown): Promise<boolean> {

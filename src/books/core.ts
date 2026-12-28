@@ -1372,16 +1372,19 @@ const isDate = (s: unknown) => {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
 };
 /** The business date ("YYYY-MM-DD") it is at `now` in an IANA zone. */
-export function todayIn(timeZone: string, now: Date): string {
-  const parts = (zone: string) => new Intl.DateTimeFormat("en", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+export const todayIn = (timeZone: string, now: Date): string => clockIn(timeZone, now).day;
+/** The date ("YYYY-MM-DD") and clock time ("HH:MM", 24-hour) at `now` in an IANA zone; a zone the runtime does not know is the default, not a throw. */
+export function clockIn(timeZone: string, now: Date): { readonly day: string; readonly time: string } {
+  const parts = (zone: string) =>
+    new Intl.DateTimeFormat("en", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);
   let formatted;
   try {
     formatted = parts(timeZone);
   } catch {
-    formatted = parts(DEFAULT_TIME_ZONE); // a stored zone the runtime does not know is the default, not a throw
+    formatted = parts(DEFAULT_TIME_ZONE);
   }
   const at = Object.fromEntries(formatted.map((p) => [p.type, p.value]));
-  return `${at.year}-${at.month}-${at.day}`;
+  return { day: `${at.year}-${at.month}-${at.day}`, time: `${at.hour}:${at.minute}` };
 }
 /**
  * A Payment's paid-on date: a real date, not after today in the Claimant's zone (expense-tracking "Expense ownership and

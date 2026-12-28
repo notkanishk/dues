@@ -12,6 +12,10 @@ export function recordingNotifier() {
     },
     async subscribe(claimantId, s) {
       devices.set(claimantId, (devices.get(claimantId) ?? new Set()).add(s.endpoint));
+      return true;
+    },
+    async subscribed(claimantId, endpoint) {
+      return !!devices.get(claimantId)?.has(endpoint);
     },
     async unsubscribe(claimantId, endpoint) {
       devices.get(claimantId)?.delete(endpoint);

@@ -734,6 +734,12 @@
           "notNull": true,
           "default": "'09:00'"
         },
+        "nudged_on": {
+          "name": "nudged_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
         "full_name": {
           "name": "full_name",
           "type": "text",

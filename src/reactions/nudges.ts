@@ -5,7 +5,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgBoss } from "pg-boss";
 import type { createBooks } from "@/src/books/books";
 import type { Job, LoggedNudge } from "@/src/books/core";
-import { claimantsDueAt } from "@/src/claimants/claimants";
+import { claimDailyNudges, sessionActor } from "@/src/claimants/claimants";
 import { formatRupees } from "@/src/money/money";
 import type { Notifier } from "@/src/notify/notifier";
 
@@ -32,14 +32,15 @@ export async function loggedNudge(notifier: Notifier | null, { claimantId, amoun
 export type DailyDeps = { readonly db: NodePgDatabase; readonly books: Pick<ReturnType<typeof createBooks>, "items">; readonly notifier: Notifier | null };
 
 /**
- * Each Claimant whose time it is gets one push of their own attention items (an admin's too: never another's), or none
- * when there is nothing. One Claimant's failure never stops the others'.
- * ponytail: reads the items of every Claimant due, push on or not (the Notifier hides who has a device); fine at a lab's size.
+ * Each Claimant whose time has passed today gets one push of their own attention items (an admin's too: never another's),
+ * or none when there is nothing, and only while they can still sign in: the access their newest live session gives, as
+ * the app checks it. One Claimant's failure never stops the others'.
  */
 export async function sendDailyNudges({ db, books, notifier }: DailyDeps, now: Date) {
   if (!notifier) return;
-  for (const claimantId of await claimantsDueAt(db, now)) {
+  for (const claimantId of await claimDailyNudges(db, now)) {
     try {
+      if (!(await sessionActor(db, claimantId, now))) continue; // signed out everywhere, or access lost
       const read = await books.items({ claimantId, roles: ["claimant"], via: "job" }, now, "own");
       const items = read.ok ? read.items : [];
       if (!items.length) continue;
@@ -52,14 +53,15 @@ export async function sendDailyNudges({ db, books, notifier }: DailyDeps, now: D
 
 /** Both queues, in every process that enqueues (Books enqueues the logged nudge in the command's transaction). */
 export async function createNudgeQueues(boss: Pick<PgBoss, "createQueue">) {
-  await boss.createQueue(LOGGED_NUDGE, { retentionSeconds: 24 * 3600 }); // a day late is too late to ask
-  await boss.createQueue(DAILY_NUDGE, { retryLimit: 0 }); // a retry would nudge twice
+  // Never retried: a missed nudge is harmless (the item stays in the app). A day late is too late to ask.
+  await boss.createQueue(LOGGED_NUDGE, { retryLimit: 0, retentionSeconds: 24 * 3600 });
+  await boss.createQueue(DAILY_NUDGE, { retryLimit: 0 });
 }
 
-/** The worker side: the daily job once a minute, as of its tick, and both queues' jobs. */
+/** The worker side: the daily job once a minute, as of when it runs (a late run catches up), and both queues' jobs. */
 export async function startNudges(boss: PgBoss, deps: DailyDeps) {
   await createNudgeQueues(boss);
   await boss.schedule(DAILY_NUDGE, "* * * * *");
   await boss.work<LoggedNudge>(LOGGED_NUDGE, async ([job]) => loggedNudge(deps.notifier, job!.data));
-  await boss.work<object, void, { includeMetadata: true }>(DAILY_NUDGE, { includeMetadata: true }, async ([job]) => sendDailyNudges(deps, job!.createdOn));
+  await boss.work(DAILY_NUDGE, async () => sendDailyNudges(deps, new Date()));
 }

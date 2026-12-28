@@ -1,12 +1,12 @@
 // Claimants (design §7, identity-access): who is asking. One deep Module behind `authenticate(request)`; it hides
 // Zitadel, the session table, token hashing (HMAC under SESSION_KEY) and first-sign-in Claimant creation. Session model: ADR 0010.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, isNull, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { type Actor, isAdmin, type Rejected } from "@/src/books/core";
+import { type Actor, clockIn, isAdmin, type Rejected } from "@/src/books/core";
 import { isUuid } from "@/src/books/funds";
 import { PROFILE_FIELDS, plainLine, profileComplete } from "@/src/claims/claims";
-import { auditLog, claimants, sessions } from "@/src/db/schema";
+import { auditLog, claimants, pushSubscriptions, sessions } from "@/src/db/schema";
 import type { AuthConfig } from "./config";
 import { type Role, rolesFromClaims, verifyIdToken } from "./id-token";
 
@@ -119,12 +119,25 @@ export async function claimantsForPaperlessUser(db: NodePgDatabase, email: strin
 }
 
 /**
- * The Claimants whose daily nudge is due at `now`: those whose own zone's clock reads their nudge time, to the minute
- * (identity-access "Daily time"). The daily job runs once a minute.
+ * Claims today's daily nudge (identity-access "Daily time"): every Claimant with a device whose time has passed today in
+ * their own zone (`clockIn`) and who has had none today. nudged_on is set in the statement that claims them, so a late
+ * run still sends and a replay, or a second worker, claims no one twice.
+ * ponytail: reads every Claimant with a device each minute; fine at a lab's size.
  */
-export async function claimantsDueAt(db: NodePgDatabase, now: Date): Promise<string[]> {
-  const rows = await db.select({ id: claimants.id }).from(claimants).where(sql`to_char(${now.toISOString()}::timestamptz at time zone ${claimants.timeZone}, 'HH24:MI') = ${claimants.nudgeAt}`);
-  return rows.map((r) => r.id);
+export async function claimDailyNudges(db: NodePgDatabase, now: Date): Promise<string[]> {
+  const rows = await db
+    .select({ id: claimants.id, timeZone: claimants.timeZone, nudgeAt: claimants.nudgeAt })
+    .from(claimants)
+    .where(exists(db.select({ one: sql`1` }).from(pushSubscriptions).where(eq(pushSubscriptions.claimantId, claimants.id))));
+  const due = rows.flatMap((r) => {
+    const { day, time } = clockIn(r.timeZone, now);
+    return time >= r.nudgeAt ? [sql`(${r.id}::uuid, ${day}::date)`] : [];
+  });
+  if (!due.length) return [];
+  const claimed = await db.execute<{ id: string }>(
+    sql`update claimants c set nudged_on = v.day from (values ${sql.join(due, sql`, `)}) v(id, day) where c.id = v.id and (c.nudged_on is null or c.nudged_on < v.day) returning c.id`,
+  );
+  return claimed.rows.map((r) => r.id);
 }
 
 /** The dev demo login's people: fictional, one per access outcome. */
