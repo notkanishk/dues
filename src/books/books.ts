@@ -1,6 +1,6 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
@@ -154,8 +154,9 @@ const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
 async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], { everyones = false, withDocuments = false, withDeleted = false } = {}) {
   const wanted = ids.filter(isUuid);
   if (wanted.length === 0) return [];
+  // Each Purpose's name rides along (the claim form prints it; linesDigest hashes it): no extra query.
   const rows = await q
-    .select()
+    .select({ ...getTableColumns(expenses), purposeName: sql<string | null>`(select ${purposes.name} from ${purposes} where ${purposes.id} = ${expenses.purposeId})` })
     .from(expenses)
     .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor), withDeleted ? undefined : live));
   if (rows.length === 0) return [];
@@ -191,9 +192,6 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   const proofsOf = Map.groupBy(proofRows, (d) => d.expenseId);
   const partsOfRow = Map.groupBy(partRows, (p) => p.expenseId);
   const writtenOffRefunds = new Set(writeOffRows.map((w) => w.refundId));
-  // Each Purpose's name, which the claim form prints (linesDigest hashes it).
-  const purposeIds = [...new Set(rows.flatMap((r) => (r.purposeId ? [r.purposeId] : [])))];
-  const purposeName = new Map(purposeIds.length ? (await q.select({ id: purposes.id, name: purposes.name }).from(purposes).where(inArray(purposes.id, purposeIds))).map((p) => [p.id, p.name]) : []);
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = (billsOf.get(row.id) ?? [])
@@ -295,7 +293,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       whatFor: row.whatFor,
       fundId: row.fundId,
       purposeId: row.purposeId,
-      purposeName: row.purposeId ? (purposeName.get(row.purposeId) ?? null) : null,
+      purposeName: row.purposeName,
       paymentMethodId: row.paymentMethodId,
       bills: ownBills,
       refunds: ownRefunds,
