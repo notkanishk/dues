@@ -253,10 +253,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       }
       if (changes.timeZone !== undefined) {
         if (!isTimeZone(changes.timeZone)) return { ok: false, reason: "validation", field: "timeZone" };
-        // The canonical spelling ("asia/kolkata" is "Asia/Kolkata"); a runtime that names the same zone otherwise keeps what was typed.
-        const typed = changes.timeZone.trim();
-        const resolved = new Intl.DateTimeFormat("en", { timeZone: typed }).resolvedOptions().timeZone;
-        set.timeZone = resolved.toLowerCase() === typed.toLowerCase() ? resolved : typed;
+        set.timeZone = canonicalZone(changes.timeZone);
       }
       return db.transaction(async (tx) => {
         const [was] = await tx.select().from(claimants).where(eq(claimants.id, claimantId)).for("update");
@@ -451,6 +448,37 @@ function databaseCause(error: unknown): string {
 }
 /** An IANA zone name the runtime knows, e.g. "Asia/Kolkata" or "UTC"; never an offset such as "+05:30". */
 // ponytail: Intl.DateTimeFormat, not Intl.supportedValuesOf: Bun lists Asia/Calcutta there and not Asia/Kolkata.
+/**
+ * A zone's IANA name, the one spelling stored ("asia/calcutta" is "Asia/Kolkata"): the runtime fixes the case, and the old
+ * names ICU still answers with (CLDR keeps them; browsers list them and give them as the device's zone) become IANA's.
+ * ponytail: CLDR's list of such names (tc39 proposal-canonical-tz); a runtime that answers in IANA names makes it a no-op.
+ */
+const IANA: Record<string, string> = {
+  "Africa/Asmera": "Africa/Asmara",
+  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+  "America/Catamarca": "America/Argentina/Catamarca",
+  "America/Cordoba": "America/Argentina/Cordoba",
+  "America/Godthab": "America/Nuuk",
+  "America/Indianapolis": "America/Indiana/Indianapolis",
+  "America/Jujuy": "America/Argentina/Jujuy",
+  "America/Louisville": "America/Kentucky/Louisville",
+  "America/Mendoza": "America/Argentina/Mendoza",
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Atlantic/Faeroe": "Atlantic/Faroe",
+  "Europe/Kiev": "Europe/Kyiv",
+  "Pacific/Enderbury": "Pacific/Kanton",
+  "Pacific/Ponape": "Pacific/Pohnpei",
+  "Pacific/Truk": "Pacific/Chuuk",
+};
+function canonicalZone(zone: string) {
+  const resolved = new Intl.DateTimeFormat("en", { timeZone: zone.trim() }).resolvedOptions().timeZone;
+  const iana = IANA[resolved] ?? resolved;
+  return isTimeZone(iana) ? iana : resolved;
+}
+
 export function isTimeZone(value: unknown): value is string {
   if (typeof value !== "string" || !/^[A-Za-z][\w+-]*(\/[\w+-]+)*$/.test(value.trim())) return false;
   try {

@@ -2535,10 +2535,13 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return one(await previewAll(actor, [command]));
     },
 
-    /** Settings → Funds: every Fund the Actor can use (an admin's: every Fund), in their order, with the team version, theirs and what is in effect. */
-    async funds(actor: Actor) {
+    /**
+     * Settings → Funds: every Fund the Actor can use (an admin's: every Fund), in their order, with the team version, theirs
+     * and what is in effect. view "prompt": only the Funds the Actor has, an admin's too (settings spec 28 Dec, owner question 3).
+     */
+    async funds(actor: Actor, view: "settings" | "prompt" = "settings") {
       if (!mayEnter(actor)) return forbidden;
-      return { ok: true as const, funds: await listFunds(db, actor, "settings") };
+      return { ok: true as const, funds: await listFunds(db, actor, view) };
     },
 
     /**

@@ -17,6 +17,7 @@ export const NOTHING = "Nothing for you to do.";
 export const DUES = "Dues";
 export const ACCOUNT = (name: string) => `${name}, account`;
 export const SIGN_OUT = "Sign out";
+export const SETTINGS = "Settings";
 /** Home's foot, and a finished payment's or claim's foot (finished spec, word sheet 34). */
 export const FINISHED = "Finished";
 export const FINISHED_FINE = "Payments and claims that are done";
@@ -78,7 +79,7 @@ export const SHEET = {
   pay: { title: "Payment", sub: "For a payment whose bill comes later.", to: "e.g. Sample Tools", whatFor: "e.g. Solder wire, 2 rolls" },
   nobill: { title: "Payment with no bill", sub: "For cash with no paper, like an auto fare.", to: "e.g. Auto", whatFor: "e.g. Auto to Sample Tools" },
 } as const;
-export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from", kind: "Kind of payment" };
+export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from", kind: "Kind of payment", paidWith: "Paid with" };
 /** The sheet's kinds of payment, in the order the chips show. */
 export const KIND = { shop: "Shop", online: "Online order", service: "Service" } as const;
 export const AMOUNT_PLACEHOLDER = "0.00";

@@ -295,6 +295,19 @@ describe("the two sheets", () => {
     expect(home.ok && home.readyToFile.flatMap((f) => f.billIds)).toHaveLength(1);
   });
 
+  it("brief r2 item 5: a retry with another Paid with says that change was not saved", async () => {
+    const courage = await named("Courage");
+    const method = async (label: string) => (ok(await books.execute(courage, { type: "CreatePaymentMethod", label })).events[0] as { paymentMethodId: string }).paymentMethodId;
+    const [cash, card] = [await method("Cash"), await method("Card")];
+    const nb = { type: "LogNoBillEntry", kind: "shop", amount: { paise: 26_050, currency: "INR" }, paidOn: "2026-11-20", payee: "Auto", paymentMethodId: cash };
+    const key = randomUUID();
+    await save(courage, nb, key); // went through; the answer was lost
+    const same = (await save(courage, nb, key)).done;
+    expect(same.ok && same.state === "done" && same.replay?.notSaved).toBe(null);
+    const other = (await save(courage, { ...nb, paymentMethodId: card }, key)).done;
+    expect(other.ok && other.state === "done" && other.replay?.notSaved && W.plain(other.replay.notSaved)).toBe("Your later change to paid with was not saved.");
+  });
+
   it("R4: the What-for sheet's retry after a lost answer says what was saved, never \"Nothing changed\"", async () => {
     const courage = await named("Courage");
     const logged = ok(await books.execute(courage, { type: "LogNoBillEntry", kind: "service", amount: { paise: 90_000, currency: "INR" }, paidOn: "2026-11-22", payee: "Auto" })).events[0];

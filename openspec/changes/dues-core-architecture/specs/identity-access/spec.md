@@ -166,6 +166,14 @@ The system SHALL let each Claimant define, rename and archive their own Payment 
 - **WHEN** one Claimant defines a Payment method
 - **THEN** other Claimants do not see it
 
+#### Scenario: Paid with on a new payment
+- **WHEN** a Claimant with active methods "HDFC card" and "Cash" opens the Payment sheet or the entry-without-a-bill sheet
+- **THEN** "Paid with" offers Cash and HDFC card, alphabetical, Cash chosen, and the payment records the one they choose
+
+#### Scenario: Settings is always one's own
+- **WHEN** an admin by session opens Settings
+- **THEN** it lists only their own Payment methods, Purposes and private Funds, with every team Fund, and refuses a change naming another Claimant's (settings spec 28 Dec 2026, owner question 3; the admin's wider reach, D6, stays for other screens)
+
 ### Requirement: Claimant time zone
 The system SHALL store an IANA time zone for each Claimant, defaulting to Asia/Kolkata and suggested from the browser on first sign-in, and SHALL use it for display, "today", reminder ageing and the submission month of a Claim name.
 
@@ -176,6 +184,10 @@ The system SHALL store an IANA time zone for each Claimant, defaulting to Asia/K
 #### Scenario: Suggested zone
 - **WHEN** a Claimant's browser reports Europe/Berlin on first sign-in
 - **THEN** the system suggests Europe/Berlin and applies it only after the Claimant confirms
+
+#### Scenario: One spelling stored
+- **WHEN** a Claimant saves a zone by an old name, as a browser lists it or reports the device's, such as Asia/Calcutta
+- **THEN** the system stores its IANA name, Asia/Kolkata
 
 #### Scenario: Zone decides the month
 - **WHEN** a Claimant in Asia/Kolkata submits at 01:00 IST on 1 December, which is 19:30 UTC on 30 November
