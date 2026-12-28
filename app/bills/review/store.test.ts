@@ -337,37 +337,46 @@ describe("bill review on real bills", () => {
     expect((await db.select({ d: bills.differsFromDocument }).from(bills).where(eq(bills.id, billId)))[0]).toEqual({ d: false });
   });
 
-  it("a newer file in Paperless: shown beside the first with Use and Keep, in the batch even once confirmed; each choice is Books', with its refusals", async () => {
+  // a newer file in Paperless (split in three so each stays well inside the 5 s limit, CI 28 Dec)
+  const intakeOf = (a: Actor): Actor => ({ ...a, via: "intake" });
+  const newer = async (a: Actor, paperlessId: number) => ok(await books.execute(intakeOf(a), { type: "FindNewerFile", paperlessId, checksum: randomUUID().replaceAll("-", "").repeat(2), version: 2 }));
+  const ALL = ["total", "date", "billNo", "vendor", "gstin"] as const;
+
+  it("a newer file in Paperless: shown beside the first with Use and Keep, in the batch even once confirmed; Keep the first file is Books'", async () => {
     const goofy = await named("Goofy");
-    const intakeOf = (a: Actor): Actor => ({ ...a, via: "intake" });
-    const newer = async (a: Actor, paperlessId: number) => ok(await books.execute(intakeOf(a), { type: "FindNewerFile", paperlessId, checksum: randomUUID().replaceAll("-", "").repeat(2), version: 2 }));
     const first = await readFile(goofy, 433_100);
-    ok(await books.execute(goofy, { type: "ConfirmFields", billId: first.billId, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
+    ok(await books.execute(goofy, { type: "ConfirmFields", billId: first.billId, fields: [...ALL] }));
     expect((await review.load(goofy)).bills).toHaveLength(0);
     await newer(goofy, first.paperlessId);
-    let { visit, bills: [b] } = await review.load(goofy);
+    const { visit, bills: [b] } = await review.load(goofy);
     expect(b.newer).toMatchObject({ title: expect.stringMatching(/has a newer file in Paperless$/), use: "Use the newer file", keep: "Keep the first file", pages: [expect.objectContaining({ number: 1, src: expect.stringMatching(/[?&]f=newer/) })] });
     const keptFirst = okAct(await send(goofy, { type: "keep-first", ...on(b, visit) }));
     expect([keptFirst.bills[0].newer ?? null, keptFirst.step]).toEqual([null, undefined]);
-    // Use: Books takes the newer file to read; the bill waits for that read
-    const second = await readFile(goofy, 50_000);
-    await newer(goofy, second.paperlessId);
-    ({ visit, bills: [b] } = await review.load(goofy));
-    const used = okAct(await send(goofy, { type: "use-newer", ...on(b, visit) }));
+  });
+
+  it("Use the newer file: Books takes it to read, the bill waits for that read, and a second choice says it was already chosen", async () => {
+    const max = await named("Max");
+    const second = await readFile(max, 50_000);
+    await newer(max, second.paperlessId);
+    const { visit, bills: [b] } = await review.load(max);
+    const used = okAct(await send(max, { type: "use-newer", ...on(b, visit) }));
     expect([used.bills[0].reading, used.bills[0].newer ?? null, used.step]).toEqual(["reading", null, undefined]);
     // nothing left to keep while it is read: Books refuses, and the screen says the choice was made (fix round 2, item 10)
-    expect(await send(goofy, { type: "keep-first", ...on(used.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "chosen" } });
-    // on a sent claim Books refuses Use: the claim goes back first
-    const third = await readFile(goofy, 60_000);
-    ok(await books.execute(goofy, { type: "ConfirmFields", billId: third.billId, fields: ["total", "date", "billNo", "vendor", "gstin"] }));
-    const created = ok(await books.execute(goofy, { type: "CreateClaim", billIds: [third.billId] })).events[0] as { claimId: string };
+    expect(await send(max, { type: "keep-first", ...on(used.bills[0], visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "chosen" } });
+  });
+
+  it("on a sent claim Books refuses Use the newer file (the claim goes back first); Keep the first file still clears it", async () => {
+    const pete = await named("Pete");
+    const third = await readFile(pete, 60_000);
+    ok(await books.execute(pete, { type: "ConfirmFields", billId: third.billId, fields: [...ALL] }));
+    const created = ok(await books.execute(pete, { type: "CreateClaim", billIds: [third.billId] })).events[0] as { claimId: string };
     await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
-    ok(await books.execute(goofy, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
-    await newer(goofy, third.paperlessId);
-    const batch = await review.load(goofy);
+    ok(await books.execute(pete, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
+    await newer(pete, third.paperlessId);
+    const batch = await review.load(pete);
     const sent = batch.bills.find((x) => x.newer)!;
-    expect(await send(goofy, { type: "use-newer", ...on(sent, batch.visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "locked" } });
-    expect(okAct(await send(goofy, { type: "keep-first", ...on(sent, batch.visit) })).bills[0].newer ?? null).toBeNull();
+    expect(await send(pete, { type: "use-newer", ...on(sent, batch.visit) })).toMatchObject({ ok: false, refusal: { why: "newer-file", because: "locked" } });
+    expect(okAct(await send(pete, { type: "keep-first", ...on(sent, batch.visit) })).bills[0].newer ?? null).toBeNull();
   });
 
   // ---- fix round 2 (28 Dec) ----
