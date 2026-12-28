@@ -31,7 +31,8 @@ const send = async (ref: string, command: PayCommand, fingerprint?: string, k?: 
 const HEAD = "head";
 type Done = (r: Extract<PayResult, { state: "done" }>) => void;
 type Ask = { readonly at: string; readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly onDone: Done };
-type Held = { readonly title: string; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean; readonly short?: { readonly refundId: string; readonly amount: Money } | null };
+/** partial: done, but not all of it (Add the bill sent but not made theirs): the warning look. */
+type Held = { readonly title: string; readonly partial?: boolean; readonly lines: readonly HW.Line[]; readonly undo: PayCommand | null; readonly deleted: boolean; readonly short?: { readonly refundId: string; readonly amount: Money } | null };
 type Open = "more" | "refund" | null;
 /** A bill row's open block: its More list, or one of its steps that asks something first. */
 type Step = { readonly at: string; readonly step: "more" | "refund" | "noMore" | "move" };
@@ -224,7 +225,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
       say(words);
       return;
     }
-    land({ title: W.ADD_BILL.action, lines: r.lines, undo: null, deleted: false });
+    land({ title: r.yours ? W.ADD_BILL.action : W.ADD_BILL.notYoursTitle, partial: !r.yours, lines: r.lines, undo: null, deleted: false });
     router.refresh();
   };
 
@@ -443,7 +444,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
             {held ? (
               <>
                 <div className="hdr s1">
-                  <G n="ok" c="c-ok" />
+                  {held.partial ? <G n="low" c="c-low" /> : <G n="ok" c="c-ok" />}
                   <h2 className="hd">{held.title}</h2>
                 </div>
                 {held.lines.map((l, i) => (

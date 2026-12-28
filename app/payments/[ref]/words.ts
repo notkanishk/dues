@@ -364,10 +364,17 @@ export const ADD_BILL = {
   sending: "Sending your bill to Paperless.",
   sent: `Dues sent your bill to Paperless. It shows here once Dues has read it. ${NOTHING}`,
   down: "Couldn't send it. Paperless didn't answer. Try again in a minute.",
-  /** held: the person's own bill in Dues that has the file. */
+  /** The person's own document (their Paperless owner's, or held: their bill in Dues that has the file); a colleague's is someoneElse. */
   duplicate: (n: number, held: { bill: string; payment: string } | null) =>
-    `This file is already in Paperless as document #${n}.${held ? ` It is bill ${held.bill} on payment ${held.payment}.` : ""}`,
-  notYours: "Dues sent your bill to Paperless, but couldn't make it yours there. An admin sorts this out.",
+    held
+      ? `This file is already in Paperless as document #${n}: bill ${held.bill} on payment ${held.payment}. Nothing was sent. Open payment ${held.payment} to see it.`
+      : `This file is already in Paperless as your document #${n}. Nothing was sent. If it doesn't show in Dues soon, ask an admin.`,
+  someoneElse: "This file is already in Paperless under someone else. Nothing was sent. Ask an admin if it's yours.",
+  /** Sent, but not made the person's in Paperless (the handover): the partial result's title and words. */
+  notYoursTitle: "Bill sent, not yet yours in Paperless",
+  notYours: `Dues sent your bill to Paperless, but couldn't make it yours there. An admin sorts this out. ${NOTHING}`,
+  /** A stale page: the payment no longer waits for a bill. */
+  notWaiting: "This payment already has its bill, or was closed. Nothing was sent. Reload the page to see it.",
   tooBig: "That file is over 20 MB. Choose a smaller file, or take a photo instead.",
   wrongType: "Dues takes a PDF or a photo (JPEG, PNG or WebP). Choose one of those.",
 } as const;

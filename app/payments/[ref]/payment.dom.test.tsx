@@ -16,7 +16,8 @@ const queue: PayResult[] = [];
 const reads: string[] = [];
 /** Add the bill's sends, and what the action answers. */
 const adds: { ref: string; file: File }[] = [];
-let addReply: { ok: true; lines: string[][] } | { ok: false; said?: string } = { ok: true, lines: [["Dues sent your bill to Paperless. It shows here once Dues has read it. Nothing for you to do."]] };
+const SENT = { ok: true as const, yours: true, lines: [["Dues sent your bill to Paperless. It shows here once Dues has read it. Nothing for you to do."]] };
+let addReply: { ok: true; yours: boolean; lines: string[][] } | { ok: false; said?: string } = SENT;
 const pick = (id: string, ref: string, rupees: number, paidOn: string) => ({ id, ref, amount: { paise: rupees * 100, currency: "INR" as const }, payee: "Duckburg Hardware", whatFor: "Hinges", paidOn });
 let targets: { waiting: ReturnType<typeof pick>[]; open: ReturnType<typeof pick>[] } | null = { waiting: [pick("e-7", "E-7", 900, "2026-12-20"), pick("e-5", "E-5", 400, "2026-12-10")], open: [pick("e-6", "E-6", 250, "2026-12-15")] };
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
@@ -646,5 +647,17 @@ describe("Add the bill (owner P2 = A)", () => {
     await pickFile(host, new File(["%PDF-1.7 made-up bill"], "acme.pdf"));
     expect(adds.map((a) => [a.ref, a.file.name])).toEqual([["E-213", "acme.pdf"]]);
     expect(host.querySelector("#stat")!.textContent).toContain("Dues sent your bill to Paperless.");
+    expect(host.querySelector("#stat use")!.getAttribute("href")).toBe("#g-ok");
+  });
+
+  it("sent but not made theirs in Paperless: the partial result's look, a past-tense title, and the next step last", async () => {
+    addReply = { ok: true, yours: false, lines: [["Dues sent your bill to Paperless, but couldn't make it yours there. An admin sorts this out. Nothing for you to do."]] };
+    const host = await mount(<Payment view={waiting()} />);
+    await pickFile(host, new File(["%PDF-1.7 made-up bill"], "acme.pdf"));
+    addReply = SENT;
+    expect(host.querySelector("#stat .hd")!.textContent).toBe("Bill sent, not yet yours in Paperless");
+    expect(host.querySelector("#stat use")!.getAttribute("href")).toBe("#g-low");
+    expect(host.querySelector("#stat svg")!.getAttribute("class")).toContain("c-low");
+    expect(host.querySelector("#stat")!.textContent).toMatch(/Nothing for you to do\.$/);
   });
 });

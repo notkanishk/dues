@@ -27,6 +27,6 @@ export async function addBill(ref: string, form: FormData): Promise<AddResult> {
   const actor = await homeActor();
   if (typeof ref !== "string" || !(form instanceof FormData)) return { ok: false };
   const file = form.get("file");
-  const { email } = await claimants().profile(actor);
-  return add(homeBooks(), actor, { email }, ref, file instanceof File ? file : null, { paperless: paperlessFromEnv(), send: async (id) => sendIntake(await webBoss(), id) });
+  const ctx = { profile: await claimants().profile(actor), now: new Date() };
+  return add(homeBooks(), actor, ctx, ref, file instanceof File ? file : null, { paperless: paperlessFromEnv(), send: async (id) => sendIntake(await webBoss(), id) });
 }

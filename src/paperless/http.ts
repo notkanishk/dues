@@ -65,6 +65,8 @@ type Kind = "tags" | "document_types" | "correspondents" | "custom_fields";
 type Send = { query?: Record<string, string | number>; json?: unknown; form?: FormData };
 type Sent = Result<{ res: Response; signal: AbortSignal }>;
 
+/** Two emails are one, any case and spaces around; an empty one is no one's. */
+const same = (a: string | null | undefined, b: string) => !!a?.trim() && a.trim().toLowerCase() === b.trim().toLowerCase();
 const ok = <T>(value: T) => ({ status: "ok", value }) as const;
 const mismatch = (detail: string): Failure => ({ status: "contract_mismatch", detail });
 const lost = (signal: AbortSignal): Failure => ({ status: "unavailable", reason: signal.aborted ? "timeout" : "network" });
@@ -155,15 +157,25 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
     return ok(fields);
   }
 
-  /** The paperless user with this email, any case. users.py's filters have no email, so the list is read whole. */
-  async function userWith(email: string): Promise<Result<number>> {
+  /** The one paperless user with this email, any case. users.py's filters have no email, so the list is read whole. */
+  async function userWith(email: string): Promise<Result<number> | { status: "no_user" | "users_share_email" }> {
     // ponytail: one page at paperless's largest; a filter by email if paperless ever serves one.
     const got = await call("GET", "api/users/", page(z.object({ id: z.number(), email: z.string().nullish() })), { query: { page_size: MAX_PAGE } });
     if (got.status !== "ok") return got;
-    const wanted = email.trim().toLowerCase();
-    const hit = got.value.results.find((u) => u.email?.trim().toLowerCase() === wanted);
-    return hit ? ok(hit.id) : mismatch("paperless has no user with that email");
+    const hits = got.value.results.filter((u) => same(u.email, email));
+    return hits.length === 1 ? ok(hits[0]!.id) : { status: hits.length ? "users_share_email" : "no_user" };
   }
+
+  /**
+   * Dues' own account's email (api/profile/: the token's user; it serves no id, and ui_settings needs a permission Dues
+   * lacks). Read once; a failed read is tried again next time.
+   */
+  let duesEmail: Promise<Result<string>> | undefined;
+  const ownEmail = () =>
+    (duesEmail ??= call("GET", "api/profile/", z.object({ email: z.string().nullish() })).then((r) => {
+      if (r.status !== "ok") duesEmail = undefined;
+      return r.status === "ok" ? ok(r.value.email?.trim() ?? "") : r;
+    }));
 
   const created = async (kind: Kind, name: string): Promise<Result<number>> => {
     const id = await idFor(kind, name, true);
@@ -182,6 +194,9 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
         names("custom_fields", d.custom_fields.map((f) => f.field)),
       ]);
       if (owner.status !== "ok") return owner;
+      const ownerEmail = owner.value?.email?.trim() || null;
+      const dues = ownerEmail === null ? ok("") : await ownEmail();
+      if (dues.status !== "ok") return dues;
       if (type.status !== "ok") return type;
       if (tags.status !== "ok") return tags;
       if (fields.status !== "ok") return fields;
@@ -192,7 +207,8 @@ export function paperlessHttp(config: PaperlessHttpConfig): Paperless {
       const document: PaperlessDocument = {
         id: d.id,
         owner: d.owner,
-        ownerEmail: owner.value?.email?.trim() || null,
+        ownerEmail,
+        ownedByDues: ownerEmail !== null && same(ownerEmail, dues.value),
         checksum: root.checksum,
         mime: d.mime_type,
         text: d.content,

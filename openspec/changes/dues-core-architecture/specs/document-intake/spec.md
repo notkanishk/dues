@@ -210,22 +210,34 @@ The system SHALL let a Claimant add a bill to their own payment that waits for o
 - **THEN** it reaches paperless-ngx with Expense ID set to that payment, its owner becomes the Claimant's paperless user, and one intake job is queued
 - **AND** the Claimant reads "Dues sent your bill to Paperless. It shows here once Dues has read it. Nothing for you to do."
 
+#### Scenario: No longer waiting
+- **WHEN** the payment no longer waits for a bill (a stale page), by the same read that shows the button
+- **THEN** nothing is sent and the Claimant reads "This payment already has its bill, or was closed. Nothing was sent. Reload the page to see it."
+
 #### Scenario: Refused before sending
 - **WHEN** the file is over 20 MB or is not a PDF, JPEG, PNG or WebP
 - **THEN** nothing is sent and the limit is said in plain words
 
 #### Scenario: Duplicate
 - **WHEN** paperless-ngx already holds the file as document N (by its checksum), or refuses it as a duplicate of N
-- **THEN** nothing is uploaded twice and the Claimant reads that it is already document #N, naming their own bill and payment when Dues has it
+- **THEN** nothing is uploaded twice; when N is the Claimant's own (its paperless owner is theirs, or it is their Bill in Dues) they read that it is already document #N, naming that bill and its payment when Dues has it; otherwise "This file is already in Paperless under someone else. Nothing was sent. Ask an admin if it's yours."
+
+#### Scenario: Their own earlier upload
+- **WHEN** paperless-ngx already holds the file as document N carrying this payment's Expense ID (an upload that timed out, or was not handed over)
+- **THEN** it is handed over and queued as if just sent
 
 #### Scenario: Handover refused
-- **WHEN** paperless-ngx refuses the change of owner
-- **THEN** the Claimant reads that Dues sent it but couldn't make it theirs, and an admin sees the document under "Belongs to nobody yet" with the fix
-- **AND** a later intake note about its owner never replaces that note; the same file added again by that Claimant hands it over then
+- **WHEN** paperless-ngx refuses the change of owner, or no paperless user (or more than one) has the Claimant's email, compared in any case
+- **THEN** the Claimant reads "Bill sent, not yet yours in Paperless" in the partial result's look, ending "An admin sorts this out. Nothing for you to do.", and an admin sees the document under "Belongs to nobody yet" with that reason and its fix: set its owner in paperless-ngx to the Claimant, then send it again
+- **AND** a later intake note about its owner never replaces that note; once its owner is the Claimant, sending it again takes it in and the note goes
 
 #### Scenario: Paperless calls while Dues still owns it
 - **WHEN** paperless-ngx's Document Added call is taken before the handover lands
-- **THEN** any note it leaves is cleared when the queued intake takes the document
+- **THEN** it is noted as not handed over yet, and that note is cleared when the queued intake takes the document
+
+#### Scenario: Dues' own account is never a Claimant
+- **WHEN** a document's owner is Dues' own paperless account, even one whose email a Claimant has
+- **THEN** it is not handed over yet: no Expense is made for anyone
 
 ### Requirement: Intake channels
 The system SHALL treat documents from the phone uploader share menu, web upload, a per-Claimant mail rule and the maintainer's folder drop identically once they reach paperless-ngx.

@@ -1244,15 +1244,19 @@ const paperlessAt = (doc: number, more: Record<string, Route> = {}) => {
     "GET /api/documents/": { fixture: "empty-list" }, // no document holds this file yet (findByChecksum)
     "POST /api/documents/post_document/": { fixture: "post-document" },
     "GET /api/tasks/": { json: done },
-    [`GET /api/documents/${doc}/`]: { fixture: "document-101" },
+    [`GET /api/documents/${doc}/`]: { json: { ...fixture("document-101"), id: doc, custom_fields: [] } }, // Mickey's (user 7), no Expense ID
     [`PATCH /api/documents/${doc}/`]: { fixture: "document-101" },
     ...more,
   });
   return { ...server, paperless: paperlessHttp({ baseUrl: server.url, token: "test-token-not-real", allowInsecureLocal: true, timeoutMs: 1_000, pollMs: 5, consumeTimeoutMs: 200 }) };
 };
 const docId = () => 500_000_000 + Math.floor(Math.random() * 1e8);
-const add = async (actor: Actor, ref: string, file: File | null, paperless: ReturnType<typeof paperlessAt>["paperless"] | null) =>
-  addBill(books, actor, { email: MICKEY_PAPERLESS }, ref, file, { paperless, send: async (id) => sendIntake(await queue(), id) });
+const add = async (actor: Actor, ref: string, file: File | null, paperless: ReturnType<typeof paperlessAt>["paperless"] | null, email = MICKEY_PAPERLESS) =>
+  addBill(books, actor, { profile: { ...profile, email }, now: NOW }, ref, file, { paperless, send: async (id) => sendIntake(await queue(), id) });
+/** Paperless's document `doc`, carrying this Expense ID (an upload of this payment's). */
+const carrying = (doc: number, ref: string): Route => ({ json: { ...fixture("document-101"), id: doc, custom_fields: [{ field: 2, value: ref }] } });
+/** Paperless finds this file (by its checksum) as document `doc`. */
+const holding = (doc: number): Route => ({ json: { count: 1, next: null, previous: null, results: [{ id: doc }] } });
 const sentWords = (r: Awaited<ReturnType<typeof add>>) => (r.ok ? r.lines.map(W.plain) : [r.said ?? JSON.stringify(r)]);
 const noteOf = async (id: number) => (await db.select({ reason: documentProblems.reason, claimantId: documentProblems.claimantId }).from(documentProblems).where(eq(documentProblems.paperlessId, id)))[0];
 
@@ -1267,6 +1271,7 @@ describe("Add the bill", () => {
     const doc = docId();
     const { paperless, seen } = paperlessAt(doc);
     const r = await add(mickey, ref, pdf(), paperless);
+    expect(r).toMatchObject({ ok: true, yours: true });
     expect(sentWords(r)).toEqual([W2.ADD_BILL.sent]);
     const post = seen.find((x) => x.path === "/api/documents/post_document/");
     expect(JSON.parse(String(post?.form?.get("custom_fields")))).toEqual({ "2": ref });
@@ -1324,10 +1329,17 @@ describe("Add the bill", () => {
     };
     const own = dup(paperlessId!);
     expect(sentWords(await add(mickey, ref, pdf(), own.paperless))).toEqual([W2.ADD_BILL.duplicate(paperlessId!, { bill: held.billRef, payment: held.ref })]);
+    // Mickey's in Paperless (its owner), not yet in Dues: its number, his
     const other = docId();
     const elsewhere = dup(other);
     expect(sentWords(await add(mickey, ref, pdf(), elsewhere.paperless))).toEqual([W2.ADD_BILL.duplicate(other, null)]);
-    expect([...own.seen, ...elsewhere.seen].filter((x) => x.method === "PATCH" || x.path === "/api/users/")).toEqual([]);
+    // a colleague's: never its number
+    const minnie = await person("Minnie");
+    const hers = await paid(minnie);
+    const colleagues = dup(other);
+    expect(sentWords(await add(minnie, hers.ref, pdf(), colleagues.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.someoneElse]);
+    expect(W2.ADD_BILL.someoneElse).not.toContain(String(other));
+    expect([...own.seen, ...elsewhere.seen, ...colleagues.seen].filter((x) => x.method === "PATCH" || x.path === "/api/users/")).toEqual([]);
     expect(await waitingJobs(other)).toEqual([]);
   });
 
@@ -1338,7 +1350,7 @@ describe("Add the bill", () => {
     const file = pdf();
     const sum = createHash("sha256").update(new Uint8Array(await file.arrayBuffer())).digest("hex");
     const held = paperlessAt(other, { "GET /api/documents/": ({ query }) => ({ json: { count: 1, next: null, previous: null, results: query.get("checksum__iexact") === sum ? [{ id: other }] : [] } }) });
-    expect(sentWords(await add(mickey, ref, file, held.paperless))).toEqual([W2.ADD_BILL.duplicate(other, null)]);
+    expect(sentWords(await add(mickey, ref, file, held.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.someoneElse]);
     expect(held.seen.filter((x) => x.method !== "GET")).toEqual([]);
   });
 
@@ -1347,35 +1359,67 @@ describe("Add the bill", () => {
     const { ref } = await paid(mickey);
     const doc = docId();
     const refused = paperlessAt(doc, { [`PATCH /api/documents/${doc}/`]: { status: 403, json: { detail: "Insufficient permissions." } } });
-    expect(sentWords(await add(mickey, ref, pdf(), refused.paperless))).toEqual([W2.ADD_BILL.notYours]);
+    const r = await add(mickey, ref, pdf(), refused.paperless);
+    expect(r).toMatchObject({ ok: true, yours: false });
+    expect(sentWords(r)).toEqual([W2.ADD_BILL.notYours]);
     expect(await noteOf(doc)).toEqual({ reason: "handover_refused", claimantId: mickey.claimantId });
     expect(await waitingJobs(doc)).toEqual([]);
     // the permission given, the same file again: Paperless says duplicate of that document, and Dues hands it over now
     const t = fixture("task-duplicate");
     t.results[0].result_data.duplicate_of = doc;
     t.results[0].related_document_ids = [doc];
-    const again = paperlessAt(doc, { "GET /api/tasks/": { json: t } });
+    const again = paperlessAt(doc, { "GET /api/tasks/": { json: t }, [`GET /api/documents/${doc}/`]: carrying(doc, ref) });
     expect(sentWords(await add(mickey, ref, pdf(), again.paperless))).toEqual([W2.ADD_BILL.sent]);
     expect(again.seen.filter((x) => x.method === "PATCH").map((x) => x.json)).toEqual([{ owner: 7 }]);
     expect(await waitingJobs(doc)).toHaveLength(1);
-    // someone else sending that file is not handed it
+    // someone else sending that file is not handed it: its Expense ID is another payment's
     const minnie = await person("Minnie");
     const hers = await paid(minnie);
     const t2 = fixture("task-duplicate");
     const third = docId();
     t2.results[0].result_data.duplicate_of = third;
     await db.insert(documentProblems).values({ paperlessId: third, reason: "handover_refused", updatedAt: NOW, claimantId: mickey.claimantId });
-    const theirs = paperlessAt(third, { "GET /api/tasks/": { json: t2 } });
-    expect(sentWords(await add(minnie, hers.ref, pdf(), theirs.paperless))).toEqual([W2.ADD_BILL.duplicate(third, null)]);
+    const theirs = paperlessAt(third, { "GET /api/tasks/": { json: t2 }, [`GET /api/documents/${third}/`]: carrying(third, ref) });
+    expect(sentWords(await add(minnie, hers.ref, pdf(), theirs.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.someoneElse]);
     expect(theirs.seen.filter((x) => x.method === "PATCH")).toEqual([]);
   });
 
-  it("handover failed another way (no Paperless user has the person's email): told the same, noted for an admin", async () => {
+  it("no Paperless user has the person's email, or two do: not handed over, told the same, noted for an admin with that reason", async () => {
     const mickey = await person("Mickey");
     const { ref } = await paid(mickey);
     const doc = docId();
-    const { paperless } = paperlessAt(doc, { "GET /api/users/": { json: { count: 0, next: null, previous: null, results: [] } } });
-    expect(sentWords(await add(mickey, ref, pdf(), paperless))).toEqual([W2.ADD_BILL.notYours]);
-    expect(await noteOf(doc)).toEqual({ reason: "handover_failed", claimantId: mickey.claimantId });
+    const none = paperlessAt(doc, { "GET /api/users/": { json: { count: 0, next: null, previous: null, results: [] } } });
+    expect(sentWords(await add(mickey, ref, pdf(), none.paperless))).toEqual([W2.ADD_BILL.notYours]);
+    expect(await noteOf(doc)).toEqual({ reason: "handover_no_user", claimantId: mickey.claimantId });
+    const users = fixture("users");
+    users.results.push({ ...users.results[1], id: 8, email: "MICKEY@lab.example.org" });
+    const two = docId();
+    const both = paperlessAt(two, { "GET /api/users/": { json: users } });
+    expect(sentWords(await add(mickey, ref, pdf(), both.paperless))).toEqual([W2.ADD_BILL.notYours]);
+    expect(await noteOf(two)).toEqual({ reason: "handover_email_shared", claimantId: mickey.claimantId });
+    expect([...none.seen, ...both.seen].filter((x) => x.method === "PATCH")).toEqual([]);
+  });
+
+  it("an upload that timed out but reached Paperless: the retry finds it by its checksum with this payment's Expense ID, hands it over and queues it", async () => {
+    const mickey = await person("Mickey");
+    const { ref } = await paid(mickey);
+    const doc = docId();
+    const SAME = randomUUID();
+    const lost = paperlessAt(doc, { "GET /api/tasks/": { fixture: "task-started" } });
+    expect(await add(mickey, ref, pdf(SAME), lost.paperless)).toEqual({ ok: false, said: W2.ADD_BILL.down });
+    const retry = paperlessAt(doc, { "GET /api/documents/": holding(doc), [`GET /api/documents/${doc}/`]: carrying(doc, ref) });
+    expect(sentWords(await add(mickey, ref, pdf(SAME), retry.paperless))).toEqual([W2.ADD_BILL.sent]);
+    expect(retry.seen.some((x) => x.path === "/api/documents/post_document/")).toBe(false);
+    expect(retry.seen.filter((x) => x.method === "PATCH").map((x) => x.json)).toEqual([{ owner: 7 }]);
+    expect(await waitingJobs(doc)).toHaveLength(1);
+  });
+
+  it("a payment no longer waiting for a bill (a stale page) is refused, by the read that shows the button, and nothing is sent", async () => {
+    const mickey = await person("Mickey");
+    const { ref } = await billed(mickey);
+    expect((await read(mickey, ref))?.status.main?.kind).not.toBe("add");
+    const { paperless, seen } = paperlessAt(docId());
+    expect(await add(mickey, ref, pdf(), paperless)).toEqual({ ok: false, said: W2.ADD_BILL.notWaiting });
+    expect(seen).toEqual([]);
   });
 });

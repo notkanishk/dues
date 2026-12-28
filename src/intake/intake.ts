@@ -22,7 +22,7 @@ export type IntakeOutcome =
    * Claimant has, or several share (document-intake "Unknown owner"); paperless no longer has it, or paperless stayed down
    * past PAPERLESS_RETRY; its file is over MAX_BYTES (too_big).
    */
-  | { kind: "parked"; reason: ParkedReason }
+  | { kind: "parked"; reason: ParkedReason | "handover_failed" }
   /** Ask again after afterMs, as this read attempt and paperless outage count (a read attempt counts only when the reader was asked). */
   | { kind: "retry"; afterMs: number; attempt: number; outages: number }
   /** The reader is signed out: nothing is logged; the document waits for the sweep at the next sign-in (jobs.ts sweepSignedOut). */
@@ -93,6 +93,8 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
     if (got.status !== "ok") throw new Error(`intake: paperless ${got.status} for document ${paperlessId}`);
     const doc = got.value;
     if (doc.type === CLAIM_FORM) return { kind: "skipped", reason: "own_upload" };
+    // Dues' own account is never a Claimant: its document is a bill Add the bill has not handed over yet.
+    if (doc.ownedByDues) return { kind: "parked", reason: "handover_failed" };
     if (doc.owner === null) return { kind: "parked", reason: "no_owner" };
     if (!doc.ownerEmail) return { kind: "parked", reason: "owner_no_email" };
     const [claimantId, another] = await claimantsFor(doc.ownerEmail);

@@ -121,6 +121,7 @@ describe("getDocument", () => {
         id: 101,
         owner: 7,
         ownerEmail: "mickey@lab.example.org",
+        ownedByDues: false,
         checksum: "1e838b06f565bc9f71ed4604c19410dd5e4c0bdc477ea804b0cdb4ff5f604321",
         mime: "image/png",
         text: "Payment successful\nPaid ₹2,500 to Sample Electronics\nUPI Ref 123456789012\n3 Mar 2026, 10:14 am",
@@ -164,6 +165,11 @@ describe("getDocument", () => {
   it("has no owner email when the paperless user has none", async () => {
     const { url } = fixtureServer({ ...library, "GET /api/users/7/": { json: { ...fixture("user-7"), email: "" } } });
     expect(await adapter(url).getDocument(101)).toMatchObject({ status: "ok", value: { owner: 7, ownerEmail: null } });
+  });
+
+  it("knows a document Dues' own account owns: its owner's email is Dues' own (paperless's profile), in any case", async () => {
+    const { url } = fixtureServer({ ...library, "GET /api/users/7/": { json: { ...fixture("user-7"), email: "Dues@Lab.example.org" } } });
+    expect(await adapter(url).getDocument(101)).toMatchObject({ status: "ok", value: { owner: 7, ownedByDues: true } });
   });
 
   it("is refused when the service account may not see the owner", async () => {
@@ -342,9 +348,17 @@ describe("annotate", () => {
     expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "refused" });
   });
 
-  it("writes nothing when no paperless user has that email", async () => {
+  it("writes nothing when no paperless user has that email: no_user", async () => {
     const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { fixture: "users" } });
-    expect(await adapter(url).annotate(101, { owner: "dexter@lab.example.org" })).toMatchObject({ status: "contract_mismatch" });
+    expect(await adapter(url).annotate(101, { owner: "dexter@lab.example.org" })).toEqual({ status: "no_user" });
+    expect(seen.some((s) => s.method === "PATCH")).toBe(false);
+  });
+
+  it("writes nothing when more than one paperless user has that email, in any case: users_share_email", async () => {
+    const users = fixture("users");
+    users.results.push({ ...users.results[1], id: 8, username: "mickey2", email: "MICKEY@lab.example.org" });
+    const { url, seen } = fixtureServer({ ...library, "GET /api/users/": { json: users } });
+    expect(await adapter(url).annotate(101, { owner: "mickey@lab.example.org" })).toEqual({ status: "users_share_email" });
     expect(seen.some((s) => s.method === "PATCH")).toBe(false);
   });
 

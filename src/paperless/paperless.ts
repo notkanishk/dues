@@ -12,6 +12,8 @@ export type PaperlessDocument = {
   owner: number | null;
   /** That user's email (null: no owner, or one with no email): the Claimant it belongs to, if any (document-intake). */
   ownerEmail: string | null;
+  /** Its owner is Dues' own Paperless account (a bill Dues sent and has not handed over yet): never a Claimant's. */
+  ownedByDues: boolean;
   /** SHA-256 of the stored original, lower-case hex (ADR 0002). */
   checksum: string;
   mime: string;
@@ -64,7 +66,8 @@ export type Paperless = {
   getDocument(id: DocumentId): Promise<Result<PaperlessDocument>>;
   /** archive: paperless's searchable PDF when it made one, else the original. version: that version's file; absent: the newest. */
   download(id: DocumentId, kind: "archive" | "original", version?: VersionId): Promise<Result<Uint8Array>>;
-  annotate(id: DocumentId, annotation: Annotation): Promise<Result<void>>;
+  /** no_user / users_share_email: the owner asked for is no Paperless user's email, or more than one's; nothing written. */
+  annotate(id: DocumentId, annotation: Annotation): Promise<Result<void> | { status: "no_user" | "users_share_email" }>;
   /**
    * Resolves only once paperless has consumed the file. rejected: paperless's consumer refused it (bad type, or a
    * duplicate where duplicates are refused: then `duplicateOf` names the document already holding it); `detail` is
