@@ -261,7 +261,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     by: e.vendor ?? e.payee,
     expected: refund?.amount ?? null,
     refund: refund ?? null,
-    name: () => nameFor(books, actor, e.bills.map((b) => b.id)),
+    name: (next) => nameFor(books, actor, e.bills.map((b) => b.id), next),
     undoKeep: (events) => undoKeepWhich(books, actor, events),
     status: async () => (await readPayment(books, actor, ref, ctx.profile, ctx.now, { offers: false }))?.status.text ?? [HW.NOTHING],
     short: (refundId) => takes(books, actor, { type: "ClaimRefundShortfall", refundId }),
@@ -303,7 +303,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   // Different bills is remembered for good: its preview says so (no Undo)
   if (command.type === "ResolveDuplicate") extra.push([W.ASK.duplicate.differentLine]);
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
-  if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" ? await after.name() : null);
+  if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
   if (ran.state === "preview") return { ok: true, ...ran };
   return done(command, ran.events, ran.past, after, null);
 }
@@ -331,7 +331,7 @@ type Finish = {
   readonly refund: ExpenseRead["refunds"][number] | null;
   readonly status: () => Promise<HW.Line>;
   /** Who else holds this payment's bill, by name (a payback's), read when said. */
-  readonly name: () => Promise<string | null>;
+  readonly name: (next?: "offer" | "waiting") => Promise<string | null>;
   /** A Same bill twice's Undo, when the engine takes it (Home's one rule). */
   readonly undoKeep: (events: Events) => Promise<UndoKeepWhich | null>;
   /** Whether the engine would take this refund's shortfall as a claim now. */
@@ -395,7 +395,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
       const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId };
-      return { ok: true, state: "done", lines: [run(...past), [W.ASK.payback.next(await f.name())]], undo: (await f.undoable(u)) ? u : null };
+      return { ok: true, state: "done", lines: [run(...past), [W.ASK.payback.next(await f.name("offer"))]], undo: (await f.undoable(u)) ? u : null };
     }
     case "UndoMarkAsPayback": {
       const said = [[W.UNDONE], W.ASK.payback.unmarked(f.ref)];

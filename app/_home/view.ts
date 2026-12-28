@@ -87,7 +87,7 @@ export function expenseIdsFor(items: readonly Item[], notices: readonly NoticeRe
   return [...ids];
 }
 
-type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
+export type Next = Extract<Item, { rule: "link_as_payback" }>["next"];
 const P = W.NEED.payback;
 /** link_as_payback: each next step's sentence and where it sits. Only "offer" is answered on Home; mark_payback and the
  * shares are answered on the payment's page (owner H3/H4/PS10), so they sit with the things to fix and open it (PAGED). */

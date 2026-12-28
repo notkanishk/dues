@@ -8,7 +8,7 @@ import { bills, claimants, claims } from "@/src/db/schema";
 import * as W from "@/app/_home/words";
 import type { ExpenseRead } from "@/app/_home/view";
 import { pageLines, payAct } from "./act";
-import { undoKeepWhich } from "@/app/_home/act";
+import { nameFor, undoKeepWhich } from "@/app/_home/act";
 import { readPayment } from "./load";
 
 // One payment's page against a real Postgres (payment spec, tests 7, 11, 12, 16; the money checklist: own only, preview =
@@ -1039,6 +1039,33 @@ describe("r2 2: I paid them back has its Undo; the next step names them", () => 
     ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
     expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });
   });
+});
+
+describe("r3 2: the name in I paid them back's next step and its Undo refusal is the payback bill's, never another bill's on the payment", () => {
+  it("never a duplicate warning's holder (nameFor reads payback items only)", async () => {
+    const items = [
+      { rule: "possible_duplicate", billId: "b-1", expenseId: "e-1", heldBy: "Courage" },
+      { rule: "link_as_payback", billId: "b-1", expenseId: "e-1", heldBy: "Dexter", next: "offer" },
+    ];
+    expect(await nameFor({ items: async () => ({ ok: true, items }) } as never, {} as Actor, "b-1")).toBe("Dexter");
+  });
+
+  it("a payment holding B-1 shared with Courage and B-2 shared with Dexter: the Undo refusal names the one asked, Dexter", async () => {
+    const [mickey, dexter, courage] = [await person("Mickey"), await person("Dexter"), await person("Courage")];
+    const invoice = async (billId: string, billNo: string, rupees: number) => db.update(bills).set({ kind: "invoice", billNo, amountPaise: rupees * 100, paperlessId: 7, fulfilledOn: "2026-12-15" }).where(eq(bills.id, billId));
+    const [x, y] = [`ST-${randomUUID().slice(0, 8)}`, `ST-${randomUUID().slice(0, 8)}`];
+    // Mickey's order, split in two bills: B-1 (₹4,000, Courage holds it too) and B-2 (₹2,000, Dexter holds it too), asked
+    const mine = await paid(mickey, 6000, "online");
+    ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: (await state(mickey, mine.id)).bills[0]!.id, amount: rs(2000), fulfilledOn: "2026-12-15" }));
+    const [b2, b1] = [...(await state(mickey, mine.id)).bills].sort((a, b) => a.amount!.paise - b.amount!.paise);
+    await invoice(b1!.id, x, 4000);
+    await invoice(b2!.id, y, 2000);
+    await invoice((await state(courage, (await paid(courage, 4000)).id)).bills[0]!.id, x, 4000);
+    await invoice((await state(dexter, (await paid(dexter, 2000)).id)).bills[0]!.id, y, 2000);
+    ok(await run(mickey, mine.ref, { type: "MarkAsPayback", expenseId: mine.id }) as never);
+    ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: b2!.id }));
+    expect(await run(mickey, mine.ref, { type: "UndoMarkAsPayback", expenseId: mine.id })).toEqual({ ok: false, said: "You asked Dexter to confirm it. Wait for Dexter's answer first." });
+  }, 30_000);
 });
 
 describe("r2 3: a way out is always said", () => {

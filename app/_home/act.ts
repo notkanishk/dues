@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { AnyCommand } from "@/src/books/books";
 import type { Actor, UndoKeepWhich } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
-import type { Books, ExpenseRead, HomeCommand } from "./view";
+import type { Books, ExpenseRead, HomeCommand, Next } from "./view";
 import * as W from "./words";
 
 export type ActResult =
@@ -107,11 +107,14 @@ export async function refsFor(books: Books, actor: Actor, events: Events): Promi
   return { bill: (b) => bills.get(b) ?? null, expense: (e) => read.get(e)?.reference ?? null, purpose: (p) => purposes.get(p) ?? null, billAmount: (b) => amounts.get(b) ?? null };
 }
 
-/** Who the answer is about, by name (paid_you_back, link_as_payback), from the Actor's own items: the first of these bills' with a name. */
-export async function nameFor(books: Books, actor: Actor, billIds: string | readonly string[]) {
+/**
+ * Who the answer is about, by name, from the Actor's own payback items only (paid_you_back, link_as_payback; never a Same
+ * bill twice's holder, r3 2): the first of these bills' with a name. next: only a link_as_payback at that step (the one asked).
+ */
+export async function nameFor(books: Books, actor: Actor, billIds: string | readonly string[], next?: Next) {
   const ids = typeof billIds === "string" ? [billIds] : billIds;
   const r = await books.items(actor, new Date(), "own");
-  const item = r.ok ? r.items.find((i) => "billId" in i && typeof i.billId === "string" && ids.includes(i.billId) && ("paidBackBy" in i || "heldBy" in i)) : undefined;
+  const item = r.ok ? r.items.find((i) => (i.rule === "link_as_payback" ? (!next || i.next === next) && ids.includes(i.billId) : i.rule === "paid_you_back" && !next && ids.includes(i.billId))) : undefined;
   return (item && "paidBackBy" in item ? item.paidBackBy : item && "heldBy" in item ? item.heldBy : null) ?? null;
 }
 
