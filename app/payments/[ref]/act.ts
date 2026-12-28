@@ -107,7 +107,7 @@ const COMMAND = z.discriminatedUnion("type", [
   UNDO_KEEP_WHICH,
   z.object({ type: z.literal("ResolveDuplicate"), billId: id, otherId: id, as: z.literal("different") }).strict(),
   z.object({ type: z.literal("MarkAsPayback"), expenseId: id }).strict(),
-  z.object({ type: z.literal("UndoMarkAsPayback"), expenseId: id, ordererId: id.nullable() }).strict(),
+  z.object({ type: z.literal("UndoMarkAsPayback"), expenseId: id }).strict(),
   z.object({ type: z.literal("SetBillShare"), billId: id, share: rupees.nullable() }).strict(),
   // Payment parts (owner P1, 28 Dec): typed (amount and day), or from a payment the person has (fromExpenseId alone)
   z.object({ type: z.literal("AddPart"), expenseId: id, amount: rupees.optional(), paidOn: date.optional(), paymentMethodId: id.nullable().optional(), fromExpenseId: id.optional() }).strict(),
@@ -509,9 +509,8 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], ...past, [HW.NOTHING]], undo: null };
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
-      // the Orderer it had, given back by the Undo
-      const mark = events.find((x) => x.type === "MarkedAsPayback");
-      const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId, ordererId: (mark?.type === "MarkedAsPayback" && mark.was) || null };
+      // the Undo gives back the Orderer the mark recorded (the engine reads it)
+      const u: PayUndo = { type: "UndoMarkAsPayback", expenseId: command.expenseId };
       return { ok: true, state: "done", lines: [run(...past), [W.ASK.payback.next(await f.name("offer"))]], undo: (await f.undoable(u)) ? u : null };
     }
     case "UndoMarkAsPayback": {

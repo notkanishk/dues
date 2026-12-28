@@ -331,7 +331,7 @@ async function peopleOf(tx: NodePgDatabase | Tx, claimantId: string | undefined)
   const kinds = claimantId ? await tx.select().from(payeeKinds).where(eq(payeeKinds.claimantId, claimantId)) : [];
   return { persons: list, kinds: Object.fromEntries(kinds.map((k) => [k.payee, k.kind as PayeeKind])) };
 }
-const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "UndoMarkAsPayback", "AnswerPaybackLink"]);
+const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "AnswerPaybackLink"]);
 
 // How many new rows each command may create, which Expenses it names, and which Claims it names.
 async function namedBy(tx: Tx, command: Command): Promise<Touched> {
@@ -628,6 +628,12 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   const firstCopies = command.type === "LogDocument" ? await firstCopiesOf(tx, actor, command) : [];
   for (const e of await loadExpenses(tx, actor, firstCopies.map((c) => c.expenseId), { everyones: true })) expenses[e.state.id] = e.state;
   const across = !!side || firstCopies.length > 0;
+  // UndoMarkAsPayback gives back the Orderer the latest mark recorded (its was), read from the audit log (D2), never the request.
+  const marked = command.type === "UndoMarkAsPayback" ? own(expenses, command.expenseId) : undefined;
+  if (marked) {
+    const [mark] = await tx.select({ payload: auditLog.payload }).from(auditLog).where(and(eq(auditLog.event, "MarkedAsPayback"), eq(auditLog.entityId, marked.id))).orderBy(desc(auditLog.id)).limit(1);
+    expenses[marked.id] = { ...marked, paybackWas: (mark?.payload as { was?: string | null } | undefined)?.was ?? null };
+  }
   // A document's Expenses (its candidates, the entry it is added to) load before the Claims, so every draft any command can
   // take a line off is loaded with all its Bills and the core removes one left empty (D3), whoever's it is.
   const document = command.type === "LogDocument" ? await documentSlice(tx, actor, command) : undefined;
@@ -635,7 +641,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // The team list for the commands that name or link a Person, with the payment's Claimant's payee kinds.
   // A plain LogExpense or LogNoBillEntry names no Person: only a payback's payee does.
   const needsPeople = PEOPLE.has(command.type) && !((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !command.payback);
-  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" || command.type === "MarkAsPayback" || command.type === "UndoMarkAsPayback" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
+  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" || command.type === "MarkAsPayback" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
     NEEDS_PEERS.has(command.type)

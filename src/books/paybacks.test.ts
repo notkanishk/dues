@@ -395,7 +395,7 @@ describe("This was a Payback (PB6)", () => {
 
   it("UndoMarkAsPayback is the one way back: audited, refused while offered or linked, and only on a marked Payback", async () => {
     const { mickey, dexter, payback, theirs } = await sharedBill({ payback: false });
-    const undoMark = { type: "UndoMarkAsPayback" as const, expenseId: payback.expenseId, ordererId: null };
+    const undoMark = { type: "UndoMarkAsPayback" as const, expenseId: payback.expenseId };
     expect(await books.execute(mickey, undoMark)).toEqual({ ok: false, reason: "invalid_transition" });
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: payback.expenseId }));
     ok(await books.execute(mickey, offer(payback.billId)));
@@ -426,7 +426,7 @@ describe("This was a Payback (PB6)", () => {
     await db.update(claimsTable).set({ name: `2026/November-${randomInt(10 ** 6)}`, nameMonth: "2026-11" }).where(eq(claimsTable.id, created.claimId));
     ok(await books.execute(mickey, { type: "SubmitClaim", claimId: created.claimId, submittedOn: "2026-11-25" }));
     ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: toCome.expenseId }));
-    expect(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: toCome.expenseId, ordererId: null })).toEqual({ ok: false, reason: "locked", detail: "claimed", billIds: [toCome.billId] });
+    expect(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: toCome.expenseId })).toEqual({ ok: false, reason: "locked", detail: "claimed", billIds: [toCome.billId] });
     expect(await expenseRead(mickey, toCome.expenseId)).toMatchObject({ payback: true });
   });
 

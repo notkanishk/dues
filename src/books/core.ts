@@ -397,9 +397,9 @@ export type MarkReimbursed = { readonly type: "MarkReimbursed"; readonly claimId
 export type MarkAsPayback = { readonly type: "MarkAsPayback"; readonly expenseId: string };
 /**
  * MarkAsPayback's Undo, the only way to clear the mark: refused (detail) while a Bill on it is offered or linked; withdraw or
- * undo that first. ordererId: the Orderer it gives back, the mark's was (null: Me).
+ * undo that first. It gives back the Orderer the mark recorded (its was, paybackWas), never one the request names.
  */
-export type UndoMarkAsPayback = { readonly type: "UndoMarkAsPayback"; readonly expenseId: string; readonly ordererId: string | null };
+export type UndoMarkAsPayback = { readonly type: "UndoMarkAsPayback"; readonly expenseId: string };
 /**
  * "Link as payback?" offered by the paying Claimant (paybacks "Offer to link the colleague's Expense"; owner PB1): billId,
  * a Bill on the Actor's Payback Expense that one other Claimant holds too. Only that Bill is marked offered; nothing of
@@ -1253,6 +1253,8 @@ export type ExpenseState = {
   byMoveOf?: string | null;
   /** Its Orderer, a Person; absent or null: the Claimant ("Me"). */
   ordererId?: string | null;
+  /** The Orderer its latest MarkedAsPayback replaced (that event's was), loaded for UndoMarkAsPayback; absent or null: Me. */
+  paybackWas?: string | null;
   /** The reader called its payee a person; absent: not. */
   payeeIsPerson?: boolean;
   /** Intake made it from a document (its Payment read off a bill, or a payment proof); absent: entered by a person. */
@@ -3084,8 +3086,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const sent = expense.bills.filter(locked);
       if (sent.length) return { ok: false, reason: "locked", detail: "claimed", billIds: sent.map((b) => b.id) };
       if (expense.bills.some((b) => (slice.peers?.[b.id] ?? []).some((p) => p.merged))) return { ...reject("invalid_transition"), detail: "linked" };
-      if (command.ordererId !== null && !slice.people?.persons.some((p) => p.id === command.ordererId)) return rejectField("ordererId");
-      return ok([{ type: "PaybackMarkUndone", expenseId: expense.id, ordererId: command.ordererId }]);
+      return ok([{ type: "PaybackMarkUndone", expenseId: expense.id, ordererId: expense.paybackWas ?? null }]);
     }
     case "OfferPaybackLink": {
       const payback = holderOf(slice, command.billId);
@@ -4696,7 +4697,7 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, people: { persons: [], ...slice.people, kinds: { ...slice.people?.kinds, [payeeKey(event.payee)]: event.kind } } };
     case "MarkedAsPayback":
     case "PaybackMarkUndone": // the mark's Undo gives back the Orderer it had
-      return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, payback: event.type === "MarkedAsPayback", ordererId: event.ordererId ?? null } } };
+      return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, payback: event.type === "MarkedAsPayback", ordererId: event.ordererId ?? null, ...(event.type === "MarkedAsPayback" && { paybackWas: event.was ?? null }) } } };
     case "PaybackOffered":
     case "PaybackOfferCleared":
       return updateBill(slice, event.expenseId, event.billId, { paybackOffered: event.type === "PaybackOffered" });

@@ -230,12 +230,6 @@ describe("One way to become a Payback (paybacks spec: Orderer the colleague)", (
     await db.update(bills).set({ kind: "invoice", billNo, paperlessId: 7 }).where(eq(bills.id, added.billId));
     return added.expenseId;
   };
-  /** The Orderer before the mark, as its result gives the Undo (act.ts). */
-  const was = (r: Extract<Result, { ok: true }>) => {
-    const m = r.events.find((e) => e.type === "MarkedAsPayback");
-    if (m?.type !== "MarkedAsPayback") throw new Error("expected the mark");
-    return m.was ?? null;
-  };
   it("This was a Payback sets its Orderer, the payee's Person, as the Kind chip does; its Undo makes it Me again", async () => {
     const [mickey, dexter] = [await named(`Mickey ${tag()}`), await named(`Dexter ${tag()}`)];
     const dex = `Dex ${tag()}`;
@@ -245,7 +239,7 @@ describe("One way to become a Payback (paybacks spec: Orderer the colleague)", (
     const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine }));
     expect(marked.events).toContainEqual(expect.objectContaining({ type: "PersonAdded", name: dex }));
     expect(await read(mickey, mine)).toMatchObject({ payback: true, orderer: dex });
-    ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine, ordererId: was(marked) }));
+    ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine }));
     expect(await read(mickey, mine)).toMatchObject({ payback: false, orderer: null });
   });
 
@@ -258,10 +252,25 @@ describe("One way to become a Payback (paybacks spec: Orderer the colleague)", (
       await hold(dexter, "Sample Tools", b);
       if (!payee) await db.update(expenses).set({ payee: null }).where(eq(expenses.id, mine));
       ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: mine, orderedBy: goofy }));
-      const marked = ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine }));
+      ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine }));
       expect(await read(mickey, mine)).toMatchObject({ payback: true, orderer: payee });
-      ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine, ordererId: was(marked) }));
+      ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine }));
       expect(await read(mickey, mine)).toMatchObject({ payback: false, orderer: goofy });
+    }
+  });
+
+  it("r4: its Undo takes the Orderer from the mark's own was, never from the request (another Claimant's Person is ignored)", async () => {
+    const [mickey, dexter] = [await named(`Mickey ${tag()}`), await named(`Dexter ${tag()}`)];
+    const [dexPerson] = await db.select({ id: persons.id }).from(persons).where(eq(persons.claimantId, dexter.claimantId));
+    const goofy = `Goofy ${tag()}`;
+    for (const before of [goofy, null]) {
+      const b = bill();
+      const mine = await hold(mickey, `Dex ${tag()}`, b);
+      await hold(dexter, "Sample Tools", b);
+      if (before) ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: mine, orderedBy: before }));
+      ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine }));
+      ok(await books.execute(mickey, { type: "UndoMarkAsPayback", expenseId: mine, ordererId: dexPerson!.id } as never));
+      expect(await read(mickey, mine)).toMatchObject({ payback: false, orderer: before });
     }
   });
 
