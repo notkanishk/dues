@@ -113,7 +113,7 @@ describe("Withdraw an offer (28 Dec)", () => {
     const mine = await holding(mickey, paise, billNo, true);
     const theirs = await holding(dexter, paise, billNo, false);
     ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
-    return { mickey, dexter, mine, theirs, withdraw: { type: "WithdrawPaybackOffer", billId: mine.billId } };
+    return { mickey, dexter, mine, theirs, withdraw: { type: "WithdrawPaybackOffer" as const, billId: mine.billId } };
   };
   const mine = async (actor: Actor) => {
     const r = await books.items(actor, NOW);
@@ -121,7 +121,7 @@ describe("Withdraw an offer (28 Dec)", () => {
     return r.items.filter((i) => i.rule === "link_as_payback");
   };
 
-  it("the payer's: previewed first, the result says the same change in the past, ends Nothing for you to do, and Undo asks again", async () => {
+  it("the payer's: previewed first, the result says the same change in the past, ends Nothing for you to do, and offers Undo", async () => {
     const { mickey, dexter, withdraw } = await offer();
     expect(await mine(mickey)).toMatchObject([{ next: "waiting", offered: true }]);
     const p = await act(books, mickey, withdraw);
@@ -137,9 +137,15 @@ describe("Withdraw an offer (28 Dec)", () => {
     expect(JSON.stringify(await mine(dexter))).not.toMatch(/offered/);
     expect(await mine(mickey)).toMatchObject([{ next: "offer" }]);
     expect((await mine(mickey))[0]).not.toHaveProperty("offered");
-    // Undo makes the offer again
-    const u = await act(books, mickey, done.undo!);
-    const again = u.ok && u.state === "preview" ? await act(books, mickey, done.undo!, u.fingerprint) : u;
+  });
+
+  it("the payer's Undo asks again: Dexter is asked once more", async () => {
+    const { mickey, dexter, withdraw } = await offer();
+    ok(await books.execute(mickey, withdraw));
+    expect(await asked(dexter)).toHaveLength(0);
+    const undo = { type: "OfferPaybackLink", billId: withdraw.billId } as const;
+    const u = await act(books, mickey, undo);
+    const again = u.ok && u.state === "preview" ? await act(books, mickey, undo, u.fingerprint) : u;
     expect(again).toMatchObject({ ok: true, state: "done" });
     expect(await asked(dexter)).toHaveLength(1);
   });
