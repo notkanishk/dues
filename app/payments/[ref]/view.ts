@@ -64,7 +64,15 @@ export type Question =
       readonly different: ResolveDuplicate | null;
     }
   | { readonly kind: "payback"; readonly name: string | null; readonly mark: MarkAsPayback | null; readonly draft: boolean }
-  | { readonly kind: "share"; readonly next: "say_share" | "share_or_pick" | "shares_too_much"; readonly name: string | null; readonly left: Money | null; readonly share: boolean };
+  | {
+      readonly kind: "share";
+      readonly next: "say_share" | "share_or_pick" | "shares_too_much";
+      readonly name: string | null;
+      readonly left: Money | null;
+      readonly share: boolean;
+      /** why a part is refused (the engine's detail, field or reason); null when it is taken */
+      readonly why: string | null;
+    };
 /** A bill's question in words: each answer's button and its line, the part field (share), or "Nothing for you to do." at its end. */
 export type BillAsk = { readonly title: string; readonly text: HW.Line; readonly answers: readonly { readonly label: string; readonly line: HW.Line; readonly command: KeepWhich | MarkAsPayback | ResolveDuplicate }[]; readonly share: boolean };
 export type Offers = {
@@ -340,6 +348,8 @@ function askOf(q: Question): BillAsk {
       return ask(HW.NEED.payback.title(q.name), HW.NEED.payback.mark(), q.mark ? [{ label: A.payback.mark(q.name), line: A.payback.line(q.name), command: q.mark }] : []);
     case "share": {
       const title = HW.NEED.payback.title(q.name);
+      const cant = !q.share && q.why ? A.share.cant(q.why) : null;
+      if (cant) return { title, text: cant, answers: [], share: false };
       if (q.next === "shares_too_much") return { title, text: A.share.tooMuchNow(q.name, q.share, q.left), answers: [], share: q.share };
       if (q.next === "share_or_pick") return { title, text: A.share.shareOrPick(), answers: [], share: q.share };
       // no part of yours would be taken: the others' parts take the rest, so they lower theirs

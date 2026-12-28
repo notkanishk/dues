@@ -154,8 +154,9 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Aw
         return [[i.billId, { kind: "payback", name: i.heldBy, mark: (await takes(books, actor, mark)) ? mark : null, draft: e.status === "draft" }]];
       }
       if (!SHARES.has(i.next)) return [];
-      const share = await takes(books, actor, { type: "SetBillShare", billId: i.billId, share: { paise: refundedOf(e, i.billId).paise + 1, currency: "INR" } });
-      return [[i.billId, { kind: "share", next: i.next as "say_share" | "share_or_pick" | "shares_too_much", name: i.heldBy, left: i.left ?? null, share }]];
+      const p = await books.preview(actor, { type: "SetBillShare", billId: i.billId, share: { paise: refundedOf(e, i.billId).paise + 1, currency: "INR" } });
+      const why = p.ok ? null : ("detail" in p && p.detail) || ("field" in p && p.field) || p.reason;
+      return [[i.billId, { kind: "share", next: i.next as "say_share" | "share_or_pick" | "shares_too_much", name: i.heldBy, left: i.left ?? null, share: p.ok, why }]];
     }),
   );
   // one question per bill: the one with the most to press (a Keep before a Different alone), else the first

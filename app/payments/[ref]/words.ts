@@ -316,6 +316,17 @@ export const ASK = {
       `${HW.SHARES.tooMuch} ${can ? `Lower yours, or ask ${name ?? "the others"} to lower theirs.` : `Ask ${name ?? "the others"} to lower theirs.`}`,
       ...(can ? HW.SHARES.left(left, " is left for yours.") : []),
     ],
+    /**
+     * A part refused for a reason other than parts over the bill (r3 3; proposed words): the engine's refusal (SetBillShare's
+     * detail, field or reason) in plain words, with its next step. null: parts over the bill, said by tooMuchNow and askThem.
+     */
+    cant: (why: string): Line | null =>
+      why === "shares_exceed_bill" ? null
+      : why === "locked" ? [`Your bill is on a claim you've sent, so your part can't change now. ${NOTHING}`]
+      : why === "picked_to_claim" ? HW.NEED.payback.picked()
+      : why === "not_shared" ? [`Nobody else has this bill now, so there is no part to say. ${NOTHING}`]
+      : why === "share" ? [`What came back on this bill leaves no part of it to say. ${NOTHING}`]
+      : ["Your part of this bill can't be said now."], // a payback link, a cancelled or passed-over bill: no next step is known
     /** no part of yours would be taken: the others' parts take the rest */
     askThem: (name: string | null) => ` Ask ${name ?? "the others"} to lower theirs.`,
     label: "Your part",

@@ -481,7 +481,7 @@ describe("Home's questions under their bill", () => {
   });
 
   it("How much of it did you pay?: an empty part is refused in place; a typed (pasted) one is sent in paise, with Undo back to none", async () => {
-    const host = await mount(<Payment view={asked({ kind: "share", next: "say_share", name: "Dexter", left: rs(2500), share: true })} />);
+    const host = await mount(<Payment view={asked({ kind: "share", next: "say_share", name: "Dexter", left: rs(2500), share: true, why: null })} />);
     expect(slot(host).querySelector(".q")!.textContent).toBe("How much of it did you pay? ₹2,500.00 of the bill is left.");
     const input = slot(host).querySelector<HTMLInputElement>("input")!;
     expect(slot(host).querySelector(`label[for="${input.id}"]`)!.textContent).toBe("Your part");
