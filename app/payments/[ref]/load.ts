@@ -160,7 +160,9 @@ export async function offersFor(books: Books, actor: Actor, e: ExpenseRead, now:
   const asks = await questionsFor(books, actor, e, await items);
   // Add a part, probed with the smallest part on the payment's own day (never a day in the future)
   const addPart = !!e.paidOn && (await takes({ type: "AddPart", expenseId: e.id, amount: PROBE, paidOn: e.paidOn }));
-  return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null, asks, addPart };
+  // One payment for several bills: asked only while offered; whether the merge itself is taken now
+  const merge = e.mergeWith.length ? await takes({ type: "AnswerMerge", expenseId: e.id, answer: "merge" }) : undefined;
+  return { bills: Object.fromEntries(bills), short: shorts.flat(), close: writtenOff || duplicate ? { written_off: writtenOff, duplicate } : null, asks, addPart, ...(merge !== undefined && { merge }) };
 }
 
 /** link_as_payback's next steps this page answers (owner H3/H4/PS10); the rest stay on Home. */

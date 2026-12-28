@@ -55,7 +55,7 @@ const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const 
 /** Its one part, as the read gives it (partsOf): the whole Payment. */
 const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
-  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [{ id: "b-1", reference: "B-431", kind: "invoice", amount: rs(4870), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(4870), confirmed: true }], refunds: [], ...more } as unknown as ExpenseRead);
+  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, mergeWith: [], bills: [{ id: "b-1", reference: "B-431", kind: "invoice", amount: rs(4870), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(4870), confirmed: true }], refunds: [], ...more } as unknown as ExpenseRead);
 const view = (e = expense(), offers?: Offers) =>
   paymentView({
     offers,

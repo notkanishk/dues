@@ -71,6 +71,9 @@ export const expenses = pgTable(
     // "Same payment as E-x?" (document-intake): logged from a confirmation with no readable reference within 10 minutes of
     // this one's. Only offered: nothing merges until the Claimant says so.
     samePaymentAs: uuid("same_payment_as").references((): AnyPgColumn => expenses.id),
+    // One Payment for several invoices (bill-matching): the invoice-only Expenses this payment equals, as Intake found them.
+    // Only offered: AnswerMerge merges them into this one, or declines and clears it for good.
+    mergeWith: uuid("merge_with").array(),
     // Deleted (DeleteExpense, owner H6): gone from every read and command until UndoDeleteExpense; the row and the audit stay.
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     // Deleted by the Move of this Bill (owner N8): Intake made it from that bill, and its Undo moves the bill back. No foreign

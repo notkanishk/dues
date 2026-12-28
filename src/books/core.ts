@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
 import { gstinValid } from "@/src/reading/validators";
-import { type BillFacts, type CandidateExpense, type PaymentFacts, propose } from "./matching";
+import { type BillFacts, type CandidateExpense, MATCHING, type PaymentFacts, propose } from "./matching";
 
 // ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
@@ -423,6 +423,13 @@ export type UndoDeleteExpense = { readonly type: "UndoDeleteExpense"; readonly e
  */
 export type AnswerSamePayment = { readonly type: "AnswerSamePayment"; readonly expenseId: string; readonly answer: "same" | "different" };
 /**
+ * One Payment for several invoices answered (bill-matching), on the payment it is offered on (mergeWith). merge: each
+ * invoice-only Expense's Bill moves onto this payment by MoveBill's own rules, and that Expense goes with it (owner N8), so
+ * one Expense holds every invoice, each its own Bill and Claim line; all or nothing. separate: they stay apart, never asked
+ * again for that set.
+ */
+export type AnswerMerge = { readonly type: "AnswerMerge"; readonly expenseId: string; readonly answer: "merge" | "separate" };
+/**
  * Undo of an automatic attach (bill-matching "Dues says what an auto-attach did"), by the Bill it attached: the Expense is
  * as it was before (a split taken back by the Bill's amount now, a waiting Bill waiting again, a saved order number
  * cleared), and the document is never left linked to nothing: it becomes its own invoice-only Expense, as Intake logs a
@@ -580,6 +587,7 @@ export type Command =
   | KeepWhich
   | UndoKeepWhich
   | AnswerSamePayment
+  | AnswerMerge
   | DeleteExpense
   | UndoDeleteExpense
   | UndoAttach
@@ -633,6 +641,8 @@ export type Event =
       readonly source: "manual" | "document";
       /** "Same payment as E-x?": offered only (LogDocument), never merged. */
       readonly samePaymentAs?: string;
+      /** One Payment for several invoices: the invoice-only Expenses this payment equals, offered only (LogDocument). */
+      readonly mergeWith?: readonly string[];
     }
   | {
       readonly type: "BillAdded";
@@ -903,6 +913,8 @@ export type Event =
   | { readonly type: "ProofMoveFromDuplicateUndone"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
   /** "Same payment as E-x?" answered different: not asked again. */
   | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
+  /** The merge offered on this payment answered (AnswerMerge): asked no more, either way. */
+  | { readonly type: "MergeAnswered"; readonly expenseId: string; readonly answer: "merge" | "separate"; readonly expenseIds: readonly string[] }
   // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
   /** notice "pick": a pick's Notice on the Bill (BillState.pickNotice); different: the "added as a different bill" Notice. */
@@ -1028,10 +1040,11 @@ export type Rejected = {
    * and any change to a picked copy's total, number or file while it is on one (billIds; sent lines never change).
    * UndoDeleteExpense's "part": it is a Payment part of another Expense now (expenseId); remove that part there instead.
    * KeepWhich's and AnswerSamePayment's "parts": the Expense to close has added Payment parts.
+   * AnswerMerge's "changed": an invoice-only Expense offered is no longer as it was (gone, another Bill, a payment proof).
    * UndoDeleteExpense of an Expense a Move removed (N8): "claimed", the moved Bill (billIds) is on a submitted or reimbursed
    * Claim; "bill_gone", it is cancelled or no longer there; "money_back", it has a partial Refund, so it stays where it is.
    */
-  readonly detail?: "part" | "parts" | "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked";
+  readonly detail?: "part" | "parts" | "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked" | "changed";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -1209,6 +1222,8 @@ export type ExpenseState = {
   duplicateMoved?: number | null;
   /** "Same payment as E-x?" offered against that Expense (LogDocument); absent or null: none. */
   samePaymentAs?: string | null;
+  /** One Payment for several invoices offered with these invoice-only Expenses (LogDocument); absent or null: none. */
+  mergeWith?: readonly string[] | null;
   /** Deleted (DeleteExpense); absent or false: not. Only UndoDeleteExpense loads a deleted one. */
   deleted?: boolean;
   /** Deleted by the Move of this Bill (ExpenseDeleted.byMoveOf, N8): its Undo moves the Bill back. Absent or null: not. */
@@ -1452,7 +1467,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
         : {};
       return ok([proof(expense.id, changes, partId)]);
     }
-    // A new Expense: logged at once with whatever was read (W1.4). mergeSuggestion is not offered yet: no MergeExpenses.
+    // A new Expense: logged at once with whatever was read (W1.4), a merge only offered (AnswerMerge acts on it).
     return ok([
       ...paymentLogged(slice, [newId, billId], actor.claimantId, {
         kind: command.kind ?? "shop",
@@ -1464,6 +1479,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
         paymentMethodId: command.paymentMethodId ?? null,
         upiRef,
         ...(proposal.type === "samePaymentSuggestion" && { samePaymentAs: proposal.expenseId }),
+        ...(proposal.type === "mergeSuggestion" && { mergeWith: proposal.expenseIds }),
       }),
       proof(newId, {}),
     ]);
@@ -3246,6 +3262,37 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const proofs = (closing.proofs ?? []).map((p): Event => ({ type: "ProofMovedFromDuplicate", paperlessId: p.paperlessId, fromExpenseId: closing.id, toExpenseId: kept.id }));
       return ok([...proofs, ...decided.events]);
     }
+    case "AnswerMerge": {
+      const payment = own(slice.expenses, command.expenseId);
+      if (!payment) return reject("not_found");
+      if (!payment.mergeWith?.length || payment.draft || payment.closedReason) return reject("invalid_transition");
+      if (command.answer !== "merge" && command.answer !== "separate") return rejectField("answer");
+      const answered: Event = { type: "MergeAnswered", expenseId: payment.id, answer: command.answer, expenseIds: payment.mergeWith };
+      if (command.answer === "separate") return ok([answered]);
+      // Each invoice-only Expense as it was offered: its one Bill moves here and it goes with it (leftBehind), each move
+      // seeing the one before; the offer no longer holding, or anything else (a payment proof since) merges nothing.
+      const changed = { ...reject("invalid_transition"), detail: "changed" } as const;
+      if (!mergeHolds(slice, payment)) return changed;
+      // The bill this payment still waits for is these invoices: used up first, as an attach uses it (takeOff), so the
+      // moves land beside nothing waiting.
+      const events: Event[] = payment.bills.filter(awaitsDocument).flatMap((b) => cancelBill(payment.id, b, "used_up"));
+      let at = events.reduce(apply, slice);
+      let used = 0; // new ids the moves took for the Fund drafts they made, as CloseExpense's moves
+      const jobs: Job[] = [];
+      for (const id of payment.mergeWith) {
+        const bill = own(at.expenses, id)!.bills.find((b) => !b.cancelled)!; // its one, as mergeHolds found
+        const moved = settled(at, decideOne({ ...at, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: bill.id, toExpenseId: payment.id }, actor, now), actor);
+        if (!moved.ok) return moved;
+        if (!moved.events.some((e) => e.type === "ExpenseDeleted" && e.expenseId === id)) return changed;
+        used += moved.events.filter((e) => e.type === "ClaimCreated").length;
+        events.push(...moved.events);
+        // Its document's Expense ID written back as this payment's, never left naming the payment it leaves
+        const document = moved.events.some((e) => e.type === "BillMoved" && e.billId === bill.id) && bill.paperlessId !== null;
+        jobs.push(...moved.jobs, ...(document ? [{ name: "paperless.setTags", data: { billId: bill.id, paperlessId: bill.paperlessId!, addTags: [], removeTags: [] } } as const] : []));
+        at = moved.events.reduce(apply, at);
+      }
+      return ok([...events, answered], jobs);
+    }
     case "UndoAttach":
     case "MoveAttach": {
       const expense = holderOf(slice, command.billId);
@@ -3492,6 +3539,20 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       ]);
     }
   }
+}
+
+/**
+ * "Paid for these together?" still holds, the one rule for AnswerMerge's merge and so for the page that asks it: the
+ * payment still waits for its bill, and each invoice-only Expense offered, still the same Claimant's, has its one Bill, together within ±₹1 of
+ * the payment (Matching's own tolerance), so no amount is claimed past what was paid.
+ */
+function mergeHolds(slice: Slice, payment: ExpenseState): boolean {
+  if (!payment.mergeWith?.length || !payment.amount || !payment.bills.some(awaitsDocument)) return false;
+  const offered = payment.mergeWith.map((id) => own(slice.expenses, id));
+  if (offered.some((e) => !e || e.claimantId !== payment.claimantId)) return false; // gone, or not the same Claimant's
+  const bills = offered.map((e) => e!.bills.filter((b) => !b.cancelled));
+  if (bills.some((b) => b.length !== 1 || !b[0]!.amount)) return false;
+  return Math.abs(minus(payment.amount, sum(bills.map((b) => b[0]!.amount!))).paise) <= MATCHING.proofTolerancePaise;
 }
 
 /**
@@ -4195,7 +4256,7 @@ function paymentLogged(
   slice: Slice,
   [expenseId, billId]: readonly [string, string],
   claimantId: string,
-  fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> & { samePaymentAs?: string },
+  fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> & { samePaymentAs?: string; mergeWith?: readonly string[] },
 ): Event[] {
   const { fallback } = slice.links ?? NO_LINKS;
   return [
@@ -4306,6 +4367,7 @@ export function apply(slice: Slice, event: Event): Slice {
             purposeId: event.purposeId,
             paymentMethodId: event.paymentMethodId,
             ...(event.samePaymentAs && { samePaymentAs: event.samePaymentAs }),
+            ...(event.mergeWith && { mergeWith: event.mergeWith }),
             ...(event.source === "document" && { source: event.source }),
             bills: [],
             refunds: [],
@@ -4376,6 +4438,10 @@ export function apply(slice: Slice, event: Event): Slice {
     case "SamePaymentDeclined": {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, samePaymentAs: null } } };
+    }
+    case "MergeAnswered": {
+      const expense = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, mergeWith: null } } };
     }
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone": {
