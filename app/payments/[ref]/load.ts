@@ -219,8 +219,10 @@ async function questionsFor(books: Books, actor: Actor, e: ExpenseRead, read: Aw
       return [[i.billId, { kind: "share", next: i.next as "say_share" | "share_or_pick" | "shares_too_much", name: i.heldBy, left: i.left ?? null, share: p.ok, why }]];
     }),
   );
-  // one question per bill: the one with the most to press (a Keep before a Different alone), else the first
-  const presses = (q: Question) => (q.kind === "duplicate" ? q.keep.length + (q.different ? 1 : 0) : q.kind === "payback" ? +!!q.mark : +q.share);
+  // one question per bill: on a bill both people hold, You both have it (paid back, or your part) wins, as before round 1
+  // (coordinator, 28 Dec r2); else the Same bill twice with the most to press (a Keep before a Different alone, a Different
+  // before a claimed pair's nothing), else the first
+  const presses = (q: Question) => (q.kind === "duplicate" ? q.keep.length + (q.different ? 1 : 0) : Number.POSITIVE_INFINITY);
   const asks: Record<string, Question> = {};
   for (const [billId, q] of asked.flat()) if (!asks[billId] || presses(q) > presses(asks[billId])) asks[billId] = q;
   return asks;
