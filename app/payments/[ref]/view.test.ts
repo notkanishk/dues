@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatRupees } from "@/src/money/money";
 import type { ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import { type BillRow, paymentView, type Raw } from "./view";
@@ -7,8 +8,10 @@ import * as W from "./words";
 // Payment spec tests 1, 3, 8, 9 and 10, and the brief's bill-to-come words, on the page as data. Fictional shops and money.
 const rs = (rupees: number) => ({ paise: Math.round(rupees * 100), currency: "INR" as const });
 const bill = (id: string, more: Record<string, unknown> = {}) => ({ id, reference: `B-${id}`, kind: "invoice", amount: rs(2100), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(2100), confirmed: true, ...more });
+/** Its one part, as the read gives it (partsOf): the whole Payment. */
+const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
-  ({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more }) as unknown as ExpenseRead;
+  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
 const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): Raw => ({
   name: "Kim Possible",
   today: "2026-12-23",
@@ -94,7 +97,7 @@ describe("the status", () => {
     expect(status(expense({ reason: { code: "mismatch", amount: rs(100) } })).main).toBeNull();
     const over = status(expense({ reason: { code: "mismatch", amount: rs(-100) } }));
     expect(over.main).toEqual({ kind: "correct" });
-    expect(HW.plain(over.text)).toBe("The bills come to ₹100.00 more than you paid. Correct a bill or what you paid.");
+    expect(HW.plain(over.text)).toBe("The bills come to ₹100.00 more than you paid. If you paid the rest in another go, add a part. Else correct a bill or what you paid.");
   });
 
   it("10: a payment waiting for its bill has Add the bill as its main button (owner P2 = A), its sentence ending Add the bill.", () => {
@@ -238,5 +241,64 @@ describe("r3 3: a share refused for a reason other than parts over the bill says
   it("parts over the bill keep their words: ask Dexter to lower theirs", () => {
     expect(said("say_share", "shares_exceed_bill")).toBe("How much of it did you pay? ₹2,500.00 of the bill is left. Ask Dexter to lower theirs.");
     expect(said("shares_too_much", "shares_exceed_bill")).toBe("Your parts add up to more than the bill. Ask Dexter to lower theirs.");
+  });
+});
+
+// Payment parts (owner P1, 28 Dec; design D2–D4, section 4 and test 14): Mickey paid Sample Tools ₹3,000.00 on 15 Dec by UPI
+// and ₹3,000.00 on 19 Dec by card for one ₹6,000.00 bill.
+describe("payment parts on the page", () => {
+  const methods = [{ id: "m-upi", label: "UPI", archived: false }, { id: "m-card", label: "HDFC card", archived: false }] as never;
+  const part = (id: string | null, rupees: number, paidOn: string, paymentMethodId: string | null, proofs: number[] = [], screenshot: number | null = proofs[0] ?? null) => ({ id, amount: rs(rupees), paidOn, paymentMethodId, fromExpenseId: null, proofs, screenshot });
+  const twoGoes = (more: Record<string, unknown> = {}) =>
+    expense({ amount: rs(6000), paidOn: "2026-12-15", paymentMethodId: "m-upi", upiRef: "612345678901", parts: [part(null, 3000, "2026-12-15", "m-upi", [71]), part("p-2", 3000, "2026-12-19", "m-card")], ...more });
+  const page = (e: ExpenseRead, more: Partial<Raw> = {}) => paymentView(raw(e, [], { methods, ...more }));
+
+  it("the head says Paid in 2 goes; one part says nothing new", () => {
+    expect(page(twoGoes()).goes).toBe("Paid in 2 goes");
+    expect(page(expense()).goes).toBeNull();
+    expect(page(expense()).parts).toEqual([]);
+  });
+
+  it("Details: the parts in partsOf's order (the first, then by day) replace Paid on and Paid with; a Screenshot link only where there is one", () => {
+    const v = page(twoGoes({ parts: [part(null, 3000, "2026-12-15", "m-upi", [71]), part("p-2", 2500, "2026-12-19", "m-card"), part("p-3", 500, "2026-12-21", null)] }));
+    expect(v.details.map((d) => d.label)).toEqual(["UPI reference", "Claim from"]);
+    expect(v.parts.map((p) => [p.id, p.amount && formatRupees(p.amount), p.day, p.method, p.screenshot])).toEqual([
+      [null, "₹3,000.00", "15 Dec", "UPI", "/payments/E-213/screenshot/71"],
+      ["p-2", "₹2,500.00", "19 Dec", "HDFC card", null],
+      ["p-3", "₹500.00", "21 Dec", null, null],
+    ]);
+    expect(v.goes).toBe("Paid in 3 goes");
+  });
+
+  it("r2 5, 6: no Screenshot link for a file Dues can't show (no checksum, before 0036), nor on an admin's look", () => {
+    const shots = twoGoes({ parts: [part(null, 3000, "2026-12-15", "m-upi", [71]), part("p-2", 3000, "2026-12-19", "m-card", [72], null)] });
+    expect(page(shots).parts.map((p) => p.screenshot)).toEqual(["/payments/E-213/screenshot/71", null]);
+    expect(page(shots, { look: { name: "Goofy" } }).parts.map((p) => p.screenshot)).toEqual([null, null]);
+  });
+
+  it("r2 16: Same bill twice refused because the payment that would close was paid in several goes: what is true, then what to do", () => {
+    expect(W.ASK.duplicate.cant(false, "parts", true)).toBe("The other payment was paid in more than one go, so it can't close as the same payment. Keep the other payment instead.");
+    expect(W.ASK.duplicate.cant(false, "parts", false)).toBe("The other payment was paid in more than one go, so it can't close as the same payment. Remove its parts on its page first.");
+  });
+
+  it("the Edit sheet's amount is the first go", () => {
+    expect(page(twoGoes()).edit).toMatchObject({ amount: rs(3000), amountLabel: "First go" });
+    expect(page(expense()).edit.amountLabel).toBe("What you paid");
+  });
+
+  it("bills over what was paid: the words name adding a part; the other way, and a look, are unchanged", () => {
+    const over = status(expense({ reason: { code: "mismatch", amount: rs(-3000) } }));
+    expect(HW.plain(over.text)).toBe("The bills come to ₹3,000.00 more than you paid. If you paid the rest in another go, add a part. Else correct a bill or what you paid.");
+    expect(over.main).toEqual({ kind: "correct" });
+    expect(HW.plain(status(expense({ reason: { code: "mismatch", amount: rs(100) } })).text)).toBe("₹100.00 of what you paid has no bill or refund. Add a bill, record a refund, or correct what you paid.");
+    expect(HW.plain(paymentView(raw(expense({ reason: { code: "mismatch", amount: rs(-3000) } }), [], { look: { name: "Goofy" } })).status.text)).toBe("The bills come to ₹3,000.00 more than Goofy paid. Nothing for you to do.");
+  });
+
+  it("a payment that became a part: its page says so, links to the payment it is part of, and has no controls", () => {
+    const v = page(expense({ id: "e-214", reference: "E-214", status: "deleted", reason: null, partOf: { reference: "E-213" } }));
+    expect(v.status.title).toBe("Part of E-213");
+    expect(HW.plain(v.status.text)).toBe("It is one of the goes E-213 was paid in. Nothing for you to do.");
+    expect(v.status.main).toEqual({ kind: "partOf", href: "/payments/E-213", ref: "E-213" });
+    expect(v.open).toBe(false);
   });
 });

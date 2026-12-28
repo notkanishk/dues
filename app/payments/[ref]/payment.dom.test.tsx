@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExpenseRead } from "@/app/_home/view";
 import type { PayResult } from "./act";
 import { Payment } from "./payment";
-import { type Offers, paymentView, type Raw } from "./view";
+import { NO_OFFERS, type Offers, paymentView, type Raw } from "./view";
 import { footLinks } from "@/test/foot";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -34,6 +34,10 @@ vi.mock("./actions", () => ({
     reads.push(ref);
     return targets;
   },
+  partSources: async (ref: string) => {
+    reads.push(`parts:${ref}`);
+    return [{ id: "e-214", ref: "E-214", amount: { paise: 300000, currency: "INR" as const }, paidOn: "2026-12-19" }];
+  },
 }));
 // happy-dom has no dialog methods
 Object.assign(HTMLDialogElement.prototype, {
@@ -46,8 +50,10 @@ Object.assign(HTMLDialogElement.prototype, {
 });
 
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
+/** Its one part, as the read gives it (partsOf): the whole Payment. */
+const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
-  ({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [{ id: "b-1", reference: "B-431", kind: "invoice", amount: rs(4870), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(4870), confirmed: true }], refunds: [], ...more }) as unknown as ExpenseRead;
+  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [{ id: "b-1", reference: "B-431", kind: "invoice", amount: rs(4870), billNo: "ACM/3391", billDate: "2026-12-11", status: "ready", fulfilledOn: "2026-12-10", claimable: rs(4870), confirmed: true }], refunds: [], ...more } as unknown as ExpenseRead);
 const view = (e = expense(), offers?: Offers) =>
   paymentView({
     offers,
@@ -81,6 +87,140 @@ beforeEach(() => {
   queue.length = 0;
   reads.length = 0;
   adds.length = 0;
+});
+
+describe("payment parts (owner P1, 28 Dec): a payment of one part", () => {
+  it("14: its page is identical to before parts (snapshot), its More and Edit sheet open as before", async () => {
+    const e = expense({ paymentMethodId: "m-1", upiRef: "612345678901", reason: { code: "mismatch", amount: rs(-100) } });
+    const v = paymentView({ ...(view(e) as unknown as object), name: "Kim Possible", today: "2026-12-23", expense: e, home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never, funds: [{ id: "f-1", name: "Makerspace" }] as never, prompt: { funds: [{ id: "f-1", name: "Makerspace", chip: "Makerspace" }] } as never, purposes: [], methods: [{ id: "m-1", label: "HDFC card", archived: false }] as never } as Raw);
+    const host = await mount(<Payment view={v} />);
+    expect(host.innerHTML).toMatchSnapshot("one-part page");
+    await click(button(host, "Edit"));
+    expect(document.querySelector("dialog")!.innerHTML).toMatchSnapshot("one-part Edit sheet");
+  });
+});
+
+describe("payment parts (owner P1, 28 Dec): a payment paid in 2 goes", () => {
+  const twoGoes = (offers?: Offers) =>
+    paymentView({
+      offers,
+      name: "Kim Possible",
+      today: "2026-12-23",
+      expense: expense({ amount: rs(6000), paidOn: "2026-12-15", paymentMethodId: "m-upi", parts: [{ id: null, amount: rs(3000), paidOn: "2026-12-15", paymentMethodId: "m-upi", fromExpenseId: null, proofs: [71], screenshot: 71 }, { id: "p-2", amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: "m-card", fromExpenseId: null, proofs: [], screenshot: null }] }),
+      home: { waitingForInvoice: [], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never,
+      funds: [{ id: "f-1", name: "Makerspace" }] as never,
+      prompt: { funds: [{ id: "f-1", name: "Makerspace", chip: "Makerspace" }] } as never,
+      purposes: [],
+      methods: [{ id: "m-upi", label: "UPI", archived: false }, { id: "m-card", label: "HDFC card", archived: false }] as never,
+    } as Raw);
+  const parts = (host: Element) => [...host.querySelectorAll(".pgo li")].map((li) => [...li.querySelectorAll(".pgr > span, .ss")].map((x) => x.textContent));
+
+  it("the head says Paid in 2 goes; Details lists each part in columns, with a Screenshot link only where there is one", async () => {
+    const host = await mount(<Payment view={twoGoes()} />);
+    expect(host.querySelector(".hero .goes")!.textContent).toBe("Paid in 2 goes");
+    // r2 15: said once, under the amount; the list itself is labelled for screen readers only
+    expect(host.querySelector(".pgo > span")).toBeNull();
+    expect(host.querySelector("#details")!.textContent).not.toContain("Paid in 2 goes");
+    expect(host.querySelector(".pgo ul")!.getAttribute("aria-label")).toBe("Parts");
+    expect(parts(host)).toEqual([["₹3,000.00", "15 Dec", "UPI", "Screenshot"], ["₹3,000.00", "19 Dec", "HDFC card"]]);
+    expect(host.querySelector<HTMLAnchorElement>(".pgo .ss")!.getAttribute("href")).toBe("/payments/E-213/screenshot/71");
+    expect([...host.querySelectorAll("#details .dr > span:first-child")].map((x) => x.textContent)).not.toContain("Paid on");
+  });
+
+  it("tap a part: its sheet sends CorrectPart; the first part's sends CorrectExpense; Esc closes it and focus goes back", async () => {
+    const host = await mount(<Payment view={twoGoes()} />);
+    const second = host.querySelectorAll<HTMLButtonElement>(".pgo .pgr")[1]!;
+    await click(second);
+    expect(document.querySelector("dialog h2")!.textContent).toBe("Part paid 19 Dec");
+    queue.push({ ok: true, state: "done", lines: [["Payment changed."]], undo: null });
+    await type(document.querySelector<HTMLInputElement>("#pt-amt")!, "3,200.00");
+    await run(async () => void document.querySelector<HTMLFormElement>("#pt-form")!.requestSubmit());
+    expect(calls.at(-1)!.command).toEqual({ type: "CorrectPart", partId: "p-2", amount: rs(3200) });
+    expect(document.querySelector("dialog")).toBeNull();
+    const first = host.querySelectorAll<HTMLButtonElement>(".pgo .pgr")[0]!;
+    await click(first);
+    expect(button(document.querySelector("dialog")!, "Remove this part")).toBeUndefined(); // the first part stays (owner Q2)
+    queue.push({ ok: true, state: "done", lines: [["Payment changed."]], undo: null });
+    await type(document.querySelector<HTMLInputElement>("#pt-amt")!, "2,900.00");
+    await run(async () => void document.querySelector<HTMLFormElement>("#pt-form")!.requestSubmit());
+    expect(calls.at(-1)!.command).toEqual({ type: "CorrectExpense", expenseId: "e-1", amount: rs(2900) });
+    await click(first);
+    await run(async () => void document.querySelector("dialog")!.dispatchEvent(new Event("cancel", { cancelable: true })));
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("Remove this part: its preview in the head waits for Go ahead; the result holds Undo", async () => {
+    const host = await mount(<Payment view={twoGoes()} />);
+    await click(host.querySelectorAll(".pgo .pgr")[1]);
+    queue.push({ ok: true, state: "preview", lines: [[{ a: "₹3,000.00" }, " paid 19 Dec comes off this payment."]], fingerprint: "fp" });
+    await click(button(document.querySelector("dialog")!, "Remove this part"));
+    expect(calls.at(-1)!.command).toEqual({ type: "RemovePart", partId: "p-2" });
+    expect(host.querySelector("#slot")!.textContent).toContain("₹3,000.00 paid 19 Dec comes off this payment.");
+    expect(document.activeElement?.textContent).toBe("Go ahead");
+    queue.push({ ok: true, state: "done", lines: [["₹3,000.00 paid 19 Dec came off this payment."]], undo: { type: "AddPart", expenseId: "e-1", amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: "m-card" } });
+    await click(button(host, "Go ahead"));
+    expect(calls.at(-1)!.fingerprint).toBe("fp");
+    expect(host.querySelector("#stat .hd")!.textContent).toBe("Part removed");
+    expect(button(host.querySelector("#stat")!, "Undo")).toBeDefined();
+  });
+
+  it("More → Add a part: the payments Dues has come first (read when it opens); a pick sends AddPart from it; a typed part like one is warned about", async () => {
+    const host = await mount(<Payment view={twoGoes({ ...NO_OFFERS, addPart: true })} />);
+    await click(button(host, "More"));
+    await click(button(host.querySelector("#slot")!, "Add a part"));
+    await run(async () => {});
+    expect(reads).toEqual(["parts:E-213"]);
+    const sheet = document.querySelector("dialog")!;
+    expect(sheet.querySelector("h2")!.textContent).toBe("Add a part");
+    // r2 14: each one a choice, in the look of Paid with's chips; picked, then Add part joins it
+    const pick = sheet.querySelector<HTMLInputElement>('.chips input[name="part-from"]')!;
+    expect(pick.closest(".chip")!.textContent).toBe("E-214, ₹3,000.00, paid 19 Dec");
+    expect(document.activeElement).toBe(pick);
+    await type(sheet.querySelector<HTMLInputElement>("#pt-amt")!, "3,000.00");
+    await type(sheet.querySelector<HTMLInputElement>("#pt-on")!, "2026-12-19");
+    expect(sheet.querySelector(".warn")!.textContent).toBe("E-214 is also ₹3,000.00 paid 19 Dec. If it is this part, pick it above.");
+    await click(pick);
+    expect(pick.checked).toBe(true);
+    expect(sheet.querySelector(".warn")!.textContent).toBe(""); // picked: the nudge has done its job
+    // r3 4: picked, the typed fields don't apply, so they are hidden; unpicked, they come back with what was typed
+    expect(sheet.querySelector("#pt-amt")).toBeNull();
+    expect(sheet.querySelector("#pt-on")).toBeNull();
+    expect(sheet.querySelector('input[name="part-method"]')).toBeNull();
+    await click(pick);
+    expect(pick.checked).toBe(false);
+    expect(sheet.querySelector<HTMLInputElement>("#pt-amt")!.value).toBe("3,000.00");
+    expect(sheet.querySelector<HTMLInputElement>("#pt-on")!.value).toBe("2026-12-19");
+    await click(pick);
+    expect(pick.checked).toBe(true);
+    // the key path: Space on the picked one unpicks it too
+    await run(async () => void pick.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true })));
+    expect(pick.checked).toBe(false);
+    await click(pick);
+    expect(pick.checked).toBe(true);
+    expect(calls).toEqual([]); // a pick is a choice, not a send
+    queue.push({ ok: true, state: "preview", lines: [["This payment is paid in 3 goes."]], fingerprint: "fp" });
+    await run(async () => void document.querySelector<HTMLFormElement>("#ap-form")!.requestSubmit());
+    expect(calls.at(-1)!.command).toEqual({ type: "AddPart", expenseId: "e-1", fromExpenseId: "e-214" });
+    expect(host.querySelector("#slot")!.textContent).toContain("This payment is paid in 3 goes.");
+    queue.push({ ok: true, state: "done", lines: [["₹9,000.00 paid in 3 goes."]], undo: { type: "RemovePart", partId: "p-3" } });
+    await click(button(host, "Go ahead"));
+    expect(host.querySelector("#stat .hd")!.textContent).toBe("Part added");
+    expect(button(host.querySelector("#stat")!, "Undo")).toBeDefined();
+  });
+
+  it("a payment that became a part links to the one it is part of, with no controls", async () => {
+    const host = await mount(<Payment view={view(expense({ reference: "E-214", status: "deleted", reason: null, partOf: { reference: "E-213" } }))} />);
+    expect(host.querySelector("#stat .hd")!.textContent).toBe("Part of E-213");
+    expect(host.querySelector<HTMLAnchorElement>("#stat .pacts a")!.getAttribute("href")).toBe("/payments/E-213");
+    // r2 12: its bills are E-213's: one quiet line, never a bill to come with a clock
+    expect(host.querySelector("#bills .empty")!.textContent).toBe("The bill is on E-213.");
+    expect(host.querySelector<HTMLAnchorElement>("#bills .empty a")!.getAttribute("href")).toBe("/payments/E-213");
+    expect(host.querySelector("#bills .br")).toBeNull();
+    expect(host.querySelector("#bills .cnt")).toBeNull();
+    expect(button(host, "More")).toBeUndefined();
+    expect(button(host, "Edit")).toBeUndefined();
+  });
 });
 
 describe("a finished payment", () => {

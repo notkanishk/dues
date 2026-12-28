@@ -10,11 +10,13 @@ import type { AnyCommand } from "@/src/books/books";
 import { moneyWords, refundedOf } from "@/src/books/core";
 import type {
   Actor,
+  AddPart,
   CancelBill,
   ClaimRefundShortfall,
   CloseExpense,
   CloseOrder,
   CorrectExpense,
+  CorrectPart,
   DeleteExpense,
   DetachBill,
   ExpectRefund,
@@ -22,6 +24,7 @@ import type {
   MarkAsPayback,
   MarkRefundReceived,
   MoveBill,
+  RemovePart,
   ReturnBill,
   SetBillShare,
   UndoClaimRefundShortfall,
@@ -44,9 +47,11 @@ type CloseOrderOfBill = Extract<CloseOrder, { billId: string }>;
 type UndoCloseOrderOfBill = Extract<UndoCloseOrder, { billId: string }>;
 /** SetBillShare back to the part said before: the engine's own reverse of a part (owner H3/H4/PS10). */
 /** MoveBill back to this payment: the reverse of Move to another payment (owner H2). */
-export type PayUndo = UndoDeleteExpense | UndoCloseOrderOfBill | UndoClaimRefundShortfall | UndoKeepWhich | UndoMarkAsPayback | SetBillShare | MoveBill;
+/** RemovePart and AddPart: each the other's reverse (payment parts, D3). */
+export type PayUndo = UndoDeleteExpense | UndoCloseOrderOfBill | UndoClaimRefundShortfall | UndoKeepWhich | UndoMarkAsPayback | SetBillShare | MoveBill | AddPart | RemovePart;
 export type PayCommand =
   | CorrectExpense
+  | CorrectPart
   | MarkRefundReceived
   | DeleteExpense
   | CancelBill
@@ -102,6 +107,10 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("MarkAsPayback"), expenseId: id }).strict(),
   z.object({ type: z.literal("UndoMarkAsPayback"), expenseId: id }).strict(),
   z.object({ type: z.literal("SetBillShare"), billId: id, share: rupees.nullable() }).strict(),
+  // Payment parts (owner P1, 28 Dec): typed (amount and day), or from a payment the person has (fromExpenseId alone)
+  z.object({ type: z.literal("AddPart"), expenseId: id, amount: rupees.optional(), paidOn: date.optional(), paymentMethodId: id.nullable().optional(), fromExpenseId: id.optional() }).strict(),
+  z.object({ type: z.literal("CorrectPart"), partId: id, amount: rupees.optional(), paidOn: date.optional(), paymentMethodId: id.nullable().optional() }).strict(),
+  z.object({ type: z.literal("RemovePart"), partId: id }).strict(),
   // Every choice but "move" (brief: Move to another payment is out until the owner says where to).
   z
     .object({
@@ -115,7 +124,11 @@ const COMMAND = z.discriminatedUnion("type", [
 ]);
 export const parsePayCommand = (c: unknown): PayCommand | null => {
   const r = COMMAND.safeParse(c);
-  return r.success ? (r.data as PayCommand) : null;
+  if (!r.success) return null;
+  const d = r.data;
+  // AddPart is one of its two shapes, never a mix
+  if (d.type === "AddPart" && (d.fromExpenseId ? d.amount || d.paidOn || d.paymentMethodId !== undefined : !d.amount || !d.paidOn)) return null;
+  return d as PayCommand;
 };
 
 const said = (command: PayCommand, ref: string, r: { reason: string; field?: string; detail?: string; keepOther?: true }, e: ExpenseRead, name: string | null): PayResult => {
@@ -127,6 +140,9 @@ const said = (command: PayCommand, ref: string, r: { reason: string; field?: str
   if (command.type === "UndoDeleteExpense" && r.reason === "blocked_duplicate") return { ok: false, said: W.REFUSED.undoTaken(ref) };
   if (command.type === "UndoDeleteExpense" && r.detail === "money_back") return { ok: false, said: W.REFUSED.undoMoneyBack(ref) };
   if (r.reason === "locked") return { ok: false, said: W.REFUSED.locked };
+  // its joined parts must come off first, here on this page (Close, Delete; a Keep is worded by the question's own refusal)
+  if (command.type === "CloseExpense" && r.detail === "parts") return { ok: false, said: W.PARTS.removeFirst(ref, e.parts.length) };
+  if (command.type === "DeleteExpense" && r.detail === "parts") return { ok: false, said: W.PARTS.removeFirstToDelete(ref, e.parts.length) };
   if (command.type === "CloseExpense" && r.reason === "needs_choice") return { ok: false, said: W.CLOSE.answerFirst };
   // a move out of this payment (its Undo, a move back here, is offered only when the engine takes it)
   if (command.type === "MoveBill" && e.bills.some((b) => b.id === command.billId)) return { ok: false, said: refundedOf(e, command.billId).paise > 0 ? W.MOVE.refundStays : W.MOVE.cant };
@@ -152,7 +168,7 @@ async function closeRefused(books: Books, actor: Actor, c: CloseExpense): Promis
 }
 
 type Events = readonly HW.ChangeEvent[];
-type Mine = { readonly id: string; readonly bills: readonly { readonly id: string; readonly kind: string | null; readonly status: string; readonly amount?: Money | null; readonly claimable?: Money | null }[] };
+type Mine = { readonly id: string; readonly bills: readonly { readonly id: string; readonly kind: string | null; readonly status: string; readonly amount?: Money | null; readonly claimable?: Money | null }[]; readonly parts?: readonly unknown[]; readonly openAmount?: Money | null };
 /** The events that are the command itself, said by its own result line, never as "This also happens". */
 const ITSELF: Partial<Record<PayCommand["type"], readonly HW.ChangeEvent["type"][]>> = {
   CloseOrder: ["ExpectedBillClosedOut"],
@@ -172,15 +188,41 @@ const ITSELF: Partial<Record<PayCommand["type"], readonly HW.ChangeEvent["type"]
  */
 export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, tense: HW.Tense, mine: Mine): HW.Line[] {
   const past = tense === "past";
-  const paidTo = events.flatMap((e) => (e.type === "ExpenseCorrected" && e.expenseId === mine.id && e.changes.amount?.to ? [e.changes.amount.to.paise] : []))[0];
+  // what you paid now, by whichever command changed it (an edit, or a part added, corrected or removed)
+  const paidTo = events.flatMap((e) => (!("expenseId" in e) || e.expenseId !== mine.id ? [] : e.type === "ExpenseCorrected" && e.changes.amount?.to ? [e.changes.amount.to.paise] : (e.type === "PartAdded" || e.type === "PartCorrected" || e.type === "PartRemoved") && e.paid ? [e.paid.to.paise] : []))[0];
   const itself = ITSELF[command.type as PayCommand["type"]] ?? [];
   const made = events.find((e) => e.type === "ExpenseLogged");
+  /**
+   * A part off or smaller that leaves the bills over what was paid (r2 13): the Open amount after, from the one before and
+   * these events (what you paid, less what its bill to come followed). Said only when it added up before.
+   */
+  const short = (paid: { readonly from: Money; readonly to: Money }): HW.Line[] => {
+    const before = mine.openAmount?.paise;
+    if (before === undefined || before < 0) return [];
+    const followed = events.reduce((n, x) => n + ((x.type === "ExpectedBillReduced" || x.type === "ExpectedBillIncreased") && x.expenseId === mine.id ? x.amount.paise - (mine.bills.find((b) => b.id === x.billId)?.amount?.paise ?? x.amount.paise) : 0), 0);
+    const after = before + paid.to.paise - paid.from.paise - followed;
+    const bills = mine.bills.filter((b) => b.status !== "cancelled" && b.amount).length;
+    return after < 0 ? [W.PARTS.shortNow({ ...paid.to, paise: -after }, bills, past)] : [];
+  };
   // A close that keeps bills holds the payment open (r2, item 4): said first, whenever it changes anything
   const kept = command.type === "CloseExpense" ? Object.entries(command.bills ?? {}).filter(([, c]) => c.choice === "keep").map(([id]) => refs.bill(id) ?? "a bill") : [];
   const open = kept.length && events.length && !events.some((e) => e.type === "ExpenseClosed") ? [W.CLOSE.staysOpen(refs.expense(mine.id) ?? "This payment", kept, past)] : [];
   return [...open, ...events.flatMap((e, i): HW.Line[] => {
     if (itself.includes(e.type)) return [];
     switch (e.type) {
+      // Payment parts (owner P1, 28 Dec; design section 4): this payment's own words
+      case "PartAdded":
+        return [...(past ? [] : [W.PARTS.isPaidIn((mine.parts?.length ?? 1) + 1)]), W.paidChange(e.paid.from, e.paid.to)];
+      case "PartCorrected":
+        return e.paid ? [W.paidChange(e.paid.from, e.paid.to), ...short(e.paid)] : [];
+      case "PartRemoved": {
+        const back = e.toExpenseId && events.some((x) => x.type === "ExpenseRestored" && x.expenseId === e.toExpenseId);
+        return [W.PARTS.comesOff(e.amount, e.paidOn, past), ...(back ? [W.PARTS.ownAgain(refs.expense(e.toExpenseId!))] : e.toExpenseId ? [W.PARTS.ownNew(past)] : []), W.paidChange(e.paid.from, e.paid.to), ...short(e.paid)];
+      }
+      case "ExpenseDeleted":
+        if (e.partOf) return [W.PARTS.becomes(refs.expense(e.expenseId), past)];
+        if (command.type === "DeleteExpense" && e.parts?.length) return [W.PARTS.goWith(e.parts.length + 1, past)];
+        break;
       case "BillCancelled":
         // the bill to come, before it is cancelled or (a retry, read after) once it is: no document, never arrived as a bill
         return mine.bills.some((b) => b.id === e.billId && (b.status === "expected" || (b.status === "cancelled" && b.kind === null))) ? [W.PART2.toComeCancelled(past)] : changeAt(command, events, i, refs, tense);
@@ -217,11 +259,16 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
         // a move back here is Undo itself, said by its own result line
         if (command.type === "MoveBill" && command.toExpenseId === mine.id) return [];
         break;
+      case "ExpenseRestored":
+        if (command.type === "RemovePart") return []; // said by its PartRemoved line
+        break;
       case "ExpenseLogged":
+        if (command.type === "RemovePart") return [];
         if (command.type === "DetachBill") return [W.PART2.ownPayment(refs.bill(command.billId), made ? refs.expense(made.expenseId) : null, past)];
         break;
     }
-    if (e.type === "ExpenseCorrected") return e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : [];
+    // the payment a removed part became, as the part stood: said by the PartRemoved line
+    if (e.type === "ExpenseCorrected") return e.expenseId === mine.id && e.changes.amount?.to ? [W.paidChange(e.changes.amount.from, e.changes.amount.to)] : [];
     // part of a bill to come coming back: word sheet #111, by the amount cancelled ("E-12 waits for ₹100.00 less.")
     if (e.type === "ExpectedBillReduced" && command.type === "ExpectRefund") return [W.waitsLess(refs.expense(e.expenseId), command.amount, past)];
     if (e.type === "ExpectedBillReduced" || e.type === "ExpectedBillIncreased") {
@@ -237,20 +284,29 @@ export function pageLines(command: AnyCommand, events: Events, refs: HW.Refs, te
 }
 /** Worded with the payment's own bills named even once it is deleted (Books' refs leave a deleted payment out). */
 const wordOn =
-  (mine: ExpenseRead): Word =>
+  (mine: ExpenseRead, known: Readonly<Record<string, string>> = {}): Word =>
   (commands, each, refs, tense) => {
-    const named: HW.Refs = { ...refs, bill: (b) => refs.bill(b) ?? mine.bills.find((x) => x.id === b)?.reference ?? null, expense: (x) => refs.expense(x) ?? (x === mine.id ? mine.reference : null) };
+    const named: HW.Refs = { ...refs, bill: (b) => refs.bill(b) ?? mine.bills.find((x) => x.id === b)?.reference ?? null, expense: (x) => refs.expense(x) ?? (x === mine.id ? mine.reference : (known[x] ?? null)) };
     return commands.flatMap((c, i) => pageLines(c, each[i]!.events, named, tense, mine));
   };
 
-/** What a command acts on: its bill, refund or payment. */
-const target = (c: AnyCommand) => ("billId" in c ? c.billId : "refundId" in c ? c.refundId : "expenseId" in c ? c.expenseId : null);
+/** What a command acts on: its bill, refund, part or payment. */
+const target = (c: AnyCommand) => ("billId" in c ? c.billId : "refundId" in c ? c.refundId : "partId" in c ? c.partId : "expenseId" in c ? c.expenseId : null);
+/**
+ * The key a command runs under: the page's own, and for Add a part what was asked too (the payment joined, or the typed
+ * amount, day and method), so a different part after a lost answer runs, and a retry of the same one replays (r2 2).
+ */
+const keyOf = (c: PayCommand, key: string | undefined) =>
+  key && c.type === "AddPart" ? `${key}:${"fromExpenseId" in c ? c.fromExpenseId : `${c.amount.paise}:${c.paidOn}:${c.paymentMethodId ?? ""}`}` : key;
+/** The fields an Edit or a part's sheet may have typed since the save that went through (said "not saved"). */
+const typed = (c: PayCommand) => (c.type === "CorrectExpense" ? (Object.keys(W.FIELD_NAMES) as (keyof typeof W.FIELD_NAMES)[]) : c.type === "CorrectPart" ? (["amount", "paidOn", "paymentMethodId"] as const) : []);
 /** The command a key already ran is this one's, on the same bill, refund or payment (its fields may differ: typed since). */
 const sameAction = (was: AnyCommand, now: PayCommand) => was.type === now.type && target(was) === target(now);
 /** Every bill and refund a command names is on this payment (an admin's too: own only); a bill moved away may come back (its Undo). */
 const onThis = (c: PayCommand, e: ExpenseRead) =>
   ("billId" in c ? e.bills.some((b) => b.id === c.billId) || (c.type === "MoveBill" && c.toExpenseId === e.id) : true) &&
   ("refundId" in c ? e.refunds.some((r) => r.id === c.refundId) : true) &&
+  ("partId" in c ? e.parts.some((p) => p.id === c.partId) : true) &&
   (c.type !== "CloseExpense" || (Object.keys(c.refunds).every((id) => e.refunds.some((r) => r.id === id)) && Object.keys(c.bills ?? {}).every((id) => e.bills.some((b) => b.id === id))));
 
 export type PayCtx = { readonly profile: { readonly name: string; readonly timeZone: string }; readonly now: Date };
@@ -260,16 +316,22 @@ export type PayCtx = { readonly profile: { readonly name: string; readonly timeZ
  * which must be the person's own, open (only Undo on a deleted one) and the one the command names. key: one per action,
  * reused until it succeeds; a key that already ran (its answer lost) says what it did, from what ran, instead of trying again.
  */
-export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: string, raw: unknown, fingerprint?: string, key?: string): Promise<PayResult> {
+export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: string, raw: unknown, fingerprint?: string, asked?: string): Promise<PayResult> {
   const command = parsePayCommand(raw);
   if (!command) return { ok: false };
+  const key = keyOf(command, asked);
   const own = await books.ownExpenseId(actor, ref, { withDeleted: command.type === "DeleteExpense" || command.type === "UndoDeleteExpense" });
   if (!own.ok) return { ok: false };
   const read = await books.expense(actor, own.id, { withDeleted: true });
   if (!read.ok) return { ok: false };
   const e = read.expense;
-  const word = wordOn(e);
   if (!onThis(command, e)) return { ok: false };
+  // The payment a part comes from (Add a part from one) or goes back to (Remove a part that was one): its number, named
+  // while it is a part too, and whether its bill to come goes with it
+  const fromId = command.type === "AddPart" && "fromExpenseId" in command ? command.fromExpenseId : command.type === "RemovePart" ? e.parts.find((p) => p.id === command.partId)?.fromExpenseId : null;
+  const from = fromId ? await books.expense(actor, fromId, { withDeleted: true }) : null;
+  const billGoes = command.type === "AddPart" && !!from?.ok && from.expense.bills.some((b) => b.status === "expected");
+  const word = wordOn(e, from?.ok ? { [from.expense.id]: from.expense.reference } : {});
   const refund = "refundId" in command ? e.refunds.find((r) => r.id === command.refundId) : undefined;
   const after: Finish = {
     ref,
@@ -285,7 +347,12 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     undoKeep: (events) => undoKeepWhich(books, actor, events),
     status: async () => (await readPayment(books, actor, ref, ctx.profile, ctx.now, { offers: false }))?.status.text ?? [HW.NOTHING],
     short: (refundId) => takes(books, actor, { type: "ClaimRefundShortfall", refundId }),
-    // the page's own guard (an open payment) and the engine's preview of the Undo, read after the change
+    // its parts as the change left them (a replay's too): one read, after
+    parts: async () => {
+      const now = await books.expense(actor, own.id);
+      return now.ok ? now.expense.parts.length : 1;
+    },
+    billGoes,
     undoable: async (u) => {
       const now = await books.expense(actor, own.id);
       // a Same bill twice that closed this payment is undone from it (its pair reopens)
@@ -303,7 +370,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
     const { billAmount: _, ...refs } = await refsFor(books, actor, events); // read after the change: not what it was before
     const past = word([was], [{ events }], refs, "past", null);
     // a field typed since the save that went through was not saved: say which, and the next change goes with a new key
-    const differs = was.type === "CorrectExpense" && command.type === "CorrectExpense" ? (Object.keys(W.FIELD_NAMES) as (keyof typeof W.FIELD_NAMES)[]).filter((k) => !isDeepStrictEqual(was[k], command[k])) : [];
+    const differs = typed(command).filter((k) => !isDeepStrictEqual((was as Record<string, unknown>)[k], (command as Record<string, unknown>)[k]));
     return done(was, events, past, after, differs.length ? HW.notSaved(differs.map((k) => W.FIELD_NAMES[k])) : null);
   }
   // Closed, settled and deleted payments are a record: nothing runs on them but the Undo of a Delete.
@@ -313,6 +380,8 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   if (command.type === "ResolveDuplicate" && !(await ownPair(books, actor, command))) return { ok: false };
   // Undo runs only after this page's own Delete, and only when that Delete offered it (restores exactly), as stored.
   if (command.type === "UndoDeleteExpense") {
+    // a payment that became a part comes back only by removing that part there: its money would count twice
+    if (e.partOf) return { ok: false, said: W.PARTS.undoPart(ref, e.partOf.reference) };
     const was = await books.keyedDelete(actor, e.id);
     if (!was) return { ok: false };
     if (!undoable(was)) return { ok: false, said: W.REFUSED.undoNotExact(ref) };
@@ -322,6 +391,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   const extra: HW.Line[] = less ? [W.keptBack(less, after.by, ref, false)] : [];
   // Different bills is remembered for good: its preview says so (no Undo)
   if (command.type === "ResolveDuplicate") extra.push([W.ASK.duplicate.differentLine]);
+  if (billGoes) extra.push(W.PARTS.billGoes(false));
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
   if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
   if (ran.state === "preview") return { ok: true, ...ran };
@@ -362,6 +432,10 @@ type Finish = {
   readonly short: (refundId: string) => Promise<boolean>;
   /** Whether this Undo would run now: the payment still open and the engine taking it. */
   readonly undoable: (u: PayUndo) => Promise<boolean>;
+  /** Its parts after the change (partsOf: 1 for a payment of one go). */
+  readonly parts: () => Promise<number>;
+  /** An Add a part from a payment whose bill to come goes with it. */
+  readonly billGoes: boolean;
 };
 /**
  * The result in the past tense, ending with the next step. Undo only for a Delete it restores exactly: one that did
@@ -397,7 +471,24 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines, undo: null, ...(less && (await f.short(command.refundId)) && { short: { refundId: command.refundId, amount: less } }) };
     }
     case "CorrectExpense":
+    case "CorrectPart":
       return { ok: true, state: "done", lines: [[W.SHEET.changed], ...past, notSaved ?? [HW.NOTHING]], undo: null };
+    case "AddPart": {
+      const added = events.find((x) => x.type === "PartAdded");
+      if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: past, undo: null };
+      const said = [W.PARTS.paidIn(added.paid.to, await f.parts()), ...past, ...(f.billGoes ? [W.PARTS.billGoes(true)] : [])];
+      const u: PayUndo = { type: "RemovePart", partId: added.partId };
+      return { ok: true, state: "done", lines: [...said, await then(said)], undo: (await f.undoable(u)) ? u : null };
+    }
+    case "RemovePart": {
+      const gone = events.find((x) => x.type === "PartRemoved");
+      if (gone?.type !== "PartRemoved") return { ok: true, state: "done", lines: past, undo: null };
+      // back as it was: the payment it became joins again, else the same facts are added again
+      const u: PayUndo = gone.toExpenseId
+        ? { type: "AddPart", expenseId: gone.expenseId, fromExpenseId: gone.toExpenseId }
+        : { type: "AddPart", expenseId: gone.expenseId, amount: gone.amount, paidOn: gone.paidOn, paymentMethodId: gone.paymentMethodId };
+      return { ok: true, state: "done", lines: [...past, await then(past)], undo: (await f.undoable(u)) ? u : null };
+    }
     case "CloseExpense": {
       const closed = events.some((x) => x.type === "ExpenseClosed");
       // kept bills hold it open: what happened in the past tense ("E-213 stayed open for B-431."), then the next step

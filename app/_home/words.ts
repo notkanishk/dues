@@ -137,6 +137,8 @@ export const NEED = {
     text: [refPart(ref), " and ", refPart(other), " look like one payment", ...(p?.amount ? [": ", amountPart(p.amount), p.payee ? ` to ${p.payee}.` : "."] : ["."])] as Line,
     answers: ["Same", "Different"] as const,
   }),
+  /** "Same" refused: the one that would close was paid in several goes (payment parts; its parts come off on its page). */
+  samePaymentParts: (ref: string, n: number) => `${ref} was paid in ${n} goes, so it can't close as the same payment. Remove its parts on ${ref} first.`,
   duplicate: (ref: string, other: string | null, by: { claimed?: string | null; held?: string | null }) => ({
     title: "Same bill twice?", // #37, #38
     text: (by.claimed !== undefined ? [`${someone(by.claimed)} already claimed a bill like `, refPart(ref), "."] : by.held !== undefined ? [`${someone(by.held)} has a bill like `, refPart(ref), "."] : [refPart(ref), " looks like ", refPart(other ?? ""), "."]) as Line,
@@ -302,6 +304,12 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       const purpose = e.purposeId && refs.purpose(e.purposeId);
       return purpose ? [t(tense, `It goes under ${purpose}.`, `It went under ${purpose}.`)] : null;
     }
+    // Payment parts (owner P1, 28 Dec): one payment paid in several goes. A payment joined as a part is said by its ExpenseDeleted.
+    case "ExpenseDeleted":
+      return e.partOf ? line([E(e.expenseId), t(tense, " becomes part of ", " became part of "), E(e.partOf), t(tense, " and leaves your lists.", " and left your lists.")]) : line([E(e.expenseId), t(tense, " changes too.", " changed too.")]);
+    case "PartAdded": return e.fromExpenseId ? null : line([amountPart(e.amount), t(tense, " goes on ", " went on "), E(e.expenseId), " as another part."]);
+    case "PartCorrected": return e.paid ? line(["What you paid on ", E(e.expenseId), t(tense, " changes to ", " changed to "), amountPart(e.paid.to), "."]) : line(["A part of ", E(e.expenseId), t(tense, " changes.", " changed.")]);
+    case "PartRemoved": return line([amountPart(e.amount), t(tense, " comes off ", " came off "), E(e.expenseId), "."]);
     // A claim's own events (claim page part 2): plain words, never draft, submit, recall or line.
     case "ClaimCreated": return line([t(tense, "Your next claim starts.", "Your next claim started.")]);
     case "ClaimDiscarded": return line([t(tense, "This claim goes.", "This claim is gone.")]);

@@ -84,6 +84,8 @@ export type Offers = {
   readonly close: { readonly written_off: CloseAsk | null; readonly duplicate: CloseAsk | null } | null;
   /** Home's questions about this payment's bills, by bill (absent: none asked). */
   readonly asks?: Readonly<Record<string, Question>>;
+  /** More → Add a part, when the engine takes a part now (absent: not). */
+  readonly addPart?: boolean;
 };
 export const NO_OFFERS: Offers = { bills: {}, short: [], close: null };
 /** A bill's More item, in the spec's order. */
@@ -97,6 +99,7 @@ export type Tone = "c-ok" | "c-low" | "c-i3";
 /** The one main button: a link to bill checking, Edit with the amount, or the Refund received step. */
 export type Main =
   | { readonly kind: "check"; readonly href: string }
+  | { readonly kind: "partOf"; readonly href: string; readonly ref: string }
   | { readonly kind: "correct" }
   /** Add the bill (owner P2 = A): the file picker, then Paperless. */
   | { readonly kind: "add" }
@@ -125,8 +128,21 @@ export type BillRow = {
 export type RefundRow = { readonly kind: "refund"; readonly key: string; readonly glyph: Glyph; readonly tone: Tone; readonly title: string; readonly amount: Money | null; readonly state: string };
 export type Detail = { readonly label: string; readonly value: string; readonly mono?: boolean; readonly wrap?: boolean };
 export type Choice = { readonly id: string; readonly name: string };
+/** One go of a payment paid in several (partsOf): its sheet sends CorrectExpense for the first (id null), CorrectPart for the rest. */
+export type PartRow = {
+  readonly id: string | null;
+  readonly amount: Money | null;
+  readonly paidOn: string | null;
+  readonly day: string | null;
+  readonly methodId: string | null;
+  readonly method: string | null;
+  /** Its screenshot's page; null: none. */
+  readonly screenshot: string | null;
+};
 export type EditView = {
   readonly amount: Money | null;
+  /** "What you paid", or "First go" on a payment paid in several. */
+  readonly amountLabel: string;
   readonly payee: string;
   readonly paidOn: string;
   readonly whatFor: string;
@@ -151,10 +167,18 @@ export type PaymentView = {
   readonly rows: readonly (BillRow | RefundRow)[];
   readonly billsTitle: string;
   readonly billCount: number | null;
+  /** A payment that became a part: its bills are that payment's (r2 12), said in one line in place of the rows; else null. */
+  readonly billsOn: { readonly ref: string; readonly href: string } | null;
   readonly details: readonly Detail[];
+  /** "Paid in 2 goes": under the amount only (r2 15); null: one go. */
+  readonly goes: string | null;
+  /** Its parts in Details, in partsOf's order; empty for a payment of one part (then Paid on and Paid with, as before). */
+  readonly parts: readonly PartRow[];
   readonly edit: EditView;
   /** The Close sheet's questions for each reason; null: no "Close this payment". */
   readonly close: Offers["close"];
+  /** More → Add a part. */
+  readonly addPart: boolean;
 };
 
 /**
@@ -181,6 +205,7 @@ export function paymentView(raw: Raw): PaymentView {
   // ---- the status: the first true row of the spec's table ----
   const status = ((): Status => {
     const done = (w: { title: string; text: HW.Line }): Status => ({ glyph: "ok", tone: "c-ok", ...w, main: null });
+    if (e.partOf) return { ...done(W.PARTS.partOf(e.partOf.reference)), main: { kind: "partOf", href: `/payments/${encodeURIComponent(e.partOf.reference)}`, ref: e.partOf.reference } };
     if (e.status === "closed")
       return done(
         e.paidBackBy ? (look ? W.LOOK_STATUS.closedPaidBack(e.paidBackBy, look) : W.STATUS.closedPaidBack(e.paidBackBy)) : e.closedReason === "duplicate" ? W.STATUS.closedDuplicate() : look ? W.LOOK_STATUS.closedWrittenOff(look) : W.STATUS.closedWrittenOff(),
@@ -290,9 +315,22 @@ export function paymentView(raw: Raw): PaymentView {
   const fundName = raw.funds.find((f) => f.id === e.fundId)?.name ?? null;
   const purpose = raw.purposes.find((p) => p.id === e.purposeId) ?? null;
   const method = raw.methods.find((m) => m.id === e.paymentMethodId) ?? null;
+  const several = e.parts.length > 1;
+  const parts: PartRow[] = several
+    ? e.parts.map((p) => ({
+        id: p.id,
+        amount: p.amount,
+        paidOn: p.paidOn,
+        day: p.paidOn && W.short(p.paidOn),
+        methodId: p.paymentMethodId,
+        method: raw.methods.find((m) => m.id === p.paymentMethodId)?.label ?? null,
+        // one Dues can show, on the person's own page only (a look has no file links, as its bills have none)
+        screenshot: p.screenshot !== null && !look ? `/payments/${encodeURIComponent(e.reference)}/screenshot/${p.screenshot}` : null,
+      }))
+    : [];
   const details: Detail[] = [
-    ...(e.paidOn ? [{ label: W.DETAIL.paidOn, value: W.long(e.paidOn) }] : []),
-    ...(method ? [{ label: W.DETAIL.paidWith, value: method.label }] : []),
+    ...(e.paidOn && !several ? [{ label: W.DETAIL.paidOn, value: W.long(e.paidOn) }] : []),
+    ...(method && !several ? [{ label: W.DETAIL.paidWith, value: method.label }] : []),
     ...(e.upiRef ? [{ label: W.DETAIL.upi, value: e.upiRef, mono: true }] : []),
     ...(fundName ? [{ label: W.DETAIL.fund, value: fundName }] : []),
     ...(purpose ? [{ label: W.DETAIL.purpose, value: purpose.name }] : []),
@@ -315,12 +353,17 @@ export function paymentView(raw: Raw): PaymentView {
     amount: e.amount,
     open,
     status: withShort,
-    rows,
+    rows: e.partOf ? [] : rows,
     billsTitle: e.refunds.length ? W.BILLS_AND_REFUNDS : W.BILLS,
-    billCount: e.refunds.length || !real ? null : real,
+    billCount: e.refunds.length || !real || e.partOf ? null : real,
+    billsOn: e.partOf ? { ref: e.partOf.reference, href: `/payments/${encodeURIComponent(e.partOf.reference)}` } : null,
     details,
+    goes: several ? W.PARTS.goes(e.parts.length) : null,
+    parts,
     edit: {
-      amount: e.amount,
+      // CorrectExpense's amount is the first part's (owner P1); with no parts added, that is the whole Payment.
+      amount: e.parts[0]!.amount,
+      amountLabel: several ? W.PARTS.firstGo : HW.FIELD.amount,
       payee: e.payee ?? "",
       paidOn: e.paidOn ?? raw.today,
       whatFor: e.whatFor ?? "",
@@ -332,6 +375,7 @@ export function paymentView(raw: Raw): PaymentView {
       today: raw.today,
     },
     close: open ? offers.close : null,
+    addPart: open && !!offers.addPart,
   };
 }
 
