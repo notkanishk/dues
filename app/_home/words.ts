@@ -119,7 +119,8 @@ const someone = (name: string | null) => name ?? "Someone";
 /** Lead-in (owner question 5): the payment named first, "₹6,400.00 for Soldering stations" or "₹2,500.00 to Sample Tools". */
 export const lead = (p: { amount: Money | null; whatFor: string | null; payee: string | null } | null): Part[] =>
   !p?.amount ? [] : p.whatFor ? [amountPart(p.amount), ` for ${p.whatFor}`] : p.payee ? [amountPart(p.amount), ` to ${p.payee}`] : [amountPart(p.amount)];
-const ago = (days: number) => `${days} ${days === 1 ? "day" : "days"} ago`;
+/** How long ago, for every screen. */
+export const ago = (days: number) => (days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`);
 
 export const NEED = {
   /** Spec Q3 (pending words): bill review's own row. */

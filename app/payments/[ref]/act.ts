@@ -327,10 +327,10 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   const e = read.expense;
   if (!onThis(command, e)) return { ok: false };
   // The payment a part comes from (Add a part from one) or goes back to (Remove a part that was one): its number, named
-  // while it is a part too, and whether its bill to come goes with it
+  // while it is a part too, and whose bill to come goes with it
   const fromId = command.type === "AddPart" && "fromExpenseId" in command ? command.fromExpenseId : command.type === "RemovePart" ? e.parts.find((p) => p.id === command.partId)?.fromExpenseId : null;
   const from = fromId ? await books.expense(actor, fromId, { withDeleted: true }) : null;
-  const billGoes = command.type === "AddPart" && !!from?.ok && from.expense.bills.some((b) => b.status === "expected");
+  const billGoes = command.type === "AddPart" && from?.ok && from.expense.bills.some((b) => b.status === "expected") ? from.expense.reference : null;
   const word = wordOn(e, from?.ok ? { [from.expense.id]: from.expense.reference } : {});
   const refund = "refundId" in command ? e.refunds.find((r) => r.id === command.refundId) : undefined;
   const after: Finish = {
@@ -391,7 +391,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   const extra: HW.Line[] = less ? [W.keptBack(less, after.by, ref, false)] : [];
   // Different bills is remembered for good: its preview says so (no Undo)
   if (command.type === "ResolveDuplicate") extra.push([W.ASK.duplicate.differentLine]);
-  if (billGoes) extra.push(W.PARTS.billGoes(false));
+  if (billGoes) extra.push(W.PARTS.billGoes(billGoes, false));
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
   if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
   if (ran.state === "preview") return { ok: true, ...ran };
@@ -434,8 +434,8 @@ type Finish = {
   readonly undoable: (u: PayUndo) => Promise<boolean>;
   /** Its parts after the change (partsOf: 1 for a payment of one go). */
   readonly parts: () => Promise<number>;
-  /** An Add a part from a payment whose bill to come goes with it. */
-  readonly billGoes: boolean;
+  /** Add a part from a payment with a bill to come, which goes with it: that payment's number. */
+  readonly billGoes: string | null;
 };
 /**
  * The result in the past tense, ending with the next step. Undo only for a Delete it restores exactly: one that did
@@ -476,7 +476,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "AddPart": {
       const added = events.find((x) => x.type === "PartAdded");
       if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: past, undo: null };
-      const said = [W.PARTS.paidIn(added.paid.to, await f.parts()), ...past, ...(f.billGoes ? [W.PARTS.billGoes(true)] : [])];
+      const said = [W.PARTS.paidIn(added.paid.to, await f.parts()), ...past, ...(f.billGoes ? [W.PARTS.billGoes(f.billGoes, true)] : [])];
       const u: PayUndo = { type: "RemovePart", partId: added.partId };
       return { ok: true, state: "done", lines: [...said, await then(said)], undo: (await f.undoable(u)) ? u : null };
     }
