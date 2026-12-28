@@ -1,0 +1,69 @@
+/* Settings (settings spec 28 Dec 2026). Home's tokens, parts and sheet (app/_home/home.css) and the payment page's Details
+ * rows, brand and sheet width (payment.css, shared under .set); here only what this page adds, every selector under .set.
+ * One column on a phone; Home's two on a laptop. Rows and their quiet buttons keep --rx from the plate's edge, the
+ * section's own action too, so every right-hand action ends on one edge. */
+
+.set { --rx: 16px; }
+.set .ttl { padding: 0 20px; margin-top: 12px; font-size: 24px; }
+.set .hdr .tbtn { height: 44px; margin-right: calc(var(--rx) + 1px); } /* on the h2 baseline, its right edge on the rows' buttons' (inside the plate's 1px border), 44 to touch */
+.set .tbtn[aria-disabled="true"] { color: var(--ink-3); cursor: default; } /* waits (unsaved edits, or busy): quiet, still focusable */
+.set .region > .lede { margin: -6px 0 12px; text-wrap: balance; }
+
+/* You: labels on one shared column, so every value starts on one line */
+.set .dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.set .dl .dr { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; column-gap: 24px; }
+.set .dl .dr .v { text-align: left; }
+.set .dl .dr .fine { white-space: nowrap; margin-left: 4px; }
+.set .nv { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-weight: 400; }
+
+/* a row: what it is on the text column, its quiet buttons on the inner edge; the asking block and a refusal under both */
+.set .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; padding: 14px var(--rx); } /* the name and its buttons on one baseline */
+.set :is(.row, .nr) + :is(.row, .nr), .set .plate .sub + .row { border-top: 1px solid var(--divider); }
+.set .row .ra { display: flex; align-items: baseline; gap: 4px; margin: -7px -6px -7px 0; } /* the 30 buttons take no more height than the name's line */
+.set .row .ra .tbtn { height: 30px; padding: 0 6px; }
+.set .row > :is(.also, .err) { grid-column: 1 / -1; }
+.set .plate .sub { display: block; padding: 14px var(--rx) 0; border-top: 1px solid var(--divider); color: var(--ink-3); }
+.set .plate .sub + .row { border-top: 0; }
+
+/* sheets */
+.set .sh-body .fine.fl { margin-top: 6px; }
+.set .fld.ta { height: auto; padding: 12px 16px; }
+.set .fld textarea { flex: 1; min-width: 0; min-height: 96px; font: 400 16px/1.45 var(--f-t); color: var(--ink); background: none; border: 0; resize: vertical; outline: 0; }
+.set .mail { margin-top: 14px; }
+.set .mail summary { display: flex; align-items: center; min-height: 44px; font: 600 13px/1 var(--f-t); color: var(--accent-text); cursor: pointer; }
+.set .mail summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+.set .mail > .fine { margin-top: -6px; }
+.set .mail > .tbtn, .set .dev { min-height: 44px; margin: 6px 0 0 -6px; padding: 0 6px; }
+.set .more { display: flex; flex-wrap: wrap; gap: 0 8px; margin-left: -6px; }
+.set .more .tbtn { min-height: 44px; padding: 0 6px; }
+.set .swap { display: inline-grid; }
+.set .swap > span { grid-area: 1 / 1; } /* Hide and Show share one slot, as wide as the wider */
+.set .swap > [aria-hidden] { visibility: hidden; }
+.set .tu { margin-bottom: 8px; }
+.set .sh-also .also { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* touch: the row's quiet buttons reach 44 */
+@media (pointer: coarse) {
+  .set .row .ra .tbtn { position: relative; }
+  .set .row .ra .tbtn::after { content: ""; position: absolute; inset: -7px 0; }
+}
+/* phone: a value under its label (the 719 break) */
+@media (max-width: 719px) {
+  .set .dl { display: block; }
+  .set .dl .dr { display: flex; flex-direction: column; gap: 2px; }
+  .set .dl .dr .v { font-weight: 400; }
+}
+
+/* laptop: Home's page and columns (home.css): You and Paid with where Home has its advances, Claim from and Trips in its rail */
+@media (min-width: 1180px) {
+  .set { --rx: 20px; }
+  .set .page { grid-template-rows: auto auto auto 1fr auto; }
+  .set .ttl { grid-column: 1; grid-row: 2; padding: 0; margin-top: 36px; }
+  .set #you { grid-column: 1; grid-row: 3; }
+  .set #paid-with { grid-column: 1; grid-row: 4; }
+  .set .c2 { grid-column: 2; grid-row: 3 / span 2; }
+  .set .region { margin-top: 36px; }
+  .set .foot { grid-row: 5; }
+  .set :is(.dr, .nr) { padding-inline: var(--rx); }
+  .set .row .l1 { font-size: 14px; }
+}
