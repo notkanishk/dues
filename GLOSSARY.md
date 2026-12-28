@@ -34,6 +34,10 @@ _Avoid_: Purchase, cart
 The money leaving a Claimant's account for an Expense.
 _Avoid_: Transaction, debit
 
+**Payment part**:
+One of the goes a Payment was made in, when one Expense was paid in more than one go ("Paid in 2 goes"): its own amount, date, Payment method and screenshot. The parts add up to the Payment. A part is typed in ("Add a part"), or another of the Claimant's Payments joined in, whose order number and shop then count for it too. The first part is the Payment as first recorded and is never removed.
+_Avoid_: Instalment, split payment
+
 **Payment method**:
 One of a Claimant's own ways of paying, defined by them (e.g. a savings account, a credit card, a UPI app), recorded on each Payment.
 _Avoid_: Funding account, card, bank
