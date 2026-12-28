@@ -1,5 +1,5 @@
 {
-  "id": "bd81e6e4-d4bd-48d7-acc7-58cb48a15aaa",
+  "id": "64938e1a-7bd5-46e3-a1e5-7bea655e33fa",
   "prevId": "109de457-2ad7-4378-9dc3-4e303ca9face",
   "version": "7",
   "dialect": "postgresql",
@@ -727,6 +727,19 @@
           "notNull": true,
           "default": "'Asia/Kolkata'"
         },
+        "nudge_at": {
+          "name": "nudge_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'09:00'"
+        },
+        "nudged_on": {
+          "name": "nudged_on",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
         "full_name": {
           "name": "full_name",
           "type": "text",
@@ -766,7 +779,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "claimants_nudge_at": {
+          "name": "claimants_nudge_at",
+          "value": "\"claimants\".\"nudge_at\" ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.claims": {
@@ -1454,19 +1472,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "orderer_id": {
-          "name": "orderer_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "payee_is_person": {
-          "name": "payee_is_person",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1522,19 +1527,6 @@
           "tableTo": "expenses",
           "columnsFrom": [
             "same_payment_as"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "expenses_orderer_id_persons_id_fk": {
-          "name": "expenses_orderer_id_persons_id_fk",
-          "tableFrom": "expenses",
-          "tableTo": "persons",
-          "columnsFrom": [
-            "orderer_id"
           ],
           "columnsTo": [
             "id"
@@ -2167,50 +2159,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.payee_kinds": {
-      "name": "payee_kinds",
-      "schema": "",
-      "columns": {
-        "claimant_id": {
-          "name": "claimant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "payee": {
-          "name": "payee",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "payee_kinds_claimant_id_payee_pk": {
-          "name": "payee_kinds_claimant_id_payee_pk",
-          "columns": [
-            "claimant_id",
-            "payee"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "payee_kinds_kind": {
-          "name": "payee_kinds_kind",
-          "value": "\"payee_kinds\".\"kind\" in ('online', 'shop', 'service', 'payback')"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.payment_methods": {
       "name": "payment_methods",
       "schema": "",
@@ -2438,67 +2386,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.persons": {
-      "name": "persons",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "upi_handle": {
-          "name": "upi_handle",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "claimant_id": {
-          "name": "claimant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "persons_name_key": {
-          "name": "persons_name_key",
-          "columns": [
-            {
-              "expression": "lower(\"name\")",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.purposes": {
       "name": "purposes",
       "schema": "",
@@ -2587,6 +2474,80 @@
           ]
         }
       },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.push_subscriptions": {
+      "name": "push_subscriptions",
+      "schema": "",
+      "columns": {
+        "endpoint": {
+          "name": "endpoint",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "claimant_id": {
+          "name": "claimant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "p256dh": {
+          "name": "p256dh",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "auth": {
+          "name": "auth",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "push_subscriptions_claimant_id_idx": {
+          "name": "push_subscriptions_claimant_id_idx",
+          "columns": [
+            {
+              "expression": "claimant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "push_subscriptions_claimant_id_claimants_id_fk": {
+          "name": "push_subscriptions_claimant_id_claimants_id_fk",
+          "tableFrom": "push_subscriptions",
+          "tableTo": "claimants",
+          "columnsFrom": [
+            "claimant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

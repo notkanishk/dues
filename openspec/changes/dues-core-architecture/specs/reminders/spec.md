@@ -110,11 +110,19 @@ The system SHALL present Expenses without "what for" as one grouped item (for ex
 - **THEN** nothing is blocked
 
 ### Requirement: Web Push delivery
-The system SHALL deliver the nudge of document-intake and a daily nudge at the Claimant's chosen time as Web Push notifications only when the Claimant has push on, the daily nudge SHALL count only the Claimant's own items and link to the grouped Needs description item, and nothing in the app MUST depend on a notification being seen.
+The system SHALL deliver the nudge of document-intake and a daily nudge at the Claimant's chosen time as Web Push notifications only when the Claimant has push on, the daily nudge SHALL count only the Claimant's own items and link to the grouped Needs description item, and nothing in the app MUST depend on a notification being seen. The daily nudge is sent at most once a day, as soon as the time has passed in the Claimant's zone (a late run still sends it), and only while the Claimant can still sign in (their newest live session gives the claimant role). Pushes go only to the browsers' push services (FCM, Mozilla, Apple, Windows), each send waits at most a few seconds, a nudge is never retried, and a device the push service refuses as gone or as made with other keys is turned off.
 
 #### Scenario: Daily nudge
 - **WHEN** the Claimant's daily time arrives and attention items exist
 - **THEN** one push links to the attention list
+
+#### Scenario: Late or repeated run
+- **WHEN** the daily job runs after the Claimant's time, or runs again the same day
+- **THEN** the Claimant gets one daily nudge that day
+
+#### Scenario: No access
+- **WHEN** the Claimant has signed out everywhere, or their sign-in has ended or lost the claimant role
+- **THEN** no daily nudge is sent
 
 #### Scenario: Nothing to say
 - **WHEN** no attention item exists at the daily time

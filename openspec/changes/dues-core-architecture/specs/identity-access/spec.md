@@ -194,15 +194,23 @@ The system SHALL store an IANA time zone for each Claimant, defaulting to Asia/K
 - **THEN** the Claim's submission month is December
 
 ### Requirement: Notification preferences
-The system SHALL store per Claimant whether Web Push is on or off and the time of the daily nudge, and MUST NOT send a push while it is off. See reminders for what is sent.
+The system SHALL store per device whether Web Push is on (one push subscription per device, turned on and off in Settings, "Reminders on this device"), and per Claimant the time of the daily nudge (09:00 until set), and MUST NOT send a push to a device where it is off. A Claimant has push off when no device has it on. A device's push is on for the person who last turned it on there, and Settings shows it on only when Dues has this browser stored for the signed-in person. Signing out turns it off on that device. See reminders for what is sent.
 
 #### Scenario: Push off
 - **WHEN** a Claimant has Web Push off
 - **THEN** no push is sent to that Claimant
 
+#### Scenario: Browser says no
+- **WHEN** a Claimant turns reminders on and the browser refuses permission
+- **THEN** reminders stay off on that device and Settings says how to allow notifications
+
 #### Scenario: Daily time
 - **WHEN** a Claimant sets the daily nudge to 09:00
-- **THEN** the daily nudge is due at 09:00 in that Claimant's zone
+- **THEN** the daily nudge is due from 09:00 in that Claimant's zone, once that day
+
+#### Scenario: Sign-out
+- **WHEN** a Claimant signs out on a device with reminders on
+- **THEN** reminders are off on that device and no push reaches it
 
 ### Requirement: People for Orderers and Payback payees
 The system SHALL keep one team list of Persons (name, optional UPI handle, optional link to a Claimant), names visible to every Claimant, for use as Orderer and as Payback payee, filled only by each Claimant's first sign-in (linked), a name typed under "Ordered by" ("Daisy joins the names everyone can pick."), and a payee answered "Paying someone back". Each Claimant has their own Person, whatever names others share. Among unlinked Persons the same name (any case, any run of spaces, tabs or line breaks, ends trimmed) is one Person, by one rule in the app and in the database. A typed name is never refused: it names the unlinked Person of that name, else the one linked Person of that name, else a new unlinked one; two people adding one new name at once get one Person. A Claimant may be linked to several (a payee linked by their yes to a Payback link); a linked Person is never re-linked. There is no screen to manage the list yet.

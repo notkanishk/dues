@@ -46,6 +46,10 @@ _Avoid_: Transaction, debit
 One of the goes a Payment was made in, when one Expense was paid in more than one go ("Paid in 2 goes"): its own amount, date, Payment method and screenshot. The parts add up to the Payment. A part is typed in ("Add a part"), or another of the Claimant's Payments joined in, whose order number and shop then count for it too. The first part is the Payment as first recorded and is never removed.
 _Avoid_: Instalment, split payment
 
+**Paid together**:
+One Payment that paid for two or three Bills from one shop, each first logged as its own Expense from its invoice. Dues only asks, on that Payment ("Paid for these together?"): yes puts each Bill on it, each still its own Claim line, and the other Expenses leave the lists; no is remembered for that set. Neither has an Undo. Different from a Payment part, where one Expense was paid in several goes.
+_Avoid_: Merge (in the app), combine
+
 **Payment method**:
 One of a Claimant's own ways of paying, defined by them (e.g. a savings account, a credit card, a UPI app), recorded on each Payment.
 _Avoid_: Funding account, card, bank
@@ -240,6 +244,10 @@ _Avoid_: Notification, alert, task, to-do
 **Notice**:
 A one-time message telling a Claimant what Dues, an admin, or another Claimant did to their books without them, such as "Invoice added" after an automatic attach, or "Someone else claims this bill" after an admin's pick. Unlike an Attention item it needs nothing done: it stays until the Claimant acknowledges it, or until what it reports can no longer be undone, and it never comes back.
 _Avoid_: Attention item, toast, notification
+
+**Nudge**:
+A reminder Dues sends to a Claimant's devices outside the app: "What was it for?" right after a payment is logged, and once a day, at the time the Claimant chose, when they have Attention items. Only devices where the Claimant turned reminders on get it; ignoring it changes nothing, and everything it says is also in the app.
+_Avoid_: Notification, alert, push (for the reminder itself)
 
 **Same thing**:
 The answer to a Possible duplicate that says two Expenses of one Claimant are one. The Claimant is asked "Keep which?"; the other Expense closes as a duplicate of the kept one. Its Bills with a document join the kept Expense, except one whose document the kept Expense already has, which is merged into that Bill so one invoice never shows twice; a Bill still waiting for its document stays behind. Its notes are not moved: the kept Expense shows them, marked as the duplicate's. Undo puts everything back as it was. Across two Claimants the same answer is a Payback instead.

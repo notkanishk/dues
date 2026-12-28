@@ -2,13 +2,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
 import { gstinValid } from "@/src/reading/validators";
-import { type BillFacts, type CandidateExpense, type PaymentFacts, propose } from "./matching";
+import { type BillFacts, type CandidateExpense, MATCHING, type PaymentFacts, propose } from "./matching";
 
 // ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
   readonly claimantId: string;
   readonly roles: readonly string[];
-  readonly via: "session" | "mcp" | "intake";
+  /** job: a worker job acting for one Claimant (the daily nudge), their own books only. */
+  readonly via: "session" | "mcp" | "intake" | "job";
 };
 /** The one admin-scope test (design D6): an admin signed in by session reaches every Claimant's rows; by MCP or Intake, only their own. */
 export const isAdmin = (actor: Actor) => actor.via === "session" && actor.roles.includes("admin");
@@ -449,6 +450,13 @@ export type UndoDeleteExpense = { readonly type: "UndoDeleteExpense"; readonly e
  */
 export type AnswerSamePayment = { readonly type: "AnswerSamePayment"; readonly expenseId: string; readonly answer: "same" | "different" };
 /**
+ * One Payment for several invoices answered (bill-matching), on the payment it is offered on (mergeWith). merge: each
+ * invoice-only Expense's Bill moves onto this payment by MoveBill's own rules, and that Expense goes with it (owner N8), so
+ * one Expense holds every invoice, each its own Bill and Claim line; all or nothing. separate: they stay apart, never asked
+ * again for that set.
+ */
+export type AnswerMerge = { readonly type: "AnswerMerge"; readonly expenseId: string; readonly answer: "merge" | "separate" };
+/**
  * Undo of an automatic attach (bill-matching "Dues says what an auto-attach did"), by the Bill it attached: the Expense is
  * as it was before (a split taken back by the Bill's amount now, a waiting Bill waiting again, a saved order number
  * cleared), and the document is never left linked to nothing: it becomes its own invoice-only Expense, as Intake logs a
@@ -606,6 +614,7 @@ export type Command =
   | KeepWhich
   | UndoKeepWhich
   | AnswerSamePayment
+  | AnswerMerge
   | DeleteExpense
   | UndoDeleteExpense
   | UndoAttach
@@ -663,6 +672,8 @@ export type Event =
       readonly ordererId?: string;
       /** The reader called the payee a person; absent: not. */
       readonly payeeIsPerson?: true;
+      /** One Payment for several invoices: the invoice-only Expenses this payment equals, offered only (LogDocument). */
+      readonly mergeWith?: readonly string[];
     }
   | {
       readonly type: "BillAdded";
@@ -945,6 +956,8 @@ export type Event =
   | { readonly type: "ProofMoveFromDuplicateUndone"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
   /** "Same payment as E-x?" answered different: not asked again. */
   | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
+  /** The merge offered on this payment answered (AnswerMerge): asked no more, either way. */
+  | { readonly type: "MergeAnswered"; readonly expenseId: string; readonly answer: "merge" | "separate"; readonly expenseIds: readonly string[] }
   // An automatic attach (bill-matching "Dues says what an auto-attach did") and its Undo and Move.
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
   /** notice "pick": a pick's Notice on the Bill (BillState.pickNotice); different: the "added as a different bill" Notice. */
@@ -997,7 +1010,11 @@ export type Event =
 export type Job =
   | { readonly name: "paperless.setTags"; readonly data: SetTags }
   /** A document Intake parked, taken in again (the intake queue's first job, as paperless's webhook sends it). */
-  | { readonly name: "intake"; readonly data: { readonly paperlessId: number; readonly attempt: 1 } };
+  | { readonly name: "intake"; readonly data: { readonly paperlessId: number; readonly attempt: 1 } }
+  /** "₹2,500 to Sample Electronics logged. What was it for?" (document-intake "Needs-description nudge"). */
+  | { readonly name: "nudge.logged"; readonly data: LoggedNudge };
+/** A payment Intake logged: whose, how much and to whom (null where it couldn't be read). */
+export type LoggedNudge = { readonly claimantId: string; readonly amount: Money | null; readonly to: string | null };
 /** A deleted Expense's document, and what puts it elsewhere before the delete (ExpenseDeleted.fromDocument). */
 export type DeletedDocument = { readonly paperlessId: number; readonly billId?: string; readonly ways: readonly ("move" | "undo_attach")[] };
 /**
@@ -1066,10 +1083,11 @@ export type Rejected = {
    * and any change to a picked copy's total, number or file while it is on one (billIds; sent lines never change).
    * UndoDeleteExpense's "part": it is a Payment part of another Expense now (expenseId); remove that part there instead.
    * KeepWhich's and AnswerSamePayment's "parts": the Expense to close has added Payment parts.
+   * AnswerMerge's "changed": an invoice-only Expense offered is no longer as it was (gone, another Bill, a payment proof).
    * UndoDeleteExpense of an Expense a Move removed (N8): "claimed", the moved Bill (billIds) is on a submitted or reimbursed
    * Claim; "bill_gone", it is cancelled or no longer there; "money_back", it has a partial Refund, so it stays where it is.
    */
-  readonly detail?: "part" | "parts" | "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked";
+  readonly detail?: "part" | "parts" | "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked" | "changed";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
@@ -1247,6 +1265,8 @@ export type ExpenseState = {
   duplicateMoved?: number | null;
   /** "Same payment as E-x?" offered against that Expense (LogDocument); absent or null: none. */
   samePaymentAs?: string | null;
+  /** One Payment for several invoices offered with these invoice-only Expenses (LogDocument); absent or null: none. */
+  mergeWith?: readonly string[] | null;
   /** Deleted (DeleteExpense); absent or false: not. Only UndoDeleteExpense loads a deleted one. */
   deleted?: boolean;
   /** Deleted by the Move of this Bill (ExpenseDeleted.byMoveOf, N8): its Undo moves the Bill back. Absent or null: not. */
@@ -1418,16 +1438,19 @@ const isDate = (s: unknown) => {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
 };
 /** The business date ("YYYY-MM-DD") it is at `now` in an IANA zone. */
-export function todayIn(timeZone: string, now: Date): string {
-  const parts = (zone: string) => new Intl.DateTimeFormat("en", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+export const todayIn = (timeZone: string, now: Date): string => clockIn(timeZone, now).day;
+/** The date ("YYYY-MM-DD") and clock time ("HH:MM", 24-hour) at `now` in an IANA zone; a zone the runtime does not know is the default, not a throw. */
+export function clockIn(timeZone: string, now: Date): { readonly day: string; readonly time: string } {
+  const parts = (zone: string) =>
+    new Intl.DateTimeFormat("en", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);
   let formatted;
   try {
     formatted = parts(timeZone);
   } catch {
-    formatted = parts(DEFAULT_TIME_ZONE); // a stored zone the runtime does not know is the default, not a throw
+    formatted = parts(DEFAULT_TIME_ZONE);
   }
   const at = Object.fromEntries(formatted.map((p) => [p.type, p.value]));
-  return `${at.year}-${at.month}-${at.day}`;
+  return { day: `${at.year}-${at.month}-${at.day}`, time: `${at.hour}:${at.minute}` };
 }
 /**
  * A Payment's paid-on date: a real date, not after today in the Claimant's zone (expense-tracking "Expense ownership and
@@ -1495,7 +1518,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
         : {};
       return ok([proof(expense.id, changes, partId)]);
     }
-    // A new Expense: logged at once with whatever was read (W1.4). mergeSuggestion is not offered yet: no MergeExpenses.
+    // A new Expense: logged at once with whatever was read (W1.4), a merge only offered (AnswerMerge acts on it).
     // The payee's kind as the Claimant answered it before wins over Intake's guess (SPEC-people §1); a Payback's payee is
     // its Orderer, a Person since that answer.
     const remembered = read.payee ? own(slice.people?.kinds ?? {}, payeeKey(read.payee)) : undefined;
@@ -1515,6 +1538,7 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
         paymentMethodId: command.paymentMethodId ?? null,
         upiRef,
         ...(proposal.type === "samePaymentSuggestion" && { samePaymentAs: proposal.expenseId }),
+        ...(proposal.type === "mergeSuggestion" && { mergeWith: proposal.expenseIds }),
       }),
       proof(newId, {}),
     ]);
@@ -2142,10 +2166,19 @@ export function decide(slice: Slice, command: Command, actor: Actor, now: Date):
   return emptied.length || spent.length || lines.length || ended.length ? ok([...decision.events, ...lines, ...spent, ...emptied, ...ended], [...decision.jobs]) : decision;
 }
 
+/** A payment the document logged asks "What was it for?" by push (document-intake "Needs-description nudge"). */
+function nudged(command: LogDocument, decision: Decision): Decision {
+  if (!decision.ok || command.read.type !== "payment") return decision;
+  const nudges = decision.events.flatMap((e): Job[] =>
+    e.type === "ExpenseLogged" && !described(e.whatFor) ? [{ name: "nudge.logged", data: { claimantId: e.claimantId, amount: e.amount, to: e.payee ?? e.vendor } }] : [],
+  );
+  return nudges.length ? { ...decision, jobs: [...decision.jobs, ...nudges] } : decision;
+}
+
 function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Decision {
   switch (command.type) {
     case "LogDocument":
-      return sameFileOff(slice, command, logDocument(slice, command, actor, now));
+      return nudged(command, sameFileOff(slice, command, logDocument(slice, command, actor, now)));
     case "LogExpense": {
       if (!["online", "shop", "service"].includes(command.kind)) return rejectField("kind");
       if (!isPayment(command.amount)) return rejectField("amount");
@@ -3306,6 +3339,37 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const proofs = (closing.proofs ?? []).map((p): Event => ({ type: "ProofMovedFromDuplicate", paperlessId: p.paperlessId, fromExpenseId: closing.id, toExpenseId: kept.id }));
       return ok([...proofs, ...decided.events]);
     }
+    case "AnswerMerge": {
+      const payment = own(slice.expenses, command.expenseId);
+      if (!payment) return reject("not_found");
+      if (!payment.mergeWith?.length || payment.draft || payment.closedReason) return reject("invalid_transition");
+      if (command.answer !== "merge" && command.answer !== "separate") return rejectField("answer");
+      const answered: Event = { type: "MergeAnswered", expenseId: payment.id, answer: command.answer, expenseIds: payment.mergeWith };
+      if (command.answer === "separate") return ok([answered]);
+      // Each invoice-only Expense as it was offered: its one Bill moves here and it goes with it (leftBehind), each move
+      // seeing the one before; the offer no longer holding, or anything else (a payment proof since) merges nothing.
+      const changed = { ...reject("invalid_transition"), detail: "changed" } as const;
+      if (!mergeHolds(slice, payment)) return changed;
+      // The bill this payment still waits for is these invoices: used up first, as an attach uses it (takeOff), so the
+      // moves land beside nothing waiting.
+      const events: Event[] = payment.bills.filter(awaitsDocument).flatMap((b) => cancelBill(payment.id, b, "used_up"));
+      let at = events.reduce(apply, slice);
+      let used = 0; // new ids the moves took for the Fund drafts they made, as CloseExpense's moves
+      const jobs: Job[] = [];
+      for (const id of payment.mergeWith) {
+        const bill = own(at.expenses, id)!.bills.find((b) => !b.cancelled)!; // its one, as mergeHolds found
+        const moved = settled(at, decideOne({ ...at, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: bill.id, toExpenseId: payment.id }, actor, now), actor);
+        if (!moved.ok) return moved;
+        if (!moved.events.some((e) => e.type === "ExpenseDeleted" && e.expenseId === id)) return changed;
+        used += moved.events.filter((e) => e.type === "ClaimCreated").length;
+        events.push(...moved.events);
+        // Its document's Expense ID written back as this payment's, never left naming the payment it leaves
+        const document = moved.events.some((e) => e.type === "BillMoved" && e.billId === bill.id) && bill.paperlessId !== null;
+        jobs.push(...moved.jobs, ...(document ? [{ name: "paperless.setTags", data: { billId: bill.id, paperlessId: bill.paperlessId!, addTags: [], removeTags: [] } } as const] : []));
+        at = moved.events.reduce(apply, at);
+      }
+      return ok([...events, answered], jobs);
+    }
     case "UndoAttach":
     case "MoveAttach": {
       const expense = holderOf(slice, command.billId);
@@ -3552,6 +3616,20 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       ]);
     }
   }
+}
+
+/**
+ * "Paid for these together?" still holds, the one rule for AnswerMerge's merge and so for the page that asks it: the
+ * payment still waits for its bill, and each invoice-only Expense offered, still the same Claimant's, has its one Bill, together within ±₹1 of
+ * the payment (Matching's own tolerance), so no amount is claimed past what was paid.
+ */
+function mergeHolds(slice: Slice, payment: ExpenseState): boolean {
+  if (!payment.mergeWith?.length || !payment.amount || !payment.bills.some(awaitsDocument)) return false;
+  const offered = payment.mergeWith.map((id) => own(slice.expenses, id));
+  if (offered.some((e) => !e || e.claimantId !== payment.claimantId)) return false; // gone, or not the same Claimant's
+  const bills = offered.map((e) => e!.bills.filter((b) => !b.cancelled));
+  if (bills.some((b) => b.length !== 1 || !b[0]!.amount)) return false;
+  return Math.abs(minus(payment.amount, sum(bills.map((b) => b[0]!.amount!))).paise) <= MATCHING.proofTolerancePaise;
 }
 
 /**
@@ -4348,7 +4426,7 @@ function paymentLogged(
   [expenseId, billId]: readonly [string, string],
   claimantId: string,
   fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> &
-    Partial<Pick<Extract<Event, { type: "ExpenseLogged" }>, "payback" | "ordererId" | "payeeIsPerson">> & { samePaymentAs?: string },
+    Partial<Pick<Extract<Event, { type: "ExpenseLogged" }>, "payback" | "ordererId" | "payeeIsPerson">> & { samePaymentAs?: string; mergeWith?: readonly string[] },
 ): Event[] {
   const { fallback } = slice.links ?? NO_LINKS;
   return [
@@ -4459,6 +4537,7 @@ export function apply(slice: Slice, event: Event): Slice {
             purposeId: event.purposeId,
             paymentMethodId: event.paymentMethodId,
             ...(event.samePaymentAs && { samePaymentAs: event.samePaymentAs }),
+            ...(event.mergeWith && { mergeWith: event.mergeWith }),
             ...(event.source === "document" && { source: event.source }),
             ...(event.payback && { payback: true }),
             ...(event.ordererId && { ordererId: event.ordererId }),
@@ -4532,6 +4611,10 @@ export function apply(slice: Slice, event: Event): Slice {
     case "SamePaymentDeclined": {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, samePaymentAs: null } } };
+    }
+    case "MergeAnswered": {
+      const expense = slice.expenses[event.expenseId]!;
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, mergeWith: null } } };
     }
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone": {

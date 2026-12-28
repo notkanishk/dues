@@ -427,3 +427,37 @@ export const ADD_BILL = {
   tooBig: "That file is over 20 MB. Choose a smaller file, or take a photo instead.",
   wrongType: "Dues takes a PDF or a photo (JPEG, PNG or WebP). Choose one of those.",
 } as const;
+
+/**
+ * One payment for several bills (bill-matching "One Payment for several invoices"; task 9.5): asked on the payment when
+ * what was paid equals two or three bills from one shop, each logged on its own. Nothing moves until a yes (draft words).
+ */
+export const MERGE = {
+  title: "Paid for these together?",
+  text: (paid: Money | null, others: readonly { readonly ref: string; readonly amount: Money | null }[]): Line => [
+    ...(paid ? ["This payment of ", amountPart(paid)] : ["This payment"]),
+    " matches ",
+    ...others.flatMap((o, i): Line => [...(i === 0 ? [] : i === others.length - 1 ? [" and "] : [", "]), refPart(o.ref), ...(o.amount ? [" (", amountPart(o.amount), ")"] : [])]),
+    " from the same shop.",
+  ],
+  merge: "Put their bills here",
+  mergeLine: (n: number): Line => [`Each bill stays its own line on a claim, and ${n === 2 ? "both" : "the"} other payments leave your lists. ${HW.NO_UNDO}`],
+  separate: "Keep them apart",
+  separateLine: `Dues won't ask about these again. ${HW.NO_UNDO}`,
+  done: "Bills put here",
+  separateDone: "Kept apart",
+  separateSaid: "Dues won't ask about these again.",
+  /** An invoice's own payment, gone with its bill (ExpenseDeleted by the move). */
+  gone: (ref: string | null, bill: string | null, past: boolean): Line => [
+    ...(ref ? [refPart(ref)] : ["The other payment"]),
+    past ? " left your lists: its bill " : " leaves your lists: its bill ",
+    ...(bill ? [refPart(bill), " "] : []),
+    past ? "is on this payment now." : "goes on this payment.",
+  ],
+  /** This payment's bill to come, used up by them. */
+  covered: (past: boolean): Line => [past ? "This payment no longer waits for a bill: these are its bills." : "This payment stops waiting for a bill: these are its bills."],
+  /** The engine refused: one of them, or this payment, changed since it was asked (a bill added, an amount corrected, not yours). */
+  changed: "This payment or one of those changed since Dues asked, so their bills can't go here.",
+  /** The engine refused: one of their bills is on a claim sent since (locked). */
+  locked: "One of their bills is on a claim you've sent, so it can't go here. Take that claim back first.",
+};

@@ -16,7 +16,7 @@ const inContext = (path: string) =>
 
 describe(".dockerignore", () => {
   it("lets through every file next build reads, the gate (proxy.ts) included", () => {
-    for (const path of ["proxy.ts", "next.config.ts", "tsconfig.json", "package.json", "bun.lock", "app/layout.tsx", "app/login/page.tsx", "src/claimants/index.ts", "public/favicon.svg"]) {
+    for (const path of ["proxy.ts", "next.config.ts", "tsconfig.json", "package.json", "bun.lock", "app/layout.tsx", "app/login/page.tsx", "src/claimants/index.ts", "public/favicon.svg", "public/sw.js", "public/manifest.webmanifest"]) {
       expect(inContext(path), path).toBe(true);
     }
   });

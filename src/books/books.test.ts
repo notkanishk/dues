@@ -1328,6 +1328,8 @@ describe("Authorization at the Actor Seam", () => {
     KeepWhich: { type: "KeepWhich", billId: t.readyBillId, otherId: t.fulfilledBillId, keep: t.fulfilledBillId },
     UndoKeepWhich: { type: "UndoKeepWhich", expenseId: t.expenseId },
     AnswerSamePayment: { type: "AnswerSamePayment", expenseId: t.askerId ?? t.expenseId, answer: "different" },
+    // No merge is offered on these Expenses: refused as invalid_transition, after its owner's checks.
+    AnswerMerge: { type: "AnswerMerge", expenseId: t.expenseId, answer: "separate" },
     // The other Order, which no Claim holds: Delete is accepted there, and its Undo right after.
     DeleteExpense: { type: "DeleteExpense", expenseId: otherExpenseId },
     UndoDeleteExpense: { type: "UndoDeleteExpense", expenseId: otherExpenseId },
@@ -1736,8 +1738,8 @@ describe("Authorization at the Actor Seam", () => {
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and SetBillShare and PickWhoClaims,
     // which need two and three Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
-    // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts).
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile", "CorrectPart", "RemovePart"];
+    // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts). AnswerMerge needs a merge offer, which only Intake makes (merge.test.ts).
+    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile", "CorrectPart", "RemovePart", "AnswerMerge"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 500_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41; three more with payment parts

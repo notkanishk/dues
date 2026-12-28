@@ -24,7 +24,7 @@ vi.mock("./actions", () => ({
 const fund = (f: Partial<FundRow>): FundRow => ({ id: "f-1", name: "Makerspace", notes: "", team: true, archived: false, hidden: false, advance: null, mayEdit: false, first: true, line: "Everyone", mail: null, hint: "", mine: false, teamUpdated: false, ...f });
 const view = (funds: FundRow[]): SettingsView => ({
   name: "Dexter",
-  you: { fullName: "Dexter Lab", employeeCode: "DL-1", designation: "Scholar", timeZone: "Asia/Kolkata", time: "4:12\u00a0pm" },
+  you: { fullName: "Dexter Lab", employeeCode: "DL-1", designation: "Scholar", timeZone: "Asia/Kolkata", time: "4:12\u00a0pm", nudgeAt: "09:00" },
   methods: { rows: [] },
   funds,
   trips: { rows: [], funds: funds.map((f) => ({ id: f.id, chip: f.name })) },

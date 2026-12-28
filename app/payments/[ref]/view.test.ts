@@ -12,7 +12,7 @@ const bill = (id: string, more: Record<string, unknown> = {}) => ({ id, referenc
 /** Its one part, as the read gives it (partsOf): the whole Payment. */
 const onePart = (e: ExpenseRead): ExpenseRead => ({ ...e, parts: e.parts ?? [{ id: null, amount: e.amount, paidOn: e.paidOn, paymentMethodId: e.paymentMethodId, fromExpenseId: null, proofs: [], screenshot: null }] });
 const expense = (more: Record<string, unknown> = {}) =>
-  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
+  onePart({ id: "e-1", reference: "E-213", status: "open", closedReason: null, paidBackBy: null, reason: { code: "ready_to_file" }, amount: rs(4870), kind: "online", paidOn: "2026-12-09", payee: "Acme Online", vendor: null, whatFor: "Stepper drivers", fundId: "f-1", purposeId: null, paymentMethodId: null, upiRef: null, orderRef: null, notes: null, mergeWith: [], bills: [bill("431")], refunds: [], ...more } as unknown as ExpenseRead);
 const raw = (e: ExpenseRead, toCheck: string[] = [], more: Partial<Raw> = {}): Raw => ({
   name: "Kim Possible",
   today: "2026-12-23",
@@ -320,5 +320,15 @@ describe("verify 28 Dec: one question per bill, the one with the most to press",
     expect(presses(dup(1, false))).toBe(presses(dup(0, true)));
     expect(presses(dup(2, true))).toBeGreaterThan(presses(dup(0, true)));
     expect(presses(dup(0, true))).toBeGreaterThan(presses(dup(0, false)));
+  });
+});
+
+describe("Paid for these together? (task 9.5, fix round 1)", () => {
+  const offered = expense({ status: "open", reason: { code: "bill_missing" }, amount: rs(1500), mergeWith: [{ expenseId: "e-2", reference: "E-214", amount: rs(900) }, { expenseId: "e-3", reference: "E-215", amount: rs(600) }] });
+  const merge = (takes: boolean | undefined) => paymentView(raw(offered, [], { offers: { bills: {}, short: [], close: null, ...(takes !== undefined && { merge: takes }) } })).merge;
+  it("asked only while the offer holds: the engine takes Put their bills here (its mergeHolds rule)", () => {
+    expect(merge(true)?.answers.map((a) => a.label)).toEqual([W.MERGE.merge, W.MERGE.separate]);
+    expect(merge(false)).toBeNull();
+    expect(merge(undefined)).toBeNull();
   });
 });
