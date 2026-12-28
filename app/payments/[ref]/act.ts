@@ -437,7 +437,9 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       // a move back here is the Undo of a move away (owner H2)
       if (command.toExpenseId === f.here) return { ok: true, state: "done", lines: [run([W.UNDONE], W.MOVE.back((await f.bill(command.billId)) ?? "The bill", f.ref), ...past)], undo: null };
       const u: PayUndo = { type: "MoveBill", billId: command.billId, toExpenseId: f.here };
-      return { ok: true, state: "done", lines: [...past, await then(past)], undo: (await f.undoable(u)) ? u : null };
+      // "E-183 kept the ₹900.00 you paid, now with no bill. Add a bill…" is already its next step
+      const stepSaid = events.some((e) => e.type === "PaymentLeftWithoutBill" && e.expenseId === f.here);
+      return { ok: true, state: "done", lines: stepSaid ? past : [...past, await then(past)], undo: (await f.undoable(u)) ? u : null };
     }
     case "CloseOrder": {
       const u: PayUndo = { type: "UndoCloseOrder", billId: command.billId };

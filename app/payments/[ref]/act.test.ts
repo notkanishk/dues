@@ -1182,7 +1182,8 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     // what it did, in the past and in the preview's order, then the next step
     const kept = "kept the ₹900.00 you paid, now with no bill. Add a bill, or claim it with no bill.";
     expect(said(pre)).toEqual([`${here.billRef} moves to ${there.ref}.`, `${here.ref} ${kept.replace("kept", "keeps")}`]);
-    expect(said(done)).toEqual([`${here.billRef} moved to ${there.ref}.`, `${here.ref} ${kept}`, "₹900.00 of what you paid has no bill or refund. Add a bill, record a refund, or correct what you paid."]);
+    // the kept line already gives the next step: the page's status sentence would only say it again
+    expect(said(done)).toEqual([`${here.billRef} moved to ${there.ref}.`, `${here.ref} ${kept}`]);
     expect((await state(mickey, there.id)).bills.some((b) => b.id === here.billId)).toBe(true);
     // Undo from this page, where the bill is no longer: back exactly
     if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
