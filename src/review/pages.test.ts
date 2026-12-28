@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Page, PageText } from "@/src/reading/page-text";
+import { pageJpeg } from "@/src/images/jpeg";
 import { pdfiumTextLayer } from "@/src/reading/pdfium-text-layer";
 import { pageImages, type ReadPaperless } from "./pages";
 
@@ -81,5 +82,31 @@ describe("bill review's page images", () => {
     const [img, txt] = [r!.pages[0]!, (r!.text as Page[])[0]!];
     expect(txt.width / txt.height).toBeCloseTo(300 / 800, 2);
     expect(img.width / img.height).toBeCloseTo(txt.width / txt.height, 2);
+  });
+
+  // ---- fix round 3 (28 Dec) ----
+  it("item B: a page text read that failed or ran out of time is never kept as no text; the next load reads again", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pages-"));
+    const words: Page[] = [{ width: 595, height: 842, source: { name: "canned", model: "cartoon", version: "1" }, words: [] }];
+    const answers: (() => Promise<Page[] | { status: "unavailable"; reason: "unreadable" }>)[] = [
+      async () => ({ status: "unavailable", reason: "unreadable" }),
+      async () => { throw new Error("child gone"); },
+      async () => words,
+    ];
+    const text: PageText = { read: () => answers.shift()!() };
+    const imgs = pageImages(counting(pdf).p, dir, text);
+    expect((await imgs.pages(48, sha(pdf)))?.text).toBeNull();
+    expect((await imgs.pages(48, sha(pdf)))?.text).toBeNull();
+    expect((await imgs.pages(48, sha(pdf)))?.text).toEqual(words);
+    expect(answers).toHaveLength(0);
+  });
+  it("item B: a file the text layer does not read (unsupported) is kept as no text, read once", async () => {
+    const jpg = (await pageJpeg(pdf, 1, 30))!; // a photo of a bill
+    let reads = 0;
+    const text: PageText = { read: async () => (reads++, { status: "unavailable", reason: "unsupported" }) };
+    const imgs = pageImages(counting(jpg).p, await mkdtemp(join(tmpdir(), "pages-")), text);
+    expect((await imgs.pages(49, sha(jpg)))?.text).toBeNull();
+    expect((await imgs.pages(49, sha(jpg)))?.text).toBeNull();
+    expect(reads).toBe(1);
   });
 });

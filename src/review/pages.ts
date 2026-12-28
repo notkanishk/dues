@@ -62,10 +62,13 @@ export function pageImages(paperless: ReadPaperless | null, dir = join(/* turbop
     const tmp = `${out}.${process.pid}.${Date.now()}`;
     const read = text && (await text.read({ bytes, mime: isPdf ? "application/pdf" : mime, checksum }).catch(() => null));
     const rendered: Rendered = { mime, pages: files.map((f) => f.size), ...(text && { text: Array.isArray(read) ? read : null }) };
+    // A read that failed or ran out of time is never kept as no text: kept without it, the next load reads again (round 3, item B).
+    // ponytail: that load renders the pages again too; keep pages and text apart if a failing file is ever common.
+    const failed = !!text && !Array.isArray(read) && read?.reason !== "unsupported";
     try {
       await mkdir(tmp, { recursive: true });
       await Promise.all(files.map((f, i) => writeFile(join(/* turbopackIgnore: true */ tmp, String(i + 1)), f.bytes)));
-      await writeFile(join(/* turbopackIgnore: true */ tmp, "meta.json"), JSON.stringify(rendered));
+      await writeFile(join(/* turbopackIgnore: true */ tmp, "meta.json"), JSON.stringify(failed ? { mime, pages: rendered.pages } : rendered));
       if (replace) await rm(out, { recursive: true, force: true });
       await rename(tmp, out).catch(() => {}); // another render won the race: its copy is the same file
     } finally {

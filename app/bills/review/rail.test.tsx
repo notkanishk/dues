@@ -247,7 +247,7 @@ describe("brief 28 Dec: differs from the document, and a newer file", () => {
     const { Rail, Column } = await import("./rail");
     const b: ReviewBill = { ...bs[0], differs: true };
     for (const html of [renderToStaticMarkup(<Rail v={{ b, ctx: { bills: bs }, ui: ui(false) }} ed={ed} canUndo={false} />), renderToStaticMarkup(<Column v={{ b, ctx: { bills: bs }, ui: ui(false, { phone: true }) }} ed={ed} canUndo={false} next={null} noText={false} />)]) {
-      expect(html).toMatch(/<p class="newer bill-differs">Not yet checked against the bill <button[^>]*data-act="keepvalue"[^>]*>Keep these values<\/button><\/p>/);
+      expect(html).toMatch(/<p class="newer bill-differs">Changed by hand after the bill came in. <button[^>]*data-act="keepvalue"[^>]*>Keep these values<\/button><\/p>/);
       expect(html.match(/data-act="keepvalue"/g)).toHaveLength(1);
     }
     const named = { ...b, fields: { ...b.fields, billNo: { ...b.fields.billNo, differs: true } } };

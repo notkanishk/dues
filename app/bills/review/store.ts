@@ -64,7 +64,7 @@ const OWN = new Set(["DiffersConfirmed", "NewerFileUsed", "NewerFileKept"]);
 const wordOf = (cleared: string | null = null): Word => (commands, each, refs, tense, name) => {
   const amounts = new Map<string, Money | null>(); // a step's commands share one, as Home's own words do
   const lines = commands.flatMap((c, i) => changesBeyond(c, each[i]!.events.filter((e) => !OWN.has(e.type)), refs, tense, name, false, amounts));
-  return cleared ? [...lines, [{ m: cleared }, W.DIFFERS_CLEARED]] : lines;
+  return cleared ? [...lines, [{ m: cleared }, W.differsCleared(tense)]] : lines;
 };
 /** A file's pages as the screen loads them: this route, by the Bill's reference; f=newer, its newer file's. */
 /** text: the page text of the pages shown, whose words can be pointed at; a page without any has none (null). */

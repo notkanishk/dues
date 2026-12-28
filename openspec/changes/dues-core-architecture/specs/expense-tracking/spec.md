@@ -698,12 +698,12 @@ The system SHALL keep a Bill's amount, Bill number and date editable after its d
 
 #### Scenario: An edit to a value the document prints
 - **WHEN** the Claimant sets a field to a value the document's Readings give (one of an ambiguous date's two values, or the value read typed back), and, where the file has page text, found on its page
-- **THEN** no "differs from the document" mark is left for it, and a mark the Bill showed before is listed as cleared before and after the edit runs
-- **AND** bill review shows the mark on the field whose value no Reading gives, with "Keep" and the value, which confirms it
+- **THEN** no "differs from the document" mark is left for it, and a mark the Bill showed before is listed as cleared before ("will no longer differ") and after ("no longer differs") the edit runs
+- **AND** bill review shows the mark on the field whose value no Reading gives, found on the page or not, with "Keep" and the value, which confirms it
 
 #### Scenario: No field to name
 - **WHEN** a Bill holds "differs from the document" but Dues can name no field (nothing was read, or every value is one read)
-- **THEN** bill review shows one line for the Bill, "Not yet checked against the bill", with "Keep these values", which clears it
+- **THEN** bill review shows one line for the Bill, "Changed by hand after the bill came in.", with "Keep these values", which clears it
 - **AND** an edit never clears it unseen when nothing was read to compare with
 
 #### Scenario: Locked after submission

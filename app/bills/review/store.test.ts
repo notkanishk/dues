@@ -402,7 +402,7 @@ describe("bill review on real bills", () => {
     b = okAct(await send(huey, { type: "set", field: "billNo", value: `${billNo}-2`, from: "typed", ...on(b, visit) })).bills[0];
     const back = { type: "set", field: "billNo", value: billNo, from: "typed", ...on(b, visit) } as const;
     const ask = okAct(await review.act(huey, back));
-    expect(plain(ask.preview?.lines)).toEqual([`${b.ref} no longer differs from the document.`]);
+    expect(plain(ask.preview?.lines)).toEqual([`${b.ref} will no longer differ from the document.`]);
     const done = okAct(await review.act(huey, back, ask.preview!.fingerprint));
     expect([plain(done.lines), await differsOf(billId)]).toEqual([[`${b.ref} no longer differs from the document.`], false]);
     // two steps now; Keep after a new edit leaves none that Books would refuse as stale

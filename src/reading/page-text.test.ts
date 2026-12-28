@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   cannedPageText, childTextLayer, PageTextConfig, pageText,
@@ -245,5 +247,13 @@ describe("the text layer in a child process (fix round 2, item 6: the web never 
     const hung = childTextLayer([process.execPath, "-e", "setInterval(() => {}, 1000)"], 300);
     expect(await hung.read(doc(fictionalPdf(text(20, 150, "Total"))))).toEqual({ status: "unavailable", reason: "unreadable" });
     expect(Date.now() - t0).toBeLessThan(5000);
+  });
+  it("fix round 3, item B: at most 2 children read at once; the rest wait their turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "page-text-"));
+    // each child counts the children alive beside it; more than 2 answers what is not JSON (unreadable)
+    const script = `const fs=require("fs");const f=${JSON.stringify(dir)}+"/"+process.pid;fs.writeFileSync(f,"");const n=fs.readdirSync(${JSON.stringify(dir)}).length;await Bun.sleep(300);fs.rmSync(f);console.log(n>2?"x":"[]")`;
+    const layer = childTextLayer([process.execPath, "-e", script]);
+    const pdf = fictionalPdf(text(20, 150, "Total"));
+    expect(await Promise.all(Array.from({ length: 5 }, () => layer.read(doc(pdf))))).toEqual(Array(5).fill([]));
   });
 });

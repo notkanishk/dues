@@ -62,18 +62,27 @@ async function readCached(source: PageTextSource, doc: PageDocument, cache?: Pag
   return read;
 }
 
+/** Page text children at once, per text layer (fix round 3, item B). */
+const CHILDREN = 2;
+
 /**
  * The PDF text layer read in a child process (`argv`: the command that reads a PDF on stdin and writes its pages as JSON),
  * stopped past `timeoutMs`: a crafted PDF holds only that process, never the web server. Stopped, failed or not JSON: unreadable.
  */
 export function childTextLayer(argv: readonly string[], timeoutMs = POPPLER_TIMEOUT_MS): PageTextSource & { readonly source: { readonly name: "pdfium-text-layer" } } {
   const unreadable: Unavailable = { status: "unavailable", reason: "unreadable" };
+  // At most CHILDREN read at once; the rest wait their turn here (a batch of bills asks for all of them on one load).
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  const turn = () => (running < CHILDREN ? (running++, Promise.resolve()) : new Promise<void>((r) => waiting.push(r)));
+  const done = () => { const next = waiting.shift(); if (next) next(); else running--; }; // a waiter takes this one's place
   return {
     source: { name: "pdfium-text-layer", model: "pdfium", version: "lazy" },
     async read({ bytes, mime }) {
       if (mime !== "application/pdf") return { status: "unavailable", reason: "unsupported" };
       if (bytes.length > MAX_BYTES) return unreadable;
-      const out = await poppler([...argv], bytes, timeoutMs); // ponytail: poppler's runner runs any command; one helper for a child with a time limit
+      await turn();
+      const out = await poppler([...argv], bytes, timeoutMs).finally(done); // ponytail: poppler's runner runs any command; one helper for a child with a time limit
       try {
         const r = out && JSON.parse(new TextDecoder().decode(out));
         return Array.isArray(r) || r?.status === "unavailable" ? r : unreadable;

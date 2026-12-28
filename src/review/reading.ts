@@ -48,7 +48,8 @@ const text = (k: FieldKey, v: Money | string) => {
 
 /**
  * The fields whose value is not one the document gives: what "differs from the document" is about. With page text, a value
- * the document gives is one the Locator found on its page (it boxes no vendor name: that one is the Readings').
+ * the document gives is one the Locator found on its page (it boxes no vendor name: that one is the Readings'): the auto-clear's
+ * rule. Without page text ([]), any Reading's value counts: the field the screen marks.
  * null: nothing read, so no field can be named (the Bill says it as a whole).
  */
 // ponytail: Books keeps one "differs" per Bill; the field it concerns is found here by comparing with the Readings.
@@ -70,7 +71,8 @@ export type ReadInput = {
 };
 
 export function readFields({ values, confirmed, required, differs, proposal, pages }: ReadInput): Record<FieldKey, ReviewField> {
-  const off = new Set(differs ? (differsAt(values, proposal, pages) ?? []) : []);
+  // the field shown as differing: any Reading's value, located or not (round 3, item C); only the auto-clear asks for a located one
+  const off = new Set(differs ? (differsAt(values, proposal, []) ?? []) : []);
   return Object.fromEntries(
     FIELD_KEYS.map((k): [FieldKey, ReviewField] => {
       const value = values[k];

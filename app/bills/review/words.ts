@@ -35,10 +35,10 @@ export const kept = (each: readonly (readonly [value: string, name: string])[]) 
   const parts = each.map(([v, k]) => `${v} as the ${k}`);
   return `Kept ${parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`}. Nothing for you to do.`;
 };
-/** Differs, with no field to name (fix round 2): one line for the bill, its Keep, and what Keep did. */
-export const UNNAMED = { line: "Not yet checked against the bill", keep: "Keep these values", kept: (ref: string) => `Kept the values of ${ref}. Nothing for you to do.` };
+/** Differs, with no field to name (fix round 2): one line for the bill, its Keep, and what Keep did. True with no Readings and when every value matches them (round 3). */
+export const UNNAMED = { line: "Changed by hand after the bill came in.", keep: "Keep these values", kept: (ref: string) => `Kept the values of ${ref}. Nothing for you to do.` };
 /** An edit that leaves every value one the bill prints clears the mark: said, after the bill, before and after it runs (fix round 2, item 4). */
-export const DIFFERS_CLEARED = " no longer differs from the document.";
+export const differsCleared = (tense: "now" | "past") => (tense === "now" ? " will no longer differ from the document." : " no longer differs from the document.");
 /** A newer file in Paperless (28 Dec): the result of each choice, and Books' refusals of Use. Its title, text and choices are Books' own. */
 export const NEWER = {
   used: (ref: string) => `Chose the newer file for ${ref}. Dues is reading it; check this bill again once it’s read.`,

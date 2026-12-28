@@ -70,4 +70,11 @@ describe("a real Bill's fields from its Readings", () => {
     expect(differsAt(typed, offPage, [page])).toEqual(["billNo"]);
     expect(differsAt(typed, offPage, [])).toEqual([]); // no page text: the Readings alone say what the document gives
   });
+
+  it("fix round 3, item C: a value equal to a Reading's that was not located shows no Differs; only the auto-clear asks for a located one", () => {
+    const [offPage] = foldFile({ readings: [{ id: "r1", extraction: { invoices: [{ ...invoice, bill_number: "CRG-0099" }] } }], pages: [page], today: "2026-12-28", payment: null });
+    const typed = { ...values, billNo: "CRG-0099" };
+    expect(readFields({ ...base, values: typed, differs: true, proposal: offPage }).billNo.differs).toBe(false);
+    expect(differsAt(typed, offPage, [page])).toEqual(["billNo"]); // the clear still waits for a located one
+  });
 });
