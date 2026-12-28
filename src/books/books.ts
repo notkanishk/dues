@@ -2673,6 +2673,24 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .where(eq(documents.paperlessId, paperlessId));
       return row ?? null;
     },
+    /** The person's own Bill holding this paperless document, by its Reference and its payment's; null: none of theirs. */
+    async ownDocumentBill(actor: Actor, paperlessId: number) {
+      const [row] = await db
+        .select({ bill: bills.reference, payment: expenses.reference })
+        .from(documents)
+        .innerJoin(bills, eq(bills.id, documents.billId))
+        .innerJoin(expenses, eq(expenses.id, bills.expenseId))
+        .where(and(eq(documents.paperlessId, paperlessId), ownExpenses(actor), live));
+      return row ?? null;
+    },
+    /** A bill this person added from Dues that Dues could not make theirs in Paperless yet (HandoverReason). */
+    async handingOver(actor: Actor, paperlessId: number) {
+      const rows = await db
+        .select({ id: documentProblems.paperlessId })
+        .from(documentProblems)
+        .where(and(eq(documentProblems.paperlessId, paperlessId), eq(documentProblems.claimantId, actor.claimantId), inArray(documentProblems.reason, [...HANDOVER_REASONS])));
+      return rows.length > 0;
+    },
     /** The Claimant's Bill that already holds a file with this checksum (the same-file rule, before the reader is asked). */
     async fileHeldBy(claimantId: string, checksum: string) {
       return (await fileHolder(db, claimantId, checksum)) ?? null;

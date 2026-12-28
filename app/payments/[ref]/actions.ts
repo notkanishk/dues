@@ -2,7 +2,10 @@
 
 import { homeActor, homeBooks } from "@/app/_home/load";
 import { claimants } from "@/src/claimants";
-import { type PayResult, payAct } from "./act";
+import { webBoss } from "@/app/web-boss";
+import { sendIntake } from "@/src/intake/jobs";
+import { paperlessFromEnv } from "@/src/paperless/http";
+import { type AddResult, addBill as add, type PayResult, payAct } from "./act";
 import { moveTargets as targets } from "./load";
 
 /** The payment page's one way to change anything: the signed-in person, on their own payment (ref, the address's). */
@@ -17,4 +20,13 @@ export async function act(ref: string, command: unknown, fingerprint?: string, k
 export async function moveTargets(ref: string) {
   if (typeof ref !== "string") return null;
   return targets(homeBooks(), await homeActor(), ref);
+}
+
+/** "Add the bill": the picked file (form field `file`) to Paperless for the signed-in person's own payment (ref). */
+export async function addBill(ref: string, form: FormData): Promise<AddResult> {
+  const actor = await homeActor();
+  if (typeof ref !== "string" || !(form instanceof FormData)) return { ok: false };
+  const file = form.get("file");
+  const { email } = await claimants().profile(actor);
+  return add(homeBooks(), actor, { email }, ref, file instanceof File ? file : null, { paperless: paperlessFromEnv(), send: async (id) => sendIntake(await webBoss(), id) });
 }

@@ -202,6 +202,31 @@ The system SHALL attach a document carrying the Expense ID custom field directly
 - **THEN** it is matched as if it named none
 - **AND** an admin sees "Check Paperless document #N" for it, saying Dues ignored its Expense ID field and matched it as usual
 
+### Requirement: Add the bill from a waiting payment
+The system SHALL let a Claimant add a bill to their own payment that waits for one (Needs a bill, Not arrived yet): the file goes to paperless-ngx with that payment's Expense ID, is handed to the Claimant's paperless user (found by their email), and is queued for intake once. The Claimant still comes only from the document's owner (owner P2 = A, 28 Dec 2026).
+
+#### Scenario: Sent
+- **WHEN** a Claimant picks a PDF or a photo of at most 20 MB on their waiting payment
+- **THEN** it reaches paperless-ngx with Expense ID set to that payment, its owner becomes the Claimant's paperless user, and one intake job is queued
+- **AND** the Claimant reads "Dues sent your bill to Paperless. It shows here once Dues has read it. Nothing for you to do."
+
+#### Scenario: Refused before sending
+- **WHEN** the file is over 20 MB or is not a PDF, JPEG, PNG or WebP
+- **THEN** nothing is sent and the limit is said in plain words
+
+#### Scenario: Duplicate
+- **WHEN** paperless-ngx refuses the file as a duplicate of document N
+- **THEN** nothing is uploaded twice and the Claimant reads that it is already document #N, naming their own bill and payment when Dues has it
+
+#### Scenario: Handover refused
+- **WHEN** paperless-ngx refuses the change of owner
+- **THEN** the Claimant reads that Dues sent it but couldn't make it theirs, and an admin sees the document under "Belongs to nobody yet" with the fix
+- **AND** a later intake note about its owner never replaces that note; the same file added again by that Claimant hands it over then
+
+#### Scenario: Paperless calls while Dues still owns it
+- **WHEN** paperless-ngx's Document Added call is taken before the handover lands
+- **THEN** any note it leaves is cleared when the queued intake takes the document
+
 ### Requirement: Intake channels
 The system SHALL treat documents from the phone uploader share menu, web upload, a per-Claimant mail rule and the maintainer's folder drop identically once they reach paperless-ngx.
 

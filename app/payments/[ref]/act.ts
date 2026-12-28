@@ -32,6 +32,8 @@ import type {
 } from "@/src/books/core";
 import type { ResolveDuplicate } from "@/src/books/duplicates";
 import { minus, type Money } from "@/src/money/money";
+import type { Paperless } from "@/src/paperless/paperless";
+import { checkBillFile } from "./bill-file";
 import { readPayment } from "./load";
 import * as W from "./words";
 
@@ -451,4 +453,39 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "DetachBill":
       return { ok: true, state: "done", lines: await row(...past), undo: null };
   }
+}
+
+/** Add the bill's outcome: what to say. ok: Paperless has the file (made the person's there, or not: the lines say which). */
+export type AddResult = { readonly ok: true; readonly lines: readonly HW.Line[] } | { readonly ok: false; readonly said?: string };
+/** send: queues the document's intake job (sendIntake, as intake-resend does): never a second while one waits. */
+export type AddDeps = { readonly paperless: Paperless | null; readonly send: (paperlessId: number) => Promise<unknown> };
+
+/**
+ * "Add the bill" (owner P2 = A, 28 Dec 2026), on the person's OWN waiting payment: the file checked (bill-file.ts), sent
+ * to Paperless with this payment's Expense ID (Intake links it here), handed to the person there (their Paperless user,
+ * by email: Intake takes the Claimant only from the owner), then queued for Intake. A duplicate is never sent twice; a
+ * duplicate that is this person's bill Dues could not hand over before is handed over now. Paperless's own "Document
+ * Added" call may come while Dues still owns it: Intake's note then is replaced when the queued take lands, and never
+ * replaces a handover note (books.ts noteDocument).
+ */
+export async function addBill(books: Books, actor: Actor, who: { readonly email: string }, ref: string, file: File | null, { paperless, send }: AddDeps): Promise<AddResult> {
+  const own = await books.ownExpenseId(actor, ref);
+  if (!own.ok) return { ok: false };
+  const kind = file ? await checkBillFile(file) : "wrong_type";
+  if (kind === "too_big") return { ok: false, said: W.ADD_BILL.tooBig };
+  if (kind === "wrong_type" || !file) return { ok: false, said: W.ADD_BILL.wrongType };
+  if (!paperless) return { ok: false, said: W.ADD_BILL.down };
+  const up = await paperless.upload(new Uint8Array(await file.arrayBuffer()), { filename: file.name || "bill", mime: kind.mime, title: `Bill for ${ref}`, fields: { "Expense ID": ref } });
+  if (up.status === "unavailable") return { ok: false, said: W.ADD_BILL.down };
+  if (up.status === "rejected" && up.duplicateOf !== undefined && !(await books.handingOver(actor, up.duplicateOf)))
+    return { ok: false, said: W.ADD_BILL.duplicate(up.duplicateOf, await books.ownDocumentBill(actor, up.duplicateOf)) };
+  const doc = up.status === "ok" ? up.value : up.status === "rejected" ? up.duplicateOf : undefined;
+  if (doc === undefined) return { ok: false };
+  const handed = await paperless.annotate(doc, { owner: who.email });
+  if (handed.status !== "ok") {
+    await books.documentNotTaken(doc, handed.status === "refused" ? "handover_refused" : "handover_failed", actor.claimantId);
+    return { ok: true, lines: [[W.ADD_BILL.notYours]] };
+  }
+  await send(doc);
+  return { ok: true, lines: [[W.ADD_BILL.sent]] };
 }

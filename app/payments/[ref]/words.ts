@@ -357,3 +357,17 @@ export const ASK = {
     bad: "Your part must be less than the bill, and more than any refund on it.",
   },
 };
+
+// ---- Add the bill (owner P2 = A, 28 Dec 2026): the waiting status's main button, and what it says after ----
+export const ADD_BILL = {
+  action: "Add the bill",
+  sending: "Sending your bill to Paperless.",
+  sent: `Dues sent your bill to Paperless. It shows here once Dues has read it. ${NOTHING}`,
+  down: "Couldn't send it. Paperless didn't answer. Try again in a minute.",
+  /** held: the person's own bill in Dues that has the file. */
+  duplicate: (n: number, held: { bill: string; payment: string } | null) =>
+    `This file is already in Paperless as document #${n}.${held ? ` It is bill ${held.bill} on payment ${held.payment}.` : ""}`,
+  notYours: "Dues sent your bill to Paperless, but couldn't make it yours there. An admin sorts this out.",
+  tooBig: "That file is over 20 MB. Choose a smaller file, or take a photo instead.",
+  wrongType: "Dues takes a PDF or a photo (JPEG, PNG or WebP). Choose one of those.",
+} as const;

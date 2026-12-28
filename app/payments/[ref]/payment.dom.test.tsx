@@ -14,6 +14,9 @@ const calls: { command: Record<string, unknown>; fingerprint?: string; key?: str
 const queue: PayResult[] = [];
 /** Move to another payment's one read (owner H2): what it returns, and each time it is asked. */
 const reads: string[] = [];
+/** Add the bill's sends, and what the action answers. */
+const adds: { ref: string; file: File }[] = [];
+let addReply: { ok: true; lines: string[][] } | { ok: false; said?: string } = { ok: true, lines: [["Dues sent your bill to Paperless. It shows here once Dues has read it. Nothing for you to do."]] };
 const pick = (id: string, ref: string, rupees: number, paidOn: string) => ({ id, ref, amount: { paise: rupees * 100, currency: "INR" as const }, payee: "Duckburg Hardware", whatFor: "Hinges", paidOn });
 let targets: { waiting: ReturnType<typeof pick>[]; open: ReturnType<typeof pick>[] } | null = { waiting: [pick("e-7", "E-7", 900, "2026-12-20"), pick("e-5", "E-5", 400, "2026-12-10")], open: [pick("e-6", "E-6", 250, "2026-12-15")] };
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
@@ -21,6 +24,10 @@ vi.mock("./actions", () => ({
   act: async (_ref: string, command: Record<string, unknown>, fingerprint?: string, key?: string) => {
     calls.push({ command, fingerprint, key });
     return queue.shift() ?? { ok: false };
+  },
+  addBill: async (ref: string, form: FormData) => {
+    adds.push({ ref, file: form.get("file") as File });
+    return addReply;
   },
   moveTargets: async (ref: string) => {
     reads.push(ref);
@@ -72,6 +79,7 @@ beforeEach(() => {
   calls.length = 0;
   queue.length = 0;
   reads.length = 0;
+  adds.length = 0;
 });
 
 describe("a finished payment", () => {
@@ -599,5 +607,44 @@ describe("Home's questions under their bill", () => {
     const host = await mount(<Payment view={asked({ kind: "duplicate", ref: "B-431", other: null, by: { held: "Dexter" }, keep: [], refused: null, different: null })} />);
     expect(slot(host).querySelector(".q")!.textContent).toBe("Dexter has a bill like B-431. Nothing for you to do.");
     expect(slot(host).querySelector("button, input")).toBeNull();
+  });
+});
+
+describe("Add the bill (owner P2 = A)", () => {
+  const waiting = () => view(expense({ reason: { code: "bill_missing" }, bills: [] }));
+  const pickFile = (host: ParentNode, file: File) =>
+    run(async () => {
+      const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+
+  it("a waiting payment's main button opens the system picker for a PDF or a photo", async () => {
+    const host = await mount(<Payment view={waiting()} />);
+    const add = button(host, "Add the bill")!;
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(input.accept).toBe("application/pdf,image/*");
+    expect(input.hidden).toBe(true);
+    let opened = 0;
+    input.click = () => void opened++;
+    await click(add);
+    expect(opened).toBe(1);
+  });
+
+  it("a file over 20 MB or not a PDF or photo is refused here, in plain words, and nothing is sent", async () => {
+    const host = await mount(<Payment view={waiting()} />);
+    await pickFile(host, new File([new Uint8Array(20 * 1024 * 1024 + 1).fill(0x25)], "scan.pdf"));
+    expect(host.querySelector("#slot")!.textContent).toContain("That file is over 20 MB.");
+    await pickFile(host, new File(["MZ not a bill"], "bill.pdf"));
+    expect(host.querySelector("#slot")!.textContent).toContain("Dues takes a PDF or a photo");
+    expect(adds).toEqual([]);
+  });
+
+  it("a PDF is sent for this payment, and the result takes the status's place", async () => {
+    const host = await mount(<Payment view={waiting()} />);
+    await pickFile(host, new File(["%PDF-1.7 made-up bill"], "acme.pdf"));
+    expect(adds.map((a) => [a.ref, a.file.name])).toEqual([["E-213", "acme.pdf"]]);
+    expect(host.querySelector("#stat")!.textContent).toContain("Dues sent your bill to Paperless.");
   });
 });
