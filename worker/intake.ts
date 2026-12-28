@@ -3,7 +3,7 @@ import { createBooks, type Deps } from "@/src/books/books";
 import { db } from "@/src/db";
 import { createIntake } from "@/src/intake/intake";
 import { claimantsForPaperlessUser } from "@/src/claimants/claimants";
-import { createIntakeQueues, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob, sweepSignedOut } from "@/src/intake/jobs";
+import { createIntakeQueues, INBOX_SWEEP, INBOX_SWEEP_CRON, INTAKE_DEAD, INTAKE_QUEUE, type IntakeJob, runDeadIntakeJob, runIntakeJob, sweepInbox, sweepSignedOut } from "@/src/intake/jobs";
 import { paperlessFromEnv } from "@/src/paperless/http";
 import { claudeCli } from "@/src/reading/claude-cli";
 import { defaultPageTextConfig, pageText, type PageText } from "@/src/reading/page-text";
@@ -42,6 +42,9 @@ export async function startIntake(boss: PgBoss, env = process.env): Promise<(() 
   // One job at a time: reads take a lock on the run base, and a job queued behind it must not expire waiting (PR #56).
   await boss.work<IntakeJob>(INTAKE_QUEUE, { localConcurrency: 1, batchSize: 1 }, async ([job]) => runIntakeJob(intake, boss, job!.data));
   await boss.work<IntakeJob, unknown, { batchSize: 1; includeMetadata: true }>(INTAKE_DEAD, { batchSize: 1, includeMetadata: true }, async ([job]) => runDeadIntakeJob(books, job!));
+  // A lost webhook: every INBOX_SWEEP_CRON, what is still in paperless's Inbox past the window goes to Intake (design §11).
+  await boss.schedule(INBOX_SWEEP, INBOX_SWEEP_CRON);
+  await boss.work(INBOX_SWEEP, async () => sweepInbox(paperless, books, boss, now));
   console.log("worker: intake started");
   return () => ({ reader: billReader.signedOut ? "signed_out" : "ok" });
 }

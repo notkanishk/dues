@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { PgBoss } from "pg-boss";
 import type { DocumentReason } from "@/src/books/books";
 import type { Job } from "@/src/books/core";
+import type { Paperless } from "@/src/paperless/paperless";
 import type { createIntake } from "./intake";
 
 export const INTAKE_QUEUE = "intake" satisfies Job["name"]; // Books enqueues to it too (DeleteExpense)
@@ -28,6 +29,7 @@ export async function createIntakeQueues(boss: Boss) {
   // The default expiry (15 minutes) covers one read (3 minutes, READ_TIMEOUT_MS) and a status or canary call waiting on
   // its lock; the worker takes one job at a time, so no job waits on another's lock while active.
   await boss.createQueue(INTAKE_QUEUE, { policy: "short", deadLetter: INTAKE_DEAD });
+  await boss.createQueue(INBOX_SWEEP);
 }
 
 /** One waiting intake job per document (the queue's `short` policy); Books' enqueue keys its intake jobs the same. */
@@ -67,6 +69,30 @@ export async function runIntakeJob(intake: ReturnType<typeof createIntake>, boss
 export async function sweepSignedOut(books: { setReaderSignedOut(signedOut: boolean): Promise<void>; queueAwaitingReader(): Promise<number[]> }, boss: Boss) {
   await books.setReaderSignedOut(false);
   for (const paperlessId of await books.queueAwaitingReader()) await sendIntake(boss, paperlessId, SWEEP_PRIORITY);
+}
+
+/** The periodic Inbox sweep's queue (design §11 "paperless webhook"): pg-boss's schedule sends one job each run. */
+export const INBOX_SWEEP = "inbox-sweep";
+/** How often the sweep runs (cron, UTC). */
+export const INBOX_SWEEP_CRON = "*/30 * * * *";
+/**
+ * How long a document waits in paperless's Inbox before the sweep sends it: past paperless's OCR and the webhook's own job.
+ * ponytail: a fixed hour; the owner may move it.
+ */
+export const INBOX_WINDOW_MS = 60 * 60_000;
+
+/**
+ * The Inbox sweep (design §11; task 9.6): a document still in paperless's Inbox past the window, that Dues has neither
+ * taken nor noted, goes to Intake as the webhook would have sent it, below new bills. Intake is idempotent on the
+ * document, and a job already waiting for it is not doubled (sendIntake's key). A taken one is skipped (a bill stays in the
+ * Inbox until it is ready), and so is a noted one: an admin's Send again, or the sign-in sweep, sends that. Paperless
+ * unavailable: nothing is sent, and the next run tries again.
+ */
+export async function sweepInbox(paperless: Pick<Paperless, "listInbox">, books: { documentTaken(paperlessId: number): Promise<boolean>; documentProblem(paperlessId: number): Promise<string | null> }, boss: Boss, now: () => Date) {
+  const listed = await paperless.listInbox(new Date(now().getTime() - INBOX_WINDOW_MS));
+  if (listed.status !== "ok") return console.warn(`intake: inbox sweep skipped, paperless ${listed.status}`);
+  for (const paperlessId of listed.value)
+    if (!(await books.documentTaken(paperlessId)) && (await books.documentProblem(paperlessId)) === null) await sendIntake(boss, paperlessId, SWEEP_PRIORITY);
 }
 
 /**

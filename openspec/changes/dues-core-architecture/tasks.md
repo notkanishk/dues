@@ -224,5 +224,5 @@ One reader, the server's Claude Code CLI, reads each bill once; no Claimant's Cl
 - [ ] 9.3 "Differs from the document": show the mark, confirm with `ConfirmDiffers`. Building on feat/review-real.
 - [x] 9.4 An admin's "Send again" for a document Intake could not take (today the `intake-resend` script only). Done 28 Dec 2026 (feat/home-gaps): a quiet "Send again" on the Everyone item, asked first, through `resendIntake` (the script's one path); the notes say "choose Send again", never the shell command (deploy/README.md keeps it for operators; a failed one's note still gives its `why` command); "already in Dues" ends "Nothing for you to do."
 - [ ] 9.5 One payment for several invoices: matching proposes the merge (`src/books/matching.ts`), but no command acts on it.
-- [ ] 9.6 Inbox sweep (`listInbox` has no caller) and files holding more than one invoice (Intake keeps the first).
+- [ ] 9.6 Inbox sweep (`listInbox` has no caller) and files holding more than one invoice (Intake keeps the first). Done 28 Dec 2026 (feat/inbox): the Inbox sweep (`sweepInbox`, `src/intake/jobs.ts`; scheduled in `worker/intake.ts`). Left: files holding more than one invoice, waiting on owner questions (one paperless document holding several Bills).
 - [ ] 9.7 Draft payments: nothing sets `expenses.draft`; no confirm or discard command ("Draft waiting" can't happen).

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { createIntake, IntakeOutcome } from "./intake";
-import { documentNumber, type IntakeJob, INTAKE_QUEUE, NEW_BILL_PRIORITY, resendIntake, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, SWEEP_PRIORITY, sweepSignedOut, webhook } from "./jobs";
+import { documentNumber, INBOX_WINDOW_MS, type IntakeJob, INTAKE_QUEUE, NEW_BILL_PRIORITY, resendIntake, runDeadIntakeJob, runIntakeJob, SECRET_HEADER, sendIntake, SWEEP_PRIORITY, sweepInbox, sweepSignedOut, webhook } from "./jobs";
 
 // The paperless webhook and the intake job (task 3.8; PR #56 "What 3.7 must wire"). No database: fakes only.
 
@@ -151,5 +151,49 @@ describe("intake-resend: an operator sends a document Dues could not take to Int
   it("reads only a whole positive number as the document", () => {
     expect(["12", " 12 "].map(documentNumber)).toEqual([12, 12]);
     expect(["", "0", "-3", "1.5", "12abc", "#12", undefined].map(documentNumber)).toEqual([null, null, null, null, null, null, null]);
+  });
+});
+
+describe("inbox sweep: a document a lost webhook left in paperless's Inbox (design §11)", () => {
+  const now = new Date("2026-12-28T10:00:00.000Z");
+  const boss = () => {
+    const sent: { name: string; data: unknown; options: unknown }[] = [];
+    return { sent, boss: { createQueue: async () => {}, send: async (name: string, data?: object | null, options?: object) => (sent.push({ name, data, options }), "id") } as never };
+  };
+  // paperless's Inbox: each document by when it was added; listInbox gives those added before olderThan.
+  const inbox = (added: Record<number, string>) => ({
+    listInbox: async (olderThan: Date) => ({ status: "ok" as const, value: Object.entries(added).filter(([, at]) => new Date(at) < olderThan).map(([id]) => Number(id)) }),
+  });
+  const books = (notes: Record<number, string> = {}, taken: number[] = []) => ({
+    documentTaken: async (id: number) => taken.includes(id),
+    documentProblem: async (id: number) => notes[id] ?? null,
+  });
+  const job = (paperlessId: number) => ({ name: INTAKE_QUEUE, data: { paperlessId, attempt: 1, priority: SWEEP_PRIORITY }, options: { singletonKey: `document:${paperlessId}`, priority: SWEEP_PRIORITY } });
+
+  it("sends a document older than the window as a first job, below new bills; one inside the window waits for its webhook", async () => {
+    const { sent, boss: b } = boss();
+    const before = new Date(now.getTime() - INBOX_WINDOW_MS - 1000).toISOString();
+    const inside = new Date(now.getTime() - INBOX_WINDOW_MS + 1000).toISOString();
+    await sweepInbox(inbox({ 21: before, 22: inside }), books(), b, () => now);
+    expect(sent).toEqual([job(21)]);
+  });
+
+  it("skips a document Dues has taken (a bill waiting in the Inbox until it is ready) or has a note on (an admin's Send again)", async () => {
+    const { sent, boss: b } = boss();
+    const old = "2026-12-01T00:00:00.000Z";
+    await sweepInbox(inbox({ 31: old, 32: old, 33: old }), books({ 32: "unknown_owner" }, [31]), b, () => now);
+    expect(sent).toEqual([job(33)]);
+  });
+
+  it("paperless unavailable: nothing sent, and the next sweep tries again", async () => {
+    const { sent, boss: b } = boss();
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await sweepInbox({ listInbox: async () => ({ status: "unavailable" as const, reason: "network" as const }) }, books(), b, () => now);
+      expect(warned).toHaveBeenCalledWith("intake: inbox sweep skipped, paperless unavailable");
+    } finally {
+      warned.mockRestore();
+    }
+    expect(sent).toEqual([]);
   });
 });

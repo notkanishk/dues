@@ -13,7 +13,7 @@ import { reader } from "@/src/reading/read";
 import { createReadings } from "@/src/reading/store";
 import { WRITE_BACK, writeBack } from "@/src/reactions/paperless";
 import { createIntake, imagesOf, orderRefIn } from "./intake";
-import { sweepSignedOut } from "./jobs";
+import { type IntakeJob, runIntakeJob, sendIntake, sweepInbox, sweepSignedOut } from "./jobs";
 
 // Intake (tasks 3.7, 3.8) through its Interface against a real Postgres: a fake paperless, a scripted reader, real Books.
 // Fictional shops and Cartoon Network Claimants only.
@@ -883,6 +883,24 @@ describe("Intake: Paperless calls again when a document changes (owner P4, 22 De
     expect(await handle(again)).toMatchObject({ kind: "rejected", blocker: "file" });
     expect(extracts).toBe(before);
     expect(await problemOf(again)).toBe("same_file");
+  });
+});
+
+describe("Intake: the Inbox sweep and the webhook for one document (task 9.6)", () => {
+  it("both send it, both jobs run: one Bill, one read", async () => {
+    const { actor, username } = await claimant();
+    const id = arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Tools", bill_number: `SI-${randomUUID().slice(0, 6)}`, bill_date: "3 Dec 2026", grand_total: "910" }), { type: "Invoice" });
+    const sent: IntakeJob[] = [];
+    const boss = { createQueue: async () => {}, send: async (_name: string, data: IntakeJob) => (sent.push(data), "id") } as never;
+    // The sweep finds it in paperless's Inbox (its webhook's job not run yet), and the webhook's job is queued too.
+    await sweepInbox({ listInbox: async () => ({ status: "ok", value: [id] }) }, books, boss, () => clock);
+    await sendIntake(boss, id);
+    expect(sent.map((j) => j.paperlessId)).toEqual([id, id]);
+    const readsBefore = extracts;
+    for (const job of sent) await runIntakeJob({ handleDocument: (doc, attempt, outages) => ((reading = doc), intake.handleDocument(doc, attempt, outages)) }, boss, job);
+    expect(await db.select({ id: bills.id }).from(bills).where(eq(bills.paperlessId, id))).toHaveLength(1);
+    expect(await expensesOf(actor)).toHaveLength(1);
+    expect(extracts).toBe(readsBefore + 1);
   });
 });
 
