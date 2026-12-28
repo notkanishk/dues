@@ -114,11 +114,28 @@ export type UndoClaimRefundShortfall = { readonly type: "UndoClaimRefundShortfal
 export type CorrectExpense = LinkFields & {
   readonly type: "CorrectExpense";
   readonly expenseId: string;
+  /** The first Payment part's amount (owner P1): the Payment becomes it plus its added parts. Its paidOn and method are the first part's too. */
   readonly amount?: Money;
   readonly payee?: string | null;
   readonly paidOn?: string;
   readonly whatFor?: string | null;
 };
+/**
+ * "Add a part" (owner P1, 28 Dec 2026): the Payment was paid in one more go, typed (amount, day, method), or a payment Dues
+ * already has (fromExpenseId), bare (isBare), whose amount, day, method and screenshots become the part; it is deleted as
+ * that part (ExpenseDeleted.partOf), so its money counts once. Refused on a closed, settled, draft or deleted payment.
+ */
+export type AddPart = { readonly type: "AddPart"; readonly expenseId: string } & (
+  | { readonly amount: Money; readonly paidOn: string; readonly paymentMethodId?: string | null }
+  | { readonly fromExpenseId: string }
+);
+/** Corrects an added Payment part; the first part is CorrectExpense's. On a sent claim only its amount (owner N10). */
+export type CorrectPart = { readonly type: "CorrectPart"; readonly partId: string; readonly amount?: Money; readonly paidOn?: string; readonly paymentMethodId?: string | null };
+/**
+ * Takes an added part off its Payment. One with a screenshot, or that came from a payment, never just goes: it is a payment
+ * of its own again, the one it came from (same reference), else a new one as Intake would log it.
+ */
+export type RemovePart = { readonly type: "RemovePart"; readonly partId: string };
 /**
  * Corrects a Bill's amount, Bill number or date after its document is attached, or a No bill's (expense-tracking, Bill
  * corrections). A change to a Bill with a document marks it "differs from the document" until ConfirmDiffers.
@@ -529,6 +546,9 @@ export type Command =
   | ClaimRefundShortfall
   | UndoClaimRefundShortfall
   | CorrectExpense
+  | AddPart
+  | CorrectPart
+  | RemovePart
   | CorrectBill
   | ConfirmDiffers
   | ConfirmFields
@@ -675,7 +695,17 @@ export type Event =
         readonly payee?: Change<string | null>;
         readonly upiRef?: Change<string | null>;
       };
+      /** The added Payment part it is the screenshot of (goFor); absent: the first part. It then fills nothing. */
+      readonly partId?: string;
     }
+  /**
+   * Payment parts (owner P1). paid: the Payment's total before and after, worked out once in decide: the writer stores
+   * paid.to and apply takes it, so nothing sums parts outside decide.
+   */
+  | ({ readonly type: "PartAdded"; readonly expenseId: string; readonly partId: string; /** its screenshots move here */ readonly fromExpenseId?: string; readonly paid: Change<Money> } & PartFacts)
+  | { readonly type: "PartCorrected"; readonly expenseId: string; readonly partId: string; readonly changes: { readonly [K in keyof PartFacts]?: Change<PartFacts[K]> }; readonly paid?: Change<Money> }
+  /** toExpenseId: the payment its screenshots went to (the one it came from, restored, or a new one). Every fact, so Undo re-adds it exactly. */
+  | ({ readonly type: "PartRemoved"; readonly expenseId: string; readonly partId: string; readonly toExpenseId?: string; readonly paid: Change<Money> } & PartFacts)
   /** The first invoice's order number, saved on the Order so later invoices match on it (bill-matching, marketplaces). */
   | { readonly type: "OrderRefSaved"; readonly expenseId: string; readonly orderRef: string }
   /** home: an Expense's own line Claimed without a bill moved off it: that Expense, whose Payment it is (owner P6); absent: home now, or no such line. */
@@ -807,6 +837,10 @@ export type Event =
       readonly billMovedTo?: string;
       /** That bill (owner N8): its Undo moves it back onto this Expense. */
       readonly byMoveOf?: string;
+      /** It became a Payment part of this Expense (AddPart from a payment): its money counts there now. */
+      readonly partOf?: string;
+      /** Its added Payment parts, which go with it and come back with its Undo. */
+      readonly parts?: readonly string[];
     }
   | { readonly type: "ExpenseRestored"; readonly expenseId: string }
   /**
@@ -986,16 +1020,18 @@ export type Rejected = {
    * "not_shared": nobody else holds the bill; "picked_to_claim": an admin picked this copy to claim the whole bill. PickWhoClaims' "shares_fit": every holder's share is said and together they
    * are no more than the bill, so nobody is blocked. "claimed" also refuses a pick of a copy whose share is on a sent Claim,
    * and any change to a picked copy's total, number or file while it is on one (billIds; sent lines never change).
+   * UndoDeleteExpense's "part": it is a Payment part of another Expense now (expenseId); remove that part there instead.
+   * KeepWhich's and AnswerSamePayment's "parts": the Expense to close has added Payment parts.
    * UndoDeleteExpense of an Expense a Move removed (N8): "claimed", the moved Bill (billIds) is on a submitted or reimbursed
    * Claim; "bill_gone", it is cancelled or no longer there; "money_back", it has a partial Refund, so it stays where it is.
    */
-  readonly detail?: "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked";
+  readonly detail?: "part" | "parts" | "shares_exceed_bill" | "shares_fit" | "not_shared" | "picked_to_claim" | "future" | "claimed" | "bill_gone" | "money_back" | "on_draft" | "payback" | "kept" | "same_thing" | "bills_exceed_payment" | "over_payment" | "expected_changed" | "undo_close_out" | "partial_import" | "newer_file" | "offered" | "linked";
   readonly blocker?: Duplicate;
   /** blocked_duplicate on another Claimant's Ledger line or Bill: only their name (duplicate-guard "Cross-Claimant disclosure"). */
   readonly claimedBy?: string;
   readonly heldBy?: string;
   readonly billIds?: readonly string[];
-  /** "over_payment" only: the Expense the Bills (billIds) would claim past the higher of its Payment and its own Bills. */
+  /** "over_payment": the Expense the Bills (billIds) would claim past the higher of its Payment and its own Bills; "part": the Expense it is a part of. */
   readonly expenseId?: string;
   /** KeepWhich only: keeping the other Expense instead would be taken. */
   readonly keepOther?: true;
@@ -1100,6 +1136,25 @@ export type BillState = {
   pickNotice?: PickNotice | null;
 };
 export type ClaimStatus = "draft" | "submitted" | "reimbursed";
+/** A Payment part's own facts: what was paid in that go, on which day, with which Payment method (null: not recorded). */
+export type PartFacts = { readonly amount: Money; readonly paidOn: string; readonly paymentMethodId: string | null };
+/** An added Payment part (payment_parts): its facts, and the payment it was (AddPart from a payment). */
+export type PartState = PartFacts & { readonly id: string; readonly fromExpenseId: string | null };
+/** A part as partsOf gives it: id null and amount, day or method possibly blank for the first, and its screenshots. */
+export type PaymentPart = { readonly id: string | null; readonly amount: Money | null; readonly paidOn: string | null; readonly paymentMethodId: string | null; readonly fromExpenseId: string | null; readonly proofs: readonly number[] };
+/**
+ * The one getter for a Payment's parts (owner P1, ADR 0011): the first (the go it was recorded with: the Expense's own day
+ * and method, its amount the Payment less every added part, stored nowhere), then the added ones by day.
+ */
+export function partsOf(expense: ExpenseState): PaymentPart[] {
+  const added = [...(expense.parts ?? [])].sort((a, b) => (a.paidOn < b.paidOn ? -1 : a.paidOn > b.paidOn ? 1 : a.id < b.id ? -1 : 1));
+  const proofsOf = (id: string | null) => (expense.proofs ?? []).filter((p) => (p.partId ?? null) === id).map((p) => p.paperlessId);
+  const first = expense.amount && minus(expense.amount, sum([zero, ...added.map((p) => p.amount)]));
+  return [
+    { id: null, amount: first, paidOn: expense.paidOn, paymentMethodId: expense.paymentMethodId, fromExpenseId: null, proofs: proofsOf(null) },
+    ...added.map((p) => ({ ...p, proofs: proofsOf(p.id) })),
+  ];
+}
 export type ClaimState = {
   id: string;
   claimantId: string;
@@ -1151,8 +1206,12 @@ export type ExpenseState = {
   /** Its shop and saved order number; absent: not loaded. */
   vendor?: string | null;
   orderRef?: string | null;
-  /** Its Payment proofs (documents with no Bill), each with the Expense "Same payment" moved it from; absent: none. */
-  proofs?: readonly { readonly paperlessId: number; readonly movedFrom: string | null }[];
+  /** Its Payment proofs (documents with no Bill), each with the Expense "Same payment" moved it from and its added part (absent: the first); absent: none. */
+  proofs?: readonly { readonly paperlessId: number; readonly movedFrom: string | null; readonly partId?: string }[];
+  /** Its added Payment parts (payment_parts), in no order; read them through partsOf. Absent: none. */
+  parts?: readonly PartState[];
+  /** Deleted as a Payment part of that Expense (ExpenseDeleted.partOf); absent: not. */
+  partOf?: string;
   kind: LogExpense["kind"] | null;
   amount: Money | null;
   payee: string | null;
@@ -1335,38 +1394,30 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
   const { paperlessId } = command;
   const [newId, billId] = slice.newIds as [string, string];
   const named = slice.namedExpense ? slice.expenses[slice.namedExpense] : undefined;
-  const logged = (fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> & { samePaymentAs?: string }): Event => ({
-    type: "ExpenseLogged",
-    expenseId: newId,
-    claimantId: actor.claimantId,
-    payback: false,
-    whatFor: null,
-    fundId: (slice.links ?? NO_LINKS).fallback.fundId,
-    purposeId: (slice.links ?? NO_LINKS).fallback.purposeId,
-    notes: null,
-    source: "document",
-    ...fields,
-  });
+  const logged = (fields: Parameters<typeof paymentLogged>[3]): Event => paymentLogged(slice, [newId, billId], actor.claimantId, fields)[0]!;
 
   if (read.type === "payment") {
     if (read.amount !== null && !isPayment(read.amount)) return rejectField("amount");
     const paidOn = dated(read.paidOn);
     const upiRef = read.upiRef?.trim() || null;
-    const proof = (expenseId: string, changes: Extract<Event, { type: "PaymentProofAttached" }>["changes"]): Event => ({
+    const proof = (expenseId: string, changes: Extract<Event, { type: "PaymentProofAttached" }>["changes"], partId?: string): Event => ({
       type: "PaymentProofAttached",
       expenseId,
       paperlessId,
       upiRef,
       couldntRead: command.couldntRead ?? null,
       changes,
+      ...(partId && { partId }),
     });
     // The Expense its Expense ID names takes it as is (document-intake "Uploads with a known Expense ID").
     const proposal = named ? { type: "attachProof" as const, expenseId: named.id } : propose({ ...read, paidOn }, slice.candidates ?? []);
     if (proposal.type === "attachProof") {
       const expense = slice.expenses[proposal.expenseId]!;
       const candidate = slice.candidates?.find((c) => c.id === expense.id);
+      // A named upload of an added part waiting for its screenshot goes to that part (goFor), filling nothing.
+      const partId = named ? goFor(expense, read.amount) : undefined;
       // An open Expense's blanks are filled; a settled or closed one is only given its proof (the same reference again).
-      const fills = deriveExpense(expense).status === "open";
+      const fills = !partId && deriveExpense(expense).status === "open";
       // An invoice-only Expense's paid-on is the bill's date until its payment says when it was paid (W4.4).
       const changes = fills
         ? {
@@ -1376,13 +1427,12 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
             ...(upiRef && !candidate?.upiRefs.length ? changed("upiRef", null, upiRef) : {}),
           }
         : {};
-      return ok([proof(expense.id, changes)]);
+      return ok([proof(expense.id, changes, partId)]);
     }
     // A new Expense: logged at once with whatever was read (W1.4). mergeSuggestion is not offered yet: no MergeExpenses.
-    const kind = command.kind ?? "shop";
     return ok([
-      logged({
-        kind,
+      ...paymentLogged(slice, [newId, billId], actor.claimantId, {
+        kind: command.kind ?? "shop",
         amount: read.amount,
         paidOn,
         payee: read.payee,
@@ -1392,7 +1442,6 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
         upiRef,
         ...(proposal.type === "samePaymentSuggestion" && { samePaymentAs: proposal.expenseId }),
       }),
-      { type: "BillAdded", billId, expenseId: newId, kind: null, amount: read.amount, fulfilledOn: kind === "online" ? null : paidOn, description: null, remarks: null, fromBillId: null },
       proof(newId, {}),
     ]);
   }
@@ -2174,8 +2223,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!link.ok) return link;
       const method = methodOf(slice.links ?? NO_LINKS, expense.paymentMethodId, command.paymentMethodId);
       if (!method.ok) return method;
+      // The command's amount is the first part's; the Payment is it plus the added parts (owner P1).
+      const total = command.amount && sum([command.amount, ...(expense.parts ?? []).map((p) => p.amount)]);
       const changes = {
-        ...changed("amount", expense.amount, command.amount),
+        ...changed("amount", expense.amount, total),
         ...changed("payee", expense.payee, command.payee),
         ...changed("paidOn", expense.paidOn, command.paidOn),
         ...changed("fundId", expense.fundId, link.fundId),
@@ -2188,36 +2239,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // A Bill on a submitted Claim locks its Expense (design §1), all but the Payment's amount (owner N10, 15 Dec 2026): a
       // corrected Payment leaves sent lines as sent, lowers draft lines (listed) and shows any difference as a Mismatch.
       if (onSubmittedClaim(expense) && Object.keys(changes).some((k) => k !== "amount")) return reject("locked");
-      const { from, to } = changes.amount ?? {};
-      // An entry's sent No bill stays as sent: the Payment no longer carries to it.
-      const entry = entryTaking(expense);
-      if (entry && to && !leaves(to, refundedOf(expense, entry.id))) return rejectField("amount");
-      // An entry's No bill carries its Payment's amount and date (Fulfilled on the day paid).
-      const carried = { ...(changes.amount && { amount: changes.amount }), ...(changes.paidOn && { fulfilledOn: changes.paidOn }) };
-      // A bill to come with no document that waits for exactly what was paid follows the Payment, an Order's or a shop's,
-      // arrived or not (owner, 23 Dec 2026), but only as the Payment's only Bill not cancelled, with nothing used up to bring
-      // back (payment round 3): otherwise moveExpected runs, so lowered then raised is the before state.
-      const live = expense.bills.filter((b) => !b.cancelled);
-      const follows =
-        from && to && live.length === 1 && !expense.bills.some(reopenable)
-          ? live.find((b) => deriveBill(b) === "expected" && b.paperlessId === null && b.amount?.paise === from.paise)
-          : undefined;
-      const moved: Event[] = entry
-        ? Object.keys(carried).length
-          ? [{ type: "BillCorrected", billId: entry.id, expenseId: expense.id, changes: carried, differs: entry.differs }]
-          : []
-        : ownLineOf(expense)
-          ? [] // lines moved onto a cash entry keep their money; its own line is derived afresh (ownLinesDerived, P6)
-          : follows
-          ? [{ type: to!.paise < from!.paise ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId: follows.id, expenseId: expense.id, amount: to! }]
-          : from && to
-          ? moveExpected(expense, to.paise - from.paise)
-          : to
-            ? // "Couldn't read this payment", amount entered (document-intake): its Bill still waiting with no amount takes it.
-              expense.bills
-                .filter((b) => !b.amount && !b.cancelled && b.paperlessId === null)
-                .map((b): Event => ({ type: "BillCorrected", billId: b.id, expenseId: expense.id, changes: { amount: { from: null, to } }, differs: false }))
-            : [];
+      const moved = paymentChanged(expense, changes.amount?.from ?? null, changes.amount?.to ?? null, changes.paidOn);
+      if (!Array.isArray(moved)) return moved;
       // Its Bills leave the Claim's Fund (claims "Expense moved while its Bill is on a draft"), or lose the What for a Claim
       // needs: they come off its draft. Into another Fund, they go on that Fund's draft, made if it has none (C3).
       const after = { fundId: link.fundId, whatFor: changes.whatFor ? changes.whatFor.to : expense.whatFor };
@@ -2226,6 +2249,80 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const onto = misfit === "fund" ? moveOntoDraft(slice, expense.claimantId, link.fundId, expense.id, expense.bills) : [];
       if (!Array.isArray(onto)) return onto;
       return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...onto, ...moved]);
+    }
+    case "AddPart": {
+      const expense = own(slice.expenses, command.expenseId);
+      if (!expense) return reject("not_found");
+      if (!recordable(expense) || !expense.amount) return reject("invalid_transition");
+      const [partId] = slice.newIds as [string];
+      // From a payment Dues has: it is deleted as this part, so its money counts once, here (D2).
+      const from = "fromExpenseId" in command ? own(slice.expenses, command.fromExpenseId) : undefined;
+      if ("fromExpenseId" in command && (!from || from.claimantId !== expense.claimantId)) return reject("not_found");
+      const refused = from && (from.id === expense.id ? reject("invalid_transition") : bareRefusal(slice, from));
+      if (refused) return refused;
+      const typed = from ? { ok: true as const, facts: { amount: from.amount!, paidOn: from.paidOn!, paymentMethodId: from.paymentMethodId } } : partFacts(slice, null, command as Partial<PartFacts>, now);
+      if (!typed.ok) return typed;
+      const paid = { from: expense.amount, to: sum([expense.amount, typed.facts.amount]) };
+      const moved = paymentChanged(expense, paid.from, paid.to);
+      if (!Array.isArray(moved)) return moved;
+      return ok([
+        ...(from ? [{ type: "ExpenseDeleted" as const, expenseId: from.id, partOf: expense.id }] : []),
+        { type: "PartAdded", expenseId: expense.id, partId, ...typed.facts, ...(from && { fromExpenseId: from.id }), paid },
+        ...moved,
+      ]);
+    }
+    case "CorrectPart": {
+      const found = findPart(slice, command.partId);
+      if (!found.ok) return found;
+      const { expense, part } = found;
+      const typed = partFacts(slice, part, command, now);
+      if (!typed.ok) return typed;
+      const changes = {
+        ...changed("amount", part.amount, typed.facts.amount),
+        ...changed("paidOn", part.paidOn, typed.facts.paidOn),
+        ...changed("paymentMethodId", part.paymentMethodId, typed.facts.paymentMethodId),
+      };
+      if (!Object.keys(changes).length) return ok([]);
+      // On a sent claim only amounts change (owner N10): the sent lines stay as sent, any difference a Mismatch.
+      if (onSubmittedClaim(expense) && Object.keys(changes).some((k) => k !== "amount")) return reject("locked");
+      if (!changes.amount) return ok([{ type: "PartCorrected", expenseId: expense.id, partId: part.id, changes }]);
+      const paid = { from: expense.amount!, to: sum([minus(expense.amount!, part.amount), typed.facts.amount]) };
+      const moved = paymentChanged(expense, paid.from, paid.to);
+      if (!Array.isArray(moved)) return moved;
+      return ok([{ type: "PartCorrected", expenseId: expense.id, partId: part.id, changes, paid }, ...moved]);
+    }
+    case "RemovePart": {
+      const found = findPart(slice, command.partId);
+      if (!found.ok) return found;
+      const { expense, part } = found;
+      const { id: partId, fromExpenseId, ...facts } = part;
+      const paid = { from: expense.amount!, to: minus(expense.amount!, part.amount) };
+      const shots = (expense.proofs ?? []).some((p) => p.partId === partId);
+      // Money that left the account never silently goes (as UndoAttach): the payment it was comes back, as the part now
+      // stands; one whose screenshot came straight from Intake becomes a payment of its own, as Intake would log it.
+      let returned: Event[] = [];
+      let toExpenseId: string | undefined;
+      const source = fromExpenseId ? slice.expenses[fromExpenseId] : undefined;
+      if (source) {
+        toExpenseId = source.id;
+        const restored: Event = { type: "ExpenseRestored", expenseId: source.id };
+        const corrections = {
+          ...changed("amount", source.amount, facts.amount),
+          ...changed("paidOn", source.paidOn, facts.paidOn),
+          ...changed("paymentMethodId", source.paymentMethodId, facts.paymentMethodId),
+        };
+        const back = apply(slice, restored).expenses[source.id]!;
+        const followed = corrections.amount ? paymentChanged(back, source.amount, facts.amount, corrections.paidOn) : [];
+        if (!Array.isArray(followed)) return followed;
+        returned = [restored, ...(Object.keys(corrections).length ? [{ type: "ExpenseCorrected" as const, expenseId: source.id, changes: corrections }] : []), ...followed];
+      } else if (shots) {
+        const [newId, billId] = slice.newIds as [string, string];
+        toExpenseId = newId;
+        returned = paymentLogged(slice, [newId, billId], expense.claimantId, { kind: "shop", ...facts, payee: null, vendor: null, orderRef: null, upiRef: null });
+      }
+      const moved = paymentChanged(expense, paid.from, paid.to);
+      if (!Array.isArray(moved)) return moved;
+      return ok([...returned, { type: "PartRemoved", expenseId: expense.id, partId, ...facts, ...(toExpenseId && { toExpenseId }), paid }, ...moved]);
     }
     case "CorrectBill": {
       const found = findBill(slice, command.billId);
@@ -3046,8 +3143,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           })),
         ...(expense.proofs ?? []).map((p): DeletedDocument => ({ paperlessId: p.paperlessId, ways: [] })),
       ];
+      const parts = (expense.parts ?? []).map((p) => p.id); // they go with it, and come back with its Undo
       return ok(
-        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }) }],
+        [...offDraft(expense.id, expense.bills), { type: "ExpenseDeleted", expenseId: expense.id, ...(documents.length && { fromDocument: documents }), ...(parts.length && { parts }) }],
         [
           { name: "paperless.setTags", data: { expenseId: expense.id, addTags: ["inbox"], removeTags: CLOSE_TAGS.removeTags, clearFields: true } },
           // A document refused as the same file as one of its Bills is held no longer: Intake takes it in now.
@@ -3059,6 +3157,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const expense = own(slice.expenses, command.expenseId);
       if (!expense) return reject("not_found");
       if (!expense.deleted) return reject("invalid_transition");
+      // Its money counts in the payment it is a part of: brought back here, it would count twice (D3).
+      if (expense.partOf) return { ...reject("invalid_transition"), detail: "part", expenseId: expense.partOf };
       // One file never sits on two live Bills: another holds one of its files now (Intake took it after the delete).
       if (slice.sameFile) return { ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [slice.sameFile] };
       // Out of the inbox, Dues' fields written again. A closed one's documents carry no reimb:* tag (CLOSE_TAGS); else each
@@ -3931,6 +4031,9 @@ function keepWhich(slice: Slice, kept: ExpenseState, closing: ExpenseState): Dec
   if (kept.id === closing.id || kept.claimantId !== closing.claimantId || kept.draft || kept.closedReason) return reject("invalid_transition");
   const found = closable(slice, closing.id);
   if (!found.ok) return found;
+  // Its parts' screenshots would point at a closed payment (D3).
+  // ponytail: closing a payment that has parts as a duplicate waits for a real case; remove its parts first.
+  if (closing.parts?.length) return { ...reject("invalid_transition"), detail: "parts" };
   const live = closing.bills.filter((b) => !b.cancelled);
   const tied = tiedUp(slice, closing, !!closing.payback);
   if (tied?.detail === "claimed") return tied;
@@ -4001,6 +4104,86 @@ function entryBill(expense: ExpenseState) {
   return bill.amount && expense.amount && bill.amount.paise === expense.amount.paise ? bill : undefined;
 }
 
+/** The page's "record" rule (act.ts): a payment takes parts, and their corrections, only while open. */
+const recordable = (expense: ExpenseState) => deriveExpense(expense).status === "open";
+/** An added part of a recordable payment in the slice, with that payment; the first part is no part here (CorrectExpense's). */
+function findPart(slice: Slice, partId: string) {
+  const expense = Object.values(slice.expenses).find((e) => e.parts?.some((p) => p.id === partId));
+  if (!expense) return reject("not_found");
+  if (!recordable(expense)) return reject("invalid_transition");
+  return { ok: true as const, expense, part: expense.parts!.find((p) => p.id === partId)! };
+}
+/** A part's facts as typed over its current ones (part null: a new one, every fact given): the rules LogExpense's Payment keeps. */
+function partFacts(slice: Slice, part: PartFacts | null, typed: Partial<PartFacts>, now: Date) {
+  const amount = typed.amount ?? part?.amount;
+  if (!isPayment(amount)) return rejectField("amount");
+  const paidOn = typed.paidOn ?? part?.paidOn;
+  const dated = paidOnRefusal("paidOn", paidOn, slice.links, now);
+  if (dated) return dated;
+  const method = methodOf(slice.links ?? NO_LINKS, part?.paymentMethodId ?? null, typed.paymentMethodId);
+  if (!method.ok) return method;
+  return { ok: true as const, facts: { amount: amount!, paidOn: paidOn!, paymentMethodId: method.paymentMethodId ?? null } };
+}
+/**
+ * A payment that can become a part of another (D2), or why not: open, of a known amount and day, holding nothing else: no
+ * Bill with a document or on a Claim, no Refund or write-off, no payback or Same thing (tiedUp), no proof a Same payment
+ * moved to it, no parts of its own. Its bill to come, which has no document, goes with it.
+ */
+export function bareRefusal(slice: Slice, expense: ExpenseState): Rejected | null {
+  if (!recordable(expense) || !expense.amount || !expense.paidOn) return reject("invalid_transition");
+  const tied = tiedUp(slice, expense, !!expense.payback || !!expense.paidBackBy);
+  if (tied) return tied;
+  const holds =
+    expense.bills.some((b) => b.paperlessId !== null || b.claim) || expense.refunds.length || expense.writtenOff.paise || expense.parts?.length || expense.proofs?.some((p) => p.movedFrom);
+  return holds ? reject("invalid_transition") : null;
+}
+/**
+ * Which part a named upload's screenshot is of (D4, goFor): the one added part with no screenshot yet whose amount is the
+ * amount read; else the first part (undefined), as before parts.
+ */
+// ponytail: unnamed uploads still go to the payment, not a waiting part (D4's second half, waits for the owner).
+function goFor(expense: ExpenseState, amount: Money | null): string | undefined {
+  const waiting = partsOf(expense).filter((p) => p.id && !p.proofs.length && amount && p.amount?.paise === amount.paise);
+  return waiting.length === 1 ? waiting[0]!.id! : undefined;
+}
+/** A payment Intake logs from what it read, with its one Bill to come (W1.4): LogDocument's new payment, and a removed part's. */
+function paymentLogged(
+  slice: Slice,
+  [expenseId, billId]: readonly [string, string],
+  claimantId: string,
+  fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> & { samePaymentAs?: string },
+): Event[] {
+  const { fallback } = slice.links ?? NO_LINKS;
+  return [
+    { type: "ExpenseLogged", expenseId, claimantId, payback: false, whatFor: null, fundId: fallback.fundId, purposeId: fallback.purposeId, notes: null, source: "document", ...fields },
+    { type: "BillAdded", billId, expenseId, kind: null, amount: fields.amount, fulfilledOn: fields.kind === "online" ? null : fields.paidOn, description: null, remarks: null, fromBillId: null },
+  ];
+}
+/**
+ * The one rule for what a new Payment total does to its Bills, on every path that changes it (CorrectExpense, the part
+ * commands): from and to are the totals; paidOn, the first part's new day, only CorrectExpense's. An entry's No bill carries
+ * its Payment's amount and date (refused when its Refunds would leave nothing); a bill to come with no document that waits
+ * for exactly what was paid follows it, an Order's or a shop's, arrived or not (owner, 23 Dec 2026), but only as the
+ * Payment's only Bill not cancelled, with nothing used up to bring back (payment round 3); otherwise moveExpected runs, so
+ * lowered then raised is the before state. A Payment that couldn't be read gives its amount to its Bill still waiting with none.
+ */
+function paymentChanged(expense: ExpenseState, from: Money | null, to: Money | null, paidOn?: Change<string | null>): Event[] | Rejected {
+  // An entry's sent No bill stays as sent: the Payment no longer carries to it.
+  const entry = entryTaking(expense);
+  if (entry && to && !leaves(to, refundedOf(expense, entry.id))) return rejectField("amount");
+  if (entry) {
+    const carried = { ...(to && { amount: { from, to } }), ...(paidOn && { fulfilledOn: paidOn }) };
+    return Object.keys(carried).length ? [{ type: "BillCorrected", billId: entry.id, expenseId: expense.id, changes: carried, differs: entry.differs }] : [];
+  }
+  if (ownLineOf(expense)) return []; // lines moved onto a cash entry keep their money; its own line is derived afresh (ownLinesDerived, P6)
+  if (!to) return [];
+  // "Couldn't read this payment", amount entered (document-intake): its Bill still waiting with no amount takes it.
+  if (!from) return expense.bills.filter((b) => !b.amount && !b.cancelled && b.paperlessId === null).map((b): Event => ({ type: "BillCorrected", billId: b.id, expenseId: expense.id, changes: { amount: { from: null, to } }, differs: false }));
+  const live = expense.bills.filter((b) => !b.cancelled);
+  const follows = live.length === 1 && !expense.bills.some(reopenable) ? live.find((b) => deriveBill(b) === "expected" && b.paperlessId === null && b.amount?.paise === from.paise) : undefined;
+  if (follows) return to.paise === from.paise ? [] : [{ type: to.paise < from.paise ? "ExpectedBillReduced" : "ExpectedBillIncreased", billId: follows.id, expenseId: expense.id, amount: to }];
+  return moveExpected(expense, to.paise - from.paise);
+}
 /**
  * `by` paise given back to an open Expense with no Bill waiting, past any excess it removes, reopen the Bills used up
  * (GLOSSARY), as takeOff used them in reverse: the leftover No bill up to its own amount (it is claimed without a bill, so
@@ -4119,7 +4302,27 @@ export function apply(slice: Slice, event: Event): Slice {
     case "PaymentProofAttached": {
       const expense = slice.expenses[event.expenseId]!;
       const { upiRef: _, ...changes } = event.changes;
-      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(changes) } } };
+      const proofs = [...(expense.proofs ?? []), { paperlessId: event.paperlessId, movedFrom: null, ...(event.partId && { partId: event.partId }) }];
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(changes), proofs } } };
+    }
+    case "PartAdded": {
+      const { type: _, expenseId, partId: id, fromExpenseId, paid, ...facts } = event;
+      const expense = slice.expenses[expenseId]!;
+      const parts = [...(expense.parts ?? []), { id, ...facts, fromExpenseId: fromExpenseId ?? null }];
+      const moved = fromExpenseId ? proofsMoved(slice.expenses[fromExpenseId]!, expense, () => true, id) : { [expenseId]: expense };
+      return { ...slice, expenses: { ...slice.expenses, ...moved, [expenseId]: { ...moved[expenseId]!, parts, amount: paid.to } } };
+    }
+    case "PartCorrected": {
+      const expense = slice.expenses[event.expenseId]!;
+      const parts = expense.parts!.map((p) => (p.id === event.partId ? { ...p, ...after(event.changes) } : p));
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, parts, ...(event.paid && { amount: event.paid.to }) } } };
+    }
+    case "PartRemoved": {
+      const expense = slice.expenses[event.expenseId]!;
+      const parts = expense.parts!.filter((p) => p.id !== event.partId);
+      const moved = event.toExpenseId ? proofsMoved(expense, slice.expenses[event.toExpenseId]!, (p) => p.partId === event.partId) : { [expense.id]: expense };
+      const { parts: _, ...rest } = moved[expense.id]!;
+      return { ...slice, expenses: { ...slice.expenses, ...moved, [expense.id]: { ...rest, ...(parts.length && { parts }), amount: event.paid.to } } };
     }
     case "OrderRefSaved":
     case "OrderRefCleared": {
@@ -4273,11 +4476,14 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, closedReason: event.reason } } };
     }
     case "ExpenseDeleted":
-    case "ExpenseRestored":
+    case "ExpenseRestored": {
+      const { partOf: _, ...expense } = slice.expenses[event.expenseId]!;
+      const partOf = event.type === "ExpenseDeleted" && event.partOf;
       return {
         ...slice,
-        expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, deleted: event.type === "ExpenseDeleted", byMoveOf: (event.type === "ExpenseDeleted" && event.byMoveOf) || null } },
+        expenses: { ...slice.expenses, [event.expenseId]: { ...expense, deleted: event.type === "ExpenseDeleted", byMoveOf: (event.type === "ExpenseDeleted" && event.byMoveOf) || null, ...(partOf && { partOf }) } },
       };
+    }
     case "ExpenseCorrected": {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
@@ -4354,6 +4560,11 @@ export function apply(slice: Slice, event: Event): Slice {
   }
 }
 
+/** The Payment proofs `which` picks move from one Expense to another, onto its added part partId (absent: its first). */
+function proofsMoved(from: ExpenseState, to: ExpenseState, which: (p: NonNullable<ExpenseState["proofs"]>[number]) => boolean, partId?: string) {
+  const moving = (from.proofs ?? []).filter(which).map(({ partId: _, ...p }) => ({ ...p, ...(partId && { partId }) }));
+  return { [from.id]: { ...from, proofs: (from.proofs ?? []).filter((p) => !which(p)) }, [to.id]: { ...to, proofs: [...(to.proofs ?? []), ...moving] } };
+}
 /** A Claim and every Bill on it take this status. */
 function claimMoved(slice: Slice, claimId: string, status: ClaimStatus): Slice {
   const claims = { ...slice.claims, [claimId]: { ...slice.claims![claimId]!, status } };
