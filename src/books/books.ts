@@ -1,6 +1,6 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
@@ -26,6 +26,7 @@ import {
   type ClaimState,
   type ClaimStatus,
   claimView,
+  linesDigest,
   closeChoices,
   type CloseExpense,
   type Duplicate,
@@ -153,8 +154,9 @@ const conflict: Rejected = { ok: false, reason: "idempotency_conflict" };
 async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly string[], { everyones = false, withDocuments = false, withDeleted = false } = {}) {
   const wanted = ids.filter(isUuid);
   if (wanted.length === 0) return [];
+  // Each Purpose's name rides along (the claim form prints it; linesDigest hashes it): no extra query.
   const rows = await q
-    .select()
+    .select({ ...getTableColumns(expenses), purposeName: sql<string | null>`(select ${purposes.name} from ${purposes} where ${purposes.id} = ${expenses.purposeId})` })
     .from(expenses)
     .where(and(inArray(expenses.id, wanted), everyones ? undefined : scope(actor), withDeleted ? undefined : live));
   if (rows.length === 0) return [];
@@ -291,6 +293,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       whatFor: row.whatFor,
       fundId: row.fundId,
       purposeId: row.purposeId,
+      purposeName: row.purposeName,
       paymentMethodId: row.paymentMethodId,
       bills: ownBills,
       refunds: ownRefunds,
@@ -344,6 +347,7 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "RemoveBill":
       return [0, await expenseOf(tx, bills, command.billId)];
     case "DiscardClaim":
+    case "AttachClaimForm":
     case "SubmitClaim":
     case "RecallClaim":
     case "MarkReimbursed":
@@ -820,6 +824,7 @@ const claimStateOf = (row: typeof claims.$inferSelect): ClaimState => ({
   fundId: row.fundId,
   status: row.status as ClaimStatus, // the claims_status check keeps it one of these
   name: row.name,
+  formDigest: row.formDigest,
 });
 
 /**
@@ -1654,6 +1659,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await tx.update(claims).set({ status: "submitted", submittedOn: event.submittedOn, totalPaise: event.total.paise }).where(eq(claims.id, event.claimId));
       // Its Bills' Notices are spent by decide (NoticeAcknowledged), so a recall does not bring them back.
       return;
+    case "ClaimFormAttached":
+      await tx.update(claims).set({ formDigest: event.linesDigest }).where(eq(claims.id, event.claimId));
+      return;
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").
       await tx.update(claims).set({ status: "draft", totalPaise: null }).where(eq(claims.id, event.claimId));
@@ -2332,7 +2340,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
     if (!row) return notFound;
     const loaded = await loadExpenses(db, actor, await expensesOn(db, [id]));
     const state = claimStateOf(row);
-    const view = claimView({ newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } }, id)!;
+    const slice: Slice = { newIds: [], expenses: Object.fromEntries(loaded.map((e) => [e.state.id, e.state])), claims: { [id]: state } };
+    const view = claimView(slice, id)!;
     await auditRead(actor, "claim", row);
     return {
       ok: true as const,
@@ -2343,6 +2352,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
         sum: view.sum,
         // Derived while a draft (D3); as submitted once submitted (claims "Total rounded up").
         total: money(row.totalPaise, row.currency) ?? view.total,
+        /** The lines' digest now (design §6): a form made from these lines is current while formDigest is this. */
+        linesDigest: linesDigest(slice, id)!,
       },
       lines: view.lines.map((line) => {
         const { state: expense, bills: expenseBills, row: paid } = loaded.find((e) => e.state.id === line.expenseId)!;
