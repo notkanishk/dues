@@ -93,6 +93,7 @@ describe("sendAgain (server action)", () => {
     const paid = await createBooks({ db, now: () => new Date(), enqueue: async () => {} }).execute({ claimantId: owner, roles: ["claimant"], via: "session" }, { type: "LogExpense", kind: "shop", amount: { paise: 64_000, currency: "INR" }, paidOn: "2026-12-20", payee: "Dexter's Lab Supplies", whatFor: "Beakers" });
     if (!paid.ok || paid.events[0]?.type !== "ExpenseLogged") throw new Error("expected a payment");
     await db.insert(documents).values({ paperlessId: taken, claimantId: owner, expenseId: paid.events[0].expenseId });
+    expect(await sendAgain(taken, false)).toEqual({ ok: false, reason: "refused", said: `Paperless document #${taken} is already in Dues, so nothing was sent. Nothing for you to do.` }); // the first click, too (verify 28 Dec)
     expect(await sendAgain(taken, true)).toEqual({ ok: true, changes: [`Paperless document #${taken} is already in Dues, so nothing was sent.`, "Nothing for you to do."] });
     expect(sent).toEqual([]);
   });

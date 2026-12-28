@@ -41,7 +41,7 @@ export async function sendAgain(paperlessId: number, confirm: boolean) {
   const books = createBooks({ db, now: () => new Date(), enqueue: async () => {} }); // reads only, as the script's
   const r = await resendIntake(books, await webBoss(), paperlessId, { dryRun: confirm !== true });
   if ("would" in r) return { ok: true as const, changes: [r.message] };
-  if (confirm !== true) return { ok: false as const, reason: "refused" as const, said: r.message };
+  if (confirm !== true) return { ok: false as const, reason: "refused" as const, said: "taken" in r ? `${r.message} ${NOTHING}` : r.message };
   return { ok: true as const, changes: r.sent ? [r.message, SENT_NEXT] : "taken" in r ? [r.message, NOTHING] : [r.message] };
 }
 const SENT_NEXT = "This note goes once Dues adds it; if Dues still can't, it says why here.";
