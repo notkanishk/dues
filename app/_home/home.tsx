@@ -124,9 +124,16 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     return () => window.removeEventListener("focus", f);
   }, [held, sheet, asking, router]);
 
-  /** A plate's held rows close (pointer left it, or the next tap elsewhere); then Home is read again. */
+  // what is open now, read when a tap's close lands (after that tap has done its own work)
+  const open = useRef({ sheet, asking });
+  open.current = { sheet, asking };
+
+  /**
+   * A plate's held rows close (pointer left it, a timer, or the next tap elsewhere); then Home is read again. tap: the
+   * tap does its own work, so focus stays where it put it, and Home is read again only if it opened nothing.
+   */
   const closeHeld = useCallback(
-    (keys: readonly string[]) => {
+    (keys: readonly string[], tap = false) => {
       if (!keys.length) return;
       const ae = document.activeElement;
       const inHeld = !ae || ae === document.body || keys.some((k) => document.querySelector(`[data-row="${CSS.escape(k)}"]`)?.contains(ae));
@@ -141,10 +148,11 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
       const finish = () => {
         setHeld((h) => Object.fromEntries(Object.entries(h).filter(([k]) => !keys.includes(k))));
         setDismissed((d) => new Set([...d, ...keys]));
-        nextFocus();
+        if (tap && (open.current.sheet || open.current.asking)) return;
+        if (!tap) nextFocus();
         router.refresh();
       };
-      if (reduced()) return finish();
+      if (reduced() && !tap) return finish();
       for (const k of keys) document.querySelector(`[data-row="${CSS.escape(k)}"]`)?.classList.add("closing");
       window.setTimeout(finish, 200);
     },
@@ -152,14 +160,17 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
   );
   const heldIn = (prefix: "need" | "done") => Object.keys(held).filter((k) => k.startsWith(`${prefix}|`));
   const leavePlate = (prefix: "need" | "done") => closeHeld(heldIn(prefix));
-  // With no hover (touch), held results stay until the next tap outside them, after that tap has done its own work, so
-  // an Undo never folds away unread (as Everyone, polish Q3, 25 Dec).
+  const touchClose = (k: string, ms: number) => {
+    if (!hoverable()) window.setTimeout(() => closeHeld([k]), ms);
+  };
+  // With no hover (touch), a result with an Undo stays until the next tap outside it, after that tap has done its own
+  // work, so the Undo never folds away unread (as Everyone, polish Q3, 25 Dec); one without closes on its timer.
   useEffect(() => {
     const keys = Object.keys(held);
     if (!keys.length || hoverable()) return;
     const f = (e: MouseEvent) => {
       const row = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-row]")?.dataset.row : undefined;
-      if (!row || !keys.includes(row)) closeHeld(keys);
+      if (!row || !keys.includes(row)) closeHeld(keys, true);
     };
     document.addEventListener("click", f);
     return () => document.removeEventListener("click", f);
@@ -174,7 +185,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
   const holdRow = (row: string, lines: readonly W.Line[], undo: HomeCommand | null, gone = false) => {
     const el = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
     // The preview's block goes as the result lands: with a pointer the result holds the row's own height without it; on
-    // touch the whole height, since the result closes on the next tap elsewhere and nothing should jump before.
+    // touch the whole height, since the result closes itself (a timer, or the next tap elsewhere) and nothing should jump before.
     const also = hoverable() ? el?.querySelector(".also") : null;
     const cut = also ? also.getBoundingClientRect().bottom - also.previousElementSibling!.getBoundingClientRect().bottom : 0;
     setHeld((h) => ({ ...h, [row]: { lines, undo, height: (el?.getBoundingClientRect().height ?? 0) - cut, gone } }));
@@ -207,6 +218,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     if (onDone) return onDone(r);
     holdRow(row, r.lines, r.undo);
     say(W.plainAll(r.lines));
+    if (!r.undo) touchClose(row, 1600);
   };
 
   // focus follows: Go ahead when the block opens; the result row when it lands
@@ -276,6 +288,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
       holdRow(k, [], null, true);
       say(W.MESSAGE_CLEARED);
       (next ?? status.current)?.focus({ preventScroll: true });
+      touchClose(k, 900);
     } catch {
       setBusy(null);
       fail(k);
