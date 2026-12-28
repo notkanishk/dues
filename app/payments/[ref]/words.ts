@@ -305,9 +305,13 @@ export const ASK = {
     /** Home's next step after it: the row "You paid … back for it." with its "Ask … to confirm" button */
     next: (name: string | null) => `Next, on Home, ask ${name ?? "them"} to confirm it.`,
     unmarked: (ref: string | null): Line => [...(ref ? [refPart(ref)] : ["This payment"]), " is no longer you paying them back."],
-    /** UndoMarkAsPayback refused (detail): asked to confirm, or confirmed */
+    /** UndoMarkAsPayback refused (detail): asked to confirm, confirmed, the payment closed, or not marked at all (r3 4) */
     cantUndo: (name: string | null, detail: string | undefined) =>
-      detail === "offered" ? `You asked ${name ?? "them"} to confirm it. Wait for ${name ? `${name}'s` : "their"} answer first.` : detail === "linked" ? `${name ?? "They"} confirmed it, so it stays. ${NOTHING}` : undefined,
+      detail === "offered" ? `You asked ${name ?? "them"} to confirm it. Wait for ${name ? `${name}'s` : "their"} answer first.`
+      : detail === "linked" ? `${name ?? "They"} confirmed it, so it stays. ${NOTHING}`
+      : detail === "closed" ? `This payment is closed, so it stays as you paying them back. ${NOTHING}`
+      : detail === "not_payback" ? `This payment isn't marked as you paying them back. ${NOTHING}`
+      : undefined,
   },
   share: {
     shareOrPick: (): Line => [`${HW.peopleHave(null)} Say how much of it you paid, or ask an admin to choose who claims it.`],

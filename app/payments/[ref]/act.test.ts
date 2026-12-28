@@ -1068,6 +1068,18 @@ describe("r3 2: the name in I paid them back's next step and its Undo refusal is
   }, 30_000);
 });
 
+describe("r3 4: Undo of I paid them back, refused on a payment not marked or closed, says which", () => {
+  it("not marked as a payback; then closed", async () => {
+    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mine] = await sharedInvoice(mickey, dexter);
+    const undo = { type: "UndoMarkAsPayback", expenseId: mine.id };
+    expect(await run(mickey, mine.ref, undo)).toEqual({ ok: false, said: "This payment isn't marked as you paying them back. Nothing for you to do." });
+    ok(await books.execute(mickey, { type: "MarkAsPayback", expenseId: mine.id }));
+    ok(await books.execute(mickey, { type: "CloseExpense", expenseId: mine.id, reason: "written_off", refunds: {}, bills: { [mine.billId]: { choice: "drop" } } }));
+    expect(await run(mickey, mine.ref, undo)).toEqual({ ok: false, said: "This payment is closed, so it stays as you paying them back. Nothing for you to do." });
+  }, 30_000);
+});
+
 describe("r2 3: a way out is always said", () => {
   const askOf = async (actor: Actor, ref: string, billId: string) => {
     const row = (await read(actor, ref))?.rows.find((r) => r.kind === "bill" && r.key === billId);

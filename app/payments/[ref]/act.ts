@@ -112,7 +112,8 @@ export const parsePayCommand = (c: unknown): PayCommand | null => {
 
 const said = (command: PayCommand, ref: string, r: { reason: string; field?: string; detail?: string; keepOther?: true }, e: ExpenseRead, name: string | null): PayResult => {
   if (command.type === "KeepWhich" && r.detail) return { ok: false, said: W.ASK.duplicate.cant(e.bills.some((b) => b.id === (command.keep === command.billId ? command.otherId : command.billId)), r.detail, !!r.keepOther) };
-  if (command.type === "UndoMarkAsPayback") return { ok: false, said: W.ASK.payback.cantUndo(name, r.detail) };
+  // the engine gives no detail for a payment not marked (or closed): the page's read tells which
+  if (command.type === "UndoMarkAsPayback") return { ok: false, said: W.ASK.payback.cantUndo(name, r.detail ?? (SHUT.has(e.status) ? "closed" : !e.payback ? "not_payback" : undefined)) };
   if (command.type === "UndoDeleteExpense" && r.detail === "claimed") return { ok: false, said: W.REFUSED.undoClaimed(ref) };
   if (command.type === "UndoDeleteExpense" && r.detail === "bill_gone") return { ok: false, said: W.REFUSED.undoGone(ref) };
   if (command.type === "UndoDeleteExpense" && r.reason === "blocked_duplicate") return { ok: false, said: W.REFUSED.undoTaken(ref) };
@@ -288,7 +289,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   }
   // Closed, settled and deleted payments are a record: nothing runs on them but the Undo of a Delete.
   // ...and the Undo of a Same bill twice that closed it (the engine says which pair it reopens).
-  if (command.type === "UndoDeleteExpense" ? e.status !== "deleted" : command.type !== "UndoKeepWhich" && SHUT.has(e.status)) return { ok: false };
+  if (command.type === "UndoDeleteExpense" ? e.status !== "deleted" : command.type !== "UndoKeepWhich" && SHUT.has(e.status)) return command.type === "UndoMarkAsPayback" && e.payback ? { ok: false, said: W.ASK.payback.cantUndo(null, "closed") } : { ok: false };
   // Different bills ends the warning for both sides: offered, and taken, only on the person's own pair (r3 1)
   if (command.type === "ResolveDuplicate" && !(await ownPair(books, actor, command))) return { ok: false };
   // Undo runs only after this page's own Delete, and only when that Delete offered it (restores exactly), as stored.
