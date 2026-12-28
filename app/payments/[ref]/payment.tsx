@@ -29,6 +29,8 @@ const send = async (ref: string, command: PayCommand, fingerprint?: string, k?: 
 
 /** Where a step sits: the head, or a bill's row (its id). */
 const HEAD = "head";
+/** A title said before more words: its own stop when it has none ("Same bill twice?" stays as it is). */
+const sentence = (t: string) => (/[.?!]$/.test(t) ? t : `${t}.`);
 type Done = (r: Extract<PayResult, { state: "done" }>) => void;
 type Ask = { readonly at: string; readonly command: PayCommand; readonly title: string; readonly lines: readonly HW.Line[]; readonly fingerprint: string; readonly onDone: Done };
 /** partial: done, but not all of it (Add the bill sent but not made theirs): the warning look. */
@@ -131,7 +133,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
     setAsk(null);
     setRowHeld(null);
     setHeld(h);
-    say(`${h.title}. ${HW.plainAll(h.lines)}`);
+    say(`${sentence(h.title)} ${HW.plainAll(h.lines)}`);
     requestAnimationFrame(() => stat.current?.focus({ preventScroll: true }));
     if (!h.undo && !h.deleted && !h.short && !hoverable()) window.setTimeout(settle, 1600);
   };
@@ -191,7 +193,7 @@ export function Payment({ view, look }: { view: PaymentView; look?: { readonly n
     }
     if (r.state === "preview") {
       setAsk({ at, command, title, lines: r.lines, fingerprint: r.fingerprint, onDone });
-      say(`${title}. ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
+      say(`${sentence(title)} ${HW.ALSO}: ${HW.plainAll(r.lines)}`);
       return;
     }
     delete keys.current[action];

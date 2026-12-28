@@ -193,8 +193,30 @@ describe("Withdraw (28 Dec)", () => {
   it("r2: with a pointer, the result holds the row's own height, not its preview block's (no empty space under Undo)", async () => {
     expect(await laidOut(true)).toBe("110px");
   });
-  it("r2: on touch, the result holds the whole height it replaced (it closes itself; nothing jumps)", async () => {
+  it("r2: on touch, the result holds the whole height it replaced (it closes on the next tap; nothing jumps)", async () => {
     expect(await laidOut(false)).toBe("200px");
+  });
+  it("on touch, a result's Undo stays until the next tap outside it, never on a timer (as Everyone, polish Q3)", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+    answer = preview([["Dexter won't be asked whether you paid them back."]]);
+    const host = await mount(<Home view={homeView(raw([{ ...waitingOn, offered: true } as unknown as Item]))} />);
+    await click(button(host, "Withdraw")!);
+    answer = { ok: true, state: "done", lines: [["You withdrew your question to Dexter."]], undo: { type: "OfferPaybackLink", billId: "b-9" } };
+    await click(button(host, W.GO_AHEAD)!);
+    vi.useFakeTimers();
+    try {
+      await run(async () => void vi.advanceTimersByTime(5000));
+      expect(button(host, W.UNDO)).toBeDefined(); // still there to press
+      await run(async () => void host.querySelector<HTMLElement>(".nr.res")!.click()); // a tap on the result itself keeps it
+      await run(async () => void vi.advanceTimersByTime(500));
+      expect(button(host, W.UNDO)).toBeDefined();
+      await run(async () => void document.body.click());
+      await run(async () => void vi.advanceTimersByTime(500));
+      expect(button(host, W.UNDO)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
 
