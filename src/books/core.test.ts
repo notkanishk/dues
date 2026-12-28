@@ -4618,6 +4618,38 @@ describe("auto-attach Undo and Move", () => {
       const after = (sent.ok ? sent.events : []).reduce(apply, attach(filed()));
       expect(decide(after, { type: "AttachClaimForm", claimId: "c-1", linesDigest: linesDigest(after, "c-1")! } as Command, mickey, now)).toEqual({ ok: false, reason: "invalid_transition" });
     });
+    // Fix round 1 P2: the files the person mailed are the ones sent, not only the form last made.
+    const sendMailed = (s: Slice, formDigest: string) =>
+      decide({ ...s, candidates: undefined, newIds: [] }, { type: "SubmitClaim", claimId: "c-1", submittedOn: "2026-11-25", formDigest }, mickey, now);
+    it("two tabs: A makes and mails form D1, a line changes, B makes D2; A's send with D1 is refused stale_form, B's with D2 goes", () => {
+      const a = attach(filed());
+      const d1 = linesDigest(a, "c-1")!;
+      const changed = run({ ...a, newIds: [] }, { type: "CorrectExpense", expenseId: "e-1", whatFor: "Flux" } as Command).after;
+      const b = attach(changed);
+      const d2 = linesDigest(b, "c-1")!;
+      expect(sendMailed(b, d1)).toEqual({ ok: false, reason: "stale_form" });
+      expect(sendMailed(b, d2).ok).toBe(true);
+      expect(submit(b).ok).toBe(true); // no fingerprint sent: the stored form alone decides, as before
+    });
+    it("a fingerprint of the lines now but no form attached for it: refused stale_form", () => {
+      const s = filed();
+      expect(sendMailed(s, linesDigest(s, "c-1")!)).toEqual({ ok: false, reason: "stale_form" });
+    });
+    // Fix round 1 P3: the digest covers each bill's file and the Purpose's name the form prints.
+    const onLine = (s: Slice, bill: Partial<BillState>, expense: Partial<ExpenseState> = {}): Slice => {
+      const e = s.expenses["e-1"]!;
+      return { ...s, expenses: { ...s.expenses, "e-1": { ...e, ...expense, bills: e.bills.map((b) => (b.id === "n-1" ? { ...b, ...bill } : b)) } } };
+    };
+    it("a bill's file chosen anew after the files were made (another document, or a newer file of it): refused stale_form", () => {
+      const made = attach(onLine(filed(), { paperlessId: 41, checksum: "a".repeat(64) }));
+      expect(submit(onLine(made, { paperlessId: 42 }))).toEqual({ ok: false, reason: "stale_form" });
+      expect(submit(onLine(made, { checksum: "b".repeat(64) }))).toEqual({ ok: false, reason: "stale_form" });
+    });
+    it("the Purpose is hashed by the name the form prints: renamed refuses, another of the same name does not", () => {
+      const made = attach(onLine(filed(), {}, { purposeId: "p-1", purposeName: "Robotics" }));
+      expect(submit(onLine(made, {}, { purposeName: "Robotics club" }))).toEqual({ ok: false, reason: "stale_form" });
+      expect(submit(onLine(made, {}, { purposeId: "p-2", purposeName: "Robotics" })).ok).toBe(true);
+    });
   });
   // Fix round 1 P2 (owner: automatic changes shown before confirm and in the result): a Bill moved into an Order cuts its
   // leftover No bill; the preview (decide) and the result list that cut, the line and its new amount.

@@ -188,6 +188,9 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
   const proofsOf = Map.groupBy(proofRows, (d) => d.expenseId);
   const partsOfRow = Map.groupBy(partRows, (p) => p.expenseId);
   const writtenOffRefunds = new Set(writeOffRows.map((w) => w.refundId));
+  // Each Purpose's name, which the claim form prints (linesDigest hashes it).
+  const purposeIds = [...new Set(rows.flatMap((r) => (r.purposeId ? [r.purposeId] : [])))];
+  const purposeName = new Map(purposeIds.length ? (await q.select({ id: purposes.id, name: purposes.name }).from(purposes).where(inArray(purposes.id, purposeIds))).map((p) => [p.id, p.name]) : []);
   return rows.map((row) => {
     // Each Bill carries its database-issued reference with its state, so reads never pair two arrays by position.
     const ownBills: (BillState & { reference: string; cancelReason: string | null; description: string | null })[] = (billsOf.get(row.id) ?? [])
@@ -287,6 +290,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       whatFor: row.whatFor,
       fundId: row.fundId,
       purposeId: row.purposeId,
+      purposeName: row.purposeId ? (purposeName.get(row.purposeId) ?? null) : null,
       paymentMethodId: row.paymentMethodId,
       bills: ownBills,
       refunds: ownRefunds,

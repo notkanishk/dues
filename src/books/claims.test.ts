@@ -896,6 +896,33 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(ok(await books.execute(mickey, send)).events.map((e) => e.type)).toContain("ClaimSubmitted");
   });
 
+  it("stale_form, fix round 1: two tabs' files, and a line moved to another Purpose, refuse the files mailed; the files of the lines now send", async () => {
+    const mickey = claimant();
+    const purposeOf = async (name: string) => {
+      const event = ok(await books.execute(mickey, { type: "CreatePurpose", name, fundId: MAKERSPACE_ID })).events[0];
+      if (event?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
+      return event.purposeId;
+    };
+    const [robotics, oweek] = [await purposeOf("Robotics club"), await purposeOf("O-week")];
+    const [a, b] = [await entry(mickey, 50000), await entry(mickey, 30000)];
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, purposeId: robotics }));
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
+    await named(claimId);
+    const make = async () => {
+      const read = await books.claimForPackage(mickey, claimId);
+      if (!read.ok) throw new Error("expected the Claim");
+      ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: read.claim.linesDigest }));
+      return read.claim.linesDigest;
+    };
+    const send = (formDigest: string) => ({ type: "SubmitClaim", claimId, submittedOn: "2026-11-25", formDigest }) as const;
+    const d1 = await make(); // tab A mails these
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, purposeId: oweek })); // the form's heading changes
+    await refusedLeavesNoTrace(mickey, send(d1), { ok: false, reason: "stale_form" });
+    const d2 = await make(); // tab B
+    await refusedLeavesNoTrace(mickey, send(d1), { ok: false, reason: "stale_form" });
+    expect(ok(await books.execute(mickey, send(d2))).events.map((e) => e.type)).toContain("ClaimSubmitted");
+  });
+
   it("Recall: name kept, documents back to reimb:ready, Bills can be added; resubmitted, submitted-on is the latest; listed before confirming (D1)", async () => {
     const mickey = claimant();
     const a = await entry(mickey, 6000);

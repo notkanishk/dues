@@ -360,7 +360,16 @@ export type DiscardClaim = { readonly type: "DiscardClaim"; readonly claimId: st
  * "Sent it?" yes (claims "Submitting a Claim"): a named draft Claim becomes submitted on this date, its total stored and
  * its name frozen. Unnamed (its package never built, claims "Claim naming") it is refused: the question follows the package.
  */
-export type SubmitClaim = { readonly type: "SubmitClaim"; readonly claimId: string; readonly submittedOn: string };
+export type SubmitClaim = {
+  readonly type: "SubmitClaim";
+  readonly claimId: string;
+  readonly submittedOn: string;
+  /**
+   * The `linesDigest` of the files the person mailed (design §6): refused `stale_form` unless it is both the form attached
+   * and the lines now, so files made in another tab before a change are never sent as these. Absent: the form attached alone decides.
+   */
+  readonly formDigest?: string;
+};
 /**
  * The form made for a draft Claim (design §6): the digest of the lines it was built from (`linesDigest`), stored so
  * SubmitClaim refuses `stale_form` once the lines no longer give it. A digest of other lines than the Claim's now is refused
@@ -1257,6 +1266,8 @@ export type ExpenseState = {
   whatFor: string | null;
   fundId: string;
   purposeId: string | null;
+  /** Its Purpose's name, which the claim form prints (linesDigest); absent or null: none, or not loaded. */
+  purposeName?: string | null;
   paymentMethodId: string | null;
   bills: BillState[];
   refunds: RefundState[];
@@ -2950,7 +2961,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!onIt.length) return reject("invalid_transition");
       // The form mailed shows the lines it was made from (design §6): any change since, by any path, sends it again first.
       // ponytail: a Claim with no form attached is not refused (no form to be stale); the claim page always attaches one.
-      if (claim.formDigest && claim.formDigest !== linesDigest(slice, claim.id)) return reject("stale_form");
+      const now = linesDigest(slice, claim.id);
+      if (command.formDigest !== undefined && (command.formDigest !== claim.formDigest || command.formDigest !== now)) return reject("stale_form");
+      if (claim.formDigest && claim.formDigest !== now) return reject("stale_form");
       // A newer file not chosen on is never sent in its place, nor the first without the choice (owner P13): a recall brings one back.
       const newer = onIt.flatMap((e) => e.bills.filter((b) => b.claimId === claim.id && newerWaiting(b)).map((b) => b.id));
       if (newer.length) return { ok: false, reason: "invalid_transition", detail: "newer_file", billIds: newer };
@@ -3740,8 +3753,9 @@ export function claimView(slice: Slice, claimId: string) {
 }
 
 /**
- * SHA-256 of a Claim's lines as its form prints them (design §6; claims "Claim form"): each line's amount and remark, and
- * the Bill's and Payment's fields the form and file names read, in claimView's order. The one rule for "this form is these
+ * SHA-256 of a Claim's lines as its form and files carry them (design §6; claims "Claim form"): each line's amount and
+ * remark, the Bill's and Payment's fields the form and file names read (the Purpose by its name), and the Bill's file (its
+ * Paperless id and checksum), in claimView's order. The one rule for "this form is these
  * lines": the package build returns it (claimForPackage), AttachClaimForm stores it, SubmitClaim compares it (stale_form).
  * Null when the Claim is not in the slice.
  */
@@ -3751,7 +3765,10 @@ export function linesDigest(slice: Slice, claimId: string) {
   const lines = view.lines.map(({ billId, expenseId, amount, remark }) => {
     const e = slice.expenses[expenseId]!;
     const b = e.bills.find((x) => x.id === billId)!;
-    return [billId, amount.paise, remark, b.kind, b.description ?? null, b.billNo, b.billDate, b.vendor ?? null, e.whatFor ?? null, e.purposeId ?? null, e.paidOn, e.vendor ?? null, e.payee ?? null, e.payback === true];
+    // The bill's file is its document and that document's version (a newer file keeps the Paperless id); the Purpose by the
+    // name the form prints.
+    const file = [b.paperlessId, b.checksum ?? null];
+    return [billId, amount.paise, remark, b.kind, b.description ?? null, b.billNo, b.billDate, b.vendor ?? null, e.whatFor ?? null, e.purposeName ?? null, e.paidOn, e.vendor ?? null, e.payee ?? null, e.payback === true, file];
   });
   return createHash("sha256").update(JSON.stringify(lines)).digest("hex");
 }
@@ -4637,7 +4654,8 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "ExpenseCorrected": {
       const expense = slice.expenses[event.expenseId]!;
-      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
+      // a Purpose changed here has no name loaded: its lines' digest then differs from any form made before (stale_form)
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes), ...(event.changes.purposeId && { purposeName: null }) } } };
     }
     case "MarkedAsPayback":
     case "PaybackMarkUndone":

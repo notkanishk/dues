@@ -468,6 +468,10 @@ The system SHALL move a draft Claim to submitted when the Claimant marks it subm
 - **WHEN** a draft Claim's form was made (its lines' digest attached with it) and a line changed since by any path, as a ₹870.00 line claimed without a bill lowered automatically when an invoice was read again
 - **THEN** it is not submitted, refused "stale_form", and nothing changes; once the form is made again from the lines as they are, it is submitted
 
+#### Scenario: The files mailed are the files sent
+- **WHEN** one tab made and mailed the files, a line changed, and another tab made the files again, and the first tab says it sent its files
+- **THEN** it is not submitted, refused "stale_form" (its files are not the form made last), and nothing changes; the second tab's files send it. A line's file chosen anew (another document, or a newer file of it) or its Purpose's name changing counts as a line changed
+
 #### Scenario: Not ready to file when it would claim twice
 - **WHEN** ₹3,000.00 and ₹2,000.00 claimed without a bill of a ₹5,000.00 Order are on a sent Claim and the ₹2,000.00 invoice arrives
 - **THEN** that invoice's Bill is not ready to file, with the reason "over_payment" naming it and its Expense, so it never reaches a Draft, and the Draft's other lines still file

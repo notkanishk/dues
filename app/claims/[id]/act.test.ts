@@ -339,6 +339,19 @@ describe("Yes, I sent it", () => {
     expect(await statusOf(mickey, id)).toBe("draft");
   });
 
+  it("two tabs (fix round 1): A mails files D1, a bill comes off, B makes D2; A's Yes, I sent it is refused in plain words, B's sends", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id, made: d1 } = await named(mickey, a.billId, b.billId);
+    ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
+    const read = await books.claimForPackage(mickey, id);
+    if (!read.ok) throw new Error("expected the claim");
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest })); // tab B
+    expect(await run2(mickey, id, send(id), d1)).toEqual({ ok: false, said: W.SEND_REFUSED.changed });
+    expect(await statusOf(mickey, id)).toBe("draft");
+    expect(await run2(mickey, id, send(id), read.claim.linesDigest)).toMatchObject({ ok: true, state: "done" });
+  });
+
   it("a bill on the claim that is to check is refused, naming it, with where it is checked", async () => {
     const mickey = await person("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
