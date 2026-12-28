@@ -6,6 +6,7 @@
 .set { --rx: 16px; }
 .set .ttl { padding: 0 20px; margin-top: 12px; font-size: 24px; }
 .set .hdr .tbtn { height: 44px; margin-right: calc(var(--rx) + 1px); } /* on the h2 baseline, its right edge on the rows' buttons' (inside the plate's 1px border), 44 to touch */
+.set .tbtn[aria-disabled="true"] { color: var(--ink-3); cursor: default; } /* waits (unsaved edits, or busy): quiet, still focusable */
 .set .region > .lede { margin: -6px 0 12px; text-wrap: balance; }
 
 /* You: labels on one shared column, so every value starts on one line */

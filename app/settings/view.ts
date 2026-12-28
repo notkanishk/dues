@@ -111,11 +111,12 @@ function after(c: Choices, events: readonly Ev[]): Choices {
   return { funds, trips };
 }
 
-/** The methods after the events: a rename takes its new label, a stopped one goes. */
+/** The methods after the events: a new one joins, a rename takes its new label, a stopped one goes. */
 const methodsAfter = (rows: SettingsView["methods"]["rows"], events: readonly Ev[]) =>
   events.reduce(
     (ms, e) =>
-      e.type === "PaymentMethodArchived" ? ms.filter((m) => m.id !== e.paymentMethodId)
+      e.type === "PaymentMethodCreated" ? [...ms, { id: e.paymentMethodId as string, label: e.label as string }]
+      : e.type === "PaymentMethodArchived" ? ms.filter((m) => m.id !== e.paymentMethodId)
       : e.type === "PaymentMethodEdited" ? ms.map((m) => (m.id === e.paymentMethodId ? { ...m, label: (e.changes as { label?: { to: string } }).label?.to ?? m.label } : m))
       : ms,
     rows,
