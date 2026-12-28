@@ -121,6 +121,23 @@ describe("a two-way answer", () => {
   });
 });
 
+describe("Withdraw (28 Dec)", () => {
+  it("a quiet text button on the payer's waiting row; it shows This also happens, and Go ahead runs it with that fingerprint", async () => {
+    const mine = { ...waitingOn, offered: true } as unknown as Item;
+    answer = preview([["Dexter is no longer asked whether you paid them back."]]);
+    const host = await mount(<Home view={homeView(raw([mine]))} />);
+    const w = button(host, "Withdraw")!;
+    expect(w.className).toBe("tbtn");
+    await click(w);
+    expect(calls[0]!.command).toEqual({ type: "WithdrawPaybackOffer", billId: "b-9" });
+    expect(host.textContent).toContain("Dexter is no longer asked whether you paid them back.");
+    answer = { ok: true, state: "done", lines: [["You withdrew your question to Dexter."], ["Nothing for you to do."]], undo: { type: "OfferPaybackLink", billId: "b-9" } };
+    await click(button(host, W.GO_AHEAD)!);
+    expect(calls[1]!.fingerprint).toBe("fp-1");
+    expect(button(host, W.UNDO)).toBeDefined();
+  });
+});
+
 describe("the + Payment sheet", () => {
   const sheet = (onClose: (l?: readonly W.Line[]) => void = () => {}, view = homeView(raw())) => mount(<PaymentSheet mode="pay" s={view.sheet} opener={null} onClose={onClose} />);
   const type = (input: HTMLInputElement, value: string) =>

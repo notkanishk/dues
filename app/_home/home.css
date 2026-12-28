@@ -216,6 +216,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .acts { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .home .acts .btn { height: 36px; padding: 0 16px; }
 .home .acts .tbtn { height: 36px; padding: 0 6px; }
+.home .acts > .tbtn:first-child { margin-left: -6px; } /* a lone text button (Withdraw, a result's Undo) starts on the text column */
 .home .also { position: relative; z-index: 1; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .home .also li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
 .home .dn .acts { gap: 0 4px; }

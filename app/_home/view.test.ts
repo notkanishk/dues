@@ -127,6 +127,14 @@ describe("Needs you", () => {
     });
   });
 
+  it("Withdraw (28 Dec): only on the payer's own unanswered offer, a quiet button; never on the asked side, nor on a row waiting for the other's offer", () => {
+    const mine = it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-8", heldBy: "Dexter", next: "waiting", offered: true });
+    const rows = Object.fromEntries(homeView(raw([mine, waitingOn, payback])).needs.map((r) => [r.key, r.answers]));
+    expect(rows["link_as_payback:b-8"]).toEqual([{ label: "Withdraw", command: { type: "WithdrawPaybackOffer", billId: "b-8" }, quiet: true }]);
+    expect(rows["link_as_payback:b-9"]).toEqual([]);
+    expect(rows["paid_you_back:b-1"]!.map((a) => a.label)).not.toContain("Withdraw");
+  });
+
   it("8: no Check N bills row when nothing is to check (bill review now reads real bills)", () => {
     expect(JSON.stringify(homeView(raw([payback, mismatch])))).not.toMatch(/Check \d+ bills?/);
   });

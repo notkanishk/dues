@@ -24,6 +24,9 @@ function tokens(s: string, scope: string) {
 }
 
 describe("home.css", () => {
+  it("a lone text button in a row's actions (Withdraw, Undo) starts on the text column: its padding pulled back", () => {
+    expect(block(css, css.indexOf(".home .acts > .tbtn:first-child {"))).toMatch(/margin-left: -6px;/);
+  });
   it("every token shared with login.css has the same value, in both themes", () => {
     const mine = tokens(css, ".home");
     const theirs = tokens(login, ".login");

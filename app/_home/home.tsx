@@ -618,7 +618,7 @@ function NeedItem(p: {
               <button
                 key={i}
                 type="button"
-                className={`btn out sm${row.answers.length > 1 ? " two" : ""}`}
+                className={a.quiet ? "tbtn" : `btn out sm${row.answers.length > 1 ? " two" : ""}`}
                 data-answer={i}
                 aria-pressed={row.answers.length > 1 ? p.asking?.answer === i : undefined}
                 aria-disabled={p.busy || undefined}
