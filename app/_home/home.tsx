@@ -124,7 +124,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     return () => window.removeEventListener("focus", f);
   }, [held, sheet, asking, router]);
 
-  /** A plate's held rows close (pointer left it, or 1.6 s after a touch or key answer); then Home is read again. */
+  /** A plate's held rows close (pointer left it, or the next tap elsewhere); then Home is read again. */
   const closeHeld = useCallback(
     (keys: readonly string[]) => {
       if (!keys.length) return;
@@ -152,9 +152,18 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
   );
   const heldIn = (prefix: "need" | "done") => Object.keys(held).filter((k) => k.startsWith(`${prefix}|`));
   const leavePlate = (prefix: "need" | "done") => closeHeld(heldIn(prefix));
-  const touchClose = (k: string, ms: number) => {
-    if (!hoverable()) window.setTimeout(() => closeHeld([k]), ms);
-  };
+  // With no hover (touch), held results stay until the next tap outside them, after that tap has done its own work, so
+  // an Undo never folds away unread (as Everyone, polish Q3, 25 Dec).
+  useEffect(() => {
+    const keys = Object.keys(held);
+    if (!keys.length || hoverable()) return;
+    const f = (e: MouseEvent) => {
+      const row = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-row]")?.dataset.row : undefined;
+      if (!row || !keys.includes(row)) closeHeld(keys);
+    };
+    document.addEventListener("click", f);
+    return () => document.removeEventListener("click", f);
+  }, [held, closeHeld]);
 
   /** said: the engine's refusal in words, where there are any; else the failure words. */
   const fail = (row: string, said?: string) => {
@@ -165,7 +174,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
   const holdRow = (row: string, lines: readonly W.Line[], undo: HomeCommand | null, gone = false) => {
     const el = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(row)}"]`);
     // The preview's block goes as the result lands: with a pointer the result holds the row's own height without it; on
-    // touch the whole height, since the result closes itself (touchClose) and nothing should jump before.
+    // touch the whole height, since the result closes on the next tap elsewhere and nothing should jump before.
     const also = hoverable() ? el?.querySelector(".also") : null;
     const cut = also ? also.getBoundingClientRect().bottom - also.previousElementSibling!.getBoundingClientRect().bottom : 0;
     setHeld((h) => ({ ...h, [row]: { lines, undo, height: (el?.getBoundingClientRect().height ?? 0) - cut, gone } }));
@@ -198,7 +207,6 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     if (onDone) return onDone(r);
     holdRow(row, r.lines, r.undo);
     say(W.plainAll(r.lines));
-    touchClose(row, 1600);
   };
 
   // focus follows: Go ahead when the block opens; the result row when it lands
@@ -268,7 +276,6 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
       holdRow(k, [], null, true);
       say(W.MESSAGE_CLEARED);
       (next ?? status.current)?.focus({ preventScroll: true });
-      touchClose(k, 900);
     } catch {
       setBusy(null);
       fail(k);
