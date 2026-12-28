@@ -310,6 +310,7 @@ export const ASK = {
       detail === "offered" ? `You asked ${name ?? "them"} to confirm it. Wait for ${name ? `${name}'s` : "their"} answer first.`
       : detail === "linked" ? `${name ?? "They"} confirmed it, so it stays. ${NOTHING}`
       : detail === "closed" ? `This payment is closed, so it stays as you paying them back. ${NOTHING}`
+      : detail === "claimed" ? `A bill on it is on a claim you've sent, so it stays as you paying them back. ${NOTHING}`
       : detail === "not_payback" ? `This payment isn't marked as you paying them back. ${NOTHING}`
       : undefined,
   },

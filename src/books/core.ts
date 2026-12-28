@@ -2884,8 +2884,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "UndoMarkAsPayback": {
       const expense = own(slice.expenses, command.expenseId);
       if (!expense) return reject("not_found");
+      // ponytail: a payment logged as a payback from the start (ExpenseLogged.payback) reads the same as one MarkAsPayback
+      // marked, so this Undo takes both; no screen logs a payback today. A marked-by field if one ever does.
       if (!expense.payback || expense.closedReason) return reject("invalid_transition");
       if (expense.bills.some((b) => b.paybackOffered)) return { ...reject("invalid_transition"), detail: "offered" };
+      // A sent line never changes: the claim pack names the person paid back (r3 5).
+      const sent = expense.bills.filter(locked);
+      if (sent.length) return { ok: false, reason: "locked", detail: "claimed", billIds: sent.map((b) => b.id) };
       if (expense.bills.some((b) => (slice.peers?.[b.id] ?? []).some((p) => p.merged))) return { ...reject("invalid_transition"), detail: "linked" };
       return ok([{ type: "PaybackMarkUndone", expenseId: expense.id }]);
     }
