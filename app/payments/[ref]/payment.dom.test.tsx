@@ -12,11 +12,19 @@ import { footLinks } from "@/test/foot";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const calls: { command: Record<string, unknown>; fingerprint?: string; key?: string }[] = [];
 const queue: PayResult[] = [];
+/** Move to another payment's one read (owner H2): what it returns, and each time it is asked. */
+const reads: string[] = [];
+const pick = (id: string, ref: string, rupees: number, paidOn: string) => ({ id, ref, amount: { paise: rupees * 100, currency: "INR" as const }, payee: "Duckburg Hardware", whatFor: "Hinges", paidOn });
+let targets: { waiting: ReturnType<typeof pick>[]; open: ReturnType<typeof pick>[] } | null = { waiting: [pick("e-7", "E-7", 900, "2026-12-20"), pick("e-5", "E-5", 400, "2026-12-10")], open: [pick("e-6", "E-6", 250, "2026-12-15")] };
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 vi.mock("./actions", () => ({
   act: async (_ref: string, command: Record<string, unknown>, fingerprint?: string, key?: string) => {
     calls.push({ command, fingerprint, key });
     return queue.shift() ?? { ok: false };
+  },
+  moveTargets: async (ref: string) => {
+    reads.push(ref);
+    return targets;
   },
 }));
 // happy-dom has no dialog methods
@@ -63,6 +71,7 @@ const type = (input: HTMLInputElement, value: string) =>
 beforeEach(() => {
   calls.length = 0;
   queue.length = 0;
+  reads.length = 0;
 });
 
 describe("a finished payment", () => {
@@ -221,7 +230,7 @@ describe("a bill's More", () => {
     await click(more);
     expect(more.getAttribute("aria-expanded")).toBe("true");
     expect(row(host, "b-1").querySelector(".bm")).toBe(more);
-    expect([...row(host, "b-1").querySelectorAll(".bslot .ml .tbtn")].map((b) => b.textContent)).toEqual(["Item returned", "Refund coming", "Make it its own payment"]);
+    expect([...row(host, "b-1").querySelectorAll(".bslot .ml .tbtn")].map((b) => b.textContent)).toEqual(["Item returned", "Refund coming", "Move to another payment", "Make it its own payment"]);
     expect([...row(host, "b-2").querySelectorAll(".bslot .tbtn")].length).toBe(0);
     more.focus();
     await key("Escape");
@@ -230,6 +239,64 @@ describe("a bill's More", () => {
     await run(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
     expect(document.activeElement).toBe(more);
     expect(calls).toEqual([]);
+  });
+
+  it("Move to another payment (owner H2): read once on open, the payments waiting for a bill first, the rest after one more click; never more reads", async () => {
+    const host = await mount(<Payment view={order()} />);
+    await click(row(host, "b-1").querySelector(".bm")!);
+    await click(button(row(host, "b-1"), "Move to another payment"));
+    const slot = row(host, "b-1").querySelector(".bslot")!;
+    expect(slot.querySelector(".q")!.textContent).toBe("Which payment is it for?");
+    expect(reads).toEqual(["E-213"]);
+    const rows = () => [...slot.querySelectorAll(".mvl button")].map((b) => [...b.children].map((c) => c.textContent));
+    expect(rows()).toEqual([
+      ["E-7 · Duckburg Hardware", "₹900.00", "Hinges · Paid 20 Dec"],
+      ["E-5 · Duckburg Hardware", "₹400.00", "Hinges · Paid 10 Dec"],
+    ]);
+    expect(document.activeElement?.textContent).toContain("E-7");
+    // the extra click: every other open payment, focus on the first of them
+    await click(button(slot, "Show all open payments"));
+    expect(button(slot, "Show all open payments")).toBeUndefined();
+    expect(rows().map((r) => r[0])).toEqual(["E-7 · Duckburg Hardware", "E-5 · Duckburg Hardware", "E-6 · Duckburg Hardware"]);
+    expect(document.activeElement?.textContent).toContain("E-6");
+    expect(reads).toEqual(["E-213"]);
+    expect(calls).toEqual([]);
+  });
+
+  it("Move to another payment: a pick is previewed in the row, Go ahead moves it, the head says Bill moved with Undo, and Undo moves it back", async () => {
+    const host = await mount(<Payment view={order()} />);
+    await click(row(host, "b-1").querySelector(".bm")!);
+    await click(button(row(host, "b-1"), "Move to another payment"));
+    queue.push({ ok: true, state: "preview", lines: [["B-431 moves to E-7."], ["E-213 keeps the ₹4,870.00 you paid, now with no bill."]], fingerprint: "fp-m" });
+    await click([...row(host, "b-1").querySelectorAll<HTMLButtonElement>(".mvl button")][0]);
+    expect(calls[0]).toMatchObject({ command: { type: "MoveBill", billId: "b-1", toExpenseId: "e-7" }, fingerprint: undefined });
+    expect(row(host, "b-1").querySelector(".bslot")!.textContent).toContain("This also happens");
+    queue.push({ ok: true, state: "done", lines: [["B-431 moved to E-7."], ["E-213 kept the ₹4,870.00 you paid, now with no bill."], ["Add a bill."]], undo: { type: "MoveBill", billId: "b-1", toExpenseId: "e-1" } });
+    await click(button(host, "Go ahead"));
+    expect(calls.at(-1)).toMatchObject({ command: { type: "MoveBill", toExpenseId: "e-7" }, fingerprint: "fp-m" });
+    const stat = host.querySelector("#stat")!;
+    expect(stat.querySelector(".hd")!.textContent).toBe("Bill moved");
+    expect([...stat.querySelectorAll(".sen")].map((p) => p.textContent)).toEqual(["B-431 moved to E-7.", "E-213 kept the ₹4,870.00 you paid, now with no bill.", "Add a bill."]);
+    expect(host.querySelector(".sr[role=status]")!.textContent).toBe("Bill moved. B-431 moved to E-7. E-213 kept the ₹4,870.00 you paid, now with no bill. Add a bill.");
+    queue.push({ ok: true, state: "done", lines: [["Undone. B-431 moved to E-213."]], undo: null });
+    await click(button(stat, "Undo"));
+    expect(calls.at(-1)).toMatchObject({ command: { type: "MoveBill", billId: "b-1", toExpenseId: "e-1" } });
+  });
+
+  it("Move to another payment: a refusal is said under the list, which stays to pick another; none waiting says so, with the extra click", async () => {
+    const was = targets;
+    targets = { waiting: [], open: [pick("e-6", "E-6", 250, "2026-12-15")] };
+    const host = await mount(<Payment view={order()} />);
+    await click(row(host, "b-1").querySelector(".bm")!);
+    await click(button(row(host, "b-1"), "Move to another payment"));
+    const slot = row(host, "b-1").querySelector(".bslot")!;
+    expect(slot.textContent).toContain("None of your other payments is waiting for a bill.");
+    await click(button(slot, "Show all open payments"));
+    queue.push({ ok: false, said: "That payment can't take this bill now. Pick another one." });
+    await click(slot.querySelector(".mvl button")!);
+    expect(slot.querySelector(".err")!.textContent).toContain("That payment can't take this bill now. Pick another one.");
+    expect(slot.querySelectorAll(".mvl button").length).toBe(1);
+    targets = was;
   });
 
   it("no More on a bill the engine takes nothing for, nor on a finished payment", async () => {
