@@ -315,9 +315,6 @@ export const bills = pgTable(
     // The Expense a Move (MoveAttach) took this Bill's document off: the duplicate guard warns it against that Expense's
     // leftover No bill (Claim without a bill), one purchase perhaps claimed twice. Null: not moved there by a Move.
     movedOff: uuid("moved_off").references((): AnyPgColumn => expenses.id),
-    // Unused since owner Q6 (14 Dec 2026): a Move over the Payment no longer blocks filing, so nothing reads or writes it.
-    // ponytail: column left in place (expand/contract); drop it in a follow-up migration once this build is on prod.
-    landedByMove: boolean("landed_by_move").notNull().default(false),
     // "I paid only part of this bill" (owner N18): the part its Claimant paid and claims; null: all of it. Every holder's
     // share together is never more than the bill (the duplicate guard), and bills_on_claim_number leaves out a share below
     // the bill (migration 0046).
@@ -704,6 +701,9 @@ export const claims = pgTable(
     totalPaise: bigint("total_paise", { mode: "number" }), // Σ lines rounded up, as submitted
     reimbursedOn: date("reimbursed_on"),
     receivedPaise: bigint("received_paise", { mode: "number" }),
+    // The linesDigest of the form last attached (AttachClaimForm, design §6): SubmitClaim refuses stale_form when the
+    // lines no longer give it. Null: no form attached.
+    formDigest: text("form_digest"),
     currency: currency(),
     createdAt: createdAt(),
   },

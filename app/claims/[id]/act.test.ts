@@ -8,7 +8,7 @@ import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims, expenses } from "@/src/db/schema";
 import { changesBeyond } from "@/app/_home/act";
 import { claimAct, prepareClaim, saveDetails, wordOn } from "./act";
-import { currentDigest, ownClaim, readClaimPage } from "./load";
+import { ownClaim, readClaimPage } from "./load";
 import * as W from "./words";
 
 // One claim's page against a real Postgres (claim spec 23 Dec, part 1; the money checklist: own only, same money once,
@@ -290,11 +290,14 @@ const run2 = async (actor: Actor, id: string, command: unknown, made: string | n
   if (!p.ok || p.state !== "preview") return p;
   return act2(actor, id, command, made, p.fingerprint, key);
 };
-/** A claim with its files made: named, and the digest the page holds for them. */
+/** A claim with its files made, as Make the files leaves it: named, its form attached, and the digest the page holds. */
 const named = async (actor: Actor, ...billIds: string[]) => {
   const id = await draft(actor, ...billIds);
   ok(await books.execute(actor, { type: "NameClaim", claimId: id }));
-  return { id, made: (await currentDigest(books, actor, id))! };
+  const read = await books.claimForPackage(actor, id);
+  if (!read.ok) throw new Error("expected the claim");
+  ok(await books.execute(actor, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest }));
+  return { id, made: read.claim.linesDigest };
 };
 const send = (id: string, on = TODAY) => ({ type: "SubmitClaim", claimId: id, submittedOn: on });
 const money = (id: string, paise: number, on = TODAY) => ({ type: "MarkReimbursed", claimId: id, reimbursedOn: on, amount: ps(paise) });
@@ -334,6 +337,19 @@ describe("Yes, I sent it", () => {
     ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
     expect(await run2(mickey, id, send(id), made)).toEqual({ ok: false, said: "The bills changed since the files were made. Make the files again, then send them." });
     expect(await statusOf(mickey, id)).toBe("draft");
+  });
+
+  it("two tabs (fix round 1): A mails files D1, a bill comes off, B makes D2; A's Yes, I sent it is refused in plain words, B's sends", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey), await billed(mickey)];
+    const { id, made: d1 } = await named(mickey, a.billId, b.billId);
+    ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
+    const read = await books.claimForPackage(mickey, id);
+    if (!read.ok) throw new Error("expected the claim");
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest })); // tab B
+    expect(await run2(mickey, id, send(id), d1)).toEqual({ ok: false, said: W.SEND_REFUSED.changed });
+    expect(await statusOf(mickey, id)).toBe("draft");
+    expect(await run2(mickey, id, send(id), read.claim.linesDigest)).toMatchObject({ ok: true, state: "done" });
   });
 
   it("a bill on the claim that is to check is refused, naming it, with where it is checked", async () => {
@@ -608,7 +624,6 @@ describe("part 2, own only (an admin's too)", () => {
     const looks = async () => (await db.select().from(auditLog).where(and(eq(auditLog.actorId, minnie.claimantId), eq(auditLog.event, "Read")))).length;
     expect(await read(minnie, id)).toBeNull();
     expect(await ownClaim(books, minnie, id)).toBeNull();
-    expect(await currentDigest(books, minnie, id)).toBeNull();
     expect(await looks()).toBe(0);
   });
 });

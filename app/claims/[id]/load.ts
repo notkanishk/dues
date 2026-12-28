@@ -1,5 +1,4 @@
 import { readExpenses } from "@/app/_home/act";
-import { linesDigest, packageLines } from "@/src/claim-package/claim-package";
 import type { Books } from "@/app/_home/view";
 import { type Actor, DEFAULT_TIME_ZONE, todayIn } from "@/src/books/core";
 import { type ClaimView, claimView, type ProfileFields } from "./view";
@@ -32,22 +31,6 @@ export async function ownClaim(books: Pick<Books, "claim">, actor: Actor, id: st
   return read.ok && read.claim.claimantId === actor.claimantId ? read.claim : null;
 }
 
-/** The claim's lines now, digested as the files' build digests them; null when the build would refuse a line. */
-async function digestOf(books: Pick<Books, "purposes">, actor: Actor, c: Parameters<typeof packageLines>[0]) {
-  const purposes = must(await books.purposes(actor)).purposes;
-  try {
-    return linesDigest(packageLines(c, new Map(purposes.map((p) => [p.id, p.name]))));
-  } catch {
-    return null; // a line the build would refuse: no digest, so made files never pass as current
-  }
-}
-/** "Yes, I sent it" checks the files in hand against this, recomputed from the claim as it is now. */
-export async function currentDigest(books: Books, admin: Actor, id: string) {
-  const actor = own(admin);
-  const read = await books.claimForPackage(actor, id);
-  return read.ok && read.claim.claimantId === actor.claimantId ? digestOf(books, actor, read.claim) : null;
-}
-
 /**
  * The person's OWN claim by its id: being prepared (with the fund's other ready bills), sent or finished (its bills only).
  * null: not found, or another's (an admin's look too), which the route answers with the not-found page.
@@ -59,12 +42,11 @@ export async function readClaimPage(books: Books, admin: Actor, id: string, prof
   const c = read.claim;
   const file = c.status === "draft" ? await ownDraft(books, actor, id) : null;
   if (c.status === "draft" && !file) return null;
-  const [expenses, funds, purposes, naming, digest] = await Promise.all([
+  const [expenses, funds, purposes, naming] = await Promise.all([
     readExpenses(books, actor, [...c.lines.map((l) => l.expenseId), ...(file?.bills ?? []).map((b) => b.expenseId)]),
     books.funds(actor).then((r) => must(r).funds),
     books.purposes(actor).then((r) => must(r).purposes),
     file ? books.preview(actor, { type: "NameClaim", claimId: id }) : null,
-    digestOf(books, actor, c),
   ]);
   const named = naming?.ok ? naming.events.find((e) => e.type === "ClaimNamed") : undefined;
   return claimView({
@@ -79,7 +61,7 @@ export async function readClaimPage(books: Books, admin: Actor, id: string, prof
     file,
     expenses,
     purposes: new Map(purposes.map((p) => [p.id, p.name])),
-    linesDigest: digest,
+    linesDigest: c.linesDigest,
     naming: named?.type === "ClaimNamed" ? { name: named.name, previous: named.previous } : null,
     profile: { fullName: profile.fullName ?? "", employeeCode: profile.employeeCode ?? "", designation: profile.designation ?? "" },
   });

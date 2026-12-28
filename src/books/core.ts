@@ -1,4 +1,5 @@
 // Books' functional core (design §1): decide and apply are pure; the shell (books.ts) does the I/O.
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
 import { gstinValid } from "@/src/reading/validators";
@@ -408,7 +409,22 @@ export type DiscardClaim = { readonly type: "DiscardClaim"; readonly claimId: st
  * "Sent it?" yes (claims "Submitting a Claim"): a named draft Claim becomes submitted on this date, its total stored and
  * its name frozen. Unnamed (its package never built, claims "Claim naming") it is refused: the question follows the package.
  */
-export type SubmitClaim = { readonly type: "SubmitClaim"; readonly claimId: string; readonly submittedOn: string };
+export type SubmitClaim = {
+  readonly type: "SubmitClaim";
+  readonly claimId: string;
+  readonly submittedOn: string;
+  /**
+   * The `linesDigest` of the files the person mailed (design §6): refused `stale_form` unless it is both the form attached
+   * and the lines now, so files made in another tab before a change are never sent as these. Absent: the form attached alone decides.
+   */
+  readonly formDigest?: string;
+};
+/**
+ * The form made for a draft Claim (design §6): the digest of the lines it was built from (`linesDigest`), stored so
+ * SubmitClaim refuses `stale_form` once the lines no longer give it. A digest of other lines than the Claim's now is refused
+ * `stale_form` here too. No paperless id yet: nothing uploads the form (tasks 4.8m).
+ */
+export type AttachClaimForm = { readonly type: "AttachClaimForm"; readonly claimId: string; readonly linesDigest: string };
 /** Back to draft for editing and resending (claims "Recall"); its name is kept. */
 export type RecallClaim = { readonly type: "RecallClaim"; readonly claimId: string };
 /**
@@ -627,6 +643,7 @@ export type Command =
   | AddBill
   | RemoveBill
   | DiscardClaim
+  | AttachClaimForm
   | SubmitClaim
   | RecallClaim
   | MarkReimbursed
@@ -660,12 +677,13 @@ export type RefundReason = "cancelled" | "returned" | "partial";
  * The events about a Claim itself, each naming the same facts (ClaimRef). DraftClaimRemoved: its last Bill left, by
  * whatever command took it (D3), as a draft Claim exists only while it holds a Bill. Submitted (total stored, name frozen), recalled and reimbursed move its status.
  */
-export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved", "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"] as const;
+export const CLAIM_EVENTS = ["ClaimCreated", "ClaimDiscarded", "DraftClaimRemoved", "ClaimFormAttached", "ClaimSubmitted", "ClaimRecalled", "ClaimReimbursed"] as const;
 export type ClaimRef = { readonly claimId: string; readonly claimantId: string; readonly fundId: string };
 export type ClaimEvent = ClaimRef &
   (
     // Every other name in CLAIM_EVENTS carries ClaimRef alone, so the list and the union cannot drift apart.
-    | { readonly type: Exclude<(typeof CLAIM_EVENTS)[number], "ClaimSubmitted" | "ClaimReimbursed"> }
+    | { readonly type: Exclude<(typeof CLAIM_EVENTS)[number], "ClaimFormAttached" | "ClaimSubmitted" | "ClaimReimbursed"> }
+    | { readonly type: "ClaimFormAttached"; readonly linesDigest: string }
     | { readonly type: "ClaimSubmitted"; readonly name: string; readonly submittedOn: string; readonly total: Money }
     | { readonly type: "ClaimReimbursed"; readonly reimbursedOn: string; readonly received: Money }
   );
@@ -1257,6 +1275,8 @@ export type ClaimState = {
   status: ClaimStatus;
   /** Given when its package is built (claims "Claim naming"), frozen once submitted; absent or null: shown as "Draft". */
   name?: string | null;
+  /** The linesDigest of the form last attached (AttachClaimForm); absent or null: none attached. */
+  formDigest?: string | null;
 };
 export type RefundState = {
   id: string;
@@ -1322,6 +1342,8 @@ export type ExpenseState = {
   whatFor: string | null;
   fundId: string;
   purposeId: string | null;
+  /** Its Purpose's name, which the claim form prints (linesDigest); absent or null: none, or not loaded. */
+  purposeName?: string | null;
   paymentMethodId: string | null;
   bills: BillState[];
   refunds: RefundState[];
@@ -3048,6 +3070,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         { type: "ClaimDiscarded", ...claimRef(claim) },
       ]);
     }
+    case "AttachClaimForm": {
+      const claim = own(slice.claims ?? {}, command.claimId);
+      if (!claim) return reject("not_found");
+      if (claim.status !== "draft") return reject("invalid_transition");
+      if (command.linesDigest !== linesDigest(slice, claim.id)) return reject("stale_form");
+      return ok([{ type: "ClaimFormAttached", ...claimRef(claim), linesDigest: command.linesDigest }]);
+    }
     case "SubmitClaim": {
       const claim = own(slice.claims ?? {}, command.claimId);
       if (!claim) return reject("not_found");
@@ -3057,6 +3086,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!isDate(command.submittedOn)) return rejectField("submittedOn");
       const onIt = Object.values(slice.expenses).filter((e) => e.bills.some((b) => b.claimId === claim.id));
       if (!onIt.length) return reject("invalid_transition");
+      // The form mailed shows the lines it was made from (design §6): any change since, by any path, sends it again first.
+      // ponytail: a Claim with no form attached is not refused (no form to be stale); the claim page always attaches one.
+      const now = linesDigest(slice, claim.id);
+      if (command.formDigest !== undefined && (command.formDigest !== claim.formDigest || command.formDigest !== now)) return reject("stale_form");
+      if (claim.formDigest && claim.formDigest !== now) return reject("stale_form");
       // A newer file not chosen on is never sent in its place, nor the first without the choice (owner P13): a recall brings one back.
       const newer = onIt.flatMap((e) => e.bills.filter((b) => b.claimId === claim.id && newerWaiting(b)).map((b) => b.id));
       if (newer.length) return { ok: false, reason: "invalid_transition", detail: "newer_file", billIds: newer };
@@ -3849,6 +3883,27 @@ export function claimView(slice: Slice, claimId: string) {
   lines.sort((a, b) => (a.billId < b.billId ? -1 : a.billId > b.billId ? 1 : 0)); // Bill keys are UUIDv7: in the order made
   const amounts = lines.map((l) => l.amount);
   return { lines, sum: sum(amounts), total: claimTotal(amounts) };
+}
+
+/**
+ * SHA-256 of a Claim's lines as its form and files carry them (design §6; claims "Claim form"): each line's amount and
+ * remark, the Bill's and Payment's fields the form and file names read (the Purpose by its name), and the Bill's file (its
+ * Paperless id and checksum), in claimView's order. The one rule for "this form is these
+ * lines": the package build returns it (claimForPackage), AttachClaimForm stores it, SubmitClaim compares it (stale_form).
+ * Null when the Claim is not in the slice.
+ */
+export function linesDigest(slice: Slice, claimId: string) {
+  const view = claimView(slice, claimId);
+  if (!view) return null;
+  const lines = view.lines.map(({ billId, expenseId, amount, remark }) => {
+    const e = slice.expenses[expenseId]!;
+    const b = e.bills.find((x) => x.id === billId)!;
+    // The bill's file is its document and that document's version (a newer file keeps the Paperless id); the Purpose by the
+    // name the form prints.
+    const file = [b.paperlessId, b.checksum ?? null];
+    return [billId, amount.paise, remark, b.kind, b.description ?? null, b.billNo, b.billDate, b.vendor ?? null, e.whatFor ?? null, e.purposeName ?? null, e.paidOn, e.vendor ?? null, e.payee ?? null, e.payback === true, file];
+  });
+  return createHash("sha256").update(JSON.stringify(lines)).digest("hex");
 }
 
 const claimRef = (claim: ClaimState): ClaimRef => ({ claimId: claim.id, claimantId: claim.claimantId, fundId: claim.fundId });
@@ -4726,6 +4781,8 @@ export function apply(slice: Slice, event: Event): Slice {
       return claimMoved({ ...slice, claims: { ...slice.claims, [event.claimId]: { ...slice.claims![event.claimId]!, name: event.name } } }, event.claimId, "submitted");
     case "ClaimRecalled":
       return claimMoved(slice, event.claimId, "draft");
+    case "ClaimFormAttached":
+      return { ...slice, claims: { ...slice.claims, [event.claimId]: { ...slice.claims![event.claimId]!, formDigest: event.linesDigest } } };
     case "PaidMoreSent":
       return updateBill(slice, event.expenseId, event.billId, { sentPaidMore: event.amount });
     case "CoverSent":
@@ -4832,7 +4889,8 @@ export function apply(slice: Slice, event: Event): Slice {
     }
     case "ExpenseCorrected": {
       const expense = slice.expenses[event.expenseId]!;
-      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
+      // a Purpose changed here has no name loaded: its lines' digest then differs from any form made before (stale_form)
+      return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes), ...(event.changes.purposeId && { purposeName: null }) } } };
     }
     case "PersonAdded":
       return { ...slice, people: { kinds: {}, ...slice.people, persons: [...(slice.people?.persons ?? []), { id: event.personId, name: event.name, claimantId: null }] } };
