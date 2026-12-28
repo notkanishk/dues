@@ -456,6 +456,8 @@ export const MERGE = {
   ],
   /** This payment's bill to come, used up by them. */
   covered: (past: boolean): Line => [past ? "This payment no longer waits for a bill: these are its bills." : "This payment stops waiting for a bill: these are its bills."],
-  /** The engine refused: one of them changed since it was asked. */
-  changed: "One of those payments changed since Dues asked, so their bills can't go here.",
+  /** The engine refused: one of them, or this payment, changed since it was asked (a bill added, an amount corrected, not yours). */
+  changed: "This payment or one of those changed since Dues asked, so their bills can't go here.",
+  /** The engine refused: one of their bills is on a claim sent since (locked). */
+  locked: "One of their bills is on a claim you've sent, so it can't go here. Take that claim back first.",
 };

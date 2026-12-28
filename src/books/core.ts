@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
 import { gstinValid } from "@/src/reading/validators";
-import { type BillFacts, type CandidateExpense, type PaymentFacts, propose } from "./matching";
+import { type BillFacts, type CandidateExpense, MATCHING, type PaymentFacts, propose } from "./matching";
 
 // ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
@@ -3253,8 +3253,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const answered: Event = { type: "MergeAnswered", expenseId: payment.id, answer: command.answer, expenseIds: payment.mergeWith };
       if (command.answer === "separate") return ok([answered]);
       // Each invoice-only Expense as it was offered: its one Bill moves here and it goes with it (leftBehind), each move
-      // seeing the one before; anything else (gone, a second Bill, a payment proof since) merges nothing.
+      // seeing the one before; the offer no longer holding, or anything else (a payment proof since) merges nothing.
       const changed = { ...reject("invalid_transition"), detail: "changed" } as const;
+      if (!mergeHolds(slice, payment)) return changed;
       // The bill this payment still waits for is these invoices: used up first, as an attach uses it (takeOff), so the
       // moves land beside nothing waiting.
       const events: Event[] = payment.bills.filter(awaitsDocument).flatMap((b) => cancelBill(payment.id, b, "used_up"));
@@ -3262,14 +3263,15 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       let used = 0; // new ids the moves took for the Fund drafts they made, as CloseExpense's moves
       const jobs: Job[] = [];
       for (const id of payment.mergeWith) {
-        const bills = own(at.expenses, id)?.bills.filter((b) => !b.cancelled) ?? [];
-        if (bills.length !== 1) return changed;
-        const moved = settled(at, decideOne({ ...at, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: bills[0]!.id, toExpenseId: payment.id }, actor, now), actor);
+        const bill = own(at.expenses, id)!.bills.find((b) => !b.cancelled)!; // its one, as mergeHolds found
+        const moved = settled(at, decideOne({ ...at, newIds: slice.newIds.slice(used) }, { type: "MoveBill", billId: bill.id, toExpenseId: payment.id }, actor, now), actor);
         if (!moved.ok) return moved;
         if (!moved.events.some((e) => e.type === "ExpenseDeleted" && e.expenseId === id)) return changed;
         used += moved.events.filter((e) => e.type === "ClaimCreated").length;
         events.push(...moved.events);
-        jobs.push(...moved.jobs);
+        // Its document's Expense ID written back as this payment's, never left naming the payment it leaves
+        const document = moved.events.some((e) => e.type === "BillMoved" && e.billId === bill.id) && bill.paperlessId !== null;
+        jobs.push(...moved.jobs, ...(document ? [{ name: "paperless.setTags", data: { billId: bill.id, paperlessId: bill.paperlessId!, addTags: [], removeTags: [] } } as const] : []));
         at = moved.events.reduce(apply, at);
       }
       return ok([...events, answered], jobs);
@@ -3520,6 +3522,20 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       ]);
     }
   }
+}
+
+/**
+ * "Paid for these together?" still holds, the one rule for AnswerMerge's merge and so for the page that asks it: the
+ * payment still waits for its bill, and each invoice-only Expense offered, still the same Claimant's, has its one Bill, together within ±₹1 of
+ * the payment (Matching's own tolerance), so no amount is claimed past what was paid.
+ */
+function mergeHolds(slice: Slice, payment: ExpenseState): boolean {
+  if (!payment.mergeWith?.length || !payment.amount || !payment.bills.some(awaitsDocument)) return false;
+  const offered = payment.mergeWith.map((id) => own(slice.expenses, id));
+  if (offered.some((e) => !e || e.claimantId !== payment.claimantId)) return false; // gone, or not the same Claimant's
+  const bills = offered.map((e) => e!.bills.filter((b) => !b.cancelled));
+  if (bills.some((b) => b.length !== 1 || !b[0]!.amount)) return false;
+  return Math.abs(minus(payment.amount, sum(bills.map((b) => b[0]!.amount!))).paise) <= MATCHING.proofTolerancePaise;
 }
 
 /**

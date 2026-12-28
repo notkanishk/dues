@@ -322,3 +322,13 @@ describe("verify 28 Dec: one question per bill, the one with the most to press",
     expect(presses(dup(0, true))).toBeGreaterThan(presses(dup(0, false)));
   });
 });
+
+describe("Paid for these together? (task 9.5, fix round 1)", () => {
+  const offered = expense({ status: "open", reason: { code: "bill_missing" }, amount: rs(1500), mergeWith: [{ expenseId: "e-2", reference: "E-214", amount: rs(900) }, { expenseId: "e-3", reference: "E-215", amount: rs(600) }] });
+  const merge = (takes: boolean | undefined) => paymentView(raw(offered, [], { offers: { bills: {}, short: [], close: null, ...(takes !== undefined && { merge: takes }) } })).merge;
+  it("asked only while the offer holds: the engine takes Put their bills here (its mergeHolds rule)", () => {
+    expect(merge(true)?.answers.map((a) => a.label)).toEqual([W.MERGE.merge, W.MERGE.separate]);
+    expect(merge(false)).toBeNull();
+    expect(merge(undefined)).toBeNull();
+  });
+});

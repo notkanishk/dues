@@ -143,6 +143,7 @@ const said = (command: PayCommand, ref: string, r: { reason: string; field?: str
   if (command.type === "UndoDeleteExpense" && r.detail === "bill_gone") return { ok: false, said: W.REFUSED.undoGone(ref) };
   if (command.type === "UndoDeleteExpense" && r.reason === "blocked_duplicate") return { ok: false, said: W.REFUSED.undoTaken(ref) };
   if (command.type === "UndoDeleteExpense" && r.detail === "money_back") return { ok: false, said: W.REFUSED.undoMoneyBack(ref) };
+  if (command.type === "AnswerMerge" && r.reason === "locked") return { ok: false, said: W.MERGE.locked };
   if (r.reason === "locked") return { ok: false, said: W.REFUSED.locked };
   // its joined parts must come off first, here on this page (Close, Delete; a Keep is worded by the question's own refusal)
   if (command.type === "CloseExpense" && r.detail === "parts") return { ok: false, said: W.PARTS.removeFirst(ref, e.parts.length) };

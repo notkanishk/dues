@@ -86,7 +86,7 @@ export type Offers = {
   readonly asks?: Readonly<Record<string, Question>>;
   /** More → Add a part, when the engine takes a part now (absent: not). */
   readonly addPart?: boolean;
-  /** One payment for several bills offered (expense.mergeWith): whether the engine takes "Put their bills here" now. */
+  /** One payment for several bills offered (expense.mergeWith): whether the engine takes "Put their bills here" now; only then is it asked. */
   readonly merge?: boolean;
 };
 export const NO_OFFERS: Offers = { bills: {}, short: [], close: null };
@@ -380,19 +380,19 @@ export function paymentView(raw: Raw): PaymentView {
     },
     close: open ? offers.close : null,
     addPart: open && !!offers.addPart,
-    merge: open && e.mergeWith.length && offers.merge !== undefined ? mergeAsk(e, offers.merge) : null,
+    merge: open && offers.merge ? mergeAsk(e) : null,
   };
 }
 
 /** A Home question in the page's words; with nothing to press and no way out to say, it ends "Nothing for you to do.". */
-/** "Paid for these together?": Put their bills here when the engine takes it, Keep them apart always (it only clears the question). */
-function mergeAsk(e: ExpenseRead, takes: boolean): BillAsk {
+/** "Paid for these together?", asked only while the engine takes "Put their bills here" (its mergeHolds rule): both answers. */
+function mergeAsk(e: ExpenseRead): BillAsk {
   const others = e.mergeWith.map((m) => ({ ref: m.reference, amount: m.amount }));
   const answer = (answer: AnswerMerge["answer"]): AnswerMerge => ({ type: "AnswerMerge", expenseId: e.id, answer });
   return {
     title: W.MERGE.title,
-    text: takes ? W.MERGE.text(e.amount, others) : [...W.MERGE.text(e.amount, others), ` ${W.MERGE.changed}`],
-    answers: [...(takes ? [{ label: W.MERGE.merge, line: W.MERGE.mergeLine(others.length), command: answer("merge") }] : []), { label: W.MERGE.separate, line: [W.MERGE.separateLine], command: answer("separate") }],
+    text: W.MERGE.text(e.amount, others),
+    answers: [{ label: W.MERGE.merge, line: W.MERGE.mergeLine(others.length), command: answer("merge") }, { label: W.MERGE.separate, line: [W.MERGE.separateLine], command: answer("separate") }],
     share: false,
   };
 }

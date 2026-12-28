@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pool, db } from "@/src/db/index";
 import { createBooks, type Result } from "./books";
-import type { Actor, Command } from "./core";
+import type { Actor, Command, Job } from "./core";
+import { writeBack } from "@/src/reactions/paperless";
+import type { Paperless } from "@/src/paperless/paperless";
 
 // One Payment for several invoices (bill-matching; task 9.5), through Books on Postgres: the suggestion Intake stores
 // when a payment equals two or three invoice-only Expenses of one vendor, and AnswerMerge, its yes or no.
@@ -147,4 +149,106 @@ describe("AnswerMerge", () => {
     expect(done.events).toEqual(preview.events);
     expect(done.events.map((e) => e.type)).toEqual(expect.arrayContaining(["BillCancelled", "BillMoved", "ExpenseDeleted", "MergeAnswered"]));
   });
+});
+
+// Fix round 1: the offer still holds (the payment still waits for its bill; the invoices' Bills sum to it ±₹1), or nothing merges.
+describe("AnswerMerge: only while the offer still holds", () => {
+  const refusedChanged = { ok: false, reason: "invalid_transition", detail: "changed" };
+
+  it("the bill added to the payment after the offer (Add the bill): merge is refused, nothing moves", async () => {
+    const mickey = someone();
+    const [a] = [await mickey.invoice(90000), await mickey.invoice(60000)];
+    const paid = await mickey.pay(150000);
+    ok(await books.execute(mickey.intake, { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "bill", total: rupees(150000), billDate: "2026-11-18", vendor: "Acme Gadget Works", platform: null, orderRef: null, expenseId: paid }, billKind: "invoice", billNo: `AG-${nextPaperlessId}` }));
+    const before = [await mickey.read(paid), await mickey.read(a)];
+    expect(await mickey.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" })).toMatchObject(refusedChanged);
+    expect([await mickey.read(paid), await mickey.read(a)]).toEqual(before);
+  });
+
+  it("the payment's amount corrected after the offer: merge is refused", async () => {
+    const goofy = someone();
+    await goofy.invoice(90000);
+    await goofy.invoice(60000);
+    const paid = await goofy.pay(150000);
+    ok(await goofy.execute({ type: "CorrectExpense", expenseId: paid, amount: rupees(300000) }));
+    expect(await goofy.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" })).toMatchObject(refusedChanged);
+  });
+
+  it("an invoice's amount corrected after the offer: merge is refused", async () => {
+    const donald = someone();
+    const a = await donald.invoice(90000);
+    await donald.invoice(60000);
+    const paid = await donald.pay(150000);
+    // the invoice put right, its Bill and its own payment alike
+    ok(await donald.execute({ type: "CorrectBill", billId: (await donald.read(a)).bills[0]!.id, amount: rupees(240000) }));
+    ok(await donald.execute({ type: "CorrectExpense", expenseId: a, amount: rupees(240000) }));
+    expect(await donald.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" })).toMatchObject(refusedChanged);
+  });
+
+  it("Keep them apart still clears it, whatever changed", async () => {
+    const pluto = someone();
+    await pluto.invoice(90000);
+    await pluto.invoice(60000);
+    const paid = await pluto.pay(150000);
+    ok(await pluto.execute({ type: "CorrectExpense", expenseId: paid, amount: rupees(300000) }));
+    ok(await pluto.execute({ type: "AnswerMerge", expenseId: paid, answer: "separate" }));
+    expect((await pluto.read(paid)).mergeWith).toEqual([]);
+  });
+});
+
+describe("AnswerMerge: Paperless write-back", () => {
+  it("each moved document is queued to be written back, so its Expense ID names the receiving payment", async () => {
+    const jobs: Job[] = [];
+    const spying = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
+    const daisy = someone();
+    const [a, b] = [await daisy.invoice(90000), await daisy.invoice(60000)];
+    const moved = [(await daisy.read(a)).bills[0]!.id, (await daisy.read(b)).bills[0]!.id];
+    const paid = await daisy.pay(150000);
+    ok(await spying.execute(daisy.owner, { type: "AnswerMerge", expenseId: paid, answer: "merge" }));
+    const targets = jobs.flatMap((j) => (j.name === "paperless.setTags" && "billId" in j.data ? [j.data.billId] : []));
+    expect(targets.sort()).toEqual([...moved].sort());
+    // run as the worker would: each document gets the payment's reference as its Expense ID
+    const written: Record<number, unknown> = {};
+    const paperless = { annotate: async (id: number, x: { fields?: Record<string, unknown> }) => ((written[id] = x.fields?.["Expense ID"]), { status: "ok" as const }) } as unknown as Paperless;
+    for (const j of jobs) if (j.name === "paperless.setTags") await writeBack({ db, paperless })(j.data);
+    expect(Object.values(written)).toEqual([(await daisy.read(paid)).reference, (await daisy.read(paid)).reference]);
+  });
+});
+
+describe("AnswerMerge: a bill on a draft Claim", () => {
+  it("an invoice's bill on a draft Claim comes off it as it moves", async () => {
+    const minnie = someone();
+    const [a] = [await minnie.invoice(90000), await minnie.invoice(60000)];
+    ok(await minnie.execute({ type: "CorrectExpense", expenseId: a, whatFor: "Servo motors" }));
+    const bill = (await minnie.read(a)).bills[0]!.id;
+    const claim = ok(await minnie.execute({ type: "CreateClaim", billIds: [bill] })).events[0];
+    if (claim?.type !== "ClaimCreated") throw new Error("expected ClaimCreated");
+    const paid = await minnie.pay(150000);
+    const done = ok(await minnie.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" }));
+    expect(done.events).toContainEqual(expect.objectContaining({ type: "BillRemovedFromClaim", billId: bill, expenseId: a }));
+    expect((await minnie.read(paid)).bills.find((x) => x.id === bill)?.status).toBe("ready");
+  });
+});
+
+describe("AnswerMerge: paise apart within ±₹1, as one bill that differs from its payment", () => {
+  const settle = (e: Awaited<ReturnType<ReturnType<typeof someone>["read"]>>) => ({ status: e.status, openAmount: e.openAmount, reason: e.reason, bills: e.bills.filter((x) => x.status !== "cancelled" && x.status !== "covered_by_another_bill").every((x) => x.status === "ready") });
+  for (const paise of [149950, 150050]) {
+    it(`₹${paise / 100} paid for ₹900.00 and ₹600.00 behaves as ₹${paise / 100} paid for one bill of ₹1,500.00`, async () => {
+      const merged = someone();
+      await merged.invoice(90000);
+      await merged.invoice(60000);
+      const paid = await merged.pay(paise);
+      ok(await merged.execute({ type: "CorrectExpense", expenseId: paid, whatFor: "Servo motors" }));
+      ok(await merged.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" }));
+      const one = someone();
+      const single = await one.invoice(150000);
+      ok(await one.execute({ type: "CorrectExpense", expenseId: single, amount: rupees(paise), whatFor: "Servo motors" }));
+      const [m, s] = [await merged.read(paid), await one.read(single)];
+      expect(settle(m)).toEqual(settle(s));
+      expect(settle(m).reason).toEqual({ code: "mismatch", amount: rupees(paise - 150000) });
+      // each files at its own amount, as the one bill does
+      const filed = async (p: ReturnType<typeof someone>, e: typeof m) => (await p.execute({ type: "CreateClaim", billIds: e.bills.filter((x) => x.status === "ready").map((x) => x.id) })).ok;
+      expect([await filed(merged, m), await filed(one, s)]).toEqual([true, true]);
+    });
+  }
 });

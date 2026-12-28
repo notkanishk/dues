@@ -1789,19 +1789,21 @@ describe("Add the bill", () => {
 // (in the past), each bill its own row, no Undo; Keep them apart is remembered. Courage paid Acme Gadget Works once for two bills.
 describe("one payment for several bills on the page", () => {
   let paperlessId = 900_000_000 + Math.floor(Math.random() * 90_000_000);
-  const together = async (actor: Actor) => {
+  const together = async (actor: Actor, paidRs = 1500) => {
     const intake: Actor = { ...actor, via: "intake" };
     const bill = async (rupees: number) => {
       const e = ok(await books.execute(intake, { type: "LogDocument", paperlessId: paperlessId++, read: { type: "bill", total: rs(rupees), billDate: "2026-12-15", vendor: "Acme Gadget Works", platform: null, orderRef: null, expenseId: null }, billKind: "invoice", billNo: `AG-${paperlessId}` })).events.find((x) => x.type === "ExpenseLogged");
       if (e?.type !== "ExpenseLogged") throw new Error("expected a bill's own payment");
-      return (await books.expense(actor, e.expenseId)).ok ? ((await books.expense(actor, e.expenseId)) as { expense: ExpenseRead }).expense.reference : "";
+      return e.expenseId;
     };
-    const refs = [await bill(900), await bill(600)];
-    const e = ok(await books.execute(intake, { type: "LogDocument", paperlessId: paperlessId++, read: { type: "payment", amount: rs(1500), paidOn: "2026-12-16", payee: "Acme Gadget Works", payeeStandsFor: [], upiRef: `UPI${paperlessId}`, receivedAt: NOW.toISOString() } })).events.find((x) => x.type === "ExpenseLogged");
+    const ids = [await bill(900), await bill(600)];
+    const reads = await Promise.all(ids.map(async (x) => ((await books.expense(actor, x)) as { expense: ExpenseRead }).expense));
+    const refs = reads.map((x) => x.reference);
+    const e = ok(await books.execute(intake, { type: "LogDocument", paperlessId: paperlessId++, read: { type: "payment", amount: rs(paidRs), paidOn: "2026-12-16", payee: "Acme Gadget Works", payeeStandsFor: [], upiRef: `UPI${paperlessId}`, receivedAt: NOW.toISOString() } })).events.find((x) => x.type === "ExpenseLogged");
     if (e?.type !== "ExpenseLogged") throw new Error("expected the payment");
     const r = await books.expense(actor, e.expenseId);
     if (!r.ok) throw new Error("expected the payment");
-    return { id: e.expenseId, ref: r.expense.reference, refs };
+    return { id: e.expenseId, ref: r.expense.reference, refs, others: reads };
   };
 
   it("Put their bills here: asked with both, the preview is what runs, then two bill rows and no question", async () => {
@@ -1841,6 +1843,36 @@ describe("one payment for several bills on the page", () => {
     expect((await read(courage, ref))?.merge).toBeNull();
     expect(await run(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "merge" })).toEqual({ ok: false });
   }, 30_000);
+
+  // fix round 1: asked only while the offer holds; the engine's refusals in plain words; a draft's bill comes off, listed
+  // (whether it is asked at all follows the same engine answer, offers.merge: view.test.ts "asked only while the offer holds")
+  it("the payment's amount corrected since: a merge sent anyway is refused in plain words", async () => {
+    const courage = await person("Courage");
+    const { id, ref } = await together(courage);
+    ok(await books.execute(courage, { type: "CorrectExpense", expenseId: id, amount: rs(3000) }));
+    expect(await run(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "merge" })).toEqual({ ok: false, said: W2.MERGE.changed });
+  });
+  it("one of their bills on a claim sent since: a merge says to take that claim back", async () => {
+    const courage = await person("Courage");
+    const { id, ref, others: [other] } = await together(courage);
+    ok(await books.execute(courage, { type: "CorrectExpense", expenseId: other!.id, whatFor: "Servo motors" }));
+    await sent(courage, other!.bills[0]!.id);
+    expect(await run(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "merge" })).toEqual({ ok: false, said: W2.MERGE.locked });
+  });
+
+  it("one of their bills on a draft claim: the preview and the result say it comes off", async () => {
+    const courage = await person("Courage");
+    const { id, ref, others: [other] } = await together(courage);
+    ok(await books.execute(courage, { type: "CorrectExpense", expenseId: other!.id, whatFor: "Servo motors" }));
+    ok(await books.execute(courage, { type: "CreateClaim", billIds: [other!.bills[0]!.id] }));
+    const merge = { type: "AnswerMerge", expenseId: id, answer: "merge" };
+    const p = await act(courage, ref, merge);
+    const r = p.ok && p.state === "preview" ? await act(courage, ref, merge, p.fingerprint) : p;
+    if (!p.ok || p.state !== "preview" || !r.ok || r.state !== "done") throw new Error(`expected a preview and done, got ${JSON.stringify([p, r])}`);
+    const off = (lines: readonly W.Line[]) => lines.map(W.plain).filter((l) => / off your next claim\.$/.test(l));
+    expect(off(p.lines)).toEqual([expect.stringMatching(/^B-\d+ comes off your next claim\.$/)]);
+    expect(off(r.lines)).toEqual([off(p.lines)[0]!.replace("comes off", "came off")]);
+  });
 
   it("own only: another person's answer on it is refused and changes nothing", async () => {
     const [courage, dexter] = [await person("Courage"), await person("Dexter")];
