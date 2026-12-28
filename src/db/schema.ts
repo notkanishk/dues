@@ -98,6 +98,31 @@ export const expenses = pgTable(
   ],
 );
 
+// Payment parts (owner P1, 28 Dec 2026; ADR 0011): each go a Payment was paid in after its first. The first part is the
+// Expense's own paid_on and payment method, its amount derived (amount_paise − Σ these), stored nowhere. No reference:
+// parts are named by day and amount. from_expense_id: the payment it was (AddPart from a payment), deleted as its part.
+export const paymentParts = pgTable(
+  "payment_parts",
+  {
+    id: key(),
+    expenseId: uuid("expense_id")
+      .notNull()
+      .references((): AnyPgColumn => expenses.id),
+    claimantId: uuid("claimant_id").notNull(),
+    amountPaise: bigint("amount_paise", { mode: "number" }).notNull(),
+    currency: currency(),
+    paidOn: date("paid_on").notNull(),
+    paymentMethodId: uuid("payment_method_id"),
+    fromExpenseId: uuid("from_expense_id").references((): AnyPgColumn => expenses.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("payment_parts_amount", sql`${t.amountPaise} > 0`),
+    index("payment_parts_expense_id_idx").on(t.expenseId),
+    foreignKey({ name: "payment_parts_payment_method_fk", columns: [t.paymentMethodId, t.claimantId], foreignColumns: [paymentMethods.id, paymentMethods.claimantId] }),
+  ],
+);
+
 /** Not deleted (DeleteExpense): the one filter on Expenses for it. Only the lock's owner read and UndoDeleteExpense go without. */
 export const live = isNull(expenses.deletedAt);
 
@@ -130,6 +155,8 @@ export const documents = pgTable(
     newer: jsonb("newer").$type<NewerFile>(),
     setAside: text("set_aside"),
     reread: boolean("reread").notNull().default(false),
+    // A Payment proof's Payment part (owner P1, 28 Dec 2026): null, the first part (the go the payment was recorded with).
+    partId: uuid("part_id").references((): AnyPgColumn => paymentParts.id),
     createdAt: createdAt(),
   },
   (t) => [
