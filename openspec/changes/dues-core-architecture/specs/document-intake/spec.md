@@ -263,7 +263,7 @@ The system SHALL send a Web Push notification to the Claimant after a Payment is
 - **THEN** the Expense's "what for" is "Robotics club"
 
 ### Requirement: "What for?" step
-The system SHALL ask only "What for?" after a Payment is logged, and on the same step SHALL offer "Ordered by" (Me by default, or a recent Person, stored as the Orderer) and the Fund and Purpose choices (see expense-tracking).
+The system SHALL ask only "What for?" after a Payment is logged, and on the same step SHALL offer "Ordered by" (Me chosen, the three Persons this Claimant picked last, or "Someone else", which opens a Name field listing every Person A to Z; stored as the Orderer; hidden for a Payback, whose Orderer is its payee), "Claim from" (the Expense's Fund chosen) and "Trip or event" (only when that Fund has an active one; those plus None), and, only when asked, the Kind of payment (see "Payee type asked once"). Save needs What for; Later as before. The Edit sheet has Ordered by too, and the payment's Details show "Ordered by Daisy" only when it is not the Claimant.
 
 #### Scenario: Default Orderer
 - **WHEN** the Claimant answers "What for?" and leaves "Ordered by" alone
@@ -274,11 +274,11 @@ The system SHALL ask only "What for?" after a Payment is logged, and on the same
 - **THEN** the Orderer is Daisy
 
 ### Requirement: Payee type asked once
-The system SHALL, the first time a payee that is a person (not a shop) appears, ask one question, "Shop", "Online order" or "Paying someone back", SHALL remember the answer for that payee, and MUST NOT ask again for that payee. "Paying someone back" makes the Expense a Payback (see paybacks).
+The system SHALL, the first time a payee the reader calls a person (not a shop) appears, ask one question on the "What for?" step, "Kind of payment" with none chosen: "Shop", "Online order", "Service" or "Paying someone back"; SHALL remember the answer for that payee, per Claimant (each Claimant's answer is their own); SHALL give the same answer to that Claimant's other open payments to that payee not yet asked; and MUST NOT ask again for that payee. A payee the reader could not call a person counts as a shop and is never asked. The remembered answer is Intake's kind for that payee's later payments. "Paying someone back" makes the Expense a Payback whose Orderer is the payee, who joins the People (see paybacks, identity-access). The same four chips are the Kind of payment on Add payment and on the Edit sheet, which corrects a wrong answer. "This also happens" lists, before and after: "From now on, Dues treats payments to Daisy as paying someone back.", each other payment that takes the same answer, and "E-213 becomes a payback: Dues waits for a ₹900.00 bill from any shop."
 
 #### Scenario: First time
 - **WHEN** a payment to a person payee Daisy appears for the first time
-- **THEN** the Claimant is asked Shop, Online order or Paying someone back
+- **THEN** the Claimant is asked Shop, Online order, Service or Paying someone back
 
 #### Scenario: Remembered
 - **WHEN** the Claimant answered Paying someone back and pays Daisy again

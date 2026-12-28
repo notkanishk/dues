@@ -115,6 +115,7 @@ function needsOf(p: PersonRead): NeedRow[] {
             picked: [Y ? Y.picked(n) : P.picked(n, o)],
             say_share: P.sayShare(n, i.left ?? null),
             shares_too_much: P.tooMuch(i.billAmount ?? null),
+            not_payee: [...HW.NEED.payback.notPayee(i.payee ?? null)],
           };
           const group = NEXT[i.next](null, null).group; // Home's order for the same step
           const text = [...W.NEED.billLead(i.reference, i.billAmount, pay?.payee ?? null), ...said[i.next], ...(i.takenOffDraft ? [P.offDraft(n)] : [])];

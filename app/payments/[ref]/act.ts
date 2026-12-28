@@ -87,6 +87,8 @@ const COMMAND = z.discriminatedUnion("type", [
     fundId: id.optional(),
     purposeId: id.nullable().optional(),
     paymentMethodId: id.nullable().optional(),
+    kind: z.enum(["online", "shop", "service", "payback"]).optional(),
+    orderedBy: z.string().max(200).nullable().optional(),
   }).strict(),
   z.object({ type: z.literal("MarkRefundReceived"), refundId: id, refundedOn: date, amount: rupees.optional() }).strict(),
   z.object({ type: z.literal("DeleteExpense"), expenseId: id }).strict(),

@@ -205,7 +205,7 @@ The system SHALL store per Claimant whether Web Push is on or off and the time o
 - **THEN** the daily nudge is due at 09:00 in that Claimant's zone
 
 ### Requirement: People for Orderers and Payback payees
-The system SHALL keep a list of Persons (name, optional UPI handle, optional link to a Claimant) for use as Orderer and as Payback payee.
+The system SHALL keep one team list of Persons (name, optional UPI handle, optional link to a Claimant), names visible to every Claimant, for use as Orderer and as Payback payee, filled only by each Claimant's first sign-in (linked), a name typed under "Ordered by" ("Daisy joins the names everyone can pick."), and a payee answered "Paying someone back". The same name in any case is one Person; a Claimant may be linked to several (a payee linked by their yes to a Payback link). There is no screen to manage the list yet.
 
 #### Scenario: Linked Person
 - **WHEN** a Person is linked to a Claimant

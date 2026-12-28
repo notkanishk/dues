@@ -206,13 +206,45 @@ describe("Edit on a payment with parts (parts fix round 1, P1)", () => {
     expect(v?.amount).toEqual(rs(3770));
     expect(v?.edit.amount).toEqual(rs(2770)); // the first part, never the whole total
     const e = v!.edit;
-    const draft = { amount: "2,700.00", to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false };
+    const draft = { amount: "2,700.00", to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false, kind: e.kind, by: " me", other: "" };
     const command = editCommand(v!, draft, parseAmount(draft.amount));
     expect(command).toEqual({ type: "CorrectExpense", expenseId: id, amount: rs(2700) });
     expect(await run(mickey, ref, command)).toMatchObject({ ok: true, state: "done" });
     const after = await books.expense(mickey, id);
     expect(after.ok && after.expense.amount).toEqual(rs(3700));
     expect(after.ok && after.expense.parts.map((p) => p.amount)).toEqual([rs(2700), rs(1000)]);
+  });
+});
+
+describe("Edit: Kind and Ordered by (SPEC-people §1, §2)", () => {
+  const draftOf = (v: NonNullable<Awaited<ReturnType<typeof read>>>) => {
+    const e = v.edit;
+    return { amount: amountOf(e.amount), to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false, kind: e.kind, by: " me", other: "" };
+  };
+  const amountOf = (m: { paise: number } | null) => (m ? (m.paise / 100).toFixed(2) : "");
+
+  it("Someone else ordered it: the preview says a new name joins, and Details shows Ordered by them", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    const courage = `Courage ${randomUUID().slice(0, 8)}`;
+    const v = (await read(mickey, ref))!;
+    expect(v.details.some((d) => d.label === W2.DETAIL.orderedBy)).toBe(false); // Me: not shown
+    const draft = { ...draftOf(v), by: " someone", other: courage };
+    const command = editCommand(v, draft, parseAmount(draft.amount));
+    expect(command).toEqual({ type: "CorrectExpense", expenseId: id, orderedBy: courage });
+    const p = await act(mickey, ref, command, undefined, randomUUID());
+    expect(said(p)).toEqual([`${courage} joins the names everyone can pick.`]);
+    expect(await run(mickey, ref, command)).toMatchObject({ ok: true, state: "done" });
+    expect((await read(mickey, ref))!.details).toContainEqual({ label: "Ordered by", value: courage });
+  }, 30_000);
+
+  it("the Edit sheet corrects a wrong answer: Paying someone back makes it a Payback, and Ordered by is not sent", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey);
+    const v = (await read(mickey, ref))!;
+    expect(v.edit.kind).toBe("shop");
+    const draft = { ...draftOf(v), kind: "payback" as const, by: " someone", other: "Ignored" };
+    expect(editCommand(v, draft, parseAmount(draft.amount))).toEqual({ type: "CorrectExpense", expenseId: id, kind: "payback" });
   });
 });
 

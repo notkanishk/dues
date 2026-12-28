@@ -454,6 +454,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
                 </div>
                 <div className="w3">
                   <span>{r.fund}</span>
+                  {r.with && <span>{W.billWith(r.with)}</span>}
                 </div>
                 {r.part && (
                   <p className="w4">
@@ -522,7 +523,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
       </div>
 
       {sheet && (sheet.mode === "whatfor" ? (
-        <WhatForSheet list={sheet.list} opener={sheet.opener} onClose={(saved, notes) => { setSheet(null); if (saved) { showToast([[W.whatForSaved(saved)], ...notes]); router.refresh(); } }} />
+        <WhatForSheet list={sheet.list} s={view.sheet} opener={sheet.opener} onClose={(saved, notes) => { setSheet(null); if (saved) { showToast([[W.whatForSaved(saved)], ...notes]); router.refresh(); } }} />
       ) : (
         <PaymentSheet
           mode={sheet.mode}
@@ -1085,7 +1086,8 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
     setBusy(true);
     const command: HomeCommand = {
       type: mode === "nobill" ? "LogNoBillEntry" : "LogExpense",
-      kind: f.kind,
+      // Paying someone back is a Payback, bought at a shop (SPEC-people §1)
+      ...(f.kind === "payback" ? { kind: "shop" as const, payback: true as const } : { kind: f.kind }),
       amount: valid,
       paidOn: f.on,
       ...(f.to.trim() && { payee: f.to.trim() }),
@@ -1172,7 +1174,7 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
         <div className="fld">
           <input id="wf" name="what-for" autoComplete="off" placeholder={words.whatFor} value={f.whatFor} onChange={set("whatFor")} />
         </div>
-        <Chips id="ck" name="kind" label={W.FIELD.kind} options={Object.entries(W.KIND).map(([id, chip]) => ({ id, chip }))} value={f.kind} onPick={(kind) => pick({ kind: kind as Draft["kind"] })} />
+        <Chips id="ck" name="kind" label={W.FIELD.kind} options={KIND_CHIPS} value={f.kind} onPick={(kind) => pick({ kind: kind as Draft["kind"] })} />
         {s.funds.length > 0 && <Chips id="cf" name="fund" label={W.FIELD.fund} options={s.funds} value={fund?.id} onPick={(fundId) => pick({ fundId })} />}
         {s.methods.length > 0 && <Chips id="cm" name="method" label={W.FIELD.paidWith} options={s.methods} value={f.methodId ?? undefined} onPick={(methodId) => pick({ methodId })} />}
       </form>
@@ -1205,10 +1207,13 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
   );
 }
 
-/** "Say what 3 payments were for": the board's What for? sheet, one payment after another (owner question 3). */
-function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; opener: HTMLElement | null; onClose(saved: number, notes: readonly W.Line[]): void }) {
+/** "Say what 3 payments were for": the board's What for? sheet, one payment after another (owner question 3), with Kind
+ * (only when asked), Ordered by, Claim from and Trip or event (SPEC-people §2). */
+function WhatForSheet({ list, s, opener, onClose }: { list: readonly WhatForPay[]; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(saved: number, notes: readonly W.Line[]): void }) {
   const [i, setI] = useState(0);
-  const [text, setText] = useState("");
+  const p = list[i]!;
+  const start = (x: WhatForPay) => ({ text: "", kind: undefined as PayeeKindChip | undefined, ...orderedFrom(x.orderer, s.people.picked), fundId: x.fundId, purposeId: x.purposeId });
+  const [f, setF] = useState(() => start(p));
   const [saved, setSaved] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1219,18 +1224,24 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
   const notes = useRef<W.Line[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const sheet = useSheet(opener, () => onClose(saved, notes.current));
-  const p = list[i];
   useLayoutEffect(() => input.current?.focus({ preventScroll: true }), [i]);
+  const pick = (x: Partial<typeof f>) => {
+    setF({ ...f, ...x });
+    setPending(null); // a changed command is previewed again
+  };
+  const fund = s.funds.find((x) => x.id === f.fundId);
+  const payback = p.payback || f.kind === "payback";
   const next = (n: number) => {
-    setText("");
     setErr(null);
     setPending(null);
-    if (i + 1 >= list.length) onClose(n, notes.current);
-    else setI(i + 1);
+    if (i + 1 >= list.length) return onClose(n, notes.current);
+    setF(start(list[i + 1]!));
+    setI(i + 1);
   };
+  const orderedBy = orderedName(f);
   const save = async () => {
     if (busy) return;
-    if (!text.trim()) {
+    if (!f.text.trim()) {
       setErr(W.WHAT_FOR_EMPTY);
       input.current?.focus();
       return;
@@ -1238,7 +1249,16 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
     setBusy(true);
     try {
       keys.current[p.expenseId] ??= key();
-      const r = await send({ type: "CorrectExpense", expenseId: p.expenseId, whatFor: text.trim() }, pending?.fingerprint, keys.current[p.expenseId]);
+      const command: HomeCommand = {
+        type: "CorrectExpense",
+        expenseId: p.expenseId,
+        whatFor: f.text.trim(),
+        ...(f.kind && { kind: f.kind }),
+        ...(!payback && orderedBy !== p.orderer && { orderedBy }),
+        ...(f.fundId !== p.fundId && { fundId: f.fundId }),
+        ...(f.purposeId !== p.purposeId && { purposeId: f.purposeId }),
+      };
+      const r = await send(command, pending?.fingerprint, keys.current[p.expenseId]);
       setBusy(false);
       if (!r.ok) return setErr(W.FAILED);
       if (r.state === "preview") return setPending({ lines: r.lines, fingerprint: r.fingerprint });
@@ -1279,16 +1299,19 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
         ) : (
           p.paidOn && <p className="fine">{shortDate(p.paidOn)}</p>
         )}
+        {p.askKind && <Chips id="wf-k" name="wf-kind" label={W.FIELD.kind} options={KIND_CHIPS} value={f.kind} onPick={(kind) => pick({ kind: kind as PayeeKindChip })} />}
         <label className="lbl" htmlFor="wf-in">
           {W.WHAT_FOR.title}
         </label>
         <div className={`fld${err ? " bad" : ""}`}>
-          <input ref={input} id="wf-in" autoComplete="off" placeholder={W.WHAT_FOR.placeholder} value={text} aria-invalid={!!err || undefined} aria-describedby="wf-m" onChange={(e) => {
-            setText(e.target.value);
-            setPending(null);
-          }} />
+          <input ref={input} id="wf-in" autoComplete="off" placeholder={fund?.hint || W.WHAT_FOR.placeholder} value={f.text} aria-invalid={!!err || undefined} aria-describedby="wf-m" onChange={(e) => pick({ text: e.target.value })} />
         </div>
         <div id="wf-m">{err && <Err text={err} />}</div>
+        {!payback && <OrderedBy id="wf" people={s.people} value={f} onPick={pick} />}
+        {s.funds.length > 0 && <Chips id="wf-f" name="wf-fund" label={W.FIELD.fund} options={s.funds} value={f.fundId} onPick={(fundId) => pick({ fundId, purposeId: fundId === p.fundId ? p.purposeId : null })} />}
+        {fund && fund.purposes.length > 0 && (
+          <Chips id="wf-t2" name="wf-trip" label={W.ORDERED.trip} options={[...fund.purposes, { id: NONE, chip: W.ORDERED.none }]} value={f.purposeId ?? NONE} onPick={(id) => pick({ purposeId: id === NONE ? null : id })} />
+        )}
       </form>
       <div className="sh-foot">
         <div className="sh-also" aria-live="polite">
@@ -1317,6 +1340,47 @@ function WhatForSheet({ list, opener, onClose }: { list: readonly WhatForPay[]; 
     </dialog>
   );
 }
+/**
+ * Ordered by (SPEC-people §2): Chips Me · the three Persons picked last · Someone else, which opens on its own line a Name
+ * field listing every Person A to Z. One for the What for? step and the payment's Edit sheet.
+ */
+export function OrderedBy({ id, people, value, onPick }: { id: string; people: Ordering; value: Ordered; onPick(x: Partial<Ordered>): void }) {
+  const options = [{ id: ME, chip: W.ORDERED.me }, ...people.picked.slice(0, 3).map((n) => ({ id: n, chip: n })), { id: SOMEONE, chip: W.ORDERED.someone }];
+  return (
+    <>
+      <Chips id={`${id}-o`} name={`${id}-by`} label={W.ORDERED.label} options={options} value={value.by} onPick={(by) => onPick({ by })} />
+      {value.by === SOMEONE && (
+        <>
+          <label className="lbl" htmlFor={`${id}-name`}>
+            {W.ORDERED.name}
+          </label>
+          <div className="fld">
+            <input id={`${id}-name`} autoComplete="off" list={`${id}-names`} value={value.other} onChange={(e) => onPick({ other: e.target.value })} />
+            <datalist id={`${id}-names`}>
+              {people.names.map((n) => (
+                <option key={n} value={n} />
+              ))}
+            </datalist>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+export type Ordering = { readonly names: readonly string[]; readonly picked: readonly string[] };
+export type Ordered = { readonly by: string; readonly other: string };
+/** Where Ordered by starts: Me, the Orderer among the three picked last, else Someone else with their name. */
+export const orderedFrom = (orderer: string | null, picked: readonly string[]): Ordered => {
+  const by = !orderer ? ME : picked.slice(0, 3).includes(orderer) ? orderer : SOMEONE;
+  return { by, other: by === SOMEONE ? orderer! : "" };
+};
+/** The name Ordered by sends: null for Me, and for Someone else with no name typed. */
+export const orderedName = (o: Ordered) => (o.by === ME ? null : o.by === SOMEONE ? o.other.trim() || null : o.by);
+export type PayeeKindChip = keyof typeof W.KIND;
+/** The Kind chips, Shop · Online order · Service · Paying someone back, everywhere they show. */
+export const KIND_CHIPS = Object.entries(W.KIND).map(([id, chip]) => ({ id, chip }));
+// Chip ids no Person's name can be: a name is never blank-led.
+const [ME, SOMEONE, NONE] = [" me", " someone", " none"];
 
 /** A page's foot (Home, Finished, the payment and claim pages): each link with its Fine line in one item, so a phone
  * never tears a link from its words (POLISH-finished-23dec item 2). */

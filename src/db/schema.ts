@@ -28,7 +28,6 @@ const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull(
 export const expenseReferenceSeq = pgSequence("expense_reference_seq");
 
 // Facts only; status, Open amount and "why it's open" are derived on read (design D3).
-// The Orderer link arrives with People (identity-access "People for Orderers and Payback payees").
 export const expenses = pgTable(
   "expenses",
   {
@@ -76,6 +75,11 @@ export const expenses = pgTable(
     // Deleted by the Move of this Bill (owner N8): Intake made it from that bill, and its Undo moves the bill back. No foreign
     // key: a Bill withdrawn since leaves it pointing at nothing, and the Undo says the bill is gone.
     removedByMoveOf: uuid("removed_by_move_of"),
+    // Who placed the order (identity-access "People for Orderers and Payback payees"): a Person; null: the Claimant ("Me").
+    // A Payback's is its payee. The one place the Orderer is set and read.
+    ordererId: uuid("orderer_id").references((): AnyPgColumn => persons.id),
+    // The reader called the payee a person, not a shop (3.8a): such a payee's kind is asked once (payee_kinds).
+    payeeIsPerson: boolean("payee_is_person").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
@@ -588,6 +592,34 @@ export const claimants = pgTable("claimants", {
   designation: text("designation"),
   createdAt: createdAt(),
 });
+
+// People (identity-access "People for Orderers and Payback payees", owner 28 Dec): one team list, names visible to all.
+// Filled only by a Claimant's first sign-in (linked), a name typed under "Ordered by", and a payee answered "Paying someone
+// back". Same name, any case, is one Person. No foreign key to claimants, as above.
+export const persons = pgTable(
+  "persons",
+  {
+    id: key(),
+    name: text("name").notNull(),
+    upiHandle: text("upi_handle"),
+    // A Claimant may go by several names (a payee typed "Dex" and linked by Dexter's yes, owner Q5).
+    claimantId: uuid("claimant_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("persons_name_key").on(sql`lower(${t.name})`)],
+);
+
+// Payee kind (3.8a/b): what each Claimant answered a payee is, by its key (payeeKey: the name, trimmed, any case). Set only
+// by a Kind chip (CorrectExpense.kind); read by Intake's guess and by "ask or not". Each Claimant's answers are their own.
+export const payeeKinds = pgTable(
+  "payee_kinds",
+  {
+    claimantId: uuid("claimant_id").notNull(),
+    payee: text("payee").notNull(),
+    kind: text("kind").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.claimantId, t.payee] }), check("payee_kinds_kind", sql`${t.kind} in ('online', 'shop', 'service', 'payback')`)],
+);
 
 // Server-side sessions (ADR 0010): the cookie holds a random token, this table only its SHA-256 (hex). Roles are read
 // once at sign-in. A session ends 7 days after last use, 30 days after sign-in, or when the Zitadel token's lifetime

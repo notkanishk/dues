@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
@@ -18,14 +18,16 @@ const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const named = async (name: string): Promise<Actor> => {
   const actor: Actor = { claimantId: randomUUID(), roles: ["claimant"], via: "session" };
   await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
+  // The Person sign-in gives them; names repeat across tests here, so the latest holder of a name takes its Person.
+  await db.execute(sql`insert into persons (name, claimant_id) values (${name}, ${actor.claimantId}) on conflict (lower(name)) do update set claimant_id = excluded.claimant_id`);
   return actor;
 };
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
   return r;
 };
-const holding = async (actor: Actor, paise: number, billNo: string, payback: boolean) => {
-  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-11-19", payee: payback ? "Dexter" : "Sample Tools", payback, whatFor: "Stepper motors" })).events[1];
+const holding = async (actor: Actor, paise: number, billNo: string, payback: boolean, payee = "Dexter") => {
+  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: { paise, currency: "INR" }, paidOn: "2026-11-19", payee: payback ? payee : "Sample Tools", payback, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
   if (added?.type !== "BillAdded") throw new Error("expected a Bill");
   await db.update(bills).set({ kind: "invoice", billNo, paperlessId: randomInt(10 ** 6) }).where(eq(bills.id, added.billId));
   return { billId: added.billId, expenseId: added.expenseId };
@@ -364,7 +366,7 @@ describe("The advance foots (round 3, A1)", () => {
     ok(await books.execute(daisy, { type: "LogNoBillEntry", kind: "service", amount: rs(90_000), paidOn: "2026-11-22", payee: "Auto" })); // no What for
     // "Did Mickey pay you back?": Daisy's ₹1,150.00 bill waits for her answer.
     const billNo = `ST-${randomInt(10 ** 9)}`;
-    const mine = await holding(mickey, 115_000, billNo, true);
+    const mine = await holding(mickey, 115_000, billNo, true, "Daisy"); // pays back the holder
     await holding(daisy, 115_000, billNo, false);
     ok(await books.execute(mickey, { type: "OfferPaybackLink", billId: mine.billId }));
     // Sent: one ₹24,845.00 claim.

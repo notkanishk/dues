@@ -32,8 +32,8 @@ export async function loadHome(actor: Actor, now = new Date()): Promise<HomeView
 
 /** Home's reads through any Books (the tests' own, with no sign-in), for a person's name and zone. */
 export async function readHome(books: Books, actor: Actor, profile: { readonly name: string; readonly timeZone: string } & NonNullable<Raw["profile"]>, now: Date): Promise<HomeView> {
-  const [items, notices, home, advances, prompt] = await Promise.all([books.items(actor, now, "own"), books.notices(actor), books.home(actor, "own"), books.advances(actor), books.prompt(actor)]).then(
-    ([i, n, h, a, p]) => [must(i).items, must(n).notices, must(h), must(a).advances, must(p)] as const,
+  const [items, notices, home, advances, prompt, people] = await Promise.all([books.items(actor, now, "own"), books.notices(actor), books.home(actor, "own"), books.advances(actor), books.prompt(actor), books.people(actor)]).then(
+    ([i, n, h, a, p, o]) => [must(i).items, must(n).notices, must(h), must(a).advances, must(p), must(o)] as const,
   );
   const expenses = await readExpenses(books, actor, expenseIdsFor(items, notices, home));
   const claimIds = [...home.filedAwaitingMoney.map((c) => c.claimId), ...items.flatMap((i) => (i.rule === "claim_unpaid" ? [i.claimId] : []))];
@@ -44,5 +44,5 @@ export async function readHome(books: Books, actor: Actor, profile: { readonly n
   );
   const { ok: _ok, ...lists } = home;
   const { fullName, employeeCode, designation } = profile;
-  return homeView({ name: profile.name, today: todayIn(profile.timeZone, now), items, notices, home: lists, advances, prompt, expenses, claims, ...(fullName !== undefined && { profile: { fullName, employeeCode, designation } }) });
+  return homeView({ name: profile.name, today: todayIn(profile.timeZone, now), items, notices, home: lists, advances, prompt, expenses, claims, people, ...(fullName !== undefined && { profile: { fullName, employeeCode, designation } }) });
 }

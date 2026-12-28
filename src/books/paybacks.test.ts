@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claimants, claims as claimsTable, documents, expenses } from "@/src/db/schema";
@@ -17,6 +17,8 @@ const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
   const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
   await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
+  // The Person sign-in gives them; names repeat across tests here, so the latest holder of a name takes its Person.
+  await db.execute(sql`insert into persons (name, claimant_id) values (${name}, ${actor.claimantId}) on conflict (lower(name)) do update set claimant_id = excluded.claimant_id`);
   return actor;
 };
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
@@ -27,7 +29,7 @@ const ok = (result: Result): Extract<Result, { ok: true }> => {
 /** A shop payment whose one Bill is the invoice numbered billNo, with its document unless none. Returns the Bill. */
 const holding = async (actor: Actor, paise: number, billNo: string | null, payback: boolean, paperlessId: number | null = 7) => {
   const payee = payback ? "Dexter" : "Sample Tools";
-  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, payback, whatFor: "Stepper motors" })).events[1];
+  const added = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee, payback, whatFor: "Stepper motors" })).events.find((e) => e.type === "BillAdded");
   if (added?.type !== "BillAdded") throw new Error("expected a Bill");
   await db.update(bills).set({ kind: "invoice", billNo, paperlessId }).where(eq(bills.id, added.billId));
   return { billId: added.billId, expenseId: added.expenseId };

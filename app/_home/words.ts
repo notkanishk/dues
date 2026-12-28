@@ -50,6 +50,8 @@ export const readyLine = (bills: number, toCheck: number, answer = 0, whose = "y
   return `${bills} ${bills === 1 ? "bill" : "bills"}${why.length ? `: ${why.join(", ")}` : ""}.`;
 };
 /** A Waiting row's line when some of the payment already has its bill (round 4 draft). */
+/** A Waiting row whose Orderer is someone else (SPEC-people §5): who has the bill. */
+export const billWith = (name: string) => `Bill with ${name}`;
 export const hasItsBill = (has: Money, of: Money): Line => [amountPart(has), " of ", amountPart(of), " has its bill."];
 export const BILL_MISSING = "Bill still missing"; // #28, the mark line on a Waiting row over 14 days
 
@@ -80,8 +82,10 @@ export const SHEET = {
   nobill: { title: "Payment with no bill", sub: "For cash with no paper, like an auto fare.", to: "e.g. Auto", whatFor: "e.g. Auto to Sample Tools" },
 } as const;
 export const FIELD = { amount: "What you paid", to: "Paid to", on: "Paid on", whatFor: "What for?", fund: "Claim from", kind: "Kind of payment", paidWith: "Paid with" };
-/** The sheet's kinds of payment, in the order the chips show. */
-export const KIND = { shop: "Shop", online: "Online order", service: "Service" } as const;
+/** The sheet's kinds of payment, in the order the chips show; the fourth makes a Payback (SPEC-people §1, owner Q2). */
+export const KIND = { shop: "Shop", online: "Online order", service: "Service", payback: "Paying someone back" } as const;
+/** How "From now on, Dues treats payments to Daisy as …" names each kind. */
+const KIND_AS = { shop: "a shop", online: "an online order", service: "a service", payback: "paying someone back" } as const;
 export const AMOUNT_PLACEHOLDER = "0.00";
 export const AMOUNT_ERROR = "Type what you paid, like 260 or 260.50.";
 export const DATE_ERROR = "Choose the day you paid, today or before.";
@@ -97,6 +101,8 @@ export const ADD_ITS_BILL = "Add its bill when you have it.";
 export const LIMIT = { tag: LIMIT_WORDS.tag(formatRupees(BILL_LIMIT)), why: LIMIT_WORDS.why };
 // ---- The What for? sheet, one payment after another (owner question 3; board 5.8) ----
 export const WHAT_FOR = { title: "What for?", to: (payee: string) => `to ${payee}`, of: (i: number, n: number) => `${i} of ${n}`, later: "Later", save: "Save", placeholder: "e.g. Solder wire, 2 rolls" };
+/** Ordered by (SPEC-people §2): Me, the three picked last, Someone else with its Name field; Trip or event with None. */
+export const ORDERED = { label: "Ordered by", me: "Me", someone: "Someone else", name: "Name", none: "None", trip: "Trip or event" };
 export const whatForSaved = (n: number) => `Saved what ${n === 1 ? "1 payment was" : `${n} payments were`} for.`;
 export const WHAT_FOR_EMPTY = "Type what it was for, or choose Later.";
 
@@ -117,7 +123,7 @@ export const TRY_AGAIN = "Try again";
  * whose: a person's name by their payment's or their own id, for words about other people (an admin's pick); none: "your".
  * mine: the read marks that payment as the acting admin's own copy (owner E2), so a pick's lines say "You"; never inferred.
  */
-export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null; readonly whose?: (id: string) => string | null; readonly mine?: (id: string) => boolean };
+export type Refs = { readonly bill: (id: string) => string | null; readonly expense: (id: string) => string | null; readonly paid?: (expenseId: string) => Money | null; readonly payee?: (expenseId: string) => string | null; readonly purpose: (id: string) => string | null; readonly billAmount?: (id: string) => Money | null; readonly whose?: (id: string) => string | null; readonly mine?: (id: string) => boolean };
 export const someone = (name: string | null) => name ?? "Someone";
 /** Lead-in (owner question 5): the payment named first, "₹6,400.00 for Soldering stations" or "₹2,500.00 to Sample Tools". */
 export const lead = (p: { amount: Money | null; whatFor: string | null; payee: string | null } | null): Part[] =>
@@ -170,6 +176,8 @@ export const NEED = {
     fix: (name: string | null): Line => [`${someone(name)} says they paid you back, but your payment has other bills on it. Move them to another payment first.`], // #45
     notOpen: (name: string | null): Line => [`${someone(name)} can't confirm it while your payment is closed or not confirmed.`], // #46
     picked: (): Line => ["An admin chose who claims this bill. To change that, ask an admin."], // #48
+    /** The payee of this payback is another person who uses Dues (SPEC-people §6): no link is offered. */
+    notPayee: (payee: string | null): Line => [`${payee ?? "The person you paid back"} isn't the one who holds this bill.`],
     sayShare: (left: Money | null): Line => ["How much of it did you pay?", ...SHARES.left(left)], // #91
     tooMuch: (): Line => ["Your parts add up to more than the bill. One of you changes yours."], // #93
     offDraft: " It came off your next claim until this is sorted.", // #47
@@ -189,7 +197,11 @@ export const NEED = {
   draftWaiting: (ref: string) => ({ title: "Confirm this payment", text: [refPart(ref), " came in and isn't confirmed yet."] as Line }), // #25
   goodsLate: (l: Part[], days: number) => ({ title: "Not arrived yet", text: cap([...l, ...(l.length ? [`, paid ${ago(days)}. `] : [`Paid ${ago(days)}. `]), "Add its bill when it arrives, or mark the item cancelled."]) as Line }), // #26
   refundOwed: (days: number) => ({ title: "Refund not back yet", text: [`Expected ${ago(days)}. Mark it received when it lands.`] as Line }), // #27
-  invoiceWaiting: (l: Part[], days: number) => ({ title: "Bill still missing", text: cap([...l, ...(l.length ? [`, paid ${ago(days)}. `] : [`Paid ${ago(days)}. `]), "Add the bill."]) as Line }), // #28
+  /** orderer: the Orderer when not the Claimant, who is asked for the bill (SPEC-people §5); shop: the bill's shop, if known. */
+  invoiceWaiting: (l: Part[], days: number, orderer: string | null = null, shop: string | null = null) => ({
+    title: "Bill still missing",
+    text: cap([...l, ...(l.length ? [`, paid ${ago(days)}. `] : [`Paid ${ago(days)}. `]), orderer ? `Ask ${orderer} for the ${shop ? `${shop} ` : ""}bill.` : "Add the bill."]) as Line,
+  }), // #28
   claimUnpaid: (label: string, days: number) => ({ title: `No money yet for claim ${label}`, text: [`Sent ${ago(days)}. Ask Finance, then mark the money received.`] as Line }), // #36
 };
 
@@ -273,7 +285,8 @@ export const OPEN = {
 /** A refund Dues now waits for (word sheet B9), here and on the payment's page. */
 export const refundAwaited = (amount: Money, past: boolean): Line => [past ? "Dues now waits for a " : "Dues waits for a ", amountPart(amount), " refund."];
 /** again: the amount a reopened bill waits for, when nothing later in the same step moves it (word sheet B9). */
-export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name?: string | null; logged?: boolean; was?: Money | null; again?: Money | null } = {}): Line | null {
+/** self: the payment the command itself corrects (CorrectExpense), so another one's change is said as such. */
+export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name?: string | null; logged?: boolean; was?: Money | null; again?: Money | null; self?: string } = {}): Line | null {
   const B = (id: string): Part => (refs.bill(id) ? refPart(refs.bill(id)!) : "a bill");
   const E = (id: string | null | undefined): Part => (id && refs.expense(id) ? refPart(refs.expense(id)!) : "a payment");
   const line = (l: Part[]): Line => cap(l);
@@ -348,8 +361,19 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "RemainderWrittenOff": return line([amountPart(e.amount), " of ", E(e.expenseId), " won't be claimed."]); // #116
     // the answer's own event, or one the line above already says
     // a withdrawn offer: true whether or not the other person was being shown the question (their copy may not link), 28 Dec
+    // People (SPEC-people §1, §2, §6): the same words before Go ahead and after.
+    case "PersonAdded": return [`${e.name} ${t(tense, "joins", "joined")} the names everyone can pick.`];
+    case "PersonLinked": return [`From now on, Dues knows ${e.name} is you.`];
+    case "PayeeKindSet": return [`From now on, Dues treats payments to ${e.payee} as ${KIND_AS[e.kind]}.`];
+    case "ExpenseCorrected": {
+      if (!e.changes.kind && !e.changes.payback) return null; // the sheet's own correction
+      if (ctx.self !== e.expenseId) return line([E(e.expenseId), ` to ${refs.payee?.(e.expenseId) ?? "them"}`, t(tense, " takes the same answer.", " took the same answer.")]);
+      if (!e.changes.payback?.to) return null;
+      const paid = refs.paid?.(e.expenseId);
+      return line([E(e.expenseId), t(tense, " becomes a payback: Dues waits for a ", " became a payback: Dues waits for a "), ...(paid ? [amountPart(paid), " "] : []), "bill from any shop."]);
+    }
     case "PaybackOfferCleared": if (e.reason === "withdrawn") return line([`${ctx.name ?? "They"} won't be asked whether you paid them back.`]); return null;
-    case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "ExpenseCorrected": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
+    case "SamePaymentDeclined": case "CheckCleared": case "PaybackOffered": case "NoticeAcknowledged": case "BillAdded": case "DuplicateResolved":
       return null;
     default: // never dropped silently: every automatic change is said (Q9)
       return line([E("expenseId" in e ? e.expenseId : "toExpenseId" in e ? e.toExpenseId : null), t(tense, " changes too.", " changed too.")]);

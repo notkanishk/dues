@@ -9,7 +9,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import * as HW from "@/app/_home/words";
 import { Also, Say } from "@/app/_shared/also";
 import { Toast } from "@/app/_shared/toast";
-import { Defs, Err, Fig, failWords, Foot, G, hoverable, initials, key, Mark, MoveTo, useSheet } from "@/app/_home/home";
+import { Chips, Defs, Err, Fig, failWords, Foot, G, hoverable, initials, key, KIND_CHIPS, Mark, MoveTo, type Ordered, OrderedBy, orderedFrom, orderedName, type PayeeKindChip, useSheet } from "@/app/_home/home";
 import type { CloseChoice } from "@/src/books/core";
 import { formatRupees, type Money, minus, parseAmount } from "@/src/money/money";
 import { act, addBill, partSources } from "./actions";
@@ -1221,7 +1221,7 @@ function RefundBlock({ expected, today, busy, onGo, onCancel }: { expected: Mone
 
 // ---------- the Edit sheet (CorrectExpense): Home's sheet, a third mode ----------
 
-type Draft = { amount: string; to: string; on: string; whatFor: string; methodId: string | null; fundId: string; purposeOff: boolean };
+type Draft = { amount: string; to: string; on: string; whatFor: string; methodId: string | null; fundId: string; purposeOff: boolean; kind: PayeeKindChip } & Ordered;
 
 /** The command for what was changed, only the fields that differ from what is recorded; null when nothing differs. */
 export function editCommand(view: PaymentView, f: Draft, amount: Money | null): PayCommand | null {
@@ -1234,6 +1234,9 @@ export function editCommand(view: PaymentView, f: Draft, amount: Money | null): 
     ...(f.methodId !== e.methodId && { paymentMethodId: f.methodId }),
     ...(f.fundId !== e.fundId && { fundId: f.fundId }),
     ...(f.purposeOff && f.fundId === e.fundId && { purposeId: null }),
+    ...(f.kind !== e.kind && { kind: f.kind }),
+    // a Payback's Orderer is its payee: Ordered by is neither shown nor sent (SPEC-people §2)
+    ...(f.kind !== "payback" && orderedName(f) !== e.orderer && { orderedBy: orderedName(f) }),
   };
   return Object.keys(c).length ? { type: "CorrectExpense", expenseId: view.id, ...c } : null;
 }
@@ -1323,7 +1326,7 @@ function SheetFoot({ also, failed, busy, form, go, onCancel, children }: { also:
 
 function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLElement; onClose(lines?: readonly HW.Line[]): void }) {
   const e = view.edit;
-  const [f, setF] = useState<Draft>({ amount: amountText(e.amount), to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false });
+  const [f, setF] = useState<Draft>({ amount: amountText(e.amount), to: e.payee, on: e.paidOn, whatFor: e.whatFor, methodId: e.methodId, fundId: e.fundId, purposeOff: false, kind: e.kind, ...orderedFrom(e.orderer, e.people.picked) });
   const [err, setErr] = useState<{ amount?: boolean; on?: boolean }>({});
   const amountRef = useRef<HTMLInputElement>(null);
   const onRef = useRef<HTMLInputElement>(null);
@@ -1408,6 +1411,8 @@ function EditSheet({ view, opener, onClose }: { view: PaymentView; opener: HTMLE
         <div className="fld">
           <input id="wf" name="what-for" autoComplete="off" value={f.whatFor} onChange={set("whatFor")} />
         </div>
+        <Chips id="ek" name="kind" label={HW.FIELD.kind} options={KIND_CHIPS} value={f.kind} onPick={(kind) => setF({ ...f, kind: kind as PayeeKindChip })} />
+        {f.kind !== "payback" && <OrderedBy id="ed" people={e.people} value={f} onPick={(x) => setF({ ...f, ...x })} />}
         {e.methods.length > 0 && (
           <>
             <div className="lbl" id="pw">

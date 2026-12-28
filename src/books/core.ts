@@ -29,7 +29,6 @@ type LinkFields = {
   readonly paymentMethodId?: string | null;
 };
 
-// The Orderer arrives with People (identity-access "People for Orderers and Payback payees").
 export type LogExpense = LinkFields & {
   readonly type: "LogExpense";
   readonly kind: "online" | "shop" | "service";
@@ -60,6 +59,21 @@ export type LogNoBillEntry = LinkFields & {
   /** The form's remarks column; starts as NO_BILL_REMARK, never blank. */
   readonly remarks?: string;
 };
+/**
+ * A payee's kind, as a Kind chip answers it (SPEC-people-28dec §1): an Expense kind, or "payback", "Paying someone back",
+ * which makes the payment a Payback whose Orderer is its payee.
+ */
+export type PayeeKind = LogExpense["kind"] | "payback";
+export const PAYEE_KINDS: readonly string[] = ["shop", "online", "service", "payback"] satisfies PayeeKind[];
+/** A payee's memory key (payee_kinds.payee): the name, trimmed, in any case. ponytail: the reader gives no UPI handle yet; key on it once it does. */
+export const payeeKey = (payee: string) => payee.trim().toLowerCase();
+/** A Person on the team list (identity-access "People for Orderers and Payback payees"); claimantId: the Claimant they are, if linked. */
+export type Person = { readonly id: string; readonly name: string; readonly claimantId: string | null };
+/** People a command reads: the team list, and the payee kinds the payment's Claimant answered, by payeeKey. */
+export type People = { readonly persons: readonly Person[]; readonly kinds: Readonly<Record<string, PayeeKind>> };
+const personNamed = (people: People | undefined, name: string) => people?.persons.find((p) => payeeKey(p.name) === payeeKey(name));
+const isName = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.trim().length <= 200;
+
 /** The remark an entry without a bill starts with (FUNCTIONAL §2 Bill, W1); the Claimant can edit it. */
 export const NO_BILL_REMARK = "No bill (cash)";
 /**
@@ -119,6 +133,10 @@ export type CorrectExpense = LinkFields & {
   readonly payee?: string | null;
   readonly paidOn?: string;
   readonly whatFor?: string | null;
+  /** The Kind chip (SPEC-people §1): remembered for the payee; a person payee's other payments still unasked take it too. */
+  readonly kind?: PayeeKind;
+  /** Ordered by: a Person's name (a new one joins the list); null: Me. Refused on a Payback, whose Orderer is its payee. */
+  readonly orderedBy?: string | null;
 };
 /**
  * "Add a part" (owner P1, 28 Dec 2026): the Payment was paid in one more go, typed (amount, day, method), or a payment Dues
@@ -294,8 +312,10 @@ export type LogDocument = {
   readonly read:
     | (PaymentFacts & { readonly expenseId?: string | null })
     | (Omit<BillFacts, "total" | "billDate"> & { readonly total: Money | null; readonly billDate: string | null });
-  /** A new Expense's kind, guessed by Intake from the payee; omitted: shop. */
+  /** A new Expense's kind, guessed by Intake from the payee; omitted: shop. The payee's remembered kind wins (payee_kinds). */
   readonly kind?: LogExpense["kind"];
+  /** A payment's: the reader called the payee a person (payee_is_person "yes"); its kind is then asked once. */
+  readonly payeeIsPerson?: boolean;
   /** A bill's kind and, for an Invoice, its number as printed. */
   readonly billKind?: "invoice" | "informal";
   readonly billNo?: string | null;
@@ -632,6 +652,10 @@ export type Event =
       readonly source: "manual" | "document";
       /** "Same payment as E-x?": offered only (LogDocument), never merged. */
       readonly samePaymentAs?: string;
+      /** A Payback's payee (a Person); absent: the Claimant ordered it. */
+      readonly ordererId?: string;
+      /** The reader called the payee a person; absent: not. */
+      readonly payeeIsPerson?: true;
     }
   | {
       readonly type: "BillAdded";
@@ -755,8 +779,18 @@ export type Event =
         readonly purposeId?: Change<string | null>;
         readonly paymentMethodId?: Change<string | null>;
         readonly whatFor?: Change<string | null>;
+        readonly kind?: Change<LogExpense["kind"] | null>;
+        readonly payback?: Change<boolean>;
+        /** null: the Claimant ("Me"). */
+        readonly ordererId?: Change<string | null>;
       };
     }
+  /** A name joins the team list: typed under Ordered by, or a payee answered Paying someone back. */
+  | { readonly type: "PersonAdded"; readonly personId: string; readonly name: string; readonly expenseId: string; readonly claimantId: string }
+  /** A payback's unlinked payee, linked to the colleague whose yes linked it (owner Q5). */
+  | { readonly type: "PersonLinked"; readonly personId: string; readonly name: string; readonly claimantId: string; readonly expenseId: string }
+  /** The payment's Claimant's answer for its payee (payee: as the payment names it), remembered by payeeKey. */
+  | { readonly type: "PayeeKindSet"; readonly expenseId: string; readonly payee: string; readonly kind: PayeeKind }
   | {
       readonly type: "BillCorrected";
       readonly billId: string;
@@ -1208,6 +1242,10 @@ export type ExpenseState = {
   deleted?: boolean;
   /** Deleted by the Move of this Bill (ExpenseDeleted.byMoveOf, N8): its Undo moves the Bill back. Absent or null: not. */
   byMoveOf?: string | null;
+  /** Its Orderer, a Person; absent or null: the Claimant ("Me"). */
+  ordererId?: string | null;
+  /** The reader called its payee a person; absent: not. */
+  payeeIsPerson?: boolean;
   /** Intake made it from a document (its Payment read off a bill, or a payment proof); absent: entered by a person. */
   source?: "document";
   /** Its shop and saved order number; absent: not loaded. */
@@ -1269,6 +1307,8 @@ export type Slice = {
   readonly warned?: boolean;
   /** For AnswerPaybackLink and UndoPaybackLink: the other side's Bill the shell matched, its Expense loaded across Claimants. */
   readonly partner?: string;
+  /** The team list and the payee kinds answered, for the commands that read them (Log*, CorrectExpense, the payback link). */
+  readonly people?: People;
   /** For LogDocument: Matching's view of the Actor's open Expenses (each also in expenses), and the document already taken. */
   readonly candidates?: readonly CandidateExpense[];
   readonly linked?: boolean;
@@ -1445,9 +1485,17 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
       return ok([proof(expense.id, changes, partId)]);
     }
     // A new Expense: logged at once with whatever was read (W1.4). mergeSuggestion is not offered yet: no MergeExpenses.
+    // The payee's kind as the Claimant answered it before wins over Intake's guess (SPEC-people §1); a Payback's payee is
+    // its Orderer, a Person since that answer.
+    const remembered = read.payee ? own(slice.people?.kinds ?? {}, payeeKey(read.payee)) : undefined;
+    const payee = remembered === "payback" && read.payee ? personFor(slice, read.payee, slice.newIds[2]!, newId, actor.claimantId) : null;
     return ok([
+      ...(payee?.added ?? []),
       ...paymentLogged(slice, [newId, billId], actor.claimantId, {
-        kind: command.kind ?? "shop",
+        kind: remembered && remembered !== "payback" ? remembered : (command.kind ?? "shop"),
+        ...(remembered === "payback" && { payback: true }),
+        ...(payee && { ordererId: payee.id }),
+        ...(command.payeeIsPerson === true && { payeeIsPerson: true as const }),
         amount: read.amount,
         paidOn,
         payee: read.payee,
@@ -2098,8 +2146,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!link.ok) return link;
       const method = methodOf(links, null, command.paymentMethodId);
       if (!method.ok) return method;
-      const [expenseId, billId] = slice.newIds as [string, string];
+      const [expenseId, billId, personId] = slice.newIds as [string, string, string];
+      const payee = paybackPayee(slice, command, [expenseId, personId], actor.claimantId);
       return ok([
+        ...payee.added,
         {
           type: "ExpenseLogged",
           expenseId,
@@ -2110,6 +2160,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           payee: command.payee ?? null,
           vendor: command.vendor ?? null,
           payback: command.payback ?? false,
+          ...(payee.id && { ordererId: payee.id }),
           orderRef: command.orderRef ?? null,
           whatFor: command.whatFor ?? null,
           fundId: link.fundId,
@@ -2148,8 +2199,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!link.ok) return link;
       const method = methodOf(links, null, command.paymentMethodId);
       if (!method.ok) return method;
-      const [expenseId, billId] = slice.newIds as [string, string];
+      const [expenseId, billId, personId] = slice.newIds as [string, string, string];
+      const payee = paybackPayee(slice, command, [expenseId, personId], actor.claimantId);
       return ok([
+        ...payee.added,
         {
           type: "ExpenseLogged",
           expenseId,
@@ -2160,6 +2213,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           payee: command.payee ?? null,
           vendor: command.payback ? null : (command.payee ?? null),
           payback: command.payback ?? false,
+          ...(payee.id && { ordererId: payee.id }),
           orderRef: null,
           whatFor: command.whatFor ?? null,
           fundId: link.fundId,
@@ -2234,10 +2288,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const dated = command.paidOn === undefined ? null : paidOnRefusal("paidOn", command.paidOn, slice.links, now);
       if (dated) return dated;
       if (!isText(command.whatFor)) return rejectField("whatFor");
+      if (command.kind !== undefined && !PAYEE_KINDS.includes(command.kind)) return rejectField("kind");
+      if (command.orderedBy !== undefined && command.orderedBy !== null && !isName(command.orderedBy)) return rejectField("orderedBy");
       const link = linkOf(slice.links ?? NO_LINKS, expense, command);
       if (!link.ok) return link;
       const method = methodOf(slice.links ?? NO_LINKS, expense.paymentMethodId, command.paymentMethodId);
       if (!method.ok) return method;
+      const people = peopleChanges(slice, expense, command);
+      if (!Array.isArray(people.events)) return people.events;
       // The command's amount is the first part's; the Payment is it plus the added parts (owner P1).
       const total = command.amount && paidTotal([command.amount, ...(expense.parts ?? []).map((p) => p.amount)]);
       if (total === null) return rejectField("amount");
@@ -2249,9 +2307,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         ...changed("purposeId", expense.purposeId, link.purposeId),
         ...changed("paymentMethodId", expense.paymentMethodId, method.paymentMethodId),
         ...changed("whatFor", expense.whatFor, command.whatFor),
+        ...people.changes,
       };
       // Keeping a value changes nothing and writes nothing.
-      if (!Object.keys(changes).length) return ok([]);
+      if (!Object.keys(changes).length && !people.events.length) return ok([]);
       // A Bill on a submitted Claim locks its Expense (design §1), all but the Payment's amount (owner N10, 15 Dec 2026): a
       // corrected Payment leaves sent lines as sent, lowers draft lines (listed) and shows any difference as a Mismatch.
       if (onSubmittedClaim(expense) && Object.keys(changes).some((k) => k !== "amount")) return reject("locked");
@@ -2264,7 +2323,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const off = misfit ? offDraft(expense.id, expense.bills) : [];
       const onto = misfit === "fund" ? moveOntoDraft(slice, expense.claimantId, link.fundId, expense.id, expense.bills) : [];
       if (!Array.isArray(onto)) return onto;
-      return ok([{ type: "ExpenseCorrected", expenseId: expense.id, changes }, ...off, ...onto, ...moved]);
+      const [added, rest] = [people.events.filter((e) => e.type === "PersonAdded"), people.events.filter((e) => e.type !== "PersonAdded")];
+      return ok([...added, ...(Object.keys(changes).length ? [{ type: "ExpenseCorrected" as const, expenseId: expense.id, changes }] : []), ...rest, ...off, ...onto, ...moved]);
     }
     case "AddPart": {
       const expense = own(slice.expenses, command.expenseId);
@@ -3021,6 +3081,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!payback || !bill || bill.cancelled || !peers.length) return reject("not_found");
       // Never to a colleague who is the Payback too, nor again once linked, nor where a third Claimant holds a copy.
       if (!payback.payback || payback.draft || payback.closedReason || bill.paybackOffered || !oneColleague(peers) || peers.some((p) => p.payback || p.merged)) return reject("invalid_transition");
+      // Offered by payee (SPEC-people §6): never to a colleague when the payee is another Claimant.
+      if (payeeElsewhere(slice, payback, peers)) return reject("invalid_transition");
       // A share on a sent Claim would be cleared by the yes, and a sent line never changes (owner, 15 Dec 2026): recall it first.
       if (locked(bill) && shareOf(bill)) return reject("locked");
       return ok([{ type: "PaybackOffered", billId: bill.id, expenseId: payback.id }]);
@@ -3041,6 +3103,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // The offered Bill reaches the slice only while it is offered to this Bill's Claimant (the shell's gate).
       if (!mine || !bill || !payback || !into || payback.claimantId === mine.claimantId || !into.paybackOffered) return reject("not_found");
       if (actor.claimantId !== mine.claimantId) return reject("forbidden"); // the colleague answers for their own books (PB1)
+      const payee = slice.people?.persons.find((p) => p.id === payback.ordererId);
+      if (command.answer === "yes" && payee?.claimantId && payee.claimantId !== mine.claimantId) return reject("invalid_transition"); // someone else's (§6)
       if (command.answer === "no") return ok([{ type: "PaybackOfferCleared", billId: into.id, expenseId: payback.id, reason: "declined" }]);
       if (command.answer !== "yes") return rejectField("answer");
       // Only the paid-back purchase joins the Payback (PB3); the Payback must still be open, and no third Claimant hold a copy.
@@ -3065,6 +3129,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           ...(kept ? [{ type: "DocumentKept" as const, billId: into.id, expenseId: payback.id, fromBillId: bill.id, paperlessId: bill.paperlessId! }] : []),
           ...(payers.length ? [{ type: "FieldsConfirmed" as const, billId: into.id, expenseId: payback.id, fields: payers }] : []),
           { type: "PaybackLinked", expenseId: mine.id, paybackExpenseId: payback.id, claimantId: mine.claimantId },
+          // The payee no one was linked to is the colleague who said yes (owner Q5).
+          ...(payee && !payee.claimantId ? [{ type: "PersonLinked" as const, personId: payee.id, name: payee.name, claimantId: mine.claimantId, expenseId: mine.id }] : []),
         ],
         // Their Expense closes, so its documents lose their reimb:* tags as any close's do. ponytail: a kept document is
         // the Payback's Bill's now and is retagged with it too; its tags as the Payback's are open (tasks 5.6).
@@ -4101,6 +4167,11 @@ const draftFundOf = (slice: Slice, bill: BillState, expense: ExpenseState) => sl
 /** Exactly one other Claimant holds the Bill (Slice.peers): three Claimants holding one Bill are refused (owner, 12 Dec 2026). */
 const oneColleague = (peers: readonly { readonly claimantId: string }[]) => new Set(peers.map((p) => p.claimantId)).size === 1;
 /** The Expense in the slice holding this Bill, whatever its state. */
+/** A Payback's payee is a Claimant other than the one colleague holding the bill (SPEC-people §6): no link is offered. */
+const payeeElsewhere = (slice: Slice, payback: ExpenseState, peers: readonly { readonly claimantId: string }[]) => {
+  const linked = slice.people?.persons.find((p) => p.id === payback.ordererId)?.claimantId;
+  return !!linked && peers.every((p) => p.claimantId !== linked);
+};
 const holderOf = (slice: Slice, billId: string) => Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === billId));
 
 /**
@@ -4173,12 +4244,91 @@ function goFor(expense: ExpenseState, amount: Money | null): string | undefined 
   const waiting = partsOf(expense).filter((p) => p.id && !p.proofs.length && amount && p.amount?.paise === amount.paise);
   return waiting.length === 1 ? waiting[0]!.id! : undefined;
 }
+/** A payment logged as a Payback ("Paying someone back"): its payee is a Person and its Orderer; else none. */
+const paybackPayee = (slice: Slice, command: { readonly payback?: boolean; readonly payee?: string }, ids: readonly [string, string], claimantId: string) =>
+  command.payback === true && isName(command.payee) ? personFor(slice, command.payee, ids[1], ids[0], claimantId) : { id: null, added: [] };
+/** The Person of this name, from the list or joining it now (PersonAdded): one Person per name, in any case. */
+function personFor(slice: Slice, name: string, newId: string, expenseId: string, claimantId: string): { readonly id: string; readonly added: Event[] } {
+  const found = personNamed(slice.people, name);
+  return found ? { id: found.id, added: [] } : { id: newId, added: [{ type: "PersonAdded", personId: newId, name: name.trim(), expenseId, claimantId }] };
+}
+type KindChanges = Pick<Extract<Event, { type: "ExpenseCorrected" }>["changes"], "kind" | "payback" | "ordererId">;
+/**
+ * A Kind chip's answer on one payment (SPEC-people §1): its kind; "payback" makes it a Payback whose Orderer is its payee
+ * (payeeId), and leaving it makes the Claimant the Orderer again; its one bill still to come with no document is Fulfilled at
+ * payment unless it is an Order's, as when it was logged. Refused while it is in a Payback link (offered or merged).
+ */
+function asKind(slice: Slice, expense: ExpenseState, to: PayeeKind, payeeId: string | null): { readonly changes: KindChanges; readonly bills: Event[] } | Rejected {
+  const payback = to === "payback";
+  const kind = payback ? expense.kind : to;
+  const changes: KindChanges = {
+    ...changed("kind", expense.kind, kind),
+    ...changed("payback", !!expense.payback, payback),
+    ...changed("ordererId", expense.ordererId ?? null, payback ? payeeId : expense.payback ? null : undefined),
+  };
+  const linking = expense.bills.some((b) => b.paybackOffered || (slice.peers?.[b.id] ?? []).some((p) => p.merged));
+  if (changes.payback && linking) return reject("invalid_transition");
+  const live = expense.bills.filter((b) => !b.cancelled);
+  const waiting = changes.kind && live.length === 1 && live[0]!.paperlessId === null && !live[0]!.claim ? live[0]! : undefined;
+  const fulfilledOn = kind === "online" ? null : expense.paidOn;
+  const bills: Event[] =
+    waiting && waiting.fulfilledOn !== fulfilledOn ? [{ type: "BillCorrected", billId: waiting.id, expenseId: expense.id, changes: { fulfilledOn: { from: waiting.fulfilledOn, to: fulfilledOn } }, differs: waiting.differs }] : [];
+  return { changes, bills };
+}
+/**
+ * CorrectExpense's Kind chip and Ordered by (SPEC-people §1, §2), one way each: the kind remembered for the payee
+ * (PayeeKindSet); a person payee answered for the first time gives the same answer to the Claimant's other open payments to
+ * them, still unasked; Ordered by names a Person (a new name joins the list), the Claimant's own name or null is Me.
+ * changes: this payment's; events: the Persons added first, then the rest, in order.
+ */
+function peopleChanges(slice: Slice, expense: ExpenseState, command: CorrectExpense): { readonly changes: KindChanges; readonly events: Event[] | Rejected } {
+  const ids = slice.newIds.slice(1); // the first is a Fund's new draft's (moveOntoDraft)
+  const payee = expense.payee?.trim() || null;
+  const memory = slice.people?.kinds ?? {};
+  let changes: KindChanges = {};
+  const events: Event[] = [];
+  if (command.kind !== undefined) {
+    const person = command.kind === "payback" && payee ? personFor(slice, payee, ids[0]!, expense.id, expense.claimantId) : null;
+    const mine = asKind(slice, expense, command.kind, person?.id ?? null);
+    if (!("changes" in mine)) return { changes, events: mine };
+    changes = mine.changes;
+    const answered = payee ? own(memory, payeeKey(payee)) : undefined;
+    const others = payee && expense.payeeIsPerson && answered === undefined
+      ? Object.values(slice.expenses).filter((e) => e.id !== expense.id && e.claimantId === expense.claimantId && e.payeeIsPerson && e.payee && payeeKey(e.payee) === payeeKey(payee) && !e.closedReason && !e.deleted && !onSubmittedClaim(e))
+      : [];
+    const theirs: Event[] = [];
+    for (const e of others) {
+      const t = asKind(slice, e, command.kind, person?.id ?? null);
+      if (!("changes" in t)) continue; // one in a Payback link keeps its kind; the Edit sheet answers it on its own
+      if (Object.keys(t.changes).length) theirs.push({ type: "ExpenseCorrected", expenseId: e.id, changes: t.changes }, ...t.bills);
+    }
+    events.push(
+      ...(Object.keys(changes).length ? person?.added ?? [] : []),
+      ...(payee && answered !== command.kind ? [{ type: "PayeeKindSet" as const, expenseId: expense.id, payee, kind: command.kind }] : []),
+      ...mine.bills,
+      ...theirs,
+    );
+  }
+  if (command.orderedBy !== undefined) {
+    if (changes.payback?.to ?? expense.payback) return { changes, events: rejectField("orderedBy") };
+    const named = command.orderedBy === null ? null : personFor(slice, command.orderedBy, ids[1]!, expense.id, expense.claimantId);
+    const me = named && slice.people?.persons.some((p) => p.id === named.id && p.claimantId === expense.claimantId);
+    const ordererId = !named || me ? null : named.id;
+    const change = changed("ordererId", expense.ordererId ?? null, ordererId);
+    if (change.ordererId) {
+      changes = { ...changes, ...change };
+      events.unshift(...(named?.added ?? []));
+    }
+  }
+  return { changes, events };
+}
 /** A payment Intake logs from what it read, with its one Bill to come (W1.4): LogDocument's new payment, and a removed part's. */
 function paymentLogged(
   slice: Slice,
   [expenseId, billId]: readonly [string, string],
   claimantId: string,
-  fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> & { samePaymentAs?: string },
+  fields: Pick<Extract<Event, { type: "ExpenseLogged" }>, "kind" | "amount" | "paidOn" | "payee" | "vendor" | "orderRef" | "paymentMethodId" | "upiRef"> &
+    Partial<Pick<Extract<Event, { type: "ExpenseLogged" }>, "payback" | "ordererId" | "payeeIsPerson">> & { samePaymentAs?: string },
 ): Event[] {
   const { fallback } = slice.links ?? NO_LINKS;
   return [
@@ -4290,6 +4440,9 @@ export function apply(slice: Slice, event: Event): Slice {
             paymentMethodId: event.paymentMethodId,
             ...(event.samePaymentAs && { samePaymentAs: event.samePaymentAs }),
             ...(event.source === "document" && { source: event.source }),
+            ...(event.payback && { payback: true }),
+            ...(event.ordererId && { ordererId: event.ordererId }),
+            ...(event.payeeIsPerson && { payeeIsPerson: true }),
             bills: [],
             refunds: [],
             writtenOff: zero, smallWriteOffs: [],
@@ -4516,6 +4669,12 @@ export function apply(slice: Slice, event: Event): Slice {
       const expense = slice.expenses[event.expenseId]!;
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(event.changes) } } };
     }
+    case "PersonAdded":
+      return { ...slice, people: { kinds: {}, ...slice.people, persons: [...(slice.people?.persons ?? []), { id: event.personId, name: event.name, claimantId: null }] } };
+    case "PersonLinked":
+      return { ...slice, people: { kinds: {}, ...slice.people, persons: (slice.people?.persons ?? []).map((p) => (p.id === event.personId ? { ...p, claimantId: event.claimantId } : p)) } };
+    case "PayeeKindSet":
+      return { ...slice, people: { persons: [], ...slice.people, kinds: { ...slice.people?.kinds, [payeeKey(event.payee)]: event.kind } } };
     case "MarkedAsPayback":
     case "PaybackMarkUndone":
       return { ...slice, expenses: { ...slice.expenses, [event.expenseId]: { ...slice.expenses[event.expenseId]!, payback: event.type === "MarkedAsPayback" } } };

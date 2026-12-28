@@ -146,6 +146,18 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
   const sameOrigin = (request: Request) => request.headers.get("origin") === config.appOrigin;
 
   /**
+   * A Claimant is on the team list of People from their first sign-in (SPEC-people "Who is a Person"): the Person of their
+   * name, linked to them, taken if someone typed it before and no one is linked to it yet, else added. A Claimant already
+   * linked to a Person, and a name another Claimant is, change nothing.
+   */
+  async function joinPeople(claimantId: string, name: string) {
+    await db.execute(sql`
+      with mine as (select 1 from persons where claimant_id = ${claimantId}),
+      taken as (update persons set claimant_id = ${claimantId} where lower(name) = lower(${name}) and claimant_id is null and not exists (select 1 from mine) returning id)
+      insert into persons (name, claimant_id) select ${name}, ${claimantId} where not exists (select 1 from mine) and not exists (select 1 from taken) on conflict do nothing`);
+  }
+
+  /**
    * Creates or refreshes the Claimant for a subject and opens a session; returns its Set-Cookie. Only for a `claimant`.
    * A new Claimant's full name starts as the sign-in name, held to the profile's own rules (owner, 12 Dec 2026: PR1);
    * a later sign-in never touches it.
@@ -157,6 +169,7 @@ export function createClaimants({ db, config, now, fetch }: Deps) {
       .values({ ...person, fullName: fullName && [...fullName].length <= TEXT_MAX ? fullName : null })
       .onConflictDoUpdate({ target: claimants.sub, set: { name: person.name, email: person.email } })
       .returning({ id: claimants.id });
+    await joinPeople(claimant!.id, person.name);
     const token = randomBytes(32).toString("base64url");
     const at = now();
     await db.insert(sessions).values({

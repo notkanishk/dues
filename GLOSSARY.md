@@ -13,8 +13,16 @@ A person who approves or processes a Claimant's Claims, such as the lab head who
 _Avoid_: Manager, reviewer
 
 **Orderer**:
-The person who placed the order with the vendor: the Claimant or a colleague. Tracked because colleagues often order on the lab's shared accounts.
+The person who placed the order with the vendor: the Claimant or a colleague, a Person. Tracked because colleagues often order on the lab's shared accounts. A Payback's Orderer is the person paid back. Shown as "Ordered by".
 _Avoid_: Buyer, placed by, requester
+
+**Person**:
+A name on the one team list everyone can pick from, as an Orderer or as someone paid back. Each Claimant is one from their first sign-in; others join when first typed under "Ordered by" or paid back. The same name in any case is one Person. A Person may be linked to the Claimant they are.
+_Avoid_: Contact, user, people list
+
+**Payee kind**:
+What a Claimant said a payee is: a shop, an online order, a service, or someone they paid back. Asked once for a payee the reader calls a person, then remembered for that Claimant's later payments to them; each Claimant's answer is their own. A payee no one asked about counts as a shop.
+_Avoid_: Payee type, category
 
 **Owner**:
 The Claimant whose Expense a change touches. Not always the person making the change: an admin acting on a Claimant's books changes that Claimant's data, and the Claimant stays the Owner. For a change to a Fund itself, the Owner is the Fund's creator; a Fund no Claimant created, such as Makerspace, is owned by the admin making the change. A Claimant's own version, order or hiding of a Fund is that Claimant's.

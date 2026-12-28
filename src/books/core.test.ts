@@ -153,15 +153,16 @@ describe("decide LogNoBillEntry", () => {
   });
 
   it("takes the Vendor/payee, the Payback flag and its own remarks, trimmed; a blank remark is refused, none starts as \"No bill (cash)\"", () => {
-    const { decision } = run(cashLinks, { ...cashRide, payee: "Auto", payback: true, remarks: " No bill (auto fare) " }, ["e-1", "b-1"]);
-    expect(decision).toMatchObject({ ok: true, events: [{ payee: "Auto", payback: true }, { remarks: "No bill (auto fare)" }] });
+    // A Payback's payee joins the names and is its Orderer (SPEC-people §1)
+    const { decision } = run(cashLinks, { ...cashRide, payee: "Auto", payback: true, remarks: " No bill (auto fare) " }, ["e-1", "b-1", "p-1"]);
+    expect(decision).toMatchObject({ ok: true, events: [{ type: "PersonAdded", personId: "p-1", name: "Auto" }, { payee: "Auto", payback: true, ordererId: "p-1" }, { remarks: "No bill (auto fare)" }] });
     for (const remarks of ["", "   "]) expect(run(cashLinks, { ...cashRide, remarks }, ["e-1", "b-1"]).decision).toEqual({ ok: false, reason: "validation", field: "remarks" });
     expect(run(cashLinks, { ...cashRide, remarks: 7 } as never, ["e-1", "b-1"]).decision).toEqual({ ok: false, reason: "validation", field: "remarks" });
   });
 
   it("the Vendor is the payee unless Payback, when there is none (FUNCTIONAL §1)", () => {
     expect(run(cashLinks, { ...cashRide, payee: "Auto" }, ["e-1", "b-1"]).decision).toMatchObject({ ok: true, events: [{ payee: "Auto", vendor: "Auto" }, {}] });
-    expect(run(cashLinks, { ...cashRide, payee: "Auto", payback: true }, ["e-1", "b-1"]).decision).toMatchObject({ ok: true, events: [{ payee: "Auto", vendor: null }, {}] });
+    expect(run(cashLinks, { ...cashRide, payee: "Auto", payback: true }, ["e-1", "b-1", "p-1"]).decision).toMatchObject({ ok: true, events: [{ type: "PersonAdded" }, { payee: "Auto", vendor: null }, {}] });
     expect(run(cashLinks, cashRide, ["e-1", "b-1"]).decision).toMatchObject({ ok: true, events: [{ payee: null, vendor: null }, {}] });
   });
 

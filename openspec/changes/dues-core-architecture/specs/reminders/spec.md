@@ -125,7 +125,7 @@ The system SHALL deliver the nudge of document-intake and a daily nudge at the C
 - **THEN** no push is sent and items still appear in the app
 
 ### Requirement: Invoice waiting reminder
-The system SHALL raise one invoice reminder, and only one, when an Expense has waited for its Bill for more than 14 days after the paid-on date and any of its live Bills is Fulfilled without a document, while goods still expected on another Bill are raised only as Goods late, and the item SHALL read "Ask <name> for the <vendor> invoice" when the Orderer is someone else.
+The system SHALL raise one invoice reminder, and only one, when an Expense has waited for its Bill for more than 14 days after the paid-on date and any of its live Bills is Fulfilled without a document, while goods still expected on another Bill are raised only as Goods late, and the item SHALL read "Ask <name> for the <vendor> bill" when the Orderer is someone else ("Ask <name> for the bill." when no shop is known, as for a Payback).
 
 #### Scenario: Own order
 - **WHEN** an Expense with the Claimant as Orderer, its goods arrived (Fulfilled), has waited 15 days for its Bill
@@ -133,7 +133,7 @@ The system SHALL raise one invoice reminder, and only one, when an Expense has w
 
 #### Scenario: Colleague ordered
 - **WHEN** an Expense ordered by Daisy from Sample Tools, its goods arrived (Fulfilled), has waited 15 days
-- **THEN** the item reads "Ask Daisy for the Sample Tools invoice"
+- **THEN** the item reads "Ask Daisy for the Sample Tools bill"
 
 #### Scenario: Only once
 - **WHEN** the reminder has been raised and the Expense still waits

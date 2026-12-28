@@ -1,8 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { claimants, sessions } from "@/src/db/schema";
+import { claimants, persons, sessions } from "@/src/db/schema";
 import { createClaimants } from "./claimants";
 import type { AuthConfig } from "./config";
 
@@ -81,6 +81,15 @@ describe("demo login", () => {
     const first = await actorOf((await signInAs("dexter")).token);
     const second = await actorOf((await signInAs("dexter")).token);
     expect(second.claimantId).toBe(first.claimantId);
+  });
+
+  it("the first sign-in puts the Claimant on the team list of People, linked; a later one adds none (SPEC-people)", async () => {
+    // Other files' fixtures may hold the name Dexter in this shared database; names are unique, so free it first.
+    await db.execute(sql`update persons set name = name || ' ' || id where lower(name) = 'dexter'`);
+    const dexter = await actorOf((await signInAs("dexter")).token);
+    await signInAs("dexter");
+    const mine = await db.select().from(persons).where(eq(persons.claimantId, dexter.claimantId));
+    expect(mine).toMatchObject([{ name: "Dexter" }]);
   });
 
   it("an unknown person is refused", async () => {

@@ -399,3 +399,57 @@ describe("Finish your details (settings spec 28 Dec, section 7)", () => {
     expect(homeView(raw([], { profile: { ...blank, employeeCode: "KP-7", designation: "Cheerleader" } })).needs).toEqual([]);
   });
 });
+
+describe("People on Home (SPEC-people §5, §6; 5.8a)", () => {
+  const waiting = (e: ExpenseRead) =>
+    homeView(raw([late("e-1", 16)], { expenses: new Map([["e-1", e]]), home: { waitingForInvoice: [{ expenseId: "e-1", amount: rs(6400) }], readyToFile: [], filedAwaitingMoney: [], toCheck: [] } as never }));
+
+  it("Bill still missing asks the Orderer for the shop's bill when someone else ordered it", () => {
+    const v = waiting(expense("e-1", "E-1", { payee: "Sample Tools", orderer: "Daisy" }));
+    expect(v.needs[0]).toMatchObject({ title: "Bill still missing" });
+    expect(W.plain(v.needs[0]!.text)).toMatch(/Ask Daisy for the Sample Tools bill\.$/);
+    expect(v.waiting[0]).toMatchObject({ with: "Daisy" });
+    expect(W.billWith("Daisy")).toBe("Bill with Daisy");
+  });
+
+  it("a Payback's payee is no shop: Ask Daisy for the bill", () => {
+    const v = waiting(expense("e-1", "E-1", { payee: "Daisy", payback: true, orderer: "Daisy" }));
+    expect(W.plain(v.needs[0]!.text)).toMatch(/Ask Daisy for the bill\.$/);
+  });
+
+  it("ordered by Me: Add the bill, and no one has it", () => {
+    const v = waiting(expense("e-1", "E-1", { orderer: null }));
+    expect(W.plain(v.needs[0]!.text)).toMatch(/Add the bill\.$/);
+    expect(v.waiting[0]).toMatchObject({ with: null });
+  });
+
+  it("a payback whose payee is another person: no link offered, said by name", () => {
+    const row = homeView(raw([it_({ rule: "link_as_payback", title: "Link as payback?", billId: "b-7", heldBy: "Dexter", next: "not_payee", payee: "Courage" })])).needs[0]!;
+    expect(row).toMatchObject({ group: "fix", answers: [] });
+    expect(W.plain(row.text)).toBe("Courage isn't the one who holds this bill.");
+  });
+
+  it("the What for? step carries what each payment needs to ask and shows", () => {
+    const e = expense("e-1", "E-1", { whatFor: null, askKind: true, payback: false, orderer: "Daisy", purposeId: null });
+    const v = homeView(raw([it_({ rule: "needs_description", title: "", expenseIds: ["e-1"] })], { expenses: new Map([["e-1", e]]), people: { persons: [{ name: "Blossom" }, { name: "Daisy" }], picked: ["Daisy"] } }));
+    expect(v.needs[0]!.whatFor).toEqual([expect.objectContaining({ askKind: true, payback: false, orderer: "Daisy", fundId: "f-1", purposeId: null })]);
+    expect(v.sheet.people).toEqual({ names: ["Blossom", "Daisy"], picked: ["Daisy"] });
+  });
+
+  it("This also happens, the same words before and after (§1, §2)", () => {
+    const refs: W.Refs = { bill: () => null, expense: (id) => ({ "e-1": "E-213", "e-2": "E-214" })[id] ?? null, purpose: () => null, paid: () => rs(900), payee: () => "Daisy" };
+    const command = { type: "CorrectExpense", expenseId: "e-1", kind: "payback" } as const;
+    const events = [
+      { type: "PersonAdded", personId: "p-1", name: "Daisy", expenseId: "e-1", claimantId: "c-1" },
+      { type: "ExpenseCorrected", expenseId: "e-1", changes: { payback: { from: false, to: true }, ordererId: { from: null, to: "p-1" } } },
+      { type: "PayeeKindSet", expenseId: "e-1", payee: "Daisy", kind: "payback" },
+      { type: "ExpenseCorrected", expenseId: "e-2", changes: { payback: { from: false, to: true }, ordererId: { from: null, to: "p-1" } } },
+    ] as unknown as W.ChangeEvent[];
+    expect(changesBeyond(command, events, refs, "now").map(W.plain)).toEqual([
+      "Daisy joins the names everyone can pick.",
+      "E-213 becomes a payback: Dues waits for a ₹900.00 bill from any shop.",
+      "From now on, Dues treats payments to Daisy as paying someone back.",
+      "E-214 to Daisy takes the same answer.",
+    ]);
+  });
+});

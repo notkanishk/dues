@@ -25,7 +25,7 @@ export type NewReading = {
 const clipped = (e: RawExtraction): RawExtraction => ({
   invoices: e.invoices.map((i) => {
     const out = { ...i };
-    for (const k of Object.keys(out) as (keyof typeof out)[]) if (k !== "kind") (out as Record<string, string | null>)[k] = clip(out[k], k === "vendor_name" ? MAX_NAME : MAX_ID);
+    for (const k of Object.keys(out) as (keyof typeof out)[]) if (k !== "kind" && k !== "payee_is_person") (out as Record<string, string | null>)[k] = clip(out[k], k === "vendor_name" ? MAX_NAME : MAX_ID);
     return out;
   }),
 });

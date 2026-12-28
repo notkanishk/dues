@@ -46,7 +46,8 @@ export type FieldProposal<T> =
        */
       choose: boolean;
     };
-export type InvoiceProposal = { kind: Kind; fields: { [F in FoldField]: FieldProposal<Values[F]> } };
+/** payeeIsPerson: every Reader that said so called the payee a person (none said otherwise); else unknown (a shop). */
+export type InvoiceProposal = { kind: Kind; payeeIsPerson: boolean; fields: { [F in FoldField]: FieldProposal<Values[F]> } };
 export type FoldInput = {
   readings: readonly Reading[];
   pages: readonly Page[];
@@ -92,7 +93,7 @@ const convert: { [F in FoldField]: (printed: string, today: string) => Read<Valu
   vendor_name: (p) => (p.trim() ? [{ value: p.trim(), key: letters(p), monthFirst: false }] : []),
 };
 const letters = (text: string) => text.toUpperCase().replace(/[^0-9A-Z]/g, "");
-const LABEL: Partial<Record<FoldField, keyof Invoice>> = { grand_total: "grand_total_label", bill_date: "bill_date_label", bill_number: "bill_number_label" };
+const LABEL: Partial<Record<FoldField, "grand_total_label" | "bill_date_label" | "bill_number_label">> = { grand_total: "grand_total_label", bill_date: "bill_date_label", bill_number: "bill_number_label" };
 
 /** design (Bill review UX §2.1): total, date and vendor always; a bill number on an invoice, not on an Informal bill or Payment proof; GSTIN never. */
 const required = (field: FoldField, kind: Kind) =>
@@ -282,7 +283,8 @@ export function fold({ readings, pages, validators, confirmed = [], today, payme
       grand_total: field("grand_total"), bill_date: field("bill_date"), bill_number: field("bill_number"),
       vendor_gstin: field("vendor_gstin"), vendor_name: field("vendor_name"),
     };
-    return { kind, fields };
+    const persons = held.map((h) => h.invoice.payee_is_person ?? "unknown");
+    return { kind, payeeIsPerson: persons.length > 0 && persons.every((x) => x === "yes"), fields };
   });
 }
 

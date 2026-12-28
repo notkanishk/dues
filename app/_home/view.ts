@@ -30,18 +30,24 @@ export type Glyph = "check" | "low" | "age" | "file";
 /** The order (owner, settled point 5): two-way questions, then things to fix, then late (longest first), then waiting on someone. */
 export type Group = "question" | "fix" | "late" | "waiting";
 export const GROUP_ORDER: Record<Group, number> = { question: 0, fix: 1, late: 2, waiting: 3 };
-export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null };
+/**
+ * One payment in the What for? step (SPEC-people §2): askKind, its person payee's kind is still to ask; payback, no Ordered by;
+ * orderer, its Orderer's name (null: Me); its Fund and Trip or event as they are.
+ */
+export type WhatForPay = { readonly expenseId: string; readonly reference: string; readonly amount: Money | null; readonly payee: string | null; readonly paidOn: string | null; readonly askKind: boolean; readonly payback: boolean; readonly orderer: string | null; readonly fundId: string; readonly purposeId: string | null };
 /** A Needs-you row. href: the page it opens: bill review (Check N bills), or the payment's page for the rows it answers (payment spec, "Home rows that open this page"). */
 export type NeedRow = { readonly key: string; readonly group: Group; readonly glyph: Glyph; readonly title: string; readonly text: W.Line; readonly answers: readonly Answer[]; readonly name?: string | null; readonly whatFor?: readonly WhatForPay[]; readonly whatForLabel?: string; readonly href?: string };
 export type DoneRow = { readonly key: string; readonly title: string | null; readonly text: readonly W.Line[]; readonly ok: AcknowledgeNotice; readonly undo: UndoAttach | null; readonly move: { readonly billId: string; readonly ref: string } | null };
 export type AdvanceView = { readonly fundId: string; readonly fund: string; readonly state: "green" | "amber" | "red"; readonly left: Money; readonly total: Money; readonly line: W.Line; readonly parts: Parts; readonly amounts: { readonly waiting: Money; readonly ready: Money; readonly sent: Money; readonly out: Money }; readonly gap: W.Line | null };
 /** amount: what still waits for a bill; part: "₹2,100.00 of ₹4,870.00 has its bill." when some of the payment already has one. */
-export type WaitRow = { readonly key: string; readonly href?: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string };
+/** with: the Orderer, when someone else ordered it, who has the bill ("Bill with Daisy", SPEC-people §5). */
+export type WaitRow = { readonly key: string; readonly href?: string; readonly days: number; readonly payee: string; readonly amount: Money | null; readonly part: W.Line | null; readonly whatFor: string | null; readonly fund: string; readonly with: string | null };
 /** key: the fund. claimId: its claim being prepared, which "Prepare claim" opens as it is; prepare: without one, whether a claim can be made now. */
 export type ReadyRow = { readonly key: string; readonly fund: string; readonly line: string; readonly amount: Money | null; readonly claimId: string | null; readonly prepare: boolean };
 /** href: the claim's own page. */
 export type SentRow = { readonly key: string; readonly href: string; readonly label: string; readonly days: number; readonly line: string; readonly amount: Money | null; readonly on: string };
-export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string };
+/** hint: its What for? hint in effect (none: the sheet's own); purposes: its active Trips or events, for the What for? step. */
+export type SheetFund = { readonly id: string; readonly chip: string; readonly name: string; readonly hint: string | null; readonly purposes: readonly { readonly id: string; readonly chip: string }[] };
 export type HomeView = {
   readonly name: string;
   readonly needs: readonly NeedRow[];
@@ -52,7 +58,9 @@ export type HomeView = {
   readonly sent: readonly SentRow[];
   /** purpose: the preselected Purpose and its Fund (sent only while that Fund is chosen); paymentMethodId: the person's
    * default method (their own "Cash"), or none; methods: their own, alphabetical, for "Paid with" (settings spec 28 Dec). */
-  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: { readonly id: string; readonly fundId: string } | null; readonly paymentMethodId: string | null; readonly methods: readonly { readonly id: string; readonly chip: string }[]; readonly today: string };
+  readonly sheet: { readonly funds: readonly SheetFund[]; readonly fundId: string; readonly purpose: { readonly id: string; readonly fundId: string } | null; readonly paymentMethodId: string | null; readonly methods: readonly { readonly id: string; readonly chip: string }[]; readonly today: string;
+    /** Ordered by (SPEC-people §2): every name A to Z, and the three this person picked last. */
+    readonly people: { readonly names: readonly string[]; readonly picked: readonly string[] } };
 };
 
 export type Raw = {
@@ -65,6 +73,8 @@ export type Raw = {
   readonly prompt: PromptRead;
   readonly expenses: ReadonlyMap<string, ExpenseRead>;
   readonly claims: ReadonlyMap<string, ClaimRead>;
+  /** The team list of People (Books.people); absent: none. */
+  readonly people?: { readonly persons: readonly { readonly name: string }[]; readonly picked: readonly string[] };
   /** The claim form's fields as the person left them ("" when blank), for Finish your details. */
   readonly profile?: Parameters<typeof SW.missing>[0];
 };
@@ -107,6 +117,7 @@ export const NEXT: Record<Next, (name: string | null, left: Money | null, draft?
   picked: () => ({ text: P.picked(), group: "fix" }),
   say_share: (_n, left) => ({ text: W.OPEN.sayShare(left), group: "fix" }),
   shares_too_much: () => ({ text: W.OPEN.tooMuch(), group: "fix" }),
+  not_payee: (payee) => ({ text: P.notPayee(payee), group: "fix" }),
 };
 /** A Same bill twice's other side: who claimed or holds it (another person's), else the bill or claim it looks like. */
 export const duplicateOf = (i: Extract<Item, { rule: "possible_duplicate" }>) => ({
@@ -141,6 +152,11 @@ export function homeView(raw: Raw): HomeView {
     const p = pay(expenseId);
     const b = ex(expenseId)?.bills.find((x) => x.id === billId);
     return p && b?.amount ? { ...p, amount: b.amount } : p;
+  };
+  /** The bill's shop: its seller, else whom it was paid to, unless that is the person paid back (a Payback's payee). */
+  const shopOf = (id: string) => {
+    const e = ex(id);
+    return e ? (e.vendor ?? (e.payback ? null : e.payee)) : null;
   };
   const fundName = new Map([...raw.advances.map((a) => [a.fundId, a.name] as const), ...raw.prompt.funds.map((f) => [f.id, f.name] as const)]);
 
@@ -185,7 +201,7 @@ export function homeView(raw: Raw): HomeView {
         }
         case "link_as_payback": {
           const off = i.takenOffDraft ? [P.offDraft] : [];
-          const { text, group } = NEXT[i.next](i.heldBy, i.left ?? null, ex(i.expenseId)?.status === "draft");
+          const { text, group } = NEXT[i.next](i.next === "not_payee" ? (i.payee ?? null) : i.heldBy, i.left ?? null, ex(i.expenseId)?.status === "draft");
           return row(i.billId, group, group === "question" ? "check" : "low", { title: P.title(i.heldBy), text: [...text, ...off] }, {
             name: i.heldBy,
             answers:
@@ -206,7 +222,7 @@ export function homeView(raw: Raw): HomeView {
         case "needs_description": {
           const list = i.expenseIds.flatMap((id) => {
             const e = ex(id);
-            return e ? [{ expenseId: id, reference: e.reference, amount: e.amount, payee: e.vendor ?? e.payee, paidOn: e.paidOn }] : [];
+            return e ? [{ expenseId: id, reference: e.reference, amount: e.amount, payee: e.vendor ?? e.payee, paidOn: e.paidOn, askKind: e.askKind, payback: e.payback, orderer: e.orderer, fundId: e.fundId, purposeId: e.purposeId }] : [];
           });
           const w = W.NEED.needsDescription(i.expenseIds.length);
           return row("all", "fix", "low", w, { whatFor: list, whatForLabel: w.open });
@@ -221,7 +237,7 @@ export function homeView(raw: Raw): HomeView {
         case "refund_owed":
           return row(i.refundId, "late", "age", W.NEED.refundOwed(i.days), payHref(i.expenseId), i.days);
         case "invoice_waiting":
-          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days), payHref(i.expenseId), i.days);
+          return row(i.expenseId, "late", "age", W.NEED.invoiceWaiting(W.lead(waitingPay(i.expenseId)), i.days, ex(i.expenseId)?.orderer ?? null, shopOf(i.expenseId)), payHref(i.expenseId), i.days);
         case "claim_unpaid":
           return row(i.claimId, "late", "age", W.NEED.claimUnpaid(raw.claims.get(i.claimId)?.label ?? i.reference, i.days), { href: `/claims/${i.claimId}` }, i.days);
         default:
@@ -277,7 +293,7 @@ export function homeView(raw: Raw): HomeView {
     if (!e) return [];
     const amount = w.amount.paise ? w.amount : e.amount;
     const part = e.amount && amount && amount.paise < e.amount.paise ? W.hasItsBill(minus(e.amount, amount), e.amount) : null;
-    return [{ key: w.expenseId, ...payHref(w.expenseId), fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount, part, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "" }];
+    return [{ key: w.expenseId, ...payHref(w.expenseId), fundId: e.fundId, days: e.paidOn ? days(e.paidOn, raw.today) : 0, payee: e.vendor ?? e.payee ?? e.reference, amount, part, whatFor: e.whatFor, fund: fundName.get(e.fundId) ?? "", with: e.orderer }];
   });
   // Round 4 (decided): a Bill that waits for the person's answer (blocked) counts in Ready, and the row says how many.
   const ready = raw.home.readyToFile.flatMap((f) => {
@@ -330,12 +346,13 @@ export function homeView(raw: Raw): HomeView {
     ready: ready.map(({ fundId: _f, exact: _x, ...r }) => r),
     sent: sent.map(({ fundId: _f, exact: _x, ...s }) => s),
     sheet: {
-      funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name })),
+      funds: raw.prompt.funds.map((f) => ({ id: f.id, chip: f.chip, name: f.name, hint: f.whatForHint ?? null, purposes: raw.prompt.purposes.filter((p) => p.fundId === f.id).map((p) => ({ id: p.id, chip: p.name })) })),
       fundId: raw.prompt.preselectedFundId,
       purpose: preselected ? { id: preselected.id, fundId: preselected.fundId } : null,
       paymentMethodId: raw.prompt.preselectedPaymentMethodId,
       methods: raw.prompt.paymentMethods.map((m) => ({ id: m.id, chip: m.label })),
       today: raw.today,
+      people: { names: raw.people?.persons.map((p) => p.name) ?? [], picked: raw.people?.picked ?? [] },
     },
   };
 }

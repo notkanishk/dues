@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, paymentMethods, purposes, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
@@ -73,6 +73,9 @@ import {
   revision,
   revisedSeller,
   type Slice,
+  type People,
+  type PayeeKind,
+  payeeKey,
   type Whose,
   sharesFit,
   shareWords,
@@ -279,6 +282,8 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       }),
       ...(row.deletedAt && partRows.some((p) => p.fromExpenseId === row.id) && { partOf: partRows.find((p) => p.fromExpenseId === row.id)!.expenseId }),
       kind: row.kind as ExpenseState["kind"], // the expenses_kind check
+      ordererId: row.ordererId,
+      payeeIsPerson: row.payeeIsPerson,
       amount: money(row.amountPaise, row.currency),
       payee: row.payee,
       paidOn: row.paidOn,
@@ -311,6 +316,23 @@ async function touches(tx: Tx, command: Command): Promise<Touched> {
   return [count, [...new Set([...ids, ...rows.map((r) => r.id)])], claimIds, holders];
 }
 
+/** The other live payments of this one's Claimant to the same person payee (payeeKey): those a first answer also answers. */
+async function samePayee(tx: Tx, expenseId: string) {
+  const rows = await tx.execute<{ id: string }>(sql`
+    select o.id from expenses e join expenses o on o.claimant_id = e.claimant_id and o.id <> e.id
+      and lower(trim(o.payee)) = lower(trim(e.payee)) and o.payee_is_person and o.deleted_at is null
+    where e.id = ${expenseId} and e.payee_is_person`);
+  return rows.rows.map((r) => r.id);
+}
+
+/** The team list, and the payee kinds this Claimant answered (SPEC-people §1, §2): what the people commands read. */
+async function peopleOf(tx: NodePgDatabase | Tx, claimantId: string | undefined): Promise<People> {
+  const list = await tx.select({ id: persons.id, name: persons.name, claimantId: persons.claimantId }).from(persons);
+  const kinds = claimantId ? await tx.select().from(payeeKinds).where(eq(payeeKinds.claimantId, claimantId)) : [];
+  return { persons: list, kinds: Object.fromEntries(kinds.map((k) => [k.payee, k.kind as PayeeKind])) };
+}
+const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "OfferPaybackLink", "AnswerPaybackLink"]);
+
 // How many new rows each command may create, which Expenses it names, and which Claims it names.
 async function namedBy(tx: Tx, command: Command): Promise<Touched> {
   switch (command.type) {
@@ -327,8 +349,8 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
       return [0, await expensesOn(tx, [command.claimId]), [command.claimId]];
     case "LogExpense":
     case "LogNoBillEntry":
-    case "LogDocument": // the Actor's own: its candidates load under the Actor's lock (loadSlice)
-      return [2, []];
+    case "LogDocument": // the Actor's own: its candidates load under the Actor's lock (loadSlice); a third key for a Payback's payee
+      return [3, []];
     case "MoveBill":
       // Both Expenses load under their owners' locks (design D5): a Claimant owns both or it is not_found. An admin's may be
       // two Claimants; the core refuses that move, but only after loading both, so both are locked. Into another Fund, a
@@ -359,8 +381,12 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "MarkRefundReceived":
     case "UndoClaimRefundShortfall":
       return [0, await expenseOf(tx, refunds, command.refundId)];
-    case "CorrectExpense": // into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3)
-      return [1, [command.expenseId]];
+    case "CorrectExpense": {
+      // Into another Fund, its Bills on a Draft Claim may need that Fund's new draft (C3); a Person may join the list for a
+      // Payback's payee and for Ordered by. A Kind chip also loads the Claimant's other payments to that person payee (§1).
+      const others = command.kind !== undefined && isUuid(command.expenseId) ? await samePayee(tx, command.expenseId) : [];
+      return [3, [command.expenseId, ...others]];
+    }
     case "AddPart": {
       // From a payment: it too, and any closed as its duplicate (a Same thing kept it: not bare).
       if (!("fromExpenseId" in command) || !isUuid(command.fromExpenseId)) return [1, [command.expenseId]];
@@ -568,7 +594,7 @@ function billsOntoDraft(command: Command, expenses: Slice["expenses"]): readonly
 const LOCKS_PEERS = new Set<Command["type"]>(["MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "SetBillShare"]);
 /** The commands whose Bills' peers the core reads (Slice.peers): LOCKS_PEERS, and what would take a colleague's copy away. */
 // ReturnBill and ExpectRefund (the rest back is a return): who else holds a returned Bill is listed (SharedBillReturned).
-const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "AddPart", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
+const NEEDS_PEERS = new Set<Command["type"]>([...LOCKS_PEERS, "CorrectExpense", "AddPart", "KeepWhich", "UndoKeepWhich", "AnswerSamePayment", "UndoAttach", "MoveAttach", "DeleteExpense", "ReturnBill", "ExpectRefund"]);
 /** The commands that may take a Bill's row away (a Move into an entry, MoveAttach, UndoAttach), or say whether one would (DeleteExpense's ways): Slice.pointedAt. */
 const TAKES_ROWS = new Set<Command["type"]>(["MoveBill", "CloseExpense", "MoveAttach", "UndoAttach", "DeleteExpense"]);
 /**
@@ -605,6 +631,10 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // take a line off is loaded with all its Bills and the core removes one left empty (D3), whoever's it is.
   const document = command.type === "LogDocument" ? await documentSlice(tx, actor, command) : undefined;
   for (const e of document?.loaded ?? []) expenses[e.state.id] = e.state;
+  // The team list for the commands that name or link a Person, with the payment's Claimant's payee kinds.
+  // A plain LogExpense or LogNoBillEntry names no Person: only a payback's payee does.
+  const needsPeople = PEOPLE.has(command.type) && !((command.type === "LogExpense" || command.type === "LogNoBillEntry") && !command.payback);
+  const people = needsPeople ? await peopleOf(tx, command.type === "CorrectExpense" ? own(expenses, command.expenseId)?.claimantId : actor.claimantId) : undefined;
   // Who else holds each of the Actor's Bills (an answer: the offered Bill), read under the locks; nothing else of theirs (PB4).
   const peers =
     NEEDS_PEERS.has(command.type)
@@ -662,6 +692,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
       expenses,
       claims: claimStates,
       links,
+      ...(people && { people }),
       candidates: document.candidates,
       linked: document.linked,
       namedExpense: document.namedExpense,
@@ -722,7 +753,7 @@ async function loadSlice(tx: Tx, actor: Actor, command: Command): Promise<Slice>
   // passed over for its Expenses' Bills.
   const passedOver = await passedOverOf(tx, Object.keys(expenses));
   const pointedAt = TAKES_ROWS.has(command.type) ? await pointedAtOf(tx, Object.values(expenses).flatMap((e) => e.bills.map((b) => b.id))) : undefined;
-  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(saidDifferent !== undefined && { saidDifferent }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(peers && { peers }), ...(holders && { holders }), ...(passedOver?.length && { passedOver }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
+  return { newIds: rows.map((r) => r.id), expenses, claims: claimStates, ...(warned !== undefined && { warned }), ...(sameFileNotices && { sameFileNotices }), ...(saidDifferent !== undefined && { saidDifferent }), ...(parked?.length && { parked }), ...(sameFile && { sameFile }), ...(pointedAt?.length && { pointedAt }), ...(links && { links }), ...(people && { people }), ...(peers && { peers }), ...(holders && { holders }), ...(passedOver?.length && { passedOver }), ...(side && { partner: side.billId }), ...(guard && { duplicates: guard.duplicates, whose: guard.whose }) };
 }
 
 /**
@@ -1286,6 +1317,9 @@ function entityOf(event: Event): [Entity, string] {
     case "PartAdded":
     case "PartCorrected":
     case "PartRemoved":
+    case "PersonAdded":
+    case "PersonLinked":
+    case "PayeeKindSet":
       return ["expense", event.expenseId];
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone":
@@ -1652,9 +1686,23 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
         notes: event.notes,
         source: event.source,
         samePaymentAs: event.samePaymentAs ?? null,
+        ordererId: event.ordererId ?? null,
+        payeeIsPerson: event.payeeIsPerson ?? false,
         createdAt: at,
       });
       return;
+    case "PersonAdded":
+      await tx.insert(persons).values({ id: event.personId, name: event.name, createdAt: at });
+      return;
+    case "PersonLinked":
+      await tx.update(persons).set({ claimantId: event.claimantId }).where(eq(persons.id, event.personId));
+      return;
+    case "PayeeKindSet": {
+      const claimantId = (await tx.select({ id: expenses.claimantId }).from(expenses).where(eq(expenses.id, event.expenseId)))[0]!.id;
+      const row = { claimantId, payee: payeeKey(event.payee), kind: event.kind };
+      await tx.insert(payeeKinds).values(row).onConflictDoUpdate({ target: [payeeKinds.claimantId, payeeKinds.payee], set: { kind: row.kind } });
+      return;
+    }
     case "BillAdded":
       await tx.insert(bills).values({
         id: event.billId,
@@ -1988,7 +2036,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     }
     case "ExpenseCorrected": {
-      const { amount, payee, paidOn, fundId, purposeId, paymentMethodId, whatFor } = event.changes;
+      const { amount, payee, paidOn, fundId, purposeId, paymentMethodId, whatFor, kind, payback, ordererId } = event.changes;
       await tx
         .update(expenses)
         .set({
@@ -1999,6 +2047,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
           ...(purposeId && { purposeId: purposeId.to }),
           ...(paymentMethodId && { paymentMethodId: paymentMethodId.to }),
           ...(whatFor && { whatFor: whatFor.to }),
+          ...(kind && { kind: kind.to }),
+          ...(payback && { payback: payback.to }),
+          ...(ordererId && { ordererId: ordererId.to }),
         })
         .where(eq(expenses.id, event.expenseId));
       return;
@@ -2285,6 +2336,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     const billIds = snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => b.id)));
     const shared = await sharedBills(db, billIds);
     const returned = await returnedCopies(db, billIds);
+    const team = shared.some((w) => w.payback) ? await peopleOf(db, undefined) : { persons: [] };
     const byClaimant = Map.groupBy(warnings, (w) => w.claimantId);
     const sharedBy = Map.groupBy(shared, (w) => w.claimantId);
     const others = [...new Set([...warnings.map((w) => w.otherClaimantId), ...shared.flatMap((w) => [w.otherClaimantId, ...(w.shares?.unsaid ?? [])]), ...returned.map((r) => r.returnedBy)])];
@@ -2293,7 +2345,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
     const payOf = new Map(snapshots.flatMap(({ snapshot }) => snapshot.expenses.flatMap((e) => e.bills.map((b) => [b.id, e.id] as const))));
     const items = snapshots.flatMap(({ claimantId, zone, snapshot }) =>
       // Each Claimant's own Bills only: attentionItems finds the Bill among their Expenses.
-      attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned }, now, zone).map((item) =>
+      attentionItems({ ...snapshot, duplicates: byClaimant.get(claimantId) ?? [], shared: sharedBy.get(claimantId) ?? [], returned, persons: team.persons }, now, zone).map((item) =>
         item.rule === "needs_description"
           ? { ...item, claimantId, references: item.expenseIds.map(referenceOf) }
           : item.rule === "possible_duplicate"
@@ -2314,7 +2366,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
             : item.rule === "link_as_payback"
               ? // Only that another Claimant holds it, and who (paybacks "Other Claimant's details hidden"; owner PB4): no
                 // id or state of theirs. The commands name the Actor's own Bill or Expense.
-                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.offered && { offered: true as const }), ...(item.left && { left: item.left }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
+                { rule: item.rule, title: item.title, billId: item.billId, expenseId: payOf.get(item.billId)!, claimantId, reference: referenceOf(item.billId), heldBy: names.get(item.otherClaimantId) ?? null, ...(item.otherClaimantId === actor.claimantId && { you: true as const }), next: item.next, ...(item.takenOffDraft && { takenOffDraft: true as const }), ...(item.offered && { offered: true as const }), ...(item.left && { left: item.left }), ...(item.payee && { payee: item.payee }), ...(item.yetToSay && { yetToSay: item.yetToSay.map((id) => names.get(id) ?? null).sort() }) }
               : item.rule === "paid_you_back"
                 ? // "Mickey says he paid you back ₹900 for Sample Tools: yes / no" (owner PB1): the payer's name and Payment, shown
                   // because they offered; the vendor is this Claimant's own.
@@ -2562,6 +2614,25 @@ export function createBooks({ db, now, enqueue }: Deps) {
       if (!mayEnter(actor)) return forbidden;
       // Never another Claimant's, an admin's by session included: an Advance is personal (identity-access).
       return { ok: true as const, advances: await advancesOf(db, actor, ownExpenses(actor)) };
+    },
+
+    /**
+     * The team list of People (identity-access "People for Orderers and Payback payees"), every name A to Z, and the Persons
+     * the Actor picked last under Ordered by, latest first, at most three (SPEC-people §2).
+     */
+    async people(actor: Actor) {
+      if (!mayEnter(actor)) return forbidden;
+      const list = await db.select({ id: persons.id, name: persons.name, claimantId: persons.claimantId }).from(persons).orderBy(sql`lower(${persons.name})`);
+      // ponytail: "picked last" is the latest payment that names them, not the moment of the pick; a picked_at if that ever differs.
+      const recent = await db
+        .select({ name: persons.name })
+        .from(expenses)
+        .innerJoin(persons, eq(persons.id, expenses.ordererId))
+        .where(and(eq(expenses.claimantId, actor.claimantId), eq(expenses.payback, false), isNull(expenses.deletedAt)))
+        .groupBy(persons.id, persons.name)
+        .orderBy(sql`max(${expenses.id}::text) desc`)
+        .limit(3);
+      return { ok: true as const, persons: list, picked: recent.map((r) => r.name) };
     },
 
     /** Settings → Purposes: the Actor's own Purposes, active and ended (an admin's by session: every Claimant's, D6). */
@@ -3070,6 +3141,11 @@ export function createBooks({ db, now, enqueue }: Deps) {
         .orderBy(expenses.id);
       // A payment that became a part (AddPart from a payment): the one it is part of, by its number.
       const [partOf] = state.partOf ? await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, state.partOf)) : [];
+      // Its Orderer by name (null: Me), and whether its person payee's kind is still to ask (SPEC-people §1, §2).
+      const orderer = row.ordererId ? (await db.select({ name: persons.name }).from(persons).where(eq(persons.id, row.ordererId)))[0] : undefined;
+      const answered = row.payeeIsPerson && row.payee?.trim()
+        ? await db.select({ kind: payeeKinds.kind }).from(payeeKinds).where(and(eq(payeeKinds.claimantId, row.claimantId), eq(payeeKinds.payee, payeeKey(row.payee))))
+        : [];
       await auditRead(actor, "expense", row); // after every other read: a read that throws records no look
       return {
         ok: true as const,
@@ -3090,6 +3166,10 @@ export function createBooks({ db, now, enqueue }: Deps) {
           payee: row.payee,
           vendor: row.vendor,
           payback: row.payback,
+          /** Ordered by, a Person's name; null: the Claimant ("Me"). A Payback's is its payee. */
+          orderer: orderer?.name ?? null,
+          /** A person payee whose kind its Claimant has not answered yet: the What for? step asks it (Kind of payment). */
+          askKind: !!row.payeeIsPerson && !!row.payee?.trim() && !answered.length,
           orderRef: row.orderRef,
           whatFor: row.whatFor,
           fundId: row.fundId,
