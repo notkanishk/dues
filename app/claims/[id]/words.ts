@@ -1,7 +1,7 @@
 // Every string of one claim's page (claim spec 23 Dec, part 1; word sheet WORDS-22dec by number where it has one, else the
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
-import { amountPart, type Line, refPart } from "../../_home/words";
+import { ago, amountPart, type Line, refPart } from "../../_home/words";
 
 const n = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -76,7 +76,7 @@ export const LATER_DAY = "Choose today or an earlier day.";
 export const beforeSent = (on: string) => `It was sent ${on}. Choose that day or a later one.`;
 // ---- Sent, and the money (part 2) ----
 export const sentOn = (on: string) => `Sent ${on}`;
-export const daysAgo = (days: number) => (days === 0 ? "Today." : `${n(days, "day")} ago.`);
+export const daysAgo = (days: number) => `${ago(days)}.`.replace(/^./, (c) => c.toUpperCase());
 export const TAKE_BACK = "Take back";
 export const takeBackTitle = (name: string) => `Take claim ${name} back to change it?`; // #82
 export const SEND_AGAIN = "Send it again after you change it.";

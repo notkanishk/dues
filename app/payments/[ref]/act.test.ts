@@ -1280,11 +1280,11 @@ describe("payment parts on the page", () => {
       "This payment is paid in 2 goes.",
       "What you paid: ₹2,770.00 to ₹5,770.00.",
       "The bill to come changes to ₹5,770.00.",
-      "Its bill to come goes with it.",
+      `${other.ref}'s bill to come goes with it.`,
     ]);
     const r = done(await run(mickey, ref, add));
     expect(r.lines.map(W.plain).slice(0, 2)).toEqual(["₹5,770.00 paid in 2 goes.", `${other.ref} became part of this payment and left your lists.`]);
-    expect(r.lines.map(W.plain)).toContain("Its bill to come went with it.");
+    expect(r.lines.map(W.plain)).toContain(`${other.ref}'s bill to come went with it.`);
     // the joined payment's page says what it is now; its Undo of a Delete is refused in words
     const joined = await readPayment(books, mickey, other.ref, profile, NOW);
     expect(joined?.status.title).toBe(`Part of ${ref}`);

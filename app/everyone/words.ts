@@ -1,14 +1,13 @@
 // Every string of the Everyone page and its looks (everyone spec 25 Dec, section 7, by row). Existing words are imported from
 // where they live; the rest are new and pending the owner's yes. Third person, by name: "you" is always the admin. Plain
 // words: "bill", never "invoice"; "choose", never "pick"; "part", never "share".
-import { amountPart, heldByMany, type Line, NOTHING, type Part, refPart } from "../_home/words";
+import { ago, amountPart, heldByMany, type Line, NOTHING, type Part, refPart } from "../_home/words";
 import type { Money } from "@/src/money/money";
 
 export { DUES, ACCOUNT, SIGN_OUT, EVERYONE, NOTHING, FAILED, OFFLINE, GO_AHEAD, CANCEL, WAITING, READY, SENT, DAY, DAYS, BILL_MISSING, sentOn, sentFrom, hasItsBill, readyLine, lead } from "../_home/words";
 export { BACK_HOME } from "../payments/[ref]/words";
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const ago = (days: number) => `${count(days, "day")} ago`;
 
 // ---- Head (rows 4 to 10) ----
 export const openCount = (n: number) => `${count(n, "person has", "people have")} something open.`;
