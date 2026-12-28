@@ -17,7 +17,7 @@ The person who placed the order with the vendor: the Claimant or a colleague, a 
 _Avoid_: Buyer, placed by, requester
 
 **Person**:
-A name on the one team list everyone can pick from, as an Orderer or as someone paid back. Each Claimant is one from their first sign-in; others join when first typed under "Ordered by" or paid back. The same name in any case is one Person. A Person may be linked to the Claimant they are.
+A name on the one team list everyone can pick from, as an Orderer or as someone paid back. Each Claimant has their own from their first sign-in, whatever names others share; others join when first typed under "Ordered by" or paid back. Among Persons linked to no Claimant, the same name (any case, any spacing) is one Person; two Claimants may share a name. A name never decides who someone is: a Person is linked to a Claimant only at sign-in or by that Claimant's yes to a payback link.
 _Avoid_: Contact, user, people list
 
 **Payee kind**:
