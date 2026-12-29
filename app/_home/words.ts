@@ -108,6 +108,8 @@ export const WHAT_FOR_EMPTY = "Type what it was for, or choose Later.";
 
 // ---- Answers on Home (Q2, Q9) ----
 export const GO_AHEAD = "Go ahead";
+/** A Check's answer whose payee is not the bill's shop (Q1, 29 Dec): it asks, in place of Go ahead; neither is pre-chosen. */
+export const ALWAYS = { ask: (payee: string, shop: string) => `Is ${payee} always ${shop}?`, always: "Always", once: "Only this time" } as const;
 export const UNDO = "Undo";
 /** Said before Go ahead on a change no Undo can reverse (Different bills, Move). */
 export const NO_UNDO = "There's no Undo for this.";
@@ -367,7 +369,9 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "PersonAdded": return [`${e.name} ${t(tense, "joins", "joined")} the names everyone can pick.`];
     case "PersonLinked": return [`From now on, Dues knows ${e.name} is you.`];
     case "PayeeKindSet": return [`From now on, Dues treats payments to ${e.payee} as ${KIND_AS[e.kind]}.`];
-    case "PayeeAliasLearned": return e.shop ? [`From now on, Dues treats ${e.payee} as ${e.shop}.`] : null; // SPEC-people §3; none from now on: nothing to say
+    // SPEC-people §3, Q1 29 Dec: learned only on Always; made none by another shop, never silently (a row from before says nothing)
+    case "PayeeAliasLearned":
+      return e.shop ? [`From now on, Dues knows ${e.payee} is ${e.shop}.`] : e.was && e.instead ? [`Dues no longer takes ${e.payee} as ${e.was}: this one ${t(tense, "is", "was")} ${e.instead}.`] : null;
     case "ExpenseCorrected": {
       if (!e.changes.kind && !e.changes.payback) return null; // the sheet's own correction
       // another payment to the payee taking the answer (fix round 1, 4): by reference, with what changes, its Orderer too

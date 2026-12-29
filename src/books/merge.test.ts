@@ -252,3 +252,65 @@ describe("AnswerMerge: paise apart within ±₹1, as one bill that differs from 
     });
   }
 });
+
+// Fix round 1 (#126, P1): an order confirmation on an invoice-only payment is no payment proof, by the proof itself (paysFor),
+// never by its reading: so the payment made from the invoice still leaves when its bill moves to the real payment, exactly as
+// without the confirmation, and its money is never counted twice.
+describe("An order confirmation on an invoice-only payment is no payment proof (paysFor)", () => {
+  /** The order confirmation for that invoice (amount and shop; no order number), taken by Intake. */
+  const confirm = async (p: ReturnType<typeof someone>, expenseId: string, paise: number) => {
+    const r = ok(await books.execute(p.intake, { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "order", amount: rupees(paise), orderedOn: "2026-11-14", shop: "Acme Gadget Works", orderRef: null } }));
+    expect(r.events).toContainEqual(expect.objectContaining({ type: "PaymentProofAttached", expenseId }));
+  };
+  /** The payment the Claimant recorded by hand, for the invoice's amount. */
+  const recorded = async (p: ReturnType<typeof someone>, paise: number) => {
+    const r = ok(await p.execute({ type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-18", payee: "Acme Gadget Works" } as Command));
+    const logged = r.events.find((e) => e.type === "ExpenseLogged");
+    if (logged?.type !== "ExpenseLogged") throw new Error("expected the recorded payment");
+    return logged.expenseId;
+  };
+  /** Invoice (and, when `withConfirmation`, its order confirmation), then the bill moved to the recorded payment by `how`. */
+  const chain = async (withConfirmation: boolean, how: "move" | "close") => {
+    const p = someone();
+    const a = await p.invoice(90000);
+    if (withConfirmation) await confirm(p, a, 90000);
+    const real = await recorded(p, 90000);
+    const bill = (await p.read(a)).bills[0]!.id;
+    const moved =
+      how === "move"
+        ? await p.execute({ type: "MoveBill", billId: bill, toExpenseId: real }) // Home's Check move and the payment page's Move alike
+        : await p.execute({ type: "CloseExpense", expenseId: a, reason: "duplicate", refunds: {}, bills: { [bill]: { choice: "move", toExpenseId: real } } });
+    ok(moved);
+    const left = await books.expense(p.owner, a);
+    return { types: moved.ok ? moved.events.map((e) => e.type).sort() : [], left: left.ok ? left.expense.status : "gone", onReal: (await p.read(real)).bills.some((x) => x.id === bill) };
+  };
+  for (const how of ["move", "close"] as const) {
+    it(`${how}: the invoice-only payment leaves as it does with no confirmation, no ghost`, async () => {
+      const without = await chain(false, how);
+      const withIt = await chain(true, how);
+      expect(withIt).toEqual(without);
+      expect(withIt.types).not.toContain("PaymentLeftWithoutBill");
+      expect(withIt.onReal).toBe(true);
+    });
+  }
+
+  it("AnswerMerge: an invoice holding its order confirmation still merges, and its payment goes", async () => {
+    const mickey = someone();
+    const [a, b] = [await mickey.invoice(90000), await mickey.invoice(60000, "2026-11-16")];
+    await confirm(mickey, a, 90000);
+    const paid = await mickey.pay(150000);
+    expect((await mickey.read(paid)).mergeWith.map((m) => m.expenseId).sort()).toEqual([a, b].sort());
+    ok(await mickey.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" }));
+    expect(await books.expense(mickey.owner, a)).toMatchObject({ ok: false });
+    expect(await books.expense(mickey.owner, b)).toMatchObject({ ok: false });
+  });
+
+  it("invoice, order confirmation, then the payment screenshot: ONE payment", async () => {
+    const goofy = someone();
+    const a = await goofy.invoice(90000);
+    await confirm(goofy, a, 90000);
+    const r = ok(await books.execute(goofy.intake, { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(90000), paidOn: "2026-11-18", payee: "Acme Gadget Works", payeeStandsFor: [], upiRef: `UPI${nextPaperlessId}`, receivedAt: NOW.toISOString() } }));
+    expect(r.events).toContainEqual(expect.objectContaining({ type: "PaymentProofAttached", expenseId: a }));
+    expect(r.events.some((e) => e.type === "ExpenseLogged")).toBe(false);
+  });
+});

@@ -165,11 +165,13 @@ describe("words", () => {
     expect(say({ type: "PartCorrected", expenseId: "e-213", partId: "p-1", changes: { paidOn: { from: "2026-12-19", to: "2026-12-18" } } })).toBe("A part of E-213 changes.");
     expect(say({ type: "PartRemoved", ...facts, paid: { from: rs(6000), to: rs(3000) } }, "past")).toBe("₹3,000.00 came off E-213.");
   });
-  it("aliases (SPEC-people §3): learned, said; made none by a second shop, nothing to say", () => {
+  it("aliases (SPEC-people §3, Q1 29 Dec): learned on Always, said; made none by another shop, said with both shops", () => {
     const refs = { bill: () => null, expense: () => null, purpose: () => null };
-    const say = (shop: string) => { const l = W.changeLine({ type: "PayeeAliasLearned", expenseId: "e-1", payee: "GatewayPay Merchant 77", shop } as never, refs, "now"); return l && W.plain(l); };
-    expect(say("Sample Tools")).toBe("From now on, Dues treats GatewayPay Merchant 77 as Sample Tools.");
-    expect(say("")).toBeNull();
+    const say = (e: object, tense: W.Tense = "past") => { const l = W.changeLine({ type: "PayeeAliasLearned", expenseId: "e-1", payee: "GatewayPay Merchant 78", ...e } as never, refs, tense); return l && W.plain(l); };
+    expect(say({ shop: "Sample Tools" })).toBe("From now on, Dues knows GatewayPay Merchant 78 is Sample Tools.");
+    expect(say({ shop: "", was: "Sample Tools", instead: "Duckburg Components" })).toBe("Dues no longer takes GatewayPay Merchant 78 as Sample Tools: this one was Duckburg Components.");
+    expect(say({ shop: "", was: "Sample Tools", instead: "Duckburg Components" }, "now")).toBe("Dues no longer takes GatewayPay Merchant 78 as Sample Tools: this one is Duckburg Components.");
+    expect(W.ALWAYS.ask("GatewayPay Merchant 78", "Sample Tools")).toBe("Is GatewayPay Merchant 78 always Sample Tools?");
   });
   it("word sheet #115 and #116: a refund no longer waited for, and the part of a payment that won't be claimed, named by its payment", () => {
     const refs = { bill: () => "B-12", expense: () => "E-12", purpose: () => null };

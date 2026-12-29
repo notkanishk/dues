@@ -159,6 +159,43 @@ describe("a two-way answer", () => {
   });
 });
 
+// Q1, Q3 (29 Dec): a Check's answer whose payee is not the bill's shop asks in its confirm step; no new screen or row.
+describe("Is … always …? on a Check's answer", () => {
+  const check = { claimantId: "c-1", rule: "check_match", title: "Check match", expenseId: "e-1", billId: "b-1", reference: "B-12", couldAlsoBe: [] } as unknown as Item;
+  const withPayment = () => ({ ...raw([check]), expenses: new Map([["e-1", { id: "e-1", reference: "E-11", bills: [], fundId: "f-1" }]]) }) as unknown as Raw;
+  const ask = { question: "Is GatewayPay Merchant 78 always Sample Tools?", always: "fp-always", once: "fp-once" };
+  const asked = async () => {
+    answer = { ...preview([]), ask };
+    const host = await mount(<Home view={homeView(withPayment())} />);
+    await click(button(host, "Yes, E-11")!);
+    return host;
+  };
+  it("shows the question with Always and Only this time in place of Go ahead, neither pre-chosen, Cancel kept", async () => {
+    const host = await asked();
+    expect(host.querySelector(".also")!.textContent).toContain(ask.question);
+    expect(button(host, W.GO_AHEAD)).toBeUndefined();
+    const [always, once] = [button(host, W.ALWAYS.always)!, button(host, W.ALWAYS.once)!];
+    expect(always.className).toBe(once.className);
+    expect(always.getAttribute("aria-pressed")).toBeNull();
+    expect(button(host, W.CANCEL)).toBeDefined();
+    expect(document.activeElement).not.toBe(always);
+    expect(document.activeElement).not.toBe(once);
+  });
+  it("Always sends the answer with always true and its own fingerprint, and lands the result", async () => {
+    const host = await asked();
+    answer = done([["From now on, Dues knows GatewayPay Merchant 78 is Sample Tools."]]);
+    await click(button(host, W.ALWAYS.always)!);
+    expect(calls[1]).toMatchObject({ command: { type: "ConfirmMatch", billId: "b-1", always: true }, fingerprint: "fp-always", key: calls[0]!.key });
+    expect(host.textContent).toContain("From now on, Dues knows GatewayPay Merchant 78 is Sample Tools.");
+  });
+  it("Only this time sends always false with its own fingerprint", async () => {
+    const host = await asked();
+    answer = done([["B-12 stays on E-11."]]);
+    await click(button(host, W.ALWAYS.once)!);
+    expect(calls[1]).toMatchObject({ command: { type: "ConfirmMatch", billId: "b-1", always: false }, fingerprint: "fp-once" });
+  });
+});
+
 describe("Withdraw (28 Dec)", () => {
   it("a quiet text button on the payer's waiting row; it shows This also happens, and Go ahead runs it with that fingerprint", async () => {
     const mine = { ...waitingOn, offered: true } as unknown as Item;

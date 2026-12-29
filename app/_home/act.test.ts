@@ -151,6 +151,19 @@ describe("Withdraw an offer (28 Dec)", () => {
     expect(await asked(dexter)).toHaveLength(1);
   });
 
+  // Once Dexter answered, that Undo is Withdraw refused, in its existing words: "refused once answered" below.
+  it("Ask … to confirm offers Undo, which is Withdraw and withdraws the question (Q4, 29 Dec)", async () => {
+    const { mickey, dexter, withdraw } = await offer();
+    ok(await books.execute(mickey, withdraw)); // back to "Ask Dexter to confirm"
+    const ask = { type: "OfferPaybackLink", billId: withdraw.billId } as const;
+    const p = await act(books, mickey, ask);
+    const done = await act(books, mickey, ask, p.ok && p.state === "preview" ? p.fingerprint : "");
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.undo).toEqual(withdraw);
+    ok(await books.execute(mickey, done.undo!));
+    expect(await asked(dexter)).toHaveLength(0);
+  });
+
   it("the asked side never withdraws: not Mickey's question, nor his own copy; nothing changes", async () => {
     const { dexter, theirs, withdraw } = await offer();
     const notYours = { ok: false, said: "Only the person who asked can withdraw this question. Nothing changed. Reload Home to see yours." };
@@ -471,25 +484,59 @@ describe("Move on the invoice-added notice", () => {
   });
 });
 
-// Aliases (SPEC-people §3): Confirm on a Check says what Dues learns, the same words before and after.
-describe("Confirm teaches an alias", () => {
-  it("previews and then says: From now on, Dues treats the payee as the shop", async () => {
-    const mickey = await named("Mickey");
-    const rs = (paise: number) => ({ paise, currency: "INR" as const });
-    const paise = 52_000 + randomInt(1000);
-    const pay = async (payee: string, paidOn: string) => ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(paise), paidOn, payee, whatFor: "Solder" }));
-    await pay("GatewayPay Merchant 77", "2026-11-20");
+// Aliases (SPEC-people §3; Q1 Q3, 29 Dec): a Check's answer whose payee is not the bill's shop asks "Is … always …?" in its
+// confirm step; each choice has its own preview, and only Always learns. A learned name meeting another shop is cleared, said.
+describe("A Check's answer asks whether the payee is always the shop", () => {
+  const rs = (paise: number) => ({ paise, currency: "INR" as const });
+  /** Two payments of one amount, the nearer to payee: a Sample Tools invoice lands there with a Check. */
+  const checked = async (mickey: Actor, payee: string, paise: number, shop = "Sample Tools") => {
+    const pay = async (to: string, paidOn: string) => ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(paise), paidOn, payee: to, whatFor: "Solder" }));
+    await pay(payee, "2026-11-20");
     await pay("Duckburg Components", "2026-11-15");
-    const read = { type: "bill" as const, total: rs(paise), billDate: "2026-11-20", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
+    const read = { type: "bill" as const, total: rs(paise), billDate: "2026-11-20", vendor: shop, platform: null, orderRef: null, expenseId: null };
     const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read, billKind: "invoice", billNo: `SI-${randomInt(10 ** 6)}` }));
-    const check = r.events.find((e) => e.type === "CheckRaised") as { billId: string };
-    const said = "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools.";
-    const p = await act(books, mickey, { type: "ConfirmMatch", billId: check.billId });
-    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
-    expect(p.lines.map(W.plain)).toEqual([said]);
-    const done = await act(books, mickey, { type: "ConfirmMatch", billId: check.billId }, p.fingerprint, randomUUID());
+    return { type: "ConfirmMatch" as const, billId: (r.events.find((e) => e.type === "CheckRaised") as { billId: string }).billId };
+  };
+  const learnt = "From now on, Dues knows GatewayPay Merchant 77 is Sample Tools.";
+
+  it("Always: the question in place of Go ahead, then the result says what Dues now knows", async () => {
+    const mickey = await named("Mickey");
+    const confirm = await checked(mickey, "GatewayPay Merchant 77", 52_000 + randomInt(1000));
+    const p = await act(books, mickey, confirm);
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error(`expected the question, got ${JSON.stringify(p)}`);
+    expect(p.ask.question).toBe("Is GatewayPay Merchant 77 always Sample Tools?");
+    expect(p.lines.map(W.plain)).not.toContain(learnt);
+    // the question's own fingerprint runs nothing without its choice, and each choice only with its own
+    expect(await act(books, mickey, confirm, p.ask.always, randomUUID())).toMatchObject({ ok: true, state: "preview", ask: p.ask });
+    expect(await act(books, mickey, { ...confirm, always: false }, p.ask.always, randomUUID())).toMatchObject({ ok: true, state: "preview" });
+    const done = await act(books, mickey, { ...confirm, always: true }, p.ask.always, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
-    expect(done.lines.map(W.plain)).toContain(said);
+    expect(done.lines.map(W.plain)).toContain(learnt);
+  });
+
+  it("Only this time: confirmed, and nothing learned or said", async () => {
+    const mickey = await named("Mickey");
+    const confirm = await checked(mickey, "GatewayPay Merchant 77", 54_000 + randomInt(1000));
+    const p = await act(books, mickey, confirm);
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error("expected the question");
+    const done = await act(books, mickey, { ...confirm, always: false }, p.ask.once, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain).join(" ")).not.toMatch(/From now on/);
+  });
+
+  it("a learned name meeting another shop: no question, cleared, the same words before and after", async () => {
+    const mickey = await named("Mickey");
+    const payee = `GatewayPay Merchant ${randomInt(10 ** 6)}`;
+    ok(await books.execute(mickey, { ...(await checked(mickey, payee, 55_000 + randomInt(1000))), always: true }));
+    const confirm = await checked(mickey, payee, 56_000 + randomInt(1000), "Courage Hardware");
+    const p = await act(books, mickey, confirm);
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.ask).toBeUndefined();
+    expect(p.lines.map(W.plain)).toContain(`Dues no longer takes ${payee} as Sample Tools: this one is Courage Hardware.`);
+    const done = await act(books, mickey, confirm, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toContain(`Dues no longer takes ${payee} as Sample Tools: this one was Courage Hardware.`);
+    expect(done.lines.map(W.plain).at(-1)).toBe("Nothing for you to do."); // fix round 1, 5: a result clearing a name ends with a next step
   });
 });
 
@@ -507,8 +554,9 @@ describe("Move on a Check", () => {
     const check = r.events.find((e) => e.type === "CheckRaised") as { billId: string };
     const move = { type: "MoveBill", billId: check.billId, toExpenseId: other.expenseId };
     const p = await act(books, mickey, move);
-    if (!p.ok || p.state !== "preview") throw new Error(`expected preview, got ${JSON.stringify(p)}`);
-    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error(`expected the question, got ${JSON.stringify(p)}`);
+    expect(p.ask.question).toBe("Is Duckburg Components always Sample Tools?"); // a move the Check offered asks too (Q1)
+    const done = await act(books, mickey, { ...move, always: false }, p.ask.once, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
     const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, other.expenseId));
     expect(done.lines.map(W.plain).at(-1)).toBe(`To move it back, open ${reference} and use Move to another payment.`);

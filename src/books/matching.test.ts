@@ -141,6 +141,14 @@ describe("Confirmed matches teach payee aliases", () => {
     const candidates = [gateway("E-301"), expense("E-302", { payee: "GatewayPay Merchant 12", paidOn: "2026-03-03" })];
     expect(propose(bill(), candidates)).toEqual({ type: "attachWithCheck", expenseId: "E-301", others: ["E-302"] });
   });
+  it("a payment fitting only through the alias never wins alone: a larger online order with room raises a Check (Q1, 29 Dec)", () => {
+    const candidates = [gateway("E-301"), expense("E-302", { kind: "online", payment: rs(4870), openAmount: rs(4870), payee: "Duckburg Components" })];
+    expect(propose(bill(), candidates)).toEqual({ type: "attachWithCheck", expenseId: "E-301", others: ["E-302"] });
+  });
+  it("a real shop-name match keeps today's behaviour beside a larger online order", () => {
+    const candidates = [expense("E-301", { vendor: "Sample Tools" }), expense("E-302", { kind: "online", payment: rs(4870), openAmount: rs(4870), payee: "Duckburg Components" })];
+    expect(propose(bill(), candidates)).toEqual({ type: "attach", expenseId: "E-301" });
+  });
   it("the one fitting payment takes the bill, as it would with no alias", () => {
     expect(propose(bill(), [gateway("E-301")])).toEqual({ type: "attach", expenseId: "E-301" });
   });
@@ -584,13 +592,16 @@ describe("propose properties", () => {
     const order = (c: CandidateExpense) => facts.orderRef !== null && c.orderRef === facts.orderRef;
     const shop = facts.platform ?? facts.vendor;
     const vendor = (c: CandidateExpense) => shop !== null && [c.vendor, c.payee, ...c.payeeStandsFor].includes(shop);
+    const named = (c: CandidateExpense) => shop !== null && [c.vendor, c.payee].includes(shop);
     const candidate = (c: CandidateExpense) => (inWindow(c) && (exact(c) || larger(c))) || order(c);
     const count = candidates.filter(candidate).length;
     return {
       /** May auto-attach: the spec's conditions, nothing more. */
       allowed: (e: CandidateExpense) => inWindow(e) && ((exact(e) && (vendor(e) || order(e) || count === 1)) || (larger(e) && (order(e) || vendor(e)) && !candidates.some((c) => c !== e && candidate(c) && exact(c)))),
-      /** Must auto-attach: exact, in the window, vendor or order number matches, and no other exact candidate. */
-      strong: (e: CandidateExpense) => inWindow(e) && exact(e) && (vendor(e) || order(e)) && !candidates.some((c) => c !== e && candidate(c) && exact(c)),
+      /** Must auto-attach: exact, in the window, vendor or order number matches, and no other exact candidate; matched by a
+       *  learned alias only, no other candidate at all (Q1, 29 Dec). */
+      strong: (e: CandidateExpense) =>
+        inWindow(e) && exact(e) && (vendor(e) || order(e)) && !candidates.some((c) => c !== e && candidate(c) && exact(c)) && (order(e) || named(e) || !candidates.some((c) => c !== e && candidate(c))),
     };
   };
 
@@ -636,8 +647,10 @@ describe("An order confirmation finds its payment", () => {
     ["another order number already set is no match", confirmation({ orderRef: "SO-78" }), [paid("E-1", { orderRef: "SO-77" })], []],
     ["two that fit: both, never a guess", confirmation(), [paid("E-1"), paid("E-2")], ["E-1", "E-2"]],
     ["a Payback is no order's payment", confirmation(), [paid("E-1", { payback: true })], []],
-    ["an invoice-only Expense is no payment, by amount", confirmation(), [paid("E-1", { invoiceOnly: true, payee: null, vendor: "Sample Tools" })], []],
-    ["nor by its order number", confirmation({ orderRef: "SO-77" }), [paid("E-1", { invoiceOnly: true, orderRef: "SO-77" })], []],
+    // Invoice-first (Q7, 29 Dec): a payment logged from its invoice is a payment, by order number first, then amount.
+    ["a payment logged from its invoice, by amount and shop", confirmation(), [paid("E-1", { invoiceOnly: true, payee: null, vendor: "Sample Tools" })], ["E-1"]],
+    ["and by its order number", confirmation({ orderRef: "SO-77" }), [paid("E-1", { invoiceOnly: true, orderRef: "SO-77" })], ["E-1"]],
+    ["its order number before an amount that fits another", confirmation({ orderRef: "SO-77" }), [paid("E-1"), paid("E-2", { invoiceOnly: true, vendor: "Sample Tools", orderRef: "SO-77" })], ["E-2"]],
   ])("%s", (_, facts, candidates, expected) => {
     expect(proposeForOrder(facts, candidates)).toEqual(expected);
   });

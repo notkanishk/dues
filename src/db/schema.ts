@@ -165,6 +165,8 @@ export const documents = pgTable(
     reread: boolean("reread").notNull().default(false),
     // A Payment proof's Payment part (owner P1, 28 Dec 2026): null, the first part (the go the payment was recorded with).
     partId: uuid("part_id").references((): AnyPgColumn => paymentParts.id),
+    // An order confirmation held as a Payment proof (invoice-first, #126 fix round 1): no payment proof itself (paysFor).
+    orderConfirmation: boolean("order_confirmation").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [
