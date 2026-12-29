@@ -266,6 +266,19 @@ describe("a fund's preview", () => {
     expect(document.querySelector(".pe")!.textContent).toContain("That name is taken.");
   });
 
+  it("a refusal of a Claim mail field opens the closed Claim mail, so it is seen", async () => {
+    wide(false);
+    await open(editor());
+    await typeIn("#fn", "Makerspace lab");
+    const box = document.querySelector<HTMLDetailsElement>("details.mail")!;
+    expect(box.open).toBe(false);
+    queue.push({ ok: false, said: "Type an email address.", field: "mail" });
+    await click(button(W.SAVE)!);
+    await settle();
+    expect(box.open).toBe(true);
+    expect(box.textContent).toContain("Type an email address.");
+  });
+
   it("item 15: closing the sheet revokes every blob URL it made", async () => {
     wide(true);
     await open(editor({ lastClaim: { name: null } }));

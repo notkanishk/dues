@@ -600,9 +600,13 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
     if (b.scrollTop > at) restore.current = at;
     setPane(next);
   };
-  // a refused field is said under it, so a phone's Preview goes back to Edit to show it (the chips stay put)
+  // a refused field is said under it, so a phone's Preview goes back to Edit to show it (the chips stay put),
+  // and a closed Claim mail opens when the refusal is one of its fields
+  const mailBox = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    if (s.field) setPane("edit");
+    if (!s.field) return;
+    setPane("edit");
+    if (mailBox.current && ["mail", "whatForHint"].includes(s.field.name)) mailBox.current.open = true;
   }, [s.field]);
   useLayoutEffect(() => {
     if (restore.current !== null && body.current) body.current.scrollTop = restore.current;
@@ -659,7 +663,7 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
         </>
       )}
       {fund && (editor || fund.team) && (
-        <details className="mail">
+        <details className="mail" ref={mailBox}>
           <summary>{editor ? W.CLAIM_MAIL : W.MY_MAIL}</summary>
           {!editor && <p className="fine">{W.MY_MAIL_FINE}</p>}
           {mail}
