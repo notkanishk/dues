@@ -12,7 +12,7 @@ import { MOVE } from "@/app/payments/[ref]/words";
 import * as W from "./words";
 
 export type ActResult =
-  /** ask: a Check's answer asking "Is … always …?" (Q1, 29 Dec): its two choices, each the command with always set, run only with its own fingerprint. */
+  /** ask: a Check's answer, or Home's Move (MoveAttach, 29 Dec evening), asking "Is … always …?" (Q1, 29 Dec): its two choices, each the command with always set, run only with its own fingerprint. */
   | { readonly ok: true; readonly state: "preview"; readonly lines: readonly W.Line[]; readonly fingerprint: string; readonly ask?: Ask }
   | { readonly ok: true; readonly state: "done"; readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly replay?: { readonly saved: W.Line; readonly notSaved: W.Line | null } }
   | { readonly ok: false; readonly said?: string };
@@ -39,7 +39,7 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("CorrectExpense"), expenseId: id, whatFor: z.string().max(500), kind: z.enum(["online", "shop", "service", "payback"]).optional(), orderedBy: z.string().max(200).nullable().optional(), fundId: id.optional(), purposeId: id.nullable().optional() }),
   z.object({ type: z.literal("AcknowledgeNotice"), billId: id, paperlessId: z.number().int().optional(), pair: z.string().max(64).optional() }),
   z.object({ type: z.literal("UndoAttach"), billId: id }),
-  z.object({ type: z.literal("MoveAttach"), billId: id, toExpenseId: id }),
+  z.object({ type: z.literal("MoveAttach"), billId: id, toExpenseId: id, always: z.boolean().optional() }),
   z.object({ type: z.literal("UndoPaybackLink"), billId: id }),
   UNDO_KEEP_WHICH,
   z.object({ type: z.literal("LogExpense"), ...logged }),
@@ -269,19 +269,21 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     const refs = await readExpenses(books, actor, [notice.expenseId]);
     extra = notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null));
   }
-  // A Check's answer that would teach Dues the payee is the bill's shop asks first (Q1, Q3, 29 Dec): "Always" and "Only this
-  // time" are the command with always true or false, each previewed (preview = result); the answer itself runs neither.
-  if ((command.type === "ConfirmMatch" || command.type === "MoveBill") && command.always === undefined) {
+  // A Check's answer, or Home's Move (owner, 29 Dec evening), that would teach Dues the payee is the bill's shop asks first
+  // (Q1, Q3, 29 Dec): "Always" and "Only this time" are the command with always true or false, each previewed in the words
+  // its result uses (preview = result); the answer itself runs neither.
+  const word = command.type === "MoveAttach" ? moveWords : wordAll;
+  if ((command.type === "ConfirmMatch" || command.type === "MoveBill" || command.type === "MoveAttach") && command.always === undefined) {
     // Whether Always would learn, from the engine's own preview: its events stay on the server (no raw events in Ran).
     const would = await books.preview(actor, { ...command, always: true });
     const learns = would.ok ? would.events.find((e) => e.type === "PayeeAliasLearned" && e.shop) : undefined;
-    const yes = learns ? await previewThenExecute(books, actor, [{ ...command, always: true }], undefined, undefined, extra, name) : undefined;
+    const yes = learns ? await previewThenExecute(books, actor, [{ ...command, always: true }], undefined, undefined, extra, name, word) : undefined;
     if (yes?.state === "preview" && learns?.type === "PayeeAliasLearned") {
-      const once = await previewThenExecute(books, actor, [{ ...command, always: false }], undefined, undefined, extra, name);
+      const once = await previewThenExecute(books, actor, [{ ...command, always: false }], undefined, undefined, extra, name, word);
       if (once.state === "preview") return { ok: true, state: "preview", lines: once.lines, fingerprint: once.fingerprint, ask: { question: W.ALWAYS.ask(learns.payee, learns.shop), always: yes.fingerprint, once: once.fingerprint } };
     }
   }
-  const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name, command.type === "MoveAttach" ? moveWords : wordAll);
+  const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name, word);
   if (ran.state === "refused") {
     // "Same" on a payment paid in several goes (the one asking closes; one with parts always has its amount)
     if (command.type === "AnswerSamePayment" && ran.detail === "parts") {

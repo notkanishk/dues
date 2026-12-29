@@ -399,16 +399,27 @@ describe("Aliases (3.8b)", () => {
     expect(learned(done.events)).toEqual([{ type: "PayeeAliasLearned", expenseId: far, payee, shop: "Sample Tools" }]);
   });
 
-  it("Home's Move answers no Check, so learns nothing", async () => {
+  // Home's "Done for you" Move asks too (owner, 29 Dec evening): the payment it moves to learns as a Check's Move does.
+  const homeMove = async (paise: number) => {
     const mickey = await named(`Mickey ${tag()}`);
     const payee = gateway();
-    const paise = 43_000 + randomInt(1000);
     await paid(mickey, "Sample Tools", paise);
     const other = await paid(mickey, payee, paise + 500);
     const attached = (await invoice(mickey, paise)).find((e) => e.type === "AutoAttached");
     if (attached?.type !== "AutoAttached") throw new Error("expected an auto-attach");
-    const done = ok(await books.execute(mickey, { type: "MoveAttach", billId: attached.billId, toExpenseId: other }));
-    expect(learned(done.events)).toEqual([]);
+    return { mickey, payee, other, move: { type: "MoveAttach" as const, billId: attached.billId, toExpenseId: other } };
+  };
+
+  it("Home's Move with no answer, or Only this time, learns nothing", async () => {
+    const a = await homeMove(43_000 + randomInt(1000));
+    expect(learned(ok(await books.execute(a.mickey, a.move)).events)).toEqual([]);
+    const b = await homeMove(41_000 + randomInt(1000));
+    expect(learned(ok(await books.execute(b.mickey, { ...b.move, always: false })).events)).toEqual([]);
+  });
+
+  it("Home's Move with Always learns it for the payment it moves to", async () => {
+    const { mickey, payee, other, move } = await homeMove(48_000 + randomInt(1000));
+    expect(learned(ok(await books.execute(mickey, { ...move, always: true })).events)).toEqual([{ type: "PayeeAliasLearned", expenseId: other, payee, shop: "Sample Tools" }]);
   });
 
   it("is not learned when the payee is the shop, nor again once known", async () => {
