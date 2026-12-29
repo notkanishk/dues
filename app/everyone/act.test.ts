@@ -11,17 +11,13 @@ import * as HW from "@/app/_home/words";
 import { choose } from "./act";
 import { readEveryone } from "./load";
 import * as W from "./words";
+import { named } from "@/test/people";
 
 // "Choose who claims" (everyone spec 25 Dec, tests 16 to 21) through the Everyone page's one action, against a real
 // Postgres. Mickey and Dexter each paid one ₹6,000.00 Sample Tools bill and both hold its file; Daisy is the admin.
 const NOW = new Date("2026-12-25T06:30:00.000Z");
 const MAKERSPACE = "00000000-0000-7000-8000-000000000001";
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.split(" ")[0]!.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);

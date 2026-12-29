@@ -2,9 +2,10 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims as claimsTable, documentProblems, documents, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claims as claimsTable, documentProblems, documents, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
+import { named } from "@/test/people";
 
 // One bill, several people, through Books' Interface against a real Postgres (paybacks "Several people paid one bill",
 // "An admin picks who claims"; owner N18 and N19, 15 Dec 2026). Mickey and Dexter each paid part of one Sample Tools bill
@@ -12,11 +13,6 @@ import type { Actor } from "./core";
 
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);

@@ -6,6 +6,7 @@ import { retagJob } from "@/test/retag";
 import { auditLog, bills, claims, expenses, idempotencyKeys, ledgerLines, writeOffs } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type Command, type Job, MAKERSPACE as MAKERSPACE_ID } from "./core";
+import { named } from "@/test/people";
 
 // Claim drafts through Books' Interface against a real Postgres (claims "Claim eligibility of Bills", "Building a draft
 // Claim", "Draft edits only"; tasks 4.1, 4.2). Fresh Claimants in every test; invented shops, numbers and amounts.
@@ -18,8 +19,6 @@ const fund = async (actor: Actor, name = "Travel grant") => {
   if (event?.type !== "FundCreated") throw new Error("expected FundCreated");
   return event.fundId;
 };
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 /** Intake acting as the document owner's Claimant: the only Actor that raises a Check (owner C2). */
 const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
@@ -55,14 +54,14 @@ const claimIdOf = (result: Result) => {
 const create = (...billIds: string[]): Command => ({ type: "CreateClaim", billIds });
 let packages = 0;
 /** Names a draft as its package build will (task 4.8; claims "Claim naming"): no command builds one yet. */
-const named = async (claimId: string, name = `2026/November${++packages}`) => {
+const nameDraft = async (claimId: string, name = `2026/November${++packages}`) => {
   await db.update(claims).set({ name, nameMonth: "2026-11" }).where(eq(claims.id, claimId));
   return name;
 };
 /** These Bills on a Claim, named and submitted ("Sent it?" yes) on 25 Nov. */
 const sentClaim = async (actor: Actor, ...billIds: string[]) => {
   const claimId = claimIdOf(await books.execute(actor, create(...billIds)));
-  await named(claimId);
+  await nameDraft(claimId);
   ok(await books.execute(actor, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
   return claimId;
 };
@@ -99,7 +98,7 @@ afterAll(() => pool.end());
 
 describe("Building a draft Claim", () => {
   it("Default selection: three ready Bills make one draft Claim, shown as Draft, lines at exact paise, total rounded up", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const b = await entry(mickey, 25000);
     const c = await entry(mickey, 118025);
@@ -131,7 +130,7 @@ describe("Building a draft Claim", () => {
   });
 
   it("writes one audit entry per event: the Claim created, each Bill from ready to claimed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     expect(await commandRows(mickey, "CreateClaim")).toMatchObject([
@@ -141,8 +140,8 @@ describe("Building a draft Claim", () => {
   });
 
   it("One draft per Fund (C3): a second Makerspace Claim puts its Bill on the existing draft; a Travel grant one is made; a Claimant lists only their own", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     const travel = await fund(mickey);
     const first = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
     const more = await entry(mickey, 4000);
@@ -168,7 +167,7 @@ describe("Building a draft Claim", () => {
   });
 
   it("One draft per Fund holds in the database too: a second draft row for the same Claimant and Fund is refused", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
     const [row] = await db.select().from(claims).where(eq(claims.id, claimId));
     await expect(db.insert(claims).values({ claimantId: row!.claimantId, fundId: row!.fundId })).rejects.toThrow();
@@ -177,8 +176,8 @@ describe("Building a draft Claim", () => {
   });
 
   it("Owner only: another Claimant's Claim is not_found, to read and to add to", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     const claimId = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
     expect(await books.claim(dexter, claimId)).toEqual({ ok: false, reason: "not_found" });
     const theirs = await entry(dexter, 4000);
@@ -187,8 +186,8 @@ describe("Building a draft Claim", () => {
   });
 
   it("an admin builds a Claim from a Claimant's Bills: it is that Claimant's, audited with the admin as actor; the admin's read is audited", async () => {
-    const mickey = claimant();
-    const minnie = admin();
+    const mickey = await named("Mickey");
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const a = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(minnie, create(a.billId)));
     expect(await books.claims(mickey)).toMatchObject({ ok: true, claims: [{ id: claimId }] });
@@ -198,7 +197,7 @@ describe("Building a draft Claim", () => {
   });
 
   it("Own reads not logged (X2): a Claimant opening their own Claim, an admin opening their own, and a read that finds nothing write no read entry", async () => {
-    const [mickey, minnie, dexter] = [claimant(), admin(), claimant()];
+    const [mickey, minnie, dexter] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"]), await named("Dexter")];
     const his = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
     const hers = claimIdOf(await books.execute(minnie, create((await entry(minnie, 4000)).billId)));
     expect((await books.claim(mickey, his)).ok).toBe(true);
@@ -209,7 +208,7 @@ describe("Building a draft Claim", () => {
   });
 
   it("replays a keyed CreateClaim with the original result and makes one Claim", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const key = `claim-${randomUUID()}`;
     const first = await books.execute(mickey, create(a.billId), { idempotencyKey: key });
@@ -236,7 +235,7 @@ describe("Filing by Fund", () => {
   };
 
   it("One Claim per Fund: Ready to file has one File per Fund with its own total, rounded up; each File makes its own Claim of that Fund at that total; the two never share one", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const a = await filed(mickey, 236000);
     const b = await filed(mickey, 25);
@@ -261,7 +260,7 @@ describe("Filing by Fund", () => {
   });
 
   it("Ready to file keeps a Bill whose number and amount are on the Ledger, with its block, out of the File's Bills and total, so the File files", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const clean = await filed(mickey, 25000);
     const tail = randomUUID().slice(0, 8);
     const blocked = await invoice(mickey, 61000, `SI-${tail}`);
@@ -287,7 +286,7 @@ describe("Filing by Fund", () => {
   });
 
   it("Home asks the duplicate guard what filing asks: X and Y share a number and amount and X has an open Check, so Y's File files Y alone and Home does not block it (X shows held by its Check, Home round 4)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const no = `GPB-${randomUUID().slice(0, 8)}`;
     const [x, y, other] = [await invoice(mickey, 118000, no), await invoice(mickey, 118000, no), await invoice(mickey, 118000, `GPB-${randomUUID().slice(0, 8)}`)];
     ok(await books.execute(intake(mickey), { type: "RaiseCheck", billId: x.billId, couldAlsoBe: [other.expenseId] }));
@@ -297,7 +296,7 @@ describe("Filing by Fund", () => {
   });
 
   it("Pending owner question FL3: a File's total leaves out its Fund's existing draft, and filing it adds onto that draft (₹100.40 draft + ₹411.00 File → a ₹511.00 Claim)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const draftId = claimIdOf(await books.execute(mickey, create(await filed(mickey, 10040))));
     const later = await filed(mickey, 41060);
     const [file] = await filesOf(mickey);
@@ -307,7 +306,7 @@ describe("Filing by Fund", () => {
   });
 
   it("Purposes group inside a Fund's Claim: Bills under two Purposes and under none file as one Claim, each line keeping its Purpose", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const purposeOf = async (name: string) => {
       const event = ok(await books.execute(mickey, { type: "CreatePurpose", name, fundId: MAKERSPACE_ID })).events[0];
       if (event?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
@@ -327,7 +326,7 @@ describe("Filing by Fund", () => {
   });
 
   it("A Claim records the amount actually received: ₹2,300.00 received on a ₹2,361.00 Claim is stored as received, the total stays ₹2,361.00 and each Ledger line its exact paise", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const billId = await filed(mickey, 236025);
     const claimId = await sentClaim(mickey, billId);
     ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20", amount: rupees(230000) }));
@@ -338,7 +337,7 @@ describe("Filing by Fund", () => {
 
 describe("Claim eligibility", () => {
   it("Not ready: an expected Bill is refused and nothing is written", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [, added] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(80000), paidOn: "2026-11-19", whatFor: "Servo" })).events;
     if (added?.type !== "BillAdded") throw new Error("expected a Bill");
     expect(await books.execute(mickey, create(added.billId))).toEqual({ ok: false, reason: "invalid_transition" });
@@ -347,7 +346,7 @@ describe("Claim eligibility", () => {
   });
 
   it("Missing what for: needs_description on whatFor; filled in, the Bill is added", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000, null);
     expect(await books.execute(mickey, create(a.billId))).toEqual({ ok: false, reason: "needs_description", field: "whatFor" });
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, whatFor: "Auto to hardware market" }));
@@ -355,7 +354,7 @@ describe("Claim eligibility", () => {
   });
 
   it("Ledger match: a Bill with the number and amount of a Ledger line is refused, naming the Ledger", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const billNo = `SI-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 118000, billNo);
     // Same number, different amount: the block rule does not fire.
@@ -367,7 +366,7 @@ describe("Claim eligibility", () => {
   });
 
   it("Block rules (D4): separators and case are ignored; a number of 3 characters or fewer never blocks, it is only warned about", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const tail = randomUUID().slice(0, 6);
     const a = await invoice(mickey, 118000, `INV/24-25/${tail}`);
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo: `inv 24-25-${tail.toUpperCase()}`, amountPaise: 118000, source: "import" });
@@ -379,20 +378,20 @@ describe("Claim eligibility", () => {
   });
 
   it("Unlinked shared Bill: when two Claimants hold the same ₹900.00 Bill, neither can add it to a Claim", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     const billNo = `INV-${randomUUID().slice(0, 8)}`;
     const theirs = await invoice(dexter, 90000, billNo);
     const mine = await invoice(mickey, 90000, billNo);
-    expect(await books.execute(mickey, create(mine.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
-    expect(await books.execute(dexter, create(theirs.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await books.execute(mickey, create(mine.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Dexter" });
+    expect(await books.execute(dexter, create(theirs.billId))).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
     // A returned (cancelled) Bill no longer holds it.
     ok(await books.execute(dexter, { type: "ReturnBill", billId: theirs.billId }));
     expect(ok(await books.execute(mickey, create(mine.billId))).events[0]).toMatchObject({ type: "ClaimCreated" });
   });
 
   it("Same Bill twice for one Claimant: the copy is refused while the other is on a Claim, or going on with it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const billNo = `INV-${randomUUID().slice(0, 8)}`;
     const first = await invoice(mickey, 90000, billNo);
     const second = await invoice(mickey, 90000, billNo);
@@ -405,7 +404,7 @@ describe("Claim eligibility", () => {
   });
 
   it("CorrectBill to the number of another Bill on a Claim is refused, naming it; both stay as they were", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const one = `INV-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 90000, one);
     const b = await invoice(mickey, 90000, `INV-${randomUUID().slice(0, 8)}`);
@@ -416,7 +415,7 @@ describe("Claim eligibility", () => {
   });
 
   it("CorrectBill to an amount that matches a Ledger line is refused for a Bill on a Draft Claim, naming the Ledger", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const billNo = `SI-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 90000, billNo);
     await db.insert(ledgerLines).values({ claimantId: randomUUID(), claimName: "2026/October1", billNo, amountPaise: 85000, source: "import" });
@@ -446,7 +445,7 @@ describe("Claim eligibility", () => {
 
 describe("Draft edits", () => {
   it("AddBill puts a ready Bill on a draft; RemoveBill takes it off, ready again and recording no Claim", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const b = await entry(mickey, 4050);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
@@ -461,14 +460,14 @@ describe("Draft edits", () => {
   });
 
   it("A Bill sits on one live Claim: adding it again is refused", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     expect(await books.execute(mickey, { type: "AddBill", claimId, billId: a.billId })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
   it("Last Bill out (D3): the draft is removed in the same command, the result names it, and the audit log keeps it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     const removed = ok(await books.execute(mickey, { type: "RemoveBill", billId: a.billId }));
@@ -485,7 +484,7 @@ describe("Draft edits", () => {
   });
 
   it("Listed before confirming (D1): preview names the draft's removal for its last Bill, and changes and audits nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     const audited = (await db.select().from(auditLog).where(eq(auditLog.actorId, mickey.claimantId))).length;
@@ -505,7 +504,7 @@ describe("Draft edits", () => {
   });
 
   it("Listed before confirming a close (D1): preview names the follow-up jobs too, as the close's retag in paperless-ngx", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 25000);
     claimIdOf(await books.execute(mickey, create(a.billId))); // its No bill on the draft: no choice to make (D2)
     const close: Command = { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {} };
@@ -518,7 +517,7 @@ describe("Draft edits", () => {
   });
 
   it("a draft with a Bill of another Expense left keeps going: Books loads every Bill on the draft before it decides", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 25000);
     const b = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
@@ -532,7 +531,7 @@ describe("Draft edits", () => {
   });
 
   it("two Claims started at once from one Bill: exactly one holds it (design D5)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const results = await Promise.all([books.execute(mickey, create(a.billId)), books.execute(mickey, create(a.billId))]);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
@@ -541,7 +540,7 @@ describe("Draft edits", () => {
   });
 
   it("discarding a draft returns its Bills to ready and the Claim is gone", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const b = await entry(mickey, 4000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
@@ -560,7 +559,7 @@ describe("Draft edits", () => {
 // Decision O3 (tasks 4.2a, 4.2b): closing an Expense takes its Bills off a draft Claim and cancels them, as a return does.
 describe("Expense moved while its Bill is on a draft", () => {
   it("to a Purpose in another Fund: the Bill comes off the first Fund's draft, which goes, onto a new draft of the new Fund", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const a = await entry(mickey, 6000);
     const first = claimIdOf(await books.execute(mickey, create(a.billId)));
@@ -576,7 +575,7 @@ describe("Expense moved while its Bill is on a draft", () => {
   });
 
   it("to another Fund that has a draft: the Bill goes on that draft; the first keeps its other Bill", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const t = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events[1];
     if (t?.type !== "BillAdded") throw new Error("expected BillAdded");
@@ -589,7 +588,7 @@ describe("Expense moved while its Bill is on a draft", () => {
     expect(await books.claim(mickey, first)).toMatchObject({ ok: true, claim: { lines: [{ billId: b.billId }] } });
   });
   it("MoveBill into another Fund that has a draft: the Bill goes on that draft beside another Expense's; the first keeps its other Bill", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const [logged, t] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events;
     if (logged?.type !== "ExpenseLogged" || t?.type !== "BillAdded") throw new Error("expected an entry");
@@ -611,7 +610,7 @@ describe("Expense moved while its Bill is on a draft", () => {
   // Into an entry without a bill, the moved Bill's document goes onto the entry's No bill (owner money rule: never claimed
   // beside it), and the draft follows on that Bill.
   it("MoveBill into an entry of another Fund: the entry's Bill takes the document and goes on that Fund's draft; a duplicate block refuses the move", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const [t, tBill] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(5000), paidOn: "2026-11-19", whatFor: "Bus", fundId: travel })).events;
     if (t?.type !== "ExpenseLogged" || tBill?.type !== "BillAdded") throw new Error("expected an entry");
@@ -632,7 +631,7 @@ describe("Expense moved while its Bill is on a draft", () => {
   });
 
   it("to another Fund, the duplicate guard runs as the Bill goes on that Fund's draft: a block refuses the correction", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const billNo = `SI-${randomUUID().slice(0, 8)}`;
     const a = await invoice(mickey, 118000, billNo);
@@ -646,7 +645,7 @@ describe("Expense moved while its Bill is on a draft", () => {
 
 describe("Closing and returning while on a draft", () => {
   it("Closing takes Bills off a draft Claim: the ₹250.00 Bill leaves the draft and is cancelled; the draft's total falls", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 25000);
     const b = await entry(mickey, 6000);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
@@ -662,7 +661,7 @@ describe("Closing and returning while on a draft", () => {
   });
 
   it("A Bill on a submitted Claim no longer blocks closing: the No bill is asked about, so a close without its choice names it (D2)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 25000);
     const claimId = await sentClaim(mickey, a.billId);
     expect(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {} })).toEqual({ ok: false, reason: "needs_choice", billIds: [a.billId] });
@@ -670,7 +669,7 @@ describe("Closing and returning while on a draft", () => {
   });
 
   it("returning a Bill on a draft Claim drops it from that Claim's lines and total", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 25000);
     const b = await invoice(mickey, 60000, `SI-${randomUUID().slice(0, 8)}`);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
@@ -698,16 +697,16 @@ describe("Closing per Bill with a document", () => {
     db.select({ refundId: writeOffs.refundId, billId: writeOffs.billId, closeReason: writeOffs.closeReason, amountPaise: writeOffs.amountPaise }).from(writeOffs).where(eq(writeOffs.expenseId, expenseId));
 
   it("Nothing preselected: the choices read lists B-431 with all three, and a close without a choice is refused naming it, leaving no trace", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     const read = await books.closeChoices(mickey, a.expenseId, "written_off");
     expect(read).toEqual({ ok: true, bills: [{ billId: a.billId, reference: expect.stringMatching(/^B-[1-9]\d*$/), amount: rupees(73000), status: "ready", choices: ["keep", "move", "drop"] }], keepAtMost: rupees(277000), refunds: [] });
     await refusedLeavesNoTrace(mickey, closeOf(a.expenseId), { ok: false, reason: "needs_choice", billIds: [a.billId] });
-    expect(await books.closeChoices(claimant(), a.expenseId, "written_off")).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.closeChoices(await named(), a.expenseId, "written_off")).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("Keep it: the ₹2,040.00 without a document is written off with that reason in one write_offs row, B-431 stays ready, E-213 stays open", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     const jobs = enqueued.length;
     // Listed before confirming (D1): the write-off, and no retag, before anything changes.
@@ -723,7 +722,7 @@ describe("Closing per Bill with a document", () => {
   });
 
   it("Keep one, Don't claim another: the dropped Bill's document is retagged on its own, listed by preview and enqueued by execute", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     const b = await invoice(mickey, 50000, `GPB-${randomUUID().slice(0, 8)}`);
     ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId }));
@@ -738,7 +737,7 @@ describe("Closing per Bill with a document", () => {
   });
 
   it("Move it to another payment: B-431 moves to E-209 under both locks and E-213 is closed; preview lists it first and moves nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     // E-209 is an entry without a bill: the Move puts B-431's document onto its No bill (owner money rule: never claimed
     // beside it), and the document's write-back follows it there.
@@ -762,13 +761,13 @@ describe("Closing per Bill with a document", () => {
     expect(await books.expense(mickey, e209)).toMatchObject({ ok: true, expense: { bills: [{ id: e209Bill, status: "ready", amount: rupees(73000) }] } });
     expect(await books.expense(mickey, a.expenseId)).toMatchObject({ ok: true, expense: { status: "closed", bills: [] } });
     // Another Claimant's Expense is not a target: not_found, as MoveBill.
-    const other = (await entry(claimant(), 6000)).expenseId;
+    const other = (await entry(await named(), 6000)).expenseId;
     const b = await e213(mickey);
     expect(await books.execute(mickey, closeOf(b.expenseId, { [b.billId]: { choice: "move", toExpenseId: other } }))).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("Don't claim it, on a draft Claim: preview lists leaving the draft, cancelling, closing, the draft's removal and the retag; execute does exactly that", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     const close = closeOf(a.expenseId, { [a.billId]: { choice: "drop" } });
@@ -789,7 +788,7 @@ describe("Closing per Bill with a document", () => {
   });
 
   it("On a submitted Claim (task 4.2f): the choices read names the Claim to recall first; Don't claim it is refused until then, leaving no trace; Keep it is taken", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     const claimId = await sentClaim(mickey, a.billId);
     expect(await books.closeChoices(mickey, a.expenseId, "written_off")).toMatchObject({ ok: true, bills: [{ billId: a.billId, choices: ["keep", "leave"], recallFirst: claimId }] });
@@ -799,7 +798,7 @@ describe("Closing per Bill with a document", () => {
   });
 
   it("the database holds a write-off to one thing: a close reason alone, or with a Refund, is refused", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await e213(mickey);
     await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "lost", amountPaise: 100 })).rejects.toThrow();
     await expect(db.insert(writeOffs).values({ expenseId: a.expenseId, closeReason: "written_off", billId: a.billId, amountPaise: 100 })).rejects.toThrow();
@@ -818,12 +817,12 @@ describe("Submitting, recall and Reimbursement", () => {
     db.select().from(ledgerLines).innerJoin(bills, eq(bills.id, ledgerLines.billId)).where(eq(bills.claimId, claimId)).orderBy(ledgerLines.billId);
 
   it("Marking submitted, then reimbursed: dates, the total and the amount received stored; Bills reimbursed; each Claim line in the Ledger; audited per event; one retag each", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const billNo = `SI-${randomUUID().slice(0, 8)}`;
     const b = await invoice(mickey, 118025, billNo);
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
-    const name = await named(claimId);
+    const name = await nameDraft(claimId);
     const jobs = enqueued.length;
     expect(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" })).toEqual({
       ok: true,
@@ -861,28 +860,28 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Refusals write nothing: an unnamed draft is not submitted, a draft is not reimbursed, a reimbursed Claim is not recalled", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = claimIdOf(await books.execute(mickey, create((await entry(mickey, 6000)).billId)));
     await refusedLeavesNoTrace(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }, { ok: false, reason: "invalid_transition" });
-    await named(claimId);
+    await nameDraft(claimId);
     // Another Claimant's named draft is not_found, never submitted.
-    await refusedLeavesNoTrace(claimant(), { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(await named(), { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }, { ok: false, reason: "not_found" });
     await refusedLeavesNoTrace(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }, { ok: false, reason: "invalid_transition" });
     ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
     // Another Claimant's submitted Claim is not_found, never reimbursed.
-    await refusedLeavesNoTrace(claimant(), { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(await named(), { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }, { ok: false, reason: "not_found" });
     ok(await books.execute(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-20" }));
     await refusedLeavesNoTrace(mickey, { type: "RecallClaim", claimId }, { ok: false, reason: "invalid_transition" });
     await refusedLeavesNoTrace(mickey, { type: "MarkReimbursed", claimId, reimbursedOn: "2026-12-21" }, { ok: false, reason: "invalid_transition" });
     // Another Claimant's Claim is not_found.
-    expect(await books.execute(claimant(), { type: "RecallClaim", claimId })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), { type: "RecallClaim", claimId })).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("stale_form (4.8m): the form attached is kept with the Claim; a line changed since refuses SubmitClaim and writes nothing; a new form sends it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [a, b] = [await entry(mickey, 50000), await entry(mickey, 30000)];
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
-    await named(claimId);
+    await nameDraft(claimId);
     const digest = async () => {
       const read = await books.claimForPackage(mickey, claimId);
       if (!read.ok) throw new Error("expected the Claim");
@@ -891,7 +890,7 @@ describe("Submitting, recall and Reimbursement", () => {
     const send = { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" } as const;
     ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }));
     // Another Claimant never attaches a form to it.
-    await refusedLeavesNoTrace(claimant(), { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(await named(), { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }, { ok: false, reason: "not_found" });
     ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
     await refusedLeavesNoTrace(mickey, send, { ok: false, reason: "stale_form" });
     ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }));
@@ -899,9 +898,9 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("template copy (4.8f, owner Q9): the form attached keeps the templates it was made with; a later edit changes no copy; a draft's new form replaces it; a sent Claim's never changes", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = claimIdOf(await books.execute(mickey, create((await entry(mickey, 42000)).billId)));
-    await named(claimId);
+    await nameDraft(claimId);
     const mail = (subject: string) => ({ to: ["grants@toontown.example.org"], cc: [], subject, body: "Please find {claim_name}." });
     const myMail = async (subject: string) => ok(await books.execute(mickey, { type: "SetPersonalVersion", fundId: MAKERSPACE_ID, mail: mail(subject) }));
     const attach = async () => {
@@ -927,7 +926,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("stale_form, fix round 1: two tabs' files, and a line moved to another Purpose, refuse the files mailed; the files of the lines now send", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const purposeOf = async (name: string) => {
       const event = ok(await books.execute(mickey, { type: "CreatePurpose", name, fundId: MAKERSPACE_ID })).events[0];
       if (event?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
@@ -937,7 +936,7 @@ describe("Submitting, recall and Reimbursement", () => {
     const [a, b] = [await entry(mickey, 50000), await entry(mickey, 30000)];
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, purposeId: robotics }));
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
-    await named(claimId);
+    await nameDraft(claimId);
     const make = async () => {
       const read = await books.claimForPackage(mickey, claimId);
       if (!read.ok) throw new Error("expected the Claim");
@@ -954,7 +953,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Recall: name kept, documents back to reimb:ready, Bills can be added; resubmitted, submitted-on is the latest; listed before confirming (D1)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const claimId = await sentClaim(mickey, a.billId);
     const { name } = (await db.select().from(claims).where(eq(claims.id, claimId)))[0]!;
@@ -974,7 +973,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Amount received recorded: ₹2,361.00 received raises the Makerspace Advance left by it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await books.execute(mickey, { type: "SetAdvance", fundId: MAKERSPACE_ID, total: rupees(1000000) }));
     const a = await entry(mickey, 236025);
     const left = async () => ((await books.advances(mickey)) as { advances: { fundId: string; left: unknown }[] }).advances.find((x) => x.fundId === MAKERSPACE_ID)!.left;
@@ -990,7 +989,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Return after submission: the Bill is cancelled and its Refund expected, nothing more is recorded, and the Claim keeps its ₹600.00 line; recall is never refused for it (owner S1/S2)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const b = await invoice(mickey, 60000, `SI-${randomUUID().slice(0, 8)}`);
     const claimId = await sentClaim(mickey, b.billId);
     const events = ok(await books.execute(mickey, { type: "ReturnBill", billId: b.billId })).events;
@@ -1006,7 +1005,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("A partial Refund of ₹200.00 on a submitted ₹1,000.00 Bill: the Bill stays claimed at ₹1,000.00, the Refund is claimed in full, and nothing more is recorded", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const b = await invoice(mickey, 100000, `SI-${randomUUID().slice(0, 8)}`);
     const claimId = await sentClaim(mickey, b.billId);
     expect(ok(await books.execute(mickey, { type: "ExpectRefund", billId: b.billId, amount: rupees(20000), reason: "partial" })).events.map((e) => e.type)).toEqual(["RefundExpected"]);
@@ -1015,7 +1014,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Recall after a return: the returned Bill leaves the Claim, so the resubmitted total is only what is still claimed, counted once", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const kept = await invoice(mickey, 40000, `SI-${randomUUID().slice(0, 8)}`);
     const back = await invoice(mickey, 60000, `SI-${randomUUID().slice(0, 8)}`);
     const claimId = await sentClaim(mickey, kept.billId, back.billId);
@@ -1028,7 +1027,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Recall after a partial Refund recorded while sent: the Bill refiles net, ₹800.00 with its remarks joined by \"; \" (K5), and the Refund is awaited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 100000);
     const claimId = await sentClaim(mickey, a.billId);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: a.billId, amount: rupees(20000), reason: "partial" }));
@@ -1043,7 +1042,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Recall keeps a partial Refund the Claimant chose to claim in full on the draft: the Bill refiles at ₹1,000.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const b = await invoice(mickey, 100000, `SI-${randomUUID().slice(0, 8)}`);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: b.billId, amount: rupees(20000), reason: "partial", claimAs: "full" }));
     const claimId = await sentClaim(mickey, b.billId);
@@ -1052,7 +1051,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Closing: Don't claim it on a reimbursed Claim records only that decision for the Bill; left on a submitted one, its reimbursement records nothing more (owner S1)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paid = await invoice(mickey, 73000, `SI-${randomUUID().slice(0, 8)}`);
     const left = await invoice(mickey, 73000, `SI-${randomUUID().slice(0, 8)}`);
     const first = await sentClaim(mickey, paid.billId);
@@ -1087,7 +1086,7 @@ describe("Submitting, recall and Reimbursement", () => {
     return named?.type === "ClaimNamed" ? named.name : null;
   };
   it("November1 sent; a draft built as November2; recalling November1 takes in that draft's Bills and removes it: the next build is November3, never November2 again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const sent = await builtAndSent(mickey, (await entry(mickey, 6000)).billId);
     const b = await entry(mickey, 5000);
     const later = claimIdOf(await books.execute(mickey, create(b.billId)));
@@ -1096,7 +1095,7 @@ describe("Submitting, recall and Reimbursement", () => {
     expect(await nextName(mickey)).toBe("2026/November3");
   });
   it.each(["discarded", "emptied of its last Bill"] as const)("November1 sent, recalled, then %s: the draft goes (D3) and the next build is November2, never November1 again", async (how) => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const sent = await builtAndSent(mickey, a.billId);
     ok(await books.execute(mickey, { type: "RecallClaim", claimId: sent }));
@@ -1109,7 +1108,7 @@ describe("Submitting, recall and Reimbursement", () => {
   it.todo("N17: the ready-to-file block on a later bill bigger than a sent Claimed-without-a-bill line (owner question pending)");
 
   it("Recall while a draft of its Fund was made since: that draft's Bills join the recalled Claim and the draft goes, one draft per Fund (claims_one_draft_per_fund)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await entry(mickey, 6000);
     const claimId = await sentClaim(mickey, a.billId);
     const b = await entry(mickey, 4000);
@@ -1141,7 +1140,7 @@ describe("Submitting, recall and Reimbursement", () => {
   const leftRetag = (billId: string) => ({ name: "paperless.setTags", data: { billId, paperlessId: 8, removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], addTags: [] } });
 
   it("Close keeping B-431 and leaving B-432 on the submitted Claim: a recall's confirm lists taking B-432 off, cancelling it, writing off its ₹500.00 and retagging its document; reimbursed instead, B-432's document is not retagged reimb:reimbursed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { left, claimId } = await keptAndLeft(mickey);
     // Recalling would take B-432 off, cancel it and write off its ₹500.00 with the close reason: listed before confirming
     // (platform-foundations "Automatic changes are shown").
@@ -1160,7 +1159,7 @@ describe("Submitting, recall and Reimbursement", () => {
   });
 
   it("Recall after a close kept B-431 and left B-432: B-432 is cancelled, its ₹500.00 written off with the close reason, the Expense stays open at ₹0.00, and B-432's document loses reimb:claimed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, left, claimId } = await keptAndLeft(mickey);
     ok(await books.execute(mickey, { type: "RecallClaim", claimId }));
     expect(enqueued.slice(-2)).toEqual([claimTags(claimId, "reimb:ready", { exceptBillIds: [left] }), leftRetag(left)]);
@@ -1172,7 +1171,7 @@ describe("Submitting, recall and Reimbursement", () => {
   type Sellers = [string | null, string | null];
   /** Mickey's and Dexter's Bills of one amount, each on its own draft under its own number, with these sellers. */
   const twoDrafts = async ([sa, sb]: Sellers) => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const tail = randomUUID().slice(0, 8);
     const [a, b] = [await invoice(mickey, 118000, `SI-A${tail}`), await invoice(dexter, 118000, `SI-B${tail}`)];
     await db.update(bills).set({ vendor: sa }).where(eq(bills.id, a.billId));
@@ -1194,7 +1193,7 @@ describe("Submitting, recall and Reimbursement", () => {
       books.execute(dexter, { type: "CorrectBill", billId: b.billId, billNo: `si ${tail}` }),
     ]);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
-    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, reason: "blocked_duplicate", blocker: "shared" }]);
+    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: results[0]!.ok ? "Mickey" : "Dexter" }]);
     // The constraint alone refuses the same number and amount on two live Claims, whatever the reads saw.
     const loser = results[0]!.ok ? b.billId : a.billId;
     await expect(db.update(bills).set({ billNo: `SI-${tail}` }).where(eq(bills.id, loser))).rejects.toMatchObject({ cause: { constraint: "bills_on_claim_number" } });
@@ -1215,7 +1214,7 @@ describe("Submitting, recall and Reimbursement", () => {
       },
     }) as typeof db;
     const flaky = createBooks({ db: deadlocking, now: () => NOW, enqueue: async (_, job) => void enqueued.push(job) });
-    expect(await flaky.execute(dexter, { type: "CorrectBill", billId: b.billId, billNo: `si ${tail}` })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await flaky.execute(dexter, { type: "CorrectBill", billId: b.billId, billNo: `si ${tail}` })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
     expect(victim).toBe(false);
   });
 
@@ -1227,14 +1226,14 @@ describe("Submitting, recall and Reimbursement", () => {
     ]);
     expect(results.filter((r) => r.ok)).toHaveLength(2);
     // The guard agrees: a third Claimant's Bill of that number and amount, from a third seller known by name, goes on too.
-    const goofy = claimant();
+    const goofy = await named("Goofy");
     const c = await invoice(goofy, 118000, `SI-${tail}`);
     await db.update(bills).set({ vendor: "Scrooge Supplies", gstin: "29AAACG0001Q1Z9" }).where(eq(bills.id, c.billId));
     ok(await books.execute(goofy, create(c.billId)));
   });
 
   it("OCR reads the GSTIN on only one of two Claimants' copies of one invoice (same number, amount, name): the second is blocked", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const no = `SI-${randomUUID().slice(0, 8)}`;
     const [a, b] = [await invoice(mickey, 118000, no), await invoice(dexter, 118000, no)];
     await db.update(bills).set({ vendor: "Duckburg Components", gstin: "29AAACD1234F1Z5" }).where(eq(bills.id, a.billId));
@@ -1248,7 +1247,7 @@ describe("Submitting, recall and Reimbursement", () => {
     const { dexter, tail, a, b } = await twoDrafts(["Duckburg Components", "Gizmo Parts Bazaar"]);
     await db.update(bills).set({ billNo: `SI-${tail}` }).where(inArray(bills.id, [a.billId, b.billId]));
     const revise = { type: "ReviseExtraction", billId: b.billId, vendor: "Duckburg Components" } as const;
-    expect(await books.execute(intake(dexter), revise)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await books.execute(intake(dexter), revise)).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
   });
 });
 
@@ -1269,7 +1268,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   };
 
   it("Open Check (3.9): a Bill with a stored Check cannot go on a Claim, by CreateClaim or AddBill, until it is confirmed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { billId, other } = await checked(mickey);
     await refusedLeavesNoTrace(mickey, create(billId), { ok: false, reason: "blocked_check" });
     const claimId = claimIdOf(await books.execute(mickey, create(other.billId)));
@@ -1279,7 +1278,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   });
 
   it("Move: moved to the Expense the Check names, the Bill belongs to it, the Check is cleared and the Bill can be claimed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { billId, other } = await checked(mickey);
     ok(await books.execute(mickey, { type: "MoveBill", billId, toExpenseId: other.expenseId }));
     expect((await expenseOf(mickey, other.expenseId)).bills.map((b) => b.id)).toContain(billId);
@@ -1288,7 +1287,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   });
 
   it("Check match: raised from the stored Check, naming the Bill, and gone once the Check is confirmed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { billId, expenseId, other } = await checked(mickey);
     expect(await checkItems(mickey)).toEqual([
       { rule: "check_match", title: "Check match", expenseId, billId, claimantId: mickey.claimantId, reference: expect.stringMatching(/^B-\d+$/), couldAlsoBe: [other.expenseId] },
@@ -1298,7 +1297,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   });
 
   it("raising and confirming are audited on the Bill in the command's transaction; the Check stores the Expenses in Matching's order", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [fit, second, third] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
     ok(await books.execute(intake(mickey), { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [third.expenseId, second.expenseId] }));
     expect(await db.select({ couldAlsoBe: bills.couldAlsoBe }).from(bills).where(eq(bills.id, fit.billId))).toEqual([{ couldAlsoBe: [third.expenseId, second.expenseId] }]);
@@ -1311,7 +1310,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   });
 
   it("another Claimant's Bill, or a Check naming their Expense, is not_found and writes nothing; an admin by session confirms it", async () => {
-    const [mickey, dexter, minnie] = [claimant(), claimant(), admin()];
+    const [mickey, dexter, minnie] = [await named("Mickey"), await named("Dexter"), await named("Minnie", ["claimant", "admin"])];
     const { billId } = await checked(mickey);
     const theirs = await invoice(dexter, 118000, no());
     await refusedLeavesNoTrace(dexter, { type: "ConfirmMatch", billId }, { ok: false, reason: "not_found" });
@@ -1323,7 +1322,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   });
 
   it("Only Intake raises a Check (owner C2): the Claimant, an admin by session and a Claude Code token are forbidden and write nothing", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const [fit, other] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
     const raise = { type: "RaiseCheck", billId: fit.billId, couldAlsoBe: [other.expenseId] } as const;
     for (const actor of [mickey, minnie, { ...mickey, via: "mcp" } as Actor]) await refusedLeavesNoTrace(actor, raise, { ok: false, reason: "forbidden" });
@@ -1331,7 +1330,7 @@ describe("Checks (tasks 3.9, 3.10)", () => {
   });
 
   it("A Bill on a submitted Claim never moves, and takes no Check", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [sent, other] = [await invoice(mickey, 118000, no()), await invoice(mickey, 118000, no())];
     await sentClaim(mickey, sent.billId);
     await refusedLeavesNoTrace(intake(mickey), { type: "RaiseCheck", billId: sent.billId, couldAlsoBe: [other.expenseId] }, { ok: false, reason: "locked" });
@@ -1353,7 +1352,7 @@ describe("Paid more than the bill (S4)", () => {
   const rowOf = async (billId: string) => (await db.select().from(bills).where(eq(bills.id, billId)))[0]!;
 
   it("stores the reason, audited as a Bill correction; the Bill reads claimable at ₹350.00 with its remark; the database refuses a blank one", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billId } = await paidMore(mickey);
     expect((await rowOf(billId)).paidMoreReason).toBe(REASON);
     const audited = await commandRows(mickey, "CorrectBill");
@@ -1363,7 +1362,7 @@ describe("Paid more than the bill (S4)", () => {
   });
 
   it("sent at ₹350.00, it stays so through a return and is reimbursed at ₹350.00; a recall clears what it was sent for", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const { billId } = await paidMore(mickey);
     const claimId = await sentClaim(mickey, billId);
     expect((await rowOf(billId)).sentPaidMorePaise).toBe(5000);
@@ -1377,7 +1376,7 @@ describe("Paid more than the bill (S4)", () => {
   });
 
   it("Listed before confirming (D1): a corrected Payment under a Bill on a draft names its line's change, and writes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billId } = await paidMore(mickey);
     const claimId = claimIdOf(await books.execute(mickey, create(billId)));
     const correct = { type: "CorrectExpense", expenseId, amount: rupees(350000) } as const;
@@ -1410,7 +1409,7 @@ describe("Money answers, 15 Dec 2026", () => {
   };
 
   it("N13 (b): ₹2,000.00 claimed without a bill moved onto a ₹2,500.00 cash entry on a draft: listed before and after, the entry claims ₹2,500.00, the Order shows ₹2,000.00 open", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await leftoverOrder(mickey, 500000, 300000, `OD-${randomUUID()}`);
     const cash = await entry(mickey, 250000);
     const draft = claimIdOf(await books.execute(mickey, create(cash.billId)));
@@ -1428,7 +1427,7 @@ describe("Money answers, 15 Dec 2026", () => {
   });
 
   it("N17: ₹700.00 and ₹300.00 without a bill sent, then the ₹400.00 invoice: the Order shows it claiming ₹100.00, which files on a new Claim; the ₹300.00 stays as sent", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const orderRef = `OD-${randomUUID()}`;
     const order = await leftoverOrder(mickey, 100000, 70000, orderRef);
     await sentClaim(mickey, order.billId, order.leftoverId);
@@ -1444,7 +1443,7 @@ describe("Money answers, 15 Dec 2026", () => {
 
   // Round 2: what SubmitClaim fixed for the ₹400.00 invoice is stored, so later changes never reach the sent line.
   it("N17: the ₹700.00 invoice returned after both Claims are sent: the ₹400.00 invoice's sent line still reads ₹100.00, from the database", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const orderRef = `OD-${randomUUID()}`;
     const order = await leftoverOrder(mickey, 100000, 70000, orderRef);
     await sentClaim(mickey, order.billId, order.leftoverId);
@@ -1460,7 +1459,7 @@ describe("Money answers, 15 Dec 2026", () => {
   });
 
   it("N8: a ₹870.00 invoice Intake logged as its own Expense, moved onto its Order: that Expense is removed in the same Move, listed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [logged] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(487000), paidOn: "2026-10-01", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
     if (logged?.type !== "ExpenseLogged") throw new Error("expected an Order");
     // Paid weeks before the bill's date: Matching offers the Order nothing, so Intake logs the bill as its own Expense.
@@ -1481,7 +1480,7 @@ describe("Money answers, 15 Dec 2026", () => {
   });
 
   it("P6 (22 Dec): a cash line moved onto a cash entry whose own line another line used up keeps its home, stored; moved back it changes nothing there and each entry claims its own", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [a, b, c] = [await entry(mickey, 250000), await entry(mickey, 250000), await entry(mickey, 30000)];
     expect(ok(await books.execute(mickey, { type: "MoveBill", billId: b.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillCancelled", billId: a.billId, expenseId: a.expenseId, reason: "used_up" });
     expect(ok(await books.execute(mickey, { type: "MoveBill", billId: c.billId, toExpenseId: a.expenseId })).events).toContainEqual({ type: "BillMoved", billId: c.billId, fromExpenseId: c.expenseId, toExpenseId: a.expenseId, home: c.expenseId });
@@ -1512,7 +1511,7 @@ describe("NameBillFiles", () => {
   const no = () => `GPB-${randomUUID().slice(0, 8)}`;
 
   it("on a draft: stores each name as typed in one step, BillFileNamed audited on each bill; a retry with its key answers the same; the same names again change nothing; null is the usual name again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [a, b] = [await invoice(mickey, 18000, no()), await invoice(mickey, 9000, no())];
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
     const key = randomUUID();
@@ -1533,7 +1532,7 @@ describe("NameBillFiles", () => {
   });
 
   it("is refused, writing nothing: a sent Claim, a bill not on this Claim and a No bill (invalid_transition)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const sent = await invoice(mickey, 18000, no());
     const sentId = await sentClaim(mickey, sent.billId);
     await refusedLeavesNoTrace(mickey, await name(mickey, sentId, [{ billId: sent.billId, name: "Club Kit" }]), { ok: false, reason: "invalid_transition" });
@@ -1546,22 +1545,22 @@ describe("NameBillFiles", () => {
   });
 
   it("is refused, writing nothing: a blank or over-500 name (validation fileName), another person's Claim (not_found), lines changed since read (stale_form); an admin may name", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const draft = await invoice(mickey, 7000, no());
     const claimId = claimIdOf(await books.execute(mickey, create(draft.billId)));
     const digest = (await read(mickey, claimId)).linesDigest;
     for (const bad of ["   ", "a".repeat(501)]) await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: draft.billId, name: bad }], digest), { ok: false, reason: "validation", field: "fileName" });
-    await refusedLeavesNoTrace(claimant(), await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], digest), { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(await named(), await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], digest), { ok: false, reason: "not_found" });
     await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], "an older read"), { ok: false, reason: "stale_form" });
     expect(await stored(draft.billId)).toBeNull();
-    expect(ok(await books.execute(admin(), await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], digest))).events).toHaveLength(1);
+    expect(ok(await books.execute(await named("Scrooge", ["claimant", "admin"]), await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], digest))).events).toHaveLength(1);
   });
 
   it("a clash is never stored: names that clash among themselves, with a name stored before (another tab), or with the form or mail.txt", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [a, b, c] = [await invoice(mickey, 18000, no()), await invoice(mickey, 9000, no()), await invoice(mickey, 7000, no())];
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId, c.billId)));
-    const form = (await named(claimId)).replace(/^2026\/November(\d+)$/, "November_Reimbursement_Form-$1");
+    const form = (await nameDraft(claimId)).replace(/^2026\/November(\d+)$/, "November_Reimbursement_Form-$1");
     const clash = (billIds: string[]) => ({ ok: false, reason: "validation", field: "fileName", detail: "file_name_clash", billIds });
     await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: a.billId, name: "Club Kit" }, { billId: b.billId, name: "club kit" }]), clash([a.billId, b.billId]) as Result);
     ok(await books.execute(mickey, await name(mickey, claimId, [{ billId: a.billId, name: "Club Kit" }])));
@@ -1572,10 +1571,10 @@ describe("NameBillFiles", () => {
   });
 
   it("the read carries each line's name, and a rename makes the lines' digest new: files made before are refused stale_form", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const a = await invoice(mickey, 18000, no());
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
-    await named(claimId);
+    await nameDraft(claimId);
     const before = await read(mickey, claimId);
     expect(before.lines.map((l) => l.fileName)).toEqual([null]);
     ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: before.linesDigest, templates: noTemplates }));

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, expenses } from "@/src/db/schema";
+import { auditLog, bills, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, MAKERSPACE } from "./core";
+import { named } from "@/test/people";
 
 // Entry without a bill through Books' Interface against a real Postgres (DATABASE_URL): expense-tracking "Entry without
 // a bill", "Bill kinds and remarks", "Expense corrections and their lock", "Advance balance"; FUNCTIONAL W1. Every
@@ -14,7 +15,6 @@ import { type Actor, MAKERSPACE } from "./core";
 const NOW = new Date("2026-11-27T10:00:00.000Z");
 const jobs: unknown[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 
 const ok = (result: Result) => {
@@ -47,7 +47,7 @@ afterAll(() => pool.end());
 
 describe("Entry without a bill", () => {
   it("Cash ride: ₹60.00 \"Auto to hardware market\" in Makerspace, Cash: an open Expense of ₹60.00, kind service, and one ready No bill of ₹60.00, \"No bill (cash)\"", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paidCash = await cash(mickey);
     const { expenseId, billId } = await added(mickey, { paymentMethodId: paidCash });
     expect(await read(mickey, expenseId)).toMatchObject({
@@ -71,13 +71,13 @@ describe("Entry without a bill", () => {
   });
 
   it("Past date: set to a day last week, the entry takes that date", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId } = await added(mickey, { paidOn: "2026-11-20" });
     expect(await read(mickey, expenseId)).toMatchObject({ paidOn: "2026-11-20", bills: [{ fulfilledOn: "2026-11-20", status: "ready" }] });
   });
 
   it("Nothing to match or review: no document, bill number, order reference or UPI reference, and nothing is enqueued", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const before = jobs.length;
     const { expenseId, billId } = await added(mickey);
     expect(await read(mickey, expenseId)).toMatchObject({ orderRef: null, upiRef: null, bills: [{ billNo: null, billDate: null, differs: false }] });
@@ -86,7 +86,7 @@ describe("Entry without a bill", () => {
   });
 
   it("Not waiting for an invoice: it is not bill missing and its Bill is ready, so it is in Ready to file and not in Waiting for invoice", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId } = await added(mickey);
     const expense = await read(mickey, expenseId);
     expect(expense.reason).toEqual({ code: "ready_to_file" });
@@ -94,7 +94,7 @@ describe("Entry without a bill", () => {
   });
 
   it("Editable until submitted: the amount ₹60.00 → ₹70.00 while ready changes the Payment and its No bill, audited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billId } = await added(mickey);
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(7000) }));
     expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(7000), openAmount: rupees(0), bills: [{ amount: rupees(7000), status: "ready" }] });
@@ -107,7 +107,7 @@ describe("Entry without a bill", () => {
   });
 
   it("Editable until submitted: the date moved to 20 Nov moves its No bill's Fulfilled date too, audited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billId } = await added(mickey);
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, paidOn: "2026-11-20" }));
     expect(await read(mickey, expenseId)).toMatchObject({ paidOn: "2026-11-20", bills: [{ fulfilledOn: "2026-11-20", status: "ready" }] });
@@ -116,7 +116,7 @@ describe("Entry without a bill", () => {
   });
 
   it("Counts against the Advance: a ₹60.00 entry in Makerspace with ₹10,000.00 on leaves ₹9,940.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await books.execute(mickey, { type: "SetAdvance", fundId: MAKERSPACE, total: rupees(1_000_000) }));
     await added(mickey);
     const read = await books.advances(mickey);
@@ -124,7 +124,7 @@ describe("Entry without a bill", () => {
   });
 
   it("Several entries, no shortcut: three entries for one day are three Expenses, each its own", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const three = [await added(mickey), await added(mickey, { whatFor: "Auto back to the lab" }), await added(mickey, { whatFor: "Rickshaw to the post office" })];
     expect(new Set(three.map((e) => e.expenseId)).size).toBe(3);
     expect(await db.select({ paidOn: expenses.paidOn }).from(expenses).where(eq(expenses.claimantId, mickey.claimantId))).toEqual([
@@ -136,7 +136,7 @@ describe("Entry without a bill", () => {
   });
 
   it("goes where the prompt preselects, or into the Fund and Purpose named", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = ok(await books.execute(mickey, { type: "CreateFund", name: "Travel grant" })).events[0];
     if (travel?.type !== "FundCreated") throw new Error("expected FundCreated");
     const trip = ok(await books.execute(mickey, { type: "CreatePurpose", name: "Robotics trip", fundId: travel.fundId })).events[0];
@@ -147,7 +147,7 @@ describe("Entry without a bill", () => {
   });
 
   it("Entry follows the Claimant's Fund order: with \"Travel grant\" moved above Makerspace, an entry naming no Fund goes into Travel grant (R1)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = ok(await books.execute(mickey, { type: "CreateFund", name: "Travel grant" })).events[0];
     if (travel?.type !== "FundCreated") throw new Error("expected FundCreated");
     expect(await read(mickey, (await added(mickey)).expenseId)).toMatchObject({ fundId: MAKERSPACE });
@@ -158,7 +158,7 @@ describe("Entry without a bill", () => {
   });
 
   it("refuses blank remarks as validation, and another Claimant's Fund, Purpose or Payment method as not_found, writing nothing", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const theirs = await cash(dexter);
     const fund = ok(await books.execute(dexter, { type: "CreateFund", name: "Travel grant" })).events[0];
     if (fund?.type !== "FundCreated") throw new Error("expected FundCreated");
@@ -171,7 +171,7 @@ describe("Entry without a bill", () => {
   });
 
   it("a role-less Actor is forbidden", async () => {
-    expect(await add({ ...claimant(), roles: [] })).toEqual({ ok: false, reason: "forbidden" });
+    expect(await add({ ...(await named()), roles: [] })).toEqual({ ok: false, reason: "forbidden" });
   });
 });
 
@@ -179,11 +179,7 @@ describe("Entry without a bill", () => {
 // 19:30 UTC on 30 November.
 describe("Payment dated in the future, in the Claimant's stored zone", () => {
   const night = createBooks({ db, now: () => new Date("2026-11-30T19:30:00.000Z"), enqueue: async () => {} });
-  const inZone = async (timeZone: string) => {
-    const actor = claimant();
-    await db.insert(claimants).values({ id: actor.claimantId, sub: `test:${actor.claimantId}`, name: "Dexter", email: "dexter@example.org", timeZone });
-    return actor;
-  };
+  const inZone = (timeZone: string) => named("Dexter", undefined, { timeZone });
   const log = (actor: Actor, paidOn: string) => night.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(25000), paidOn });
   const future = { ok: false, reason: "validation", field: "paidOn", detail: "future" };
 
@@ -237,7 +233,7 @@ describe("Own lines derived again through the shell (owner P6, PR #83 fix round 
     Promise.all(ids.map(async (id) => (await db.select({ at: bills.expenseId, paise: bills.amountPaise, person: bills.personAmountPaise }).from(bills).where(eq(bills.id, id)))[0]));
 
   it("A ₹2,500.00's line on B ₹3,000.00, A corrected to ₹1,000.00: the line ₹1,000.00, B's own ₹2,000.00; the ₹1,500.00 Mickey gives B's line holds when A's line goes home", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [a, b] = [await log(mickey, 250000), await log(mickey, 300000)];
     ok(await books.execute(mickey, { type: "MoveBill", billId: a.billId, toExpenseId: b.expenseId }));
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: a.expenseId, amount: rupees(100000) }));

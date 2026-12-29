@@ -4,10 +4,10 @@ import { createBooks } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { createClaimants } from "@/src/claimants/claimants";
 import { db, pool } from "@/src/db/index";
-import { claimants as claimantRows } from "@/src/db/schema";
 import { plain } from "../_shared/words";
 import { act } from "./act";
 import { readSettings } from "./load";
+import { named } from "@/test/people";
 
 // Settings spec (28 Dec) through Settings' one action, against a real Postgres: one act test per section, and own only.
 // Fresh cartoon people in every test.
@@ -22,11 +22,6 @@ const profiles = createClaimants({
   },
 });
 const deps = { books, profiles };
-const named = async (name: string, roles: Actor["roles"] = ["claimant"]): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
-  await db.insert(claimantRows).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 const said = (r: Awaited<ReturnType<typeof act>>) => (r.ok ? r.lines.map(plain) : [`refused: ${r.said}`]);
 /** Preview, then Go ahead with the preview's fingerprint and one key: what a person's two presses send. */
 const goAhead = async (actor: Actor, commands: unknown[]) => {

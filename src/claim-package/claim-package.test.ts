@@ -16,6 +16,7 @@ import type { Paperless } from "@/src/paperless/paperless";
 import type { Page, PageDocument, PageTextSource } from "@/src/reading/page-text";
 import { pdfiumTextLayer, type TextLayer } from "@/src/reading/pdfium-text-layer";
 import { buildClaimPackage, type PackageDeps, previewForm } from "./claim-package";
+import { named } from "@/test/people";
 
 let now = new Date("2026-11-20T10:00:00.000Z");
 const books = createBooks({ db, now: () => now, enqueue: async () => {} });
@@ -23,8 +24,6 @@ const GENERIC = new Uint8Array(readFileSync("src/claims/claim-form.docx"));
 const PROFILE = { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" };
 const MAIL = { to: ["accounts@example.org"], cc: [], subject: "Reimbursement {claim_name}", body: "Please find {claim_name} for {total}.\n{breakdown}" };
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 const ok = (result: Result) => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;
@@ -117,7 +116,7 @@ const storeName = (billId: string, fileName: string) => db.update(bills).set({ f
 describe("Claim package build (tasks 4.5–4.8)", () => {
   it("names the draft at build and returns the form PDF, the Bill files under their names, the filled mail, the zip and the .eml", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const solder = await billed(mickey, fundId, 18_050, "Solder");
     const auto = await noBill(mickey, fundId, 6_000);
@@ -142,7 +141,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("numbers the Claimant's Claims of a month across Funds; another Claimant starts at 1", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const first = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const second = await draft(mickey, await billed(mickey, await fund(mickey), 20_000, "Wheels"));
     const his = await draft(dexter, await billed(dexter, await fund(dexter), 30_000, "Servo"));
@@ -155,7 +154,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("renamed when rebuilt in a later month before submission; frozen once submitted, through a recall", async () => {
     now = new Date("2026-11-30T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     expect(must(await buildClaimPackage(deps(), mickey, claimId)).name).toBe("2026/November1");
     now = new Date("2026-12-02T10:00:00.000Z");
@@ -170,7 +169,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("an Informal bill's line carries \"Informal/raw bill attached\" unless the Claimant wrote its remark", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const raw = await billed(mickey, fundId, 10_000, "Wheels", { kind: "informal", billNo: null, remarks: null });
     const own = await billed(mickey, fundId, 20_000, "Servo", { kind: "informal", billNo: null, remarks: "Handwritten, signed by the seller" });
@@ -180,12 +179,12 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("fills the Fund's own form file when one is set", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     // The generic file's parts with a body of its own, so the form shows which file was filled.
     const zip = new PizZip(GENERIC);
     zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Duckburg form {fullName} {total}</w:t></w:r></w:p></w:body></w:document>`);
     const file = zip.generate({ type: "uint8array" });
-    const stored = await books.storeFormTemplate(admin(), file);
+    const stored = await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), file);
     if (!stored.ok) throw new Error("expected a stored template");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey, { formTemplate: stored.id }), 10_000, "Solder"));
     const built = must(await buildClaimPackage(deps(), mickey, claimId));
@@ -195,7 +194,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
   });
 
   it("the general Claim read keeps its lines as before: no payee, Payback or document, which only the package reads", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const read = await books.claim(mickey, claimId);
     if (!read.ok) throw new Error("expected the Claim");
@@ -204,7 +203,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("returns a digest of the lines it read: the same on a rebuild, another once a line changes", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
     const claimId = await draft(mickey, solder);
     const first = must(await buildClaimPackage(deps(), mickey, claimId)).linesDigest;
@@ -216,7 +215,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a Bill on the Claim with no kind is a bug, thrown, never a form line", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
     const claimId = await draft(mickey, solder);
     await db.update(bills).set({ kind: null }).where(eq(bills.id, solder));
@@ -226,7 +225,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a partial Refund claimed net puts the Bill on the form less the refund, with the refund's remark; claimed in full, at the whole amount", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const net = await billed(mickey, fundId, 100_000, "Solder");
     const full = await billed(mickey, fundId, 50_000, "Wheels");
@@ -242,7 +241,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a Payback's Bill file is named with the colleague it paid ({person}); a Bill of the Claimant's own has none", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey, { fileNamePattern: "{what} {person} {kind}" });
     const paidBack = await billed(mickey, fundId, 30_000, "Servo", {}, { payee: "Dexter", payback: true });
     const own = await billed(mickey, fundId, 10_000, "Solder");
@@ -252,7 +251,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a stored name reaches the build, made safe and listed in renamed; two stored that clash refuse naming both lines (4.8i/4.8j)", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const [flux, kit, other] = [await billed(mickey, fundId, 18_050, "Solder"), await billed(mickey, fundId, 9_000, "Rivets"), await billed(mickey, fundId, 7_000, "Wire")];
     const claimId = await draft(mickey, flux, kit, other);
@@ -267,7 +266,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await fund(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     const formWith = async (words: string) => {
@@ -284,7 +283,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(built.mail?.subject).toBe("Mickey's 2026/November1");
     expect(documentXml(converted.at(-1)!)).toContain("Mickey form");
     // Only an admin reads another Claimant's version.
-    const dexter = claimant();
+    const dexter = await named("Dexter");
     expect(await books.fundTemplates(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
     expect(await books.formTemplateFile(dexter, fundId, mickey.claimantId)).toEqual({ ok: false, reason: "forbidden" });
     // An id that is no Claimant's is not found, not a database error.
@@ -294,7 +293,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a PDF with no words on any page goes to the shrinker as a scan; one with words never does", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const asked: string[] = [];
     const shrinker: PackageDeps["shrinker"] = { shrink: async (_, kind) => (asked.push(kind), { bytes: new Uint8Array(10), contentType: "application/pdf" }) };
@@ -306,7 +305,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("reads the text layer only when the mail is over the target, keyed by the file's own SHA-256", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const read: PageDocument[] = [];
     must(await buildClaimPackage(deps({ textLayer: pagesWith(5, read) }), mickey, claimId));
@@ -323,7 +322,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("over the target, a PDF whose text layer cannot be read is not known to be scanned: it goes out unshrunk, with a warning naming its Bill", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"), await billed(mickey, fundId, 20_000, "Wheels"));
     const shrinker: PackageDeps["shrinker"] = { shrink: async () => ({ bytes: new Uint8Array(10), contentType: "application/pdf" }) };
@@ -344,7 +343,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("through the real PDF text layer, a malformed PDF is never shrunk as a scan", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
     const asked: string[] = [];
     const shrinker: PackageDeps["shrinker"] = { shrink: async (_, kind) => (asked.push(kind), null) };
@@ -359,7 +358,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
   });
 
   it("a text layer that throws is a bug, thrown, never a refusal", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const broken: TextLayer = { source: TEXT_LAYER, read: async () => { throw new Error("wiring: no pdfium"); } };
     await expect(buildClaimPackage(deps({ textLayer: broken, target: 100 }), mickey, claimId)).rejects.toThrow("wiring: no pdfium");
@@ -367,7 +366,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a document taken with no checksum of its own is checked against Paperless's root checksum", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
     await db.update(documents).set({ checksum: null }).where(eq(documents.billId, solder));
     const claimId = await draft(mickey, solder);
@@ -384,7 +383,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("\"Keep the first file\": the first file is mailed, by its version, though Paperless's newest is the newer one (owner P13)", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const solder = await billed(mickey, await fund(mickey), 10_000, "Solder");
     const [{ paperlessId }] = (await db.select({ paperlessId: documents.paperlessId }).from(documents).where(eq(documents.billId, solder))) as [{ paperlessId: number }];
     const newer = "9".repeat(64);
@@ -420,7 +419,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     };
     it("rebuilt under the next name; a refusal on the rebuild names nothing", async () => {
       now = new Date("2026-11-20T10:00:00.000Z");
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
       let calls = 0;
       const flaky: PackageDeps["converter"] = { convert: async (docx) => (++calls === 1 ? converter.convert(docx) : { ok: false, code: "converter_unavailable" }) };
@@ -430,7 +429,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     });
     it("still moving after 3 builds: refused, nothing named", async () => {
       now = new Date("2026-11-20T10:00:00.000Z");
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
       expect(await buildClaimPackage(deps({ books: await racing(mickey, 3) }), mickey, claimId)).toEqual({ ok: false, reason: "name_moved" });
       expect(await labelOf(mickey, claimId)).toBe("Draft");
@@ -440,7 +439,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
   describe("refused: nothing is named, the Claim still shows \"Draft\"", () => {
     const refused = async (over: Partial<PackageDeps>, before?: (billId: string) => Promise<void>) => {
       now = new Date("2026-11-20T10:00:00.000Z");
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const billId = await billed(mickey, await fund(mickey), 10_000, "Solder");
       await before?.(billId);
       const claimId = await draft(mickey, billId);
@@ -489,14 +488,14 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
 
   it("a Claim with no Bills is not built, and nothing is named (a draft goes with its last Bill, D3; this guards the build itself)", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [empty] = await db.insert(claims).values({ claimantId: mickey.claimantId, fundId: await fund(mickey) }).returning();
     expect(await buildClaimPackage(deps(), mickey, empty!.id)).toEqual({ ok: false, reason: "invalid_transition" });
     expect(await labelOf(mickey, empty!.id)).toBe("Draft");
   });
   it("another Claimant's Claim is not found; a submitted one is not rebuilt", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     expect(await buildClaimPackage(deps(), dexter, claimId)).toEqual({ ok: false, reason: "not_found" });
     must(await buildClaimPackage(deps(), mickey, claimId));
@@ -507,7 +506,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
   // One build through real Gotenberg 9.9.1 on the dev stack: the form PDF is a PDF and rides in the zip.
   it.skipIf(!process.env.GOTENBERG_URL)("through real Gotenberg", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 18_050, "Solder"));
     const built = must(await buildClaimPackage(deps({ converter: gotenberg({ baseUrl: process.env.GOTENBERG_URL! }) }), mickey, claimId));
     expect(text(built.formPdf.slice(0, 5))).toBe("%PDF-");
@@ -521,13 +520,13 @@ describe("Fund preview form (previewForm)", () => {
   const storedForm = async (words: string) => {
     const zip = new PizZip(GENERIC);
     zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${words} {fullName} {total}</w:t></w:r></w:p></w:body></w:document>`);
-    const stored = await books.storeFormTemplate(admin(), zip.generate({ type: "uint8array" }));
+    const stored = await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), zip.generate({ type: "uint8array" }));
     if (!stored.ok) throw new Error("expected a stored template");
     return stored.id;
   };
 
   it("the sample on a fund with no form file fills the built-in form with Goofy's bills; with a stored file, that file", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const plain = must(await previewForm(deps(), mickey, await fund(mickey), false));
     expect(plain.claim).toMatchObject({ claimant: "Goofy Goof", claimName: "2026/November1" });
     expect(plain.form).toMatchObject({ ok: true, builtIn: true });
@@ -540,7 +539,7 @@ describe("Fund preview form (previewForm)", () => {
 
   it("last: the person's newest Claim of that fund, with their own details; none is no_claim; an admin never gets another's", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await fund(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     expect(await previewForm(deps(), mickey, fundId, true)).toEqual({ ok: false, reason: "no_claim" });
@@ -554,18 +553,18 @@ describe("Fund preview form (previewForm)", () => {
     expect(last.claim.lines.map((l) => l.what)).toEqual(["Servo", "Wire"]);
     expect(documentXml(converted.at(-1)!)).toContain("Johnny Bravo");
     // the sent one, read the same way as a draft's
-    const sentOnly = claimant();
+    const sentOnly = await named();
     const sentFund = await fund(sentOnly);
     const sent = await draft(sentOnly, await billed(sentOnly, sentFund, 10_000, "Solder"));
-    const named = must(await buildClaimPackage(deps(), sentOnly, sent));
+    const built = must(await buildClaimPackage(deps(), sentOnly, sent));
     ok(await books.execute(sentOnly, { type: "SubmitClaim", claimId: sent, submittedOn: "2026-11-20" }));
-    expect(must(await previewForm(deps(), sentOnly, sentFund, true)).claim).toMatchObject({ claimName: named.name, lines: [{ what: "Solder" }] });
+    expect(must(await previewForm(deps(), sentOnly, sentFund, true)).claim).toMatchObject({ claimName: built.name, lines: [{ what: "Solder" }] });
     // the admin's own: none in this fund, though Mickey's are there for an admin to read
     expect(await previewForm(deps(), minnie, fundId, true)).toEqual({ ok: false, reason: "no_claim" });
   });
 
   it("last: a draft named last month shows the name Make the files would give it now, and stays as it was", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
     now = new Date("2026-10-20T10:00:00.000Z");
@@ -577,7 +576,7 @@ describe("Fund preview form (previewForm)", () => {
   });
 
   it("last with a blank employee code: the form refusal names it and the claim still comes back", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
     const read = must(await previewForm(deps({ profile: async () => ({ ...PROFILE, employeeCode: " " }) }), mickey, fundId, true));
@@ -586,7 +585,7 @@ describe("Fund preview form (previewForm)", () => {
   });
 
   it("a mail with {claimnt} and a file-name pattern with an unknown variable still make the form", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey, { mail: { ...MAIL, body: "Dear {claimnt}" }, fileNamePattern: "{shop} {what}" });
     await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
     expect(must(await previewForm(deps(), mickey, fundId, false)).form).toMatchObject({ ok: true });
@@ -595,7 +594,7 @@ describe("Fund preview form (previewForm)", () => {
 
   it("a last claim whose stored file names clash still makes the form: the preview shows no bill files, so it reads no names", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     const [kit, other] = [await billed(mickey, fundId, 9_000, "Rivets"), await billed(mickey, fundId, 7_000, "Wire")];
     const claimId = await draft(mickey, kit, other);
@@ -606,7 +605,7 @@ describe("Fund preview form (previewForm)", () => {
   });
 
   it("converter down is the form's refusal; no preview path runs a command or writes an audit row; another's fund is not found", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await fund(mickey);
     await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
     const execute = vi.spyOn(books, "execute");
@@ -615,7 +614,7 @@ describe("Fund preview form (previewForm)", () => {
     const down = deps({ converter: { convert: async () => ({ ok: false, code: "converter_unavailable" }) } });
     expect(must(await previewForm(down, mickey, fundId, false)).form).toEqual({ ok: false, code: "converter_unavailable" });
     expect(must(await previewForm(down, mickey, fundId, true)).form).toEqual({ ok: false, code: "converter_unavailable" });
-    expect(await previewForm(deps(), claimant(), fundId, false)).toEqual({ ok: false, reason: "not_found" });
+    expect(await previewForm(deps(), await named(), fundId, false)).toEqual({ ok: false, reason: "not_found" });
     expect(execute).not.toHaveBeenCalled();
     expect(await audit()).toBe(before);
     execute.mockRestore();

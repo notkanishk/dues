@@ -6,6 +6,7 @@ import { bills, claims, documentProblems, documents, expenses, ledgerLines } fro
 import { createBooks, type Result } from "./books";
 import { type Actor, type BillState, type Command, decide, type ExpenseState, type Job, type Slice } from "./core";
 import { notices } from "./reminders";
+import { named } from "@/test/people";
 
 // After an auto-attach (bill-matching "Dues says what an auto-attach did"; tasks 3.6a/3.6b): the attention item said once,
 // UndoAttach and MoveAttach; "Same payment as E-x?" answered (document-intake); "Add a bill" on an entry (2.8a/2.8b).
@@ -15,7 +16,6 @@ const NOW = new Date("2026-11-25T06:30:00.000Z");
 const MICKEY: Actor = { claimantId: "00000000-0000-7000-8000-00000000000a", roles: ["claimant"], via: "session" };
 const jobs: Job[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const paperlessId = () => randomInt(10 ** 6, 2 ** 31 - 1);
@@ -80,7 +80,7 @@ const unmatched = (result: Result) => {
 
 describe("Invoice added: a Notice (3.6a)", () => {
   it("a ₹2,100.00 invoice auto-attaches to the Sample Tools Order Solder: one Notice with ₹2,770.00 still expected, never an attention item, until acknowledged", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 210000));
@@ -97,14 +97,14 @@ describe("Invoice added: a Notice (3.6a)", () => {
   });
 
   it("an invoice that names its Expense ID, or raises a Check, is no auto-attach: nothing is said", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     ok(await invoice(mickey, paperlessId(), 210000, { expenseId: order.expenseId }));
     expect(await noticesOf(mickey)).toEqual([]);
   });
 
   it("said once: submitted on a Claim, it is spent, and a recall does not bring it back", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "shop", 45500, "Gizmo Parts Bazaar");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45500, { vendor: "Gizmo Parts Bazaar" }));
     const claimId = await draft(mickey, [billId]);
@@ -115,7 +115,7 @@ describe("Invoice added: a Notice (3.6a)", () => {
   });
 
   it("said once: refused while the Order's remainder is closed out, it is spent, and reopening it does not bring it back", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     attachedBill(await invoice(mickey, paperlessId(), 210000));
     ok(await books.execute(mickey, { type: "CloseOrder", billId: order.billId, choice: "not_claiming" }));
@@ -126,7 +126,7 @@ describe("Invoice added: a Notice (3.6a)", () => {
 
 describe("UndoAttach (3.6b)", () => {
   it("Undo: the split Bill is gone, ₹4,870.00 is expected again, and the invoice is its own invoice-only Expense, listed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 210000, { orderRef: "ORD-77", vendor: "Sample Tools" }));
@@ -155,7 +155,7 @@ describe("UndoAttach (3.6b)", () => {
   });
 
   it("after a late Reading revised ₹2,100.00 to ₹2,150.00: Undo gives the Order back ₹2,150.00, so ₹4,870.00 is covered and nothing is lost", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
     ok(await revised(mickey, billId, 215000));
@@ -169,7 +169,7 @@ describe("UndoAttach (3.6b)", () => {
   });
 
   it("Undo onto a shop's waiting Bill: it waits again with its own amount and nothing of the document", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const bought = await logged(mickey, "shop", 45000, "Gizmo Parts Bazaar");
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 45000, { vendor: "Gizmo Parts Bazaar" }));
@@ -182,14 +182,14 @@ describe("UndoAttach (3.6b)", () => {
   });
 
   it("refused once something depends on it: a confirmed field (invalid_transition), a submitted Claim (locked)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "shop", 45100, "Gizmo Parts Bazaar");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45100, { vendor: "Gizmo Parts Bazaar" }));
     ok(await books.execute(mickey, { type: "ConfirmFields", billId, fields: ["total"] }));
     expect(await books.execute(mickey, { type: "UndoAttach", billId })).toEqual({ ok: false, reason: "invalid_transition" });
     expect(await noticesOf(mickey)).toEqual([]);
 
-    const minnie = claimant();
+    const minnie = await named("Minnie");
     await logged(minnie, "shop", 45200, "Gizmo Parts Bazaar");
     const sent = attachedBill(await invoice(minnie, paperlessId(), 45200, { vendor: "Gizmo Parts Bazaar" }));
     const claimId = await draft(minnie, [sent]);
@@ -198,7 +198,7 @@ describe("UndoAttach (3.6b)", () => {
   });
 
   it("on a Draft Claim: Undo takes it off first, and the empty draft goes, both listed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "shop", 45300, "Gizmo Parts Bazaar");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45300, { vendor: "Gizmo Parts Bazaar" }));
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [billId] }));
@@ -207,17 +207,17 @@ describe("UndoAttach (3.6b)", () => {
   });
 
   it("another Claimant's Bill is not_found", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "shop", 45400, "Gizmo Parts Bazaar");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 45400, { vendor: "Gizmo Parts Bazaar" }));
-    for (const command of [{ type: "UndoAttach", billId }, { type: "AcknowledgeNotice", billId }] as const) expect(await books.execute(claimant(), command)).toEqual({ ok: false, reason: "not_found" });
+    for (const command of [{ type: "UndoAttach", billId }, { type: "AcknowledgeNotice", billId }] as const) expect(await books.execute(await named(), command)).toEqual({ ok: false, reason: "not_found" });
   });
 });
 
 // Through Postgres: the expected Bill an invoice used up is cancelled, and its Undo reopens it.
 describe("an invoice that covers the expected Bill too (owner Q5, Q6)", () => {
   it("₹4,000.00 delivered and ₹870.00 expected: a ₹4,870.00 invoice uses the expected Bill up; Undo reopens it and the delivered Bill waits again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: order.billId, amount: rupees(400000), fulfilledOn: "2026-11-20" })).events.find((e) => e.type === "BillAdded");
     if (split?.type !== "BillAdded") throw new Error("expected the delivered Bill");
@@ -234,7 +234,7 @@ describe("an invoice that covers the expected Bill too (owner Q5, Q6)", () => {
 
 describe("MoveAttach (3.6b)", () => {
   it("onto a Bill that does not fit (₹2,100.00 onto a ₹1,500.00 shop's): an extra Bill, its over-coverage reported, and it still files (owner Q6)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
     const id = paperlessId();
@@ -257,7 +257,7 @@ describe("MoveAttach (3.6b)", () => {
   });
 
   it("onto a Bill waiting for it that fits as Intake would match it: attached there, and the order number moves with it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 210000, { orderRef: "ORD-88" }));
@@ -275,7 +275,7 @@ describe("MoveAttach (3.6b)", () => {
   });
 
   it("an added Bill moved onto an entry without a bill: its No bill becomes the invoice (AddBillToEntry's path), no second Bill", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const bought = await logged(mickey, "shop", 500000, "Gizmo Parts Bazaar");
     ok(await invoice(mickey, paperlessId(), 500000, { vendor: "Gizmo Parts Bazaar" }));
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: bought.expenseId, amount: rupees(700000) }));
@@ -294,7 +294,7 @@ describe("MoveAttach (3.6b)", () => {
   });
 
   it("a Bill a Move landed over files; its Expense closed by Same thing, the kept one is blocked; Undone, it files again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "online", 487000);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
@@ -311,7 +311,7 @@ describe("MoveAttach (3.6b)", () => {
   // Review residual risk: the Move gives the first Order its ₹2,100.00 back; claimed later as a No bill, the Order's remainder
   // and the moved invoice could be one purchase claimed twice. The duplicate guard warns on the pair.
   it("a Move gives the Order its expected Bill back; that remainder claimed as a No bill while the invoice files on the other Expense: a Possible duplicate", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = randomInt(300000, 900000); // no other test's Bill of this amount warns with the leftover
     const order = await logged(mickey, "online", paise);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
@@ -329,7 +329,7 @@ describe("MoveAttach (3.6b)", () => {
 
   // Reimbursed, the moved invoice is its Ledger line in the guard's read; the mark travels with it.
   it("the moved invoice reimbursed on the other Expense, the Order's remainder claimed later as a No bill: still a Possible duplicate", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = randomInt(300000, 900000);
     const order = await logged(mickey, "online", paise);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
@@ -347,7 +347,7 @@ describe("MoveAttach (3.6b)", () => {
 
   // A Move onto the Expense the invoice was for, fitting it exactly, is not marked: its leftover never warns.
   it("a Move that fits the other Expense exactly is not marked, so the Order's leftover claimed later does not warn", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = randomInt(300000, 900000);
     const order = await logged(mickey, "online", paise);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
@@ -359,11 +359,11 @@ describe("MoveAttach (3.6b)", () => {
   });
 
   it("refused into another Claimant's Expense (not_found) or a closed one (invalid_transition), all or nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487100);
     const id = paperlessId();
     const billId = attachedBill(await invoice(mickey, id, 210000));
-    const dexters = await logged(claimant(), "shop", 210000);
+    const dexters = await logged(await named(), "shop", 210000);
     expect(await books.execute(mickey, { type: "MoveAttach", billId, toExpenseId: dexters.expenseId })).toEqual({ ok: false, reason: "not_found" });
     const closed = await logged(mickey, "online", 300000, "Duckburg Components", "Wire");
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId: closed.expenseId, reason: "written_off", refunds: {} }));
@@ -423,7 +423,7 @@ const newExpense = (result: Result) => {
 
 describe("Same payment as E-x? (document-intake)", () => {
   it("same: the one that couldn't be read closes as a duplicate of the other, its proof moving with it; Undo restores both and asks again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [first, second] = [paperlessId(), paperlessId()];
     const unread = newExpense(await confirmation(mickey, first, null));
     const read = newExpense(await confirmation(mickey, second, 50000));
@@ -451,7 +451,7 @@ describe("Same payment as E-x? (document-intake)", () => {
   });
 
   it("same, refused when the one closing cannot close (money back on it): says keeping the other would be taken; a malformed answer names the field", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     newExpense(await confirmation(mickey, paperlessId(), 50000));
     const asker = newExpense(await confirmation(mickey, paperlessId(), 50000));
     const bill = (await db.select().from(bills).where(eq(bills.expenseId, asker.expenseId)))[0]!;
@@ -461,7 +461,7 @@ describe("Same payment as E-x? (document-intake)", () => {
   });
 
   it("same, closing the one a Move landed a Bill on over, then Undo: the Bill is back where the Move landed it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "online", 487000);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
     const other = newExpense(await confirmation(mickey, paperlessId(), 50000));
@@ -475,14 +475,14 @@ describe("Same payment as E-x? (document-intake)", () => {
   });
 
   it("different: the question is cleared and not asked again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     newExpense(await confirmation(mickey, paperlessId(), null));
     const read = newExpense(await confirmation(mickey, paperlessId(), null));
     const result = ok(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: read.expenseId, answer: "different" }));
     expect(result.events).toEqual([{ type: "SamePaymentDeclined", expenseId: read.expenseId, otherId: read.samePaymentAs }]);
     expect((await itemsOf(mickey)).filter((i) => i.rule === "same_payment")).toEqual([]);
     expect(await books.execute(mickey, { type: "AnswerSamePayment", expenseId: read.expenseId, answer: "same" })).toEqual({ ok: false, reason: "invalid_transition" });
-    expect(await books.execute(claimant(), { type: "AnswerSamePayment", expenseId: read.expenseId, answer: "different" })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), { type: "AnswerSamePayment", expenseId: read.expenseId, answer: "different" })).toEqual({ ok: false, reason: "not_found" });
   });
 });
 
@@ -494,7 +494,7 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
   };
 
   it("an invoice naming the entry goes onto its No bill, which becomes a normal Invoice in review, and leaves paperless's Inbox", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billId } = await entry(mickey);
     const id = paperlessId();
     jobs.length = 0;
@@ -518,7 +518,7 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
     });
 
   it("a total that couldn't be read is left blank, stopped for review (Couldn't read), not filled in as if read; the entry's remarks stay", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billId } = await entry(mickey);
     jobs.length = 0;
     const result = ok(await unreadBill(mickey, expenseId));
@@ -528,7 +528,7 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
   });
 
   it("on a Draft Claim the money never changes: a ₹610.00 or unread total keeps the entry's ₹600.00, marked differs, stopped for review", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const read = await entry(mickey);
     const claimId = await draft(mickey, [read.billId]);
     jobs.length = 0;
@@ -545,16 +545,43 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
   });
 
   // duplicate-guard "When the check runs": an attach that gives a Bill on a Claim its number runs the guard, as a Reading does.
-  it("on a Draft Claim, an invoice whose number and amount another Claimant's Claim line holds is blocked cleanly, not retried", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+  // Every Payment's person has a row with a name (task 2.7), so another Claimant's line is always held by someone named.
+  it("on a Draft Claim, an invoice whose number and amount another Claimant's Claim line holds is taken, and its line comes off the draft (owner Q10), not retried", async () => {
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const no = `SI-${randomInt(10 ** 6)}`;
     const theirs = await entry(dexter);
     await draft(dexter, [theirs.billId]);
     ok(await invoice(dexter, paperlessId(), 60000, { expenseId: theirs.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no }));
     const read = await entry(mickey);
     await draft(mickey, [read.billId]);
-    expect(await invoice(mickey, paperlessId(), 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no })).toMatchObject({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
-    expect(await billRow(read.billId)).toMatchObject({ kind: "no_bill", billNo: null });
+    const taken = ok(await invoice(mickey, paperlessId(), 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no }));
+    expect(taken.events[0]).toEqual({ type: "BillRemovedFromClaim", billId: read.billId, expenseId: read.expenseId, sameFile: true });
+    expect(await billRow(read.billId)).toMatchObject({ kind: "invoice", billNo: no, claimId: null });
+  });
+
+  // The guard still refuses the Claimant's own copy (core "duplicate && !another"): another person's never does (Q10).
+  it("on a Draft Claim, an invoice whose number and amount the Claimant's own Claim line or own Ledger line holds is refused; the entry stays as it was", async () => {
+    const mickey = await named("Mickey");
+    const no = `SI-${randomInt(10 ** 6)}`;
+    const first = await entry(mickey);
+    const claimId = await draft(mickey, [first.billId]);
+    ok(await invoice(mickey, paperlessId(), 60000, { expenseId: first.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no }));
+    const read = await entry(mickey);
+    ok(await books.execute(mickey, { type: "AddBill", claimId, billId: read.billId }));
+    const id = paperlessId();
+    expect(await invoice(mickey, id, 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
+    expect(await billRow(read.billId)).toMatchObject({ billNo: null, paperlessId: null, claimId });
+    expect(await documentRow(id)).toBeUndefined();
+
+    const old = `SI-${randomInt(10 ** 6)}`;
+    await db.insert(ledgerLines).values({ claimantId: mickey.claimantId, claimName: "2026/October1", billNo: old, amountPaise: 60000, source: "import" });
+    expect(await invoice(mickey, paperlessId(), 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: old })).toEqual({
+      ok: false,
+      reason: "blocked_duplicate",
+      blocker: "ledger",
+      differentFor: { billNo: old, paise: 60000, lines: [expect.any(String)] }, // the admin's say-so offer (P5a)
+    });
+    expect(await billRow(read.billId)).toMatchObject({ billNo: null, claimId });
   });
 });
 
@@ -562,7 +589,7 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
   const checksum = () => randomUUID().replaceAll("-", "").repeat(2); // 64 hex characters, as paperless's SHA-256
 
   it("a file whose checksum is already linked to another of the Claimant's live Bills is not attached, naming the Bill that holds it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const sum = checksum();
     const first = paperlessId();
     const holder = attachedBill(await invoice(mickey, first, 45000, { checksum: sum }));
@@ -577,7 +604,7 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
   });
 
   it("the file keeps its checksum through MoveAttach and UndoAttach: uploaded again after either, it is still refused, naming the Bill that holds it now", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
     const sum = checksum();
@@ -586,7 +613,7 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
     expect((await documentRow(id))?.checksum).toBe(sum);
     expect(await invoice(mickey, paperlessId(), 210000, { checksum: sum })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "file", billIds: [moved] });
 
-    const minnie = claimant();
+    const minnie = await named("Minnie");
     await logged(minnie, "online", 377000);
     const second = checksum();
     const id2 = paperlessId();
@@ -596,7 +623,7 @@ describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same fil
   });
 
   it("a checksum that is not a SHA-256 is refused", async () => {
-    expect(await invoice(claimant(), paperlessId(), 45000, { checksum: "not-a-sum" })).toEqual({ ok: false, reason: "validation", field: "checksum" });
+    expect(await invoice(await named(), paperlessId(), 45000, { checksum: "not-a-sum" })).toEqual({ ok: false, reason: "validation", field: "checksum" });
   });
 });
 
@@ -611,7 +638,7 @@ describe("MoveBill into an entry while something points at the Bill", () => {
   };
   /** A shop Expense whose ₹2,100.00 invoice is its Bill, and a ₹2,100.00 cash entry to move it into. */
   const parts = async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const shop = await logged(mickey, "shop", 210000, "Gizmo Parts Bazaar");
     const id = paperlessId();
     await db.update(bills).set({ kind: "invoice", billNo: `SI-${id}`, billDate: "2026-11-19", paperlessId: id, amountPaise: 210000 }).where(eq(bills.id, shop.billId));
@@ -654,7 +681,7 @@ describe("MoveBill into an entry while something points at the Bill", () => {
 // Money gaps item 6: Claim without a bill by the Order, for what nothing covers with no Bill expected; Undo takes it back.
 describe("Claim without a bill with nothing expected (CloseOrder by its Order)", () => {
   it("an invoice onto the expected Bill itself, moved to another Order: the Order claims its whole Payment as a No bill; Undo removes it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = randomInt(300000, 900000);
     const order = await logged(mickey, "online", paise);
     const billId = attachedBill(await invoice(mickey, paperlessId(), paise));
@@ -670,7 +697,7 @@ describe("Claim without a bill with nothing expected (CloseOrder by its Order)",
 
   // Final verify of PR #76, item 2: "Each choice SHALL be undoable", the under-₹10 write-off by its Order too.
   const smallLeftover = async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = randomInt(300000, 900000);
     const order = await logged(mickey, "online", paise);
     expect(attachedBill(await invoice(mickey, paperlessId(), paise))).toBe(order.billId); // covered in full, nothing expected
@@ -726,7 +753,7 @@ describe("Claim without a bill with nothing expected (CloseOrder by its Order)",
 // document to its new Bill. Only a copy merged into it refuses ("kept"), and the Notice then offers no Undo.
 describe("UndoAttach and MoveAttach while something points at the Bill", () => {
   it("a document parked as the same file: Undo takes it, and the parked document now names the document's own new Bill", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "online", 487000);
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
     const parked = paperlessId();
@@ -738,7 +765,7 @@ describe("UndoAttach and MoveAttach while something points at the Bill", () => {
   // Fix round 2 item 4: the invoice landed on an existing Bill, which stays (waiting again): the parked document still
   // follows the document (spec: SHALL), by Undo and by Move.
   it.each(["UndoAttach", "MoveAttach"] as const)("a document parked as the same file of an invoice onto the expected Bill: %s, and the parked document names the document's new Bill", async (type) => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const order = await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 487000, "Duckburg Components", "Wire");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 487000));
@@ -751,7 +778,7 @@ describe("UndoAttach and MoveAttach while something points at the Bill", () => {
     expect((await db.select().from(documentProblems).where(eq(documentProblems.paperlessId, parked)))[0]).toMatchObject({ billId: landed });
   });
   it("a Bill split off it: Move takes it, and that Bill now points at the Bill it landed on", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));
@@ -761,7 +788,7 @@ describe("UndoAttach and MoveAttach while something points at the Bill", () => {
     expect(await billRow(placed.billId)).toMatchObject({ fromBillId: landed });
   });
   it("a copy merged into it: both refused (kept), nothing changed, and the Notice offers no Undo", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await logged(mickey, "online", 487000);
     const other = await logged(mickey, "shop", 150000, "Duckburg Components", "Wire");
     const billId = attachedBill(await invoice(mickey, paperlessId(), 210000));

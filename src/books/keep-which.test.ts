@@ -1,10 +1,11 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { bills, claims, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor, Job } from "./core";
+import { named } from "@/test/people";
 
 // "Same thing" asks "Keep which?" (owner, 12 Dec 2026: W3) through Books' Interface on a real Postgres: KeepWhich and
 // UndoKeepWhich (duplicate-guard "Resolving a warning"). Fresh Claimants and amounts in every test; invented shops.
@@ -12,7 +13,6 @@ import type { Actor, Job } from "./core";
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const jobs: Job[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const unique = () => randomInt(10 ** 9, 2 ** 40);
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
@@ -46,7 +46,9 @@ const claimed = async (actor: Actor, billIds: string[], submit = true) => {
 };
 /** A Payback: what Mickey paid a colleague back for a purchase they paid for (paybacks "Payback Expense"); returns its one Bill. */
 const payback = async (actor: Actor, paise: number) => {
-  const [logged, added] = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee: "Dexter", payback: true, whatFor: "Solder" })).events;
+  // The first payee "Dexter" in a database also adds that Person (PersonAdded) before the Expense.
+  const { events } = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-19", payee: "Dexter", payback: true, whatFor: "Solder" }));
+  const [logged, added] = events.filter((e) => e.type !== "PersonAdded");
   if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected a Payback");
   return { expenseId: logged.expenseId, billId: added.billId };
 };
@@ -61,7 +63,7 @@ afterAll(() => pool.end());
 
 describe("KeepWhich", () => {
   it("keeps one Expense: the other closes as its duplicate and its Bill with a document moves to the kept one", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -77,7 +79,7 @@ describe("KeepWhich", () => {
   });
 
   it("a Bill whose document the kept Expense already has is merged into its Bill and stays; one with no document stays, uncancelled", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
@@ -99,7 +101,7 @@ describe("KeepWhich", () => {
   });
 
   it("notes are not copied: the kept Expense's read shows the closed duplicate's notes, marked as from it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise, "2026-11-19", "Paid at the counter");
     const other = await shop(mickey, paise, "2026-11-20", "Courage's soldering station");
@@ -112,7 +114,7 @@ describe("KeepWhich", () => {
   });
 
   it("a merged copy counts nowhere: another Claimant holding the same invoice as it is no longer asked to link it", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
@@ -131,7 +133,7 @@ describe("KeepWhich", () => {
   });
 
   it("a Bill left on the closed duplicate (waiting for its document) no longer blocks another Claimant's copy", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const billNo = `ST-${randomInt(10 ** 6, 10 ** 7)}`;
     const kept = await shop(mickey, paise);
@@ -139,7 +141,7 @@ describe("KeepWhich", () => {
     await db.update(bills).set({ kind: "invoice", billNo }).where(eq(bills.id, other.billId)); // its number read, no document yet
     const theirs = await shop(dexter, paise);
     await withDocument(theirs.billId, undefined, billNo);
-    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared" });
+    expect(await books.execute(dexter, { type: "CreateClaim", billIds: [theirs.billId] })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "shared", heldBy: "Mickey" });
     ok(await books.execute(mickey, keep(kept, other)));
     expect(await billRow(other.billId)).toMatchObject({ expenseId: other.expenseId, cancelledAt: null });
     const read = await books.items(dexter, NOW);
@@ -149,7 +151,7 @@ describe("KeepWhich", () => {
   });
 
   it("a moved Bill on a Draft Claim the kept Expense fits stays on it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -160,7 +162,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when a Bill of the Expense to close is on a submitted Claim, saying keeping the other one would work", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -171,7 +173,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when the Expense to close has a Refund, and when keeping the other would be refused too, it does not say it would work", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await order(mickey, paise);
     const other = await order(mickey, paise);
@@ -181,7 +183,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when a Bill that would stay on the closed Expense (a No bill) is on a Draft Claim", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const logged = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "shop", amount: rupees(paise), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
@@ -192,7 +194,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when the Expense to close is a Payback, saying keeping it instead would work", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const paidBack = await payback(mickey, paise);
@@ -204,7 +206,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when the Expense to close holds a Bill a colleague's copy is merged into (a Payback link), moved there since", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const paidBack = await payback(mickey, paise);
@@ -221,7 +223,7 @@ describe("KeepWhich", () => {
   });
 
   it("only on an open Possible duplicate: refused for a pair answered \"Different\", and for two unrelated Bills", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -233,7 +235,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when the Expense to close is itself kept by an earlier Same thing: that one's Undo still restores exactly", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const [a, b, c] = [await shop(mickey, paise), await shop(mickey, paise, "2026-11-20"), await shop(mickey, paise, "2026-11-21")];
     await withDocument(b.billId);
@@ -245,7 +247,7 @@ describe("KeepWhich", () => {
   });
 
   it("refused when the Expense to close kept one whose Bills all stayed behind (no Bill moved)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const [a, b, c] = [await shop(mickey, paise), await shop(mickey, paise, "2026-11-20"), await shop(mickey, paise, "2026-11-21")];
     ok(await books.execute(mickey, keep(a, b)));
@@ -253,7 +255,7 @@ describe("KeepWhich", () => {
   });
 
   it("a kept Expense whose Bills now show more than its Payment files neither Bill until the amounts are put right", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     await withDocument(kept.billId);
@@ -270,7 +272,7 @@ describe("KeepWhich", () => {
   });
 
   it("a moved Bill left on its Draft Claim is not sent while the kept Expense, already claimed, shows more than its Payment", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     await withDocument(kept.billId);
@@ -285,7 +287,7 @@ describe("KeepWhich", () => {
   });
 
   it("a Draft Claim holding both Bills of an over-covered kept Expense is not sent", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     await withDocument(kept.billId);
@@ -299,8 +301,8 @@ describe("KeepWhich", () => {
   });
 
   it("one Claimant's pair only: an admin naming two Claimants' Bills is refused (across Claimants it is a Payback)", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
-    const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const admin = await named("Scrooge", ["claimant", "admin"]);
     const paise = unique();
     const [kept, other] = [await shop(mickey, paise), await shop(dexter, paise)];
     expect(await books.execute(mickey, keep(kept, other))).toEqual({ ok: false, reason: "not_found" });
@@ -312,7 +314,7 @@ describe("KeepWhich", () => {
   });
 
   it("ends the Possible duplicate; preview lists the same changes as the result", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -331,7 +333,7 @@ describe("KeepWhich", () => {
 
 describe("UndoKeepWhich", () => {
   it("restores exactly: reopened, Bills moved back and unmerged, columns cleared", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
@@ -369,7 +371,7 @@ describe("UndoKeepWhich", () => {
   };
 
   it("refused once the Bill merged into was returned since, or moved off the kept Expense", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const returned = await shop(mickey, unique());
     const other = await mergedPair(mickey, returned);
     ok(await books.execute(mickey, { type: "ReturnBill", billId: returned.billId }));
@@ -382,13 +384,13 @@ describe("UndoKeepWhich", () => {
   });
 
   it("refused once the Bill merged into has money back on it, or is in a Payback link", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const refunded = await shop(mickey, unique());
     const other = await mergedPair(mickey, refunded);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: refunded.billId, amount: rupees(100), reason: "partial" }));
     expect(await books.execute(mickey, { type: "UndoKeepWhich", expenseId: other.expenseId })).toEqual({ ok: false, reason: "invalid_transition" });
 
-    const dexter = claimant();
+    const dexter = await named("Dexter");
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const paidBack = await payback(mickey, paise);
@@ -401,7 +403,7 @@ describe("UndoKeepWhich", () => {
   });
 
   it("refused once the Bill it merged into is on a submitted Claim (recall it first)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const kept = await shop(mickey, unique());
     const other = await mergedPair(mickey, kept);
     const claimId = await claimed(mickey, [kept.billId]);
@@ -411,7 +413,7 @@ describe("UndoKeepWhich", () => {
   });
 
   it("refused once a moved Bill moved on to another Expense, which no longer marks it as moved from the duplicate", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -425,7 +427,7 @@ describe("UndoKeepWhich", () => {
   });
 
   it("refused once the kept Expense's Payment was corrected since: reopened, the duplicate would count that purchase again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");
@@ -439,7 +441,7 @@ describe("UndoKeepWhich", () => {
   });
 
   it("refused while another Expense closed as a duplicate has its copy merged into a Bill this one moved", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
@@ -456,7 +458,7 @@ describe("UndoKeepWhich", () => {
   });
 
   it("refused once a moved Bill is in a Payback link", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const n = randomInt(10 ** 6, 10 ** 7);
     const kept = await shop(mickey, paise);
@@ -472,7 +474,7 @@ describe("UndoKeepWhich", () => {
   });
 
   it("a moved Bill moved on by closing the kept Expense (Move it) is no longer marked as moved from the duplicate", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const kept = await shop(mickey, paise);
     const other = await shop(mickey, paise, "2026-11-20");

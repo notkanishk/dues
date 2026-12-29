@@ -5,21 +5,17 @@ import * as HW from "@/app/_home/words";
 import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims, expenses } from "@/src/db/schema";
+import { auditLog, bills, claims, expenses } from "@/src/db/schema";
 import { changesBeyond } from "@/app/_home/act";
 import { claimAct, prepareClaim, renameFiles, saveDetails, wordOn } from "./act";
 import { ownClaim, readClaimPage } from "./load";
 import * as W from "./words";
+import { named } from "@/test/people";
 
 // One claim's page against a real Postgres (claim spec 23 Dec, part 1; the money checklist: own only, same money once,
 // preview = result for Take all bills off and the last bill's removal, retry-safe Prepare). Fresh people in every test.
 const NOW = new Date("2026-12-23T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const person = async (name: string, admin = false): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles: admin ? ["claimant", "admin"] : ["claimant"], via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 /** A form made with no Fund templates (the generic form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
 const noTemplates = { mail: null, fileNamePattern: null, claimNamePattern: null, form: { key: "built-in", sha256: "0".repeat(64) } };
 const ok = (r: Result) => {
@@ -61,7 +57,7 @@ afterAll(() => pool.end());
 
 describe("the page's read", () => {
   it("17, own only: the person's own claim being prepared; another's, an admin's look included, and a made-up id are not found", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const a = await billed(mickey);
     const id = await draft(mickey, a.billId);
     expect((await read(mickey, id))?.id).toBe(id);
@@ -71,7 +67,7 @@ describe("the page's read", () => {
   });
 
   it("1, same money once: the claim's bills ticked and the fund's other ready bills unticked, each once; the total is the ticked sum rounded up once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey, 118_050, "Solder wire", "Sample Tools");
     const b = await billed(mickey, 86_550, "Multimeter probes", "Sample Electronics");
     const c = await billed(mickey, 123_950, "Acrylic sheets", "Duckburg Hardware");
@@ -93,7 +89,7 @@ describe("the page's read", () => {
   });
 
   it("a bill that can't be claimed yet shows why and where it is fixed, and is never counted on the claim", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
     const b = await billed(mickey, 50_000, "");
     const id = await draft(mickey, a.billId);
@@ -106,7 +102,7 @@ describe("the page's read", () => {
 
 describe("the page's action", () => {
   it("2: untick is RemoveBill and tick AddBill, on the person's own claim, each at once (nothing else changes)", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     const id = await draft(mickey, a.billId, b.billId);
     const off = await act(mickey, id, { type: "RemoveBill", billId: b.billId });
@@ -118,7 +114,7 @@ describe("the page's action", () => {
   });
 
   it("3, preview = result: the last bill's removal lists that the claim goes, runs nothing before Go ahead, then says it in the past", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
     const id = await draft(mickey, a.billId);
     const pre = await act(mickey, id, { type: "RemoveBill", billId: a.billId });
@@ -132,7 +128,7 @@ describe("the page's action", () => {
   });
 
   it("19, preview = result: Take all bills off lists each change and runs only with Go ahead; the claim goes", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     const id = await draft(mickey, a.billId, b.billId);
     const pre = await act(mickey, id, { type: "DiscardClaim", claimId: id });
@@ -144,7 +140,7 @@ describe("the page's action", () => {
   });
 
   it("own only: a command on another's claim or bill, an admin's too, is refused; so is any command outside the page's list", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const theirs = await billed(mickey);
     const theirClaim = await draft(mickey, theirs.billId);
     const mine = await billed(minnie);
@@ -163,7 +159,7 @@ describe("the page's action", () => {
 
 describe("retry key", () => {
   it("tick (answer lost), untick, tick again with the fresh key really adds; a key replays only its exact command", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     const id = await draft(mickey, a.billId);
     const tick = { type: "AddBill", claimId: id, billId: b.billId };
@@ -188,7 +184,7 @@ describe("retry key", () => {
 
 describe("Prepare claim (Home's Ready row)", () => {
   it("puts every claimable ready bill of the fund on a new claim; a double press with one key makes one claim", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     await billed(mickey, 40_000, ""); // waits for its answer: never put on
     const fundId = (await books.expense(mickey, a.expenseId)).ok ? ((await books.expense(mickey, a.expenseId)) as { expense: { fundId: string } }).expense.fundId : "";
@@ -203,7 +199,7 @@ describe("Prepare claim (Home's Ready row)", () => {
   });
 
   it("opens the claim being prepared as it is: a bill taken off is never put back", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     const fundId = ((await books.expense(mickey, a.expenseId)) as { expense: { fundId: string } }).expense.fundId;
     const id = await draft(mickey, a.billId, b.billId);
@@ -211,14 +207,14 @@ describe("Prepare claim (Home's Ready row)", () => {
     expect(await prepareClaim(books, mickey, fundId, randomUUID())).toEqual({ ok: true, claimId: id, said: null });
     expect((await read(mickey, id))!.rows.find((r) => r.billId === b.billId)!.on).toBe(false);
     // another's fund, or a fund with nothing to claim: nothing made
-    const minnie = await person("Minnie", true);
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     expect(await prepareClaim(books, minnie, fundId, randomUUID())).toEqual({ ok: false });
   });
 });
 
 describe("a bill not yet checked never goes on a claim", () => {
   it("Prepare leaves it out; its row is unticked and blocked, linking to its own check; AddBill for it is refused in plain words", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
     const b = await billed(mickey, 50_000, "Glue sticks", "Sample Tools", true);
     const fundId = ((await books.expense(mickey, a.expenseId)) as { expense: { fundId: string } }).expense.fundId;
@@ -233,7 +229,7 @@ describe("a bill not yet checked never goes on a claim", () => {
   });
 
   it("only bills to check: Prepare makes no claim", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey, 50_000, "Glue sticks", "Sample Tools", true);
     const fundId = ((await books.expense(mickey, a.expenseId)) as { expense: { fundId: string } }).expense.fundId;
     expect(await prepareClaim(books, mickey, fundId, randomUUID())).toEqual({ ok: false });
@@ -241,7 +237,7 @@ describe("a bill not yet checked never goes on a claim", () => {
   });
 
   it("one already on the claim that becomes to check: its row stays ticked and says so", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     const id = await draft(mickey, a.billId, b.billId);
     await db.update(bills).set({ confirmedFields: ["date"] }).where(eq(bills.id, b.billId));
@@ -252,7 +248,7 @@ describe("a bill not yet checked never goes on a claim", () => {
 
 describe("a tick the books refuse since the page was read", () => {
   it("over_payment, bills_exceed_payment and blocked_duplicate are said in plain words naming the bill, with its payment's link", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
     const id = await draft(mickey, a.billId);
     for (const [refusal, words] of [
@@ -270,7 +266,7 @@ describe("a tick the books refuse since the page was read", () => {
 
 describe("Your details for the form", () => {
   it("saves only the form's three fields, always on the person's own profile; anything else is refused before any write", async () => {
-    const kim = await person("Kim", true);
+    const kim = await named("Kim", ["claimant", "admin"]);
     const calls: unknown[][] = [];
     const update = async (...a: unknown[]) => (calls.push(a), { ok: true });
     const fields = { fullName: "Kim Possible", employeeCode: "LAB-7", designation: "Research Scholar" };
@@ -293,7 +289,7 @@ const run2 = async (actor: Actor, id: string, command: unknown, made: string | n
   return act2(actor, id, command, made, p.fingerprint, key);
 };
 /** A claim with its files made, as Make the files leaves it: named, its form attached, and the digest the page holds. */
-const named = async (actor: Actor, ...billIds: string[]) => {
+const withFiles = async (actor: Actor, ...billIds: string[]) => {
   const id = await draft(actor, ...billIds);
   ok(await books.execute(actor, { type: "NameClaim", claimId: id }));
   const read = await books.claimForPackage(actor, id);
@@ -307,9 +303,9 @@ const statusOf = async (actor: Actor, id: string) => ((await books.claim(actor, 
 
 describe("Yes, I sent it", () => {
   it("12, preview = result: lists what also happens, runs nothing before Go ahead, then the claim is sent on the chosen day", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id, made } = await named(mickey, a.billId, b.billId);
+    const { id, made } = await withFiles(mickey, a.billId, b.billId);
     const pre = await act2(mickey, id, send(id, "2026-12-20"), made);
     if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
     expect(said(pre)).toEqual([
@@ -332,9 +328,9 @@ describe("Yes, I sent it", () => {
   });
 
   it("stale files: none made on this visit, or made from other bills, are refused in plain words; nothing changes", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id, made } = await named(mickey, a.billId, b.billId);
+    const { id, made } = await withFiles(mickey, a.billId, b.billId);
     expect(await run2(mickey, id, send(id), null)).toEqual({ ok: false, said: "Make the files first, then send them." });
     ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
     expect(await run2(mickey, id, send(id), made)).toEqual({ ok: false, said: "The bills changed since the files were made. Make the files again, then send them." });
@@ -342,9 +338,9 @@ describe("Yes, I sent it", () => {
   });
 
   it("two tabs (fix round 1): A mails files D1, a bill comes off, B makes D2; A's Yes, I sent it is refused in plain words, B's sends", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id, made: d1 } = await named(mickey, a.billId, b.billId);
+    const { id, made: d1 } = await withFiles(mickey, a.billId, b.billId);
     ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
     const read = await books.claimForPackage(mickey, id);
     if (!read.ok) throw new Error("expected the claim");
@@ -355,26 +351,26 @@ describe("Yes, I sent it", () => {
   });
 
   it("a bill on the claim that is to check is refused, naming it, with where it is checked", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id, made } = await named(mickey, a.billId, b.billId);
+    const { id, made } = await withFiles(mickey, a.billId, b.billId);
     await db.update(bills).set({ confirmedFields: ["date"] }).where(eq(bills.id, b.billId));
     expect(await run2(mickey, id, send(id), made)).toEqual({ ok: false, said: `Bill ${b.billRef} isn't checked yet, so the claim can't be sent. Check it, or take it off this claim.`, href: `/bills/review?bill=${b.billRef}`, link: "Check the bill" });
     expect(await statusOf(mickey, id)).toBe("draft");
   });
 
   it("never a later day than today", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id, made } = await named(mickey, a.billId);
+    const { id, made } = await withFiles(mickey, a.billId);
     expect(await run2(mickey, id, send(id, "2026-12-24"), made)).toEqual({ ok: false, said: "Choose today or an earlier day." });
     expect(await statusOf(mickey, id)).toBe("draft");
   });
 
   it("retry-safe: a double press with one key sends once; the retry says what was done", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id, made } = await named(mickey, a.billId);
+    const { id, made } = await withFiles(mickey, a.billId);
     const pre = await act2(mickey, id, send(id), made);
     if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
     const key = randomUUID();
@@ -385,9 +381,9 @@ describe("Yes, I sent it", () => {
   });
 
   it("sent claim lines never change: ticks, Take all bills off and a new bill on it are refused; its lines read the same", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id, made } = await named(mickey, a.billId);
+    const { id, made } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     const before = (await read(mickey, id))!.rows;
     expect(await run2(mickey, id, { type: "RemoveBill", billId: a.billId })).toEqual({ ok: false });
@@ -400,9 +396,9 @@ describe("Yes, I sent it", () => {
 
 describe("Take back", () => {
   it("13, preview = result: every change it brings is listed (another claim's bills joining it), nothing runs before Go ahead; it keeps its name", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     await draft(mickey, b.billId); // a next claim of the same fund, made since
     const pre = await act2(mickey, id, { type: "RecallClaim", claimId: id }, null);
@@ -427,9 +423,9 @@ describe("Take back", () => {
   });
 
   it("only a sent claim, and a retry with one key takes it back once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     expect(await run2(mickey, id, { type: "RecallClaim", claimId: id })).toEqual({ ok: false });
     ok(await books.execute(mickey, send(id) as never));
     const key = randomUUID();
@@ -455,9 +451,9 @@ describe("Take back", () => {
   const AGAIN = "Send it again after you change it.";
 
   it("preview = result, a bill cancelled while sent: it comes off this claim; the claim then holds only the other", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey), await billed(mickey)];
-    const { id } = await named(mickey, a.billId, b.billId);
+    const { id } = await withFiles(mickey, a.billId, b.billId);
     ok(await books.execute(mickey, send(id) as never));
     ok(await books.execute(mickey, { type: "ReturnBill", billId: b.billId }));
     expect(await takeBack(mickey, id)).toEqual({ pre: [...back, `${b.billRef} comes off this claim.`, AGAIN], done: [...wentBack, `${b.billRef} came off this claim.`, AGAIN] });
@@ -465,9 +461,9 @@ describe("Take back", () => {
   });
 
   it("preview = result, a refund netted: a part refund recorded while sent is claimed less from now on; the line is ₹800.00", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey, 100_000);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: a.billId, amount: ps(20_000), reason: "partial" }));
     expect(await takeBack(mickey, id)).toEqual({ pre: [...back, `${a.ref} is claimed less its refund from now on.`, AGAIN], done: [...wentBack, `${a.ref} is now claimed less its refund.`, AGAIN] });
@@ -475,7 +471,7 @@ describe("Take back", () => {
   });
 
   it("preview = result, a leftover lowered: the line claimed without a bill reads in this claim's terms, ₹300.00 to ₹100.00", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const orderRef = `OD-${randomUUID()}`;
     const [logged, expected] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: ps(100_000), paidOn: "2026-12-15", payee: "Gizmo Parts Bazaar", whatFor: "Solder", orderRef })).events;
     if (logged?.type !== "ExpenseLogged" || expected?.type !== "BillAdded") throw new Error("expected an order");
@@ -484,7 +480,7 @@ describe("Take back", () => {
     await db.update(bills).set({ kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, billDate: "2026-12-15", paperlessId: Math.floor(Math.random() * 1e9), confirmedFields: [...BILL_FIELDS] }).where(eq(bills.id, split.billId));
     const left = ok(await books.execute(mickey, { type: "CloseOrder", billId: expected.billId, choice: "claim_without_bill" })).events.find((e) => e.type === "BillAdded");
     if (left?.type !== "BillAdded") throw new Error("expected the leftover");
-    const { id } = await named(mickey, split.billId, left.billId);
+    const { id } = await withFiles(mickey, split.billId, left.billId);
     ok(await books.execute(mickey, send(id) as never));
     // a ₹200.00 bill of the order found since: of the ₹300.00 claimed without a bill, ₹200.00 now has a bill
     await db.insert(bills).values({ expenseId: logged.expenseId, kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, amountPaise: 20_000, fulfilledOn: "2026-12-16", confirmedFields: [...BILL_FIELDS] });
@@ -497,11 +493,11 @@ describe("Take back", () => {
   });
 
   it("preview = result, a write-off: a bill left on the claim when its payment closed comes off, is cancelled and its ₹500.00 written off", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey, 50_000);
     await db.update(expenses).set({ amountPaise: 100_000 }).where(eq(expenses.id, a.expenseId));
     const [b] = await db.insert(bills).values({ expenseId: a.expenseId, kind: "invoice", billNo: `SI-${randomUUID().slice(0, 8)}`, amountPaise: 50_000, fulfilledOn: "2026-12-15", paperlessId: Math.floor(Math.random() * 1e9), confirmedFields: [...BILL_FIELDS] }).returning();
-    const { id } = await named(mickey, a.billId, b!.id);
+    const { id } = await withFiles(mickey, a.billId, b!.id);
     ok(await books.execute(mickey, send(id) as never));
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId: a.expenseId, reason: "written_off", refunds: {}, bills: { [a.billId]: { choice: "keep" }, [b!.id]: { choice: "leave" } } }));
     const bRef = (await read(mickey, id))!.rows.find((r) => r.billId === b!.id)!.ref;
@@ -515,9 +511,9 @@ describe("Take back", () => {
 
 describe("Money received", () => {
   it("14, preview = result, paid short: the shortfall before Go ahead, the bills marked, can't be changed; the finished claim says it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey, 1_242_250), await billed(mickey, 1_242_250)];
-    const { id } = await named(mickey, a.billId, b.billId);
+    const { id } = await withFiles(mickey, a.billId, b.billId);
     ok(await books.execute(mickey, send(id) as never));
     const pre = await act2(mickey, id, money(id, 2_400_000), null);
     if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
@@ -537,9 +533,9 @@ describe("Money received", () => {
   });
 
   it("the whole claim says nothing extra; more than the total says so plainly and still runs (warn, never block)", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey, 1_000_000);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     const whole = await act2(mickey, id, money(id, 1_000_000), null);
     expect(said(whole)).toEqual(["Its bill is marked Money received.", "This can't be changed in Dues afterwards."]);
@@ -551,9 +547,9 @@ describe("Money received", () => {
   });
 
   it("nothing or zero received, a later day, or a claim not sent: refused, nothing changes", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     expect(await run2(mickey, id, money(id, 90_000))).toEqual({ ok: false });
     ok(await books.execute(mickey, send(id) as never));
     expect(await run2(mickey, id, money(id, 0))).toEqual({ ok: false });
@@ -563,9 +559,9 @@ describe("Money received", () => {
   });
 
   it("a day before the claim was sent is refused in plain words, naming the sent day; nothing changes", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id, "2026-12-20") as never));
     expect(await run2(mickey, id, money(id, 90_000, "2026-12-19"))).toEqual({ ok: false, said: "It was sent 20 Dec. Choose that day or a later one." });
     expect(await statusOf(mickey, id)).toBe("submitted");
@@ -573,9 +569,9 @@ describe("Money received", () => {
   });
 
   it("This can't be changed in Dues afterwards comes last, after every line of the preview", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     // the books list one more change than the bills marked (as any later engine change would)
     const more = { ...books, previewAll: async (...x: Parameters<typeof books.previewAll>) => {
@@ -587,9 +583,9 @@ describe("Money received", () => {
   });
 
   it("retry-safe: a double press with one key marks it once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await billed(mickey);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     const pre = await act2(mickey, id, money(id, 90_000), null);
     if (!pre.ok || pre.state !== "preview") throw new Error("expected a preview");
@@ -603,11 +599,11 @@ describe("Money received", () => {
 
 describe("part 2, own only (an admin's too)", () => {
   it("Yes, I sent it, Take back and Money received on another's claim are refused; another's sent claim is not found", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const a = await billed(mickey);
-    const { id, made } = await named(mickey, a.billId);
+    const { id, made } = await withFiles(mickey, a.billId);
     const mine = await billed(minnie);
-    const my = await named(minnie, mine.billId);
+    const my = await withFiles(minnie, mine.billId);
     expect(await run2(minnie, id, send(id), made)).toEqual({ ok: false });
     expect(await run2(minnie, my.id, send(id), made)).toEqual({ ok: false });
     ok(await books.execute(mickey, send(id) as never));
@@ -619,9 +615,9 @@ describe("part 2, own only (an admin's too)", () => {
   });
 
   it("the false record: an admin opening another's claim at its own address gets not-found, and Dues records no look", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const a = await billed(mickey);
-    const { id } = await named(mickey, a.billId);
+    const { id } = await withFiles(mickey, a.billId);
     ok(await books.execute(mickey, send(id) as never));
     const looks = async () => (await db.select().from(auditLog).where(and(eq(auditLog.actorId, minnie.claimantId), eq(auditLog.event, "Read")))).length;
     expect(await read(minnie, id)).toBeNull();
@@ -650,7 +646,7 @@ describe("File names", () => {
   const stored = async (billId: string) => (await db.select({ n: bills.fileName }).from(bills).where(eq(bills.id, billId)))[0]!.n;
 
   it("the read gives the sheet the claim's name, the pattern and each line; saving says each name and the file numbered because of it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
     const id = await draft(mickey, a.billId, b.billId);
     const v = (await read(mickey, id))!;
@@ -670,7 +666,7 @@ describe("File names", () => {
   });
 
   it("a clash saves nothing and names every line; a stale digest saves nothing", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
     const id = await draft(mickey, a.billId, b.billId);
     const { linesDigest } = (await read(mickey, id))!;
@@ -681,7 +677,7 @@ describe("File names", () => {
   });
 
   it("two tabs never store a clash; a lost answer retried with its key saves once and answers as the first time, the file numbered included", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
     const id = await draft(mickey, a.billId, b.billId);
     const { linesDigest } = (await read(mickey, id))!;
@@ -698,7 +694,7 @@ describe("File names", () => {
 
   it("refused after another tab renamed a file: the words say the claim changed, never only its bills; a retry under the same key after the page read again says the same; names already stored say so", async () => {
     const changed = "This claim changed since this page was read. Nothing was saved. Close this and open File names again.";
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
     const id = await draft(mickey, a.billId, b.billId);
     const d1 = (await read(mickey, id))!.linesDigest!;
@@ -712,7 +708,7 @@ describe("File names", () => {
   });
 
   it("r4/r5: a retry whose stored names now clash (a bill with a kept name came on) lists each name the file gets, then the clash words as the next step", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b, kept] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets"), await billed(mickey, 5_000, "Glue")];
     await db.update(bills).set({ fileName: "Solder flux" }).where(eq(bills.id, kept.billId));
     await db.update(bills).set({ fileName: "Wire" }).where(eq(bills.id, b.billId));
@@ -734,7 +730,7 @@ describe("File names", () => {
   });
 
   it("#132 gap: in that retry, a name typed as only dots is said as the name the file gets, the kind word, with what was typed", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const [a, b, kept] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets"), await billed(mickey, 5_000, "Glue")];
     await db.update(bills).set({ fileName: "Club Kit" }).where(eq(bills.id, kept.billId));
     const id = await draft(mickey, a.billId, b.billId);
@@ -749,7 +745,7 @@ describe("File names", () => {
   });
 
   it("own only: another's claim, an admin's too, a bill off this claim, a No bill and a malformed list are refused, saving nothing", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const [a, loose] = [await billed(mickey), await billed(mickey, 5_000, "Glue")];
     const id = await draft(mickey, a.billId);
     const { linesDigest } = (await read(mickey, id))!;

@@ -9,10 +9,11 @@ import { Payment } from "@/app/payments/[ref]/payment";
 import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, expenses } from "@/src/db/schema";
+import { auditLog, bills, expenses } from "@/src/db/schema";
 import { readClaimLook } from "./claims/[id]/load";
 import { readEveryone } from "./load";
 import { readPaymentLook } from "./payments/[ref]/load";
+import { named } from "@/test/people";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 
@@ -23,8 +24,7 @@ const TODAY = "2026-12-25";
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
 const names = new Map<string, string>();
 const person = async (name: string, admin = false): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles: admin ? ["claimant", "admin"] : ["claimant"], via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase().replace(/\W/g, "")}-${randomUUID()}@example.org` });
+  const actor = await named(name, admin ? ["claimant", "admin"] : ["claimant"]);
   names.set(actor.claimantId, name);
   return actor;
 };

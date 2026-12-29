@@ -7,7 +7,6 @@ import { gstinValid } from "@/src/reading/validators";
 import { type ClaimLine, claimFileNames } from "@/src/claims/claims";
 import { type BillFacts, type CandidateExpense, MATCHING, type OrderFacts, type PaymentFacts, propose, proposeForOrder, sameName } from "./matching";
 
-// ponytail: the Actor lives here until Claimants (task 2.7) produces it; then it moves there.
 export type Actor = {
   readonly claimantId: string;
   readonly roles: readonly string[];

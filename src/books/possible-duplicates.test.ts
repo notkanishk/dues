@@ -2,9 +2,10 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims, duplicatePairs, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claims, duplicatePairs, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
+import { named } from "@/test/people";
 
 // The duplicate guard's warnings through Books' Interface against a real Postgres (duplicate-guard "Warn rules",
 // "Resolving a warning", "Cross-Claimant disclosure"; reminders "Possible duplicate"; tasks 5.3, 5.4). Fresh Claimants and
@@ -12,13 +13,6 @@ import type { Actor } from "./core";
 
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-/** A Claimant with a profile row, so a hit on their books can say by whom. */
-const named = async (name: string) => {
-  const actor = claimant();
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}@example.org` });
-  return actor;
-};
 /** An amount no other test uses: the ±7-day rule needs the same amount. */
 const unique = () => randomInt(10 ** 9, 2 ** 47);
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
@@ -68,7 +62,7 @@ afterAll(() => pool.end());
 
 describe("Possible duplicate in items(actor, now)", () => {
   it("Inside the window: two payments of one amount 6 days apart from a similar vendor raise one item, on the newer Bill", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const first = await shop(mickey, paise, "2026-11-19");
     const second = await shop(mickey, paise, "2026-11-25", "Gizmo Parts Bazaar Pvt Ltd");
@@ -89,7 +83,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("Outside the window: 8 days apart raise nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     await shop(mickey, paise, "2026-11-17");
     await shop(mickey, paise, "2026-11-25");
@@ -97,7 +91,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("Leading zeros: an Invoice numbered SI-0042 meeting one numbered SI-42 raises an item", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const tail = String(randomInt(10 ** 9, 10 ** 10));
     const first = await invoice(mickey, unique(), `SI-00${tail}`);
     const second = await invoice(mickey, unique(), `SI-${tail}`, "2026-10-01");
@@ -105,7 +99,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("Ledger covered: a reimbursed shop payment of 1 Nov (no bill date) and the same payment logged 3 Nov with no number raise an item", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const line = await reimbursed(mickey, await shop(mickey, paise, "2026-11-01"));
     expect(line.billDate).toBeNull(); // reimbursement stores no date it did not read
@@ -114,7 +108,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("a Bill never warns against the Ledger line of another Bill of its own Expense (an Order's deliveries)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const logged = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(2 * paise), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
     if (logged[1]?.type !== "BillAdded") throw new Error("expected an Order");
@@ -125,7 +119,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("Cross-Claimant hit, Ledger covered: a payment meeting another Claimant's Ledger line says only that it is already claimed and by whom", async () => {
-    const [mickey, dexter] = [claimant(), await named("Dexter")];
+    const [mickey, dexter] = [await named(), await named("Dexter")];
     const paise = unique();
     const line = await reimbursed(dexter, await shop(dexter, paise, "2026-11-22"));
     const billId = await shop(mickey, paise, "2026-11-25");
@@ -139,7 +133,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("an imported Ledger line (no vendor) is not a similar vendor: a payment of its amount and date raises nothing", async () => {
-    const [mickey, dexter] = [claimant(), await named("Dexter")];
+    const [mickey, dexter] = [await named(), await named("Dexter")];
     const paise = unique();
     await db.insert(ledgerLines).values({ claimantId: dexter.claimantId, claimName: "2026/November1", billDate: "2026-11-22", description: "Lab oscilloscope probe", amountPaise: paise, source: "import" });
     await shop(mickey, paise, "2026-11-25");
@@ -147,7 +141,7 @@ describe("Possible duplicate in items(actor, now)", () => {
   });
 
   it("a Bill left on its submitted Claim by a close (Don't claim it) is still checked until reimbursed", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const left = await shop(mickey, paise, "2026-11-19");
     await submitted(mickey, left);
@@ -179,7 +173,7 @@ describe("Possible duplicate in items(actor, now)", () => {
 
 describe("Resolving a warning", () => {
   it("Different remembered: ResolveDuplicate as different clears the item for good, stored once and audited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const first = await shop(mickey, paise, "2026-11-19");
     const second = await shop(mickey, paise, "2026-11-21");
@@ -204,7 +198,7 @@ describe("Resolving a warning", () => {
   });
 
   it("Other pairs unaffected: a third payment matching one of the pair raises a new item for the new pair", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const first = await shop(mickey, paise, "2026-11-19");
     const second = await shop(mickey, paise, "2026-11-21");
@@ -217,7 +211,7 @@ describe("Resolving a warning", () => {
   });
 
   it("Same thing: closing one payment as a duplicate clears the item (CloseExpense, no merge of its own)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     await shop(mickey, paise, "2026-11-19");
     const logged = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events[0];
@@ -228,7 +222,7 @@ describe("Resolving a warning", () => {
   });
 
   it("Same thing on a Bill on a submitted Claim: closing its payment as a duplicate, leaving the Bill on its Claim, clears the item", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     const first = await shop(mickey, paise, "2026-11-19");
     await submitted(mickey, first);
@@ -239,7 +233,7 @@ describe("Resolving a warning", () => {
   });
 
   it("a cross-Claimant pair resolved by one Claimant warns neither again, audited for each Claimant with the resolver as actor", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const mine = await shop(mickey, paise, "2026-11-20");
     const theirs = await shop(dexter, paise, "2026-11-24");
@@ -254,7 +248,7 @@ describe("Resolving a warning", () => {
   });
 
   it("a pair of a Bill and another Claimant's Ledger line: the Claimant is refused (claimed, P5a); an admin's different is audited for each, the Ledger line's under its Claimant", async () => {
-    const [mickey, dexter, admin] = [claimant(), claimant(), { ...claimant(), roles: ["claimant", "admin"] } as Actor];
+    const [mickey, dexter, admin] = [await named("Mickey"), await named("Dexter"), await named("Scrooge", ["claimant", "admin"])];
     const paise = unique();
     const line = await reimbursed(dexter, await shop(dexter, paise, "2026-11-01"));
     const mine = await shop(mickey, paise, "2026-11-03");
@@ -270,7 +264,7 @@ describe("Resolving a warning", () => {
   });
 
   it("refuses before any write: another Claimant's Bill is not_found, a pair that does not warn (or no longer does) invalid_transition, \"same\" validation", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const paise = unique();
     const first = await shop(mickey, paise, "2026-11-19");
     const second = await shop(mickey, paise, "2026-11-21");

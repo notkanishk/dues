@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claims, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor, Job } from "./core";
+import { named } from "@/test/people";
 
 // The Finished page's read (finished spec 23 Dec, tests 1): the Actor's OWN closed and settled payments and reimbursed
 // claims, an admin's too; never a deleted, unconfirmed or open payment, nor a claim being prepared or sent and waiting.
@@ -13,8 +13,6 @@ import type { Actor, Job } from "./core";
 const NOW = new Date("2026-12-23T10:00:00.000Z");
 const enqueued: Job[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_, job) => void enqueued.push(job) });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 const rs = (rupees: number) => ({ paise: Math.round(rupees * 100), currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
@@ -57,7 +55,7 @@ afterAll(() => pool.end());
 
 describe("finished(actor)", () => {
   it("lists only the person's own closed and settled payments and reimbursed claims; nothing open, deleted, unconfirmed, prepared or sent", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paidClaim = await claimed(mickey, 2100);
     const sent = await claimed(mickey, 900, "submitted");
     const preparing = await claimed(mickey, 500, "draft");
@@ -89,7 +87,7 @@ describe("finished(actor)", () => {
   });
 
   it("a payment still to be confirmed is never listed, even one already closed", async () => {
-    const pluto = claimant();
+    const pluto = await named("Pluto");
     const shut = await cancelledOrder(pluto, 650);
     ok(await books.execute(pluto, { type: "CloseExpense", expenseId: shut.id, reason: "written_off", refunds: { [shut.refundId]: "written_off" } }));
     expect((await read(pluto)).payments.map((p) => p.id)).toEqual([shut.id]);
@@ -98,8 +96,8 @@ describe("finished(actor)", () => {
   });
 
   it("an admin gets only their own, never another person's; another person gets none of the admin's", async () => {
-    const boss = admin();
-    const minnie = claimant();
+    const boss = await named("Scrooge", ["claimant", "admin"]);
+    const minnie = await named("Minnie");
     const mine = await claimed(boss, 1200);
     const theirs = await claimed(minnie, 3400);
     const a = await read(boss);
@@ -111,7 +109,7 @@ describe("finished(actor)", () => {
   });
 
   it("reads only the person's own, so no audit row (auditRead logs only another's); a person without the claimant role is refused", async () => {
-    const goofy = claimant();
+    const goofy = await named("Goofy");
     await claimed(goofy, 800);
     const before = (await db.select().from(auditLog).where(eq(auditLog.actorId, goofy.claimantId))).length;
     await read(goofy);

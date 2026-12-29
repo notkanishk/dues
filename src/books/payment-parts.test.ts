@@ -5,6 +5,7 @@ import { db, pool } from "@/src/db/index";
 import { auditLog, claims, documents, expenses, paymentMethods, paymentParts } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type Event, MAKERSPACE } from "./core";
+import { named } from "@/test/people";
 
 // Payment parts (owner P1, 28 Dec 2026) through Books' Interface on a real Postgres: migration 0048's table, the loader,
 // the writers and the audit. Mickey pays Sample Tools ₹3,000.00 on 15 Dec by UPI and ₹3,000.00 on 19 Dec by card for one
@@ -12,7 +13,6 @@ import { type Actor, type Event, MAKERSPACE } from "./core";
 
 const NOW = new Date("2026-12-28T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
@@ -42,7 +42,7 @@ afterAll(() => pool.end());
 
 describe("migration 0048 and the loader", () => {
   it("a payment of one part reads as before, with that one part: its own amount, day and method, no row in payment_parts", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const expense = await read(mickey, id);
     expect(expense).toMatchObject({ amount: rupees(300000), paidOn: "2026-12-15" });
@@ -51,17 +51,17 @@ describe("migration 0048 and the loader", () => {
   });
 
   it("the table refuses a part of nothing and another Claimant's Payment method", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const part = { expenseId: id, claimantId: mickey.claimantId, paidOn: "2026-12-19" };
     await expect(db.insert(paymentParts).values({ ...part, amountPaise: 0 })).rejects.toMatchObject({ cause: { constraint: "payment_parts_amount" } });
-    await expect(db.insert(paymentParts).values({ ...part, amountPaise: 100, paymentMethodId: await card(claimant()) })).rejects.toMatchObject({ cause: { constraint: "payment_parts_payment_method_fk" } });
+    await expect(db.insert(paymentParts).values({ ...part, amountPaise: 100, paymentMethodId: await card(await named()) })).rejects.toMatchObject({ cause: { constraint: "payment_parts_payment_method_fk" } });
   });
 });
 
 describe("AddPart, CorrectPart and RemovePart, typed", () => {
   it("adds ₹3,000.00 paid 19 Dec by card: preview = result, the total stored once, audited on the payment, read back in order", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const method = await card(mickey);
     const add = { type: "AddPart" as const, expenseId: id, amount: rupees(300000), paidOn: "2026-12-19", paymentMethodId: method };
@@ -80,7 +80,7 @@ describe("AddPart, CorrectPart and RemovePart, typed", () => {
   });
 
   it("a retry with the same key adds the part once", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const add = { type: "AddPart" as const, expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" };
     const key = `k-${randomUUID()}`;
@@ -90,7 +90,7 @@ describe("AddPart, CorrectPart and RemovePart, typed", () => {
   });
 
   it("CorrectPart then RemovePart: the stored total follows, and the payment is back to one part of ₹3,000.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
     ok(await books.execute(mickey, { type: "CorrectPart", partId, amount: rupees(250000), paidOn: "2026-12-18" }));
@@ -102,10 +102,10 @@ describe("AddPart, CorrectPart and RemovePart, typed", () => {
   });
 
   it("another Claimant's payment or part is not_found", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
-    const dexter = claimant();
+    const dexter = await named("Dexter");
     expect(await books.execute(dexter, { type: "AddPart", expenseId: id, amount: rupees(100), paidOn: "2026-12-19" })).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(dexter, { type: "CorrectPart", partId, amount: rupees(100) })).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(dexter, { type: "RemovePart", partId })).toEqual({ ok: false, reason: "not_found" });
@@ -114,7 +114,7 @@ describe("AddPart, CorrectPart and RemovePart, typed", () => {
 
 describe("a payment Dues already has becomes a part", () => {
   it("E-214, logged from its screenshot, joins E-213: it leaves every list and the Advance counts ₹6,000.00 once; its screenshot is the part's", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await books.execute(mickey, { type: "SetAdvance", fundId: MAKERSPACE, total: rupees(10_000_000) }));
     const id = await paid(mickey);
     const shot = await screenshot(mickey, 300000);
@@ -140,7 +140,7 @@ describe("a payment Dues already has becomes a part", () => {
   });
 
   it("a typed payment with a UPI ref joins as a part: a later screenshot with that ref and no Expense ID goes to that part, no new payment", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const upiRef = `4${randomInt(10 ** 10, 10 ** 11)}`;
     const other = find(ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-19", payee: "Sample Tools", upiRef })).events, "ExpenseLogged").expenseId;
@@ -154,7 +154,7 @@ describe("a payment Dues already has becomes a part", () => {
   });
 
   it("a typed part joined from a payment with no UPI ref: its unnamed screenshot attaches to the part and no new payment appears", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const other = find(ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-19", payee: "Sample Tools" })).events, "ExpenseLogged").expenseId;
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other })).events, "PartAdded");
@@ -179,7 +179,7 @@ describe("a payment Dues already has becomes a part", () => {
     const liveIds = async (actor: Actor) => (await db.select({ id: expenses.id }).from(expenses).where(and(eq(expenses.claimantId, actor.claimantId), isNull(expenses.deletedAt)))).map((r) => r.id);
 
     it("a bill naming E-214's order number goes on E-213, no new payment", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const ref = orderRef();
       const { id } = await joined(mickey, ref);
       const events = ok(await invoice(mickey, ref)).events;
@@ -190,7 +190,7 @@ describe("a payment Dues already has becomes a part", () => {
     });
 
     it("a screenshot paid to Sample Tools, E-214's shop, goes to its part", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { id, partId } = await joined(mickey, orderRef());
       const shot = await screenshot(mickey, 300000);
       expect(shot.events).toMatchObject([{ type: "PaymentProofAttached", expenseId: id, partId, changes: {} }]);
@@ -199,7 +199,7 @@ describe("a payment Dues already has becomes a part", () => {
 
     // r2 P2: E-214's shop counts only for the part it became, only while it waits, only for screenshots.
     it("a ₹1,200.00 screenshot paid to Sample Tools never goes to E-213's typed ₹1,200.00 part: a new payment", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { id } = await joined(mickey, orderRef());
       ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(120000), paidOn: "2026-12-19" }));
       const shot = await screenshot(mickey, 120000);
@@ -209,7 +209,7 @@ describe("a payment Dues already has becomes a part", () => {
     });
 
     it("a ₹6,000.00 Sample Tools bill fitting E-213 and another payment raises a Check, as on main", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { id } = await joined(mickey, orderRef());
       const other = find(ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(600000), paidOn: "2026-12-15", payee: "Courage Hardware" })).events, "ExpenseLogged").expenseId;
       const events = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read: { type: "bill", total: rupees(600000), billDate: "2026-12-20", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null } })).events;
@@ -221,7 +221,7 @@ describe("a payment Dues already has becomes a part", () => {
     // Kept on purpose (r2): Amazon splits one order into several invoices, so a second invoice for one order is often real.
     // A bill naming a joined go's order number whose payment is settled is a new payment, as a payment's own order number is.
     it("a bill naming E-214's order number, once E-213 is settled, is a new payment", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const ref = orderRef();
       const { id } = await joined(mickey, ref);
       const own = { type: "bill" as const, total: rupees(600000), billDate: "2026-12-20", vendor: "Fizzy Hardware", platform: null, orderRef: null, expenseId: id };
@@ -237,8 +237,8 @@ describe("a payment Dues already has becomes a part", () => {
     });
 
     it("another Claimant's joined go never counts: their order number and shop find nothing of Dexter's", async () => {
-      const mickey = claimant();
-      const dexter = claimant();
+      const mickey = await named("Mickey");
+      const dexter = await named("Dexter");
       const ref = orderRef();
       await joined(mickey, ref);
       const own = find(ok(await books.execute(dexter, { type: "LogExpense", kind: "shop", amount: rupees(300000), paidOn: "2026-12-15", payee: "Fizzy Hardware" })).events, "ExpenseLogged").expenseId;
@@ -249,7 +249,7 @@ describe("a payment Dues already has becomes a part", () => {
   });
 
   it("two parts waiting with the same amount and day: an unnamed screenshot is a new payment, as today", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     for (let i = 0; i < 2; i++) ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" }));
     const shot = await screenshot(mickey, 300000);
@@ -257,7 +257,7 @@ describe("a payment Dues already has becomes a part", () => {
   });
 
   it("a named upload for a part still waiting goes to that part; removing it then makes a payment of its own with the screenshot", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
     const [row] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, id));
@@ -271,7 +271,7 @@ describe("a payment Dues already has becomes a part", () => {
   });
 
   it("DeleteExpense of a payment with parts lists them; its Undo brings it back with them", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
     expect(find(ok(await books.execute(mickey, { type: "DeleteExpense", expenseId: id })).events, "ExpenseDeleted")).toEqual({ type: "ExpenseDeleted", expenseId: id, parts: [partId] });
@@ -282,11 +282,10 @@ describe("a payment Dues already has becomes a part", () => {
 
 // Fix round 2 (28 Dec): the review's P2/P3 items and the ones it did not trace.
 describe("parts, fix round 2", () => {
-  const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
   const parts = async (id: string) => db.select().from(paymentParts).where(eq(paymentParts.expenseId, id));
 
   it("r3 2: Delete of a payment with a joined part is refused, as Close is; nothing changes", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const other = find((await screenshot(mickey, 300000)).events, "ExpenseLogged").expenseId;
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other }));
@@ -296,7 +295,7 @@ describe("parts, fix round 2", () => {
   });
 
   it("6: a part's screenshot from before 0036 (no checksum) is no screenshot to show; one with its checksum is", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" })).events, "PartAdded");
     const old = randomInt(10 ** 6, 2 ** 31 - 1);
@@ -308,14 +307,14 @@ describe("parts, fix round 2", () => {
   });
 
   it("7: a part's claimant is always its payment's, even when an admin adds it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
-    ok(await books.execute(admin(), { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" }));
+    ok(await books.execute(await named("Scrooge", ["claimant", "admin"]), { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" }));
     expect((await parts(id)).map((p) => p.claimantId)).toEqual([mickey.claimantId]);
   });
 
   it("8: Undo of a removed part that had a screenshot gives it a new id; the screenshot, the read and both keys' replays still hold", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     const addKey = `k-${randomUUID()}`;
     const { partId } = find(ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" }, { idempotencyKey: addKey })).events, "PartAdded");
@@ -337,7 +336,7 @@ describe("parts, fix round 2", () => {
   });
 
   it("9: First go is only the first part: an edit to it, sent twice, keeps the total = the sum of the parts", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await paid(mickey);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rupees(300000), paidOn: "2026-12-19" }));
     const edit = { type: "CorrectExpense" as const, expenseId: id, amount: rupees(350000) };
