@@ -1706,7 +1706,12 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
   switch (event.type) {
     case "ClaimSubmitted":
       // The latest submission's date; the name was given at the package build and is frozen from here (claims "Claim naming").
-      await tx.update(claims).set({ status: "submitted", submittedOn: event.submittedOn, totalPaise: event.total.paise }).where(eq(claims.id, event.claimId));
+      // The first send (never sent before: submitted-on, which a recall keeps) keeps the form's template copy; a resend never
+      // replaces it, even when the first send had none (owner, 29 Dec 2026).
+      await tx
+        .update(claims)
+        .set({ status: "submitted", submittedOn: event.submittedOn, totalPaise: event.total.paise, firstSentCopy: sql`case when ${claims.submittedOn} is null then ${claims.templateCopy} else ${claims.firstSentCopy} end` })
+        .where(eq(claims.id, event.claimId));
       // Its Bills' Notices are spent by decide (NoticeAcknowledged), so a recall does not bring them back.
       return;
     case "ClaimFormAttached":
