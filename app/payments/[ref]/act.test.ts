@@ -1409,6 +1409,38 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     expect(await state(mickey, there.id)).toEqual(wasThere);
   });
 
+  // A moved bill is checked again (owner Q6, 29 Dec): said before Go ahead and after, and Undo confirms it again exactly.
+  const recheck = (ref: string, past: boolean) => `${ref} ${past ? "went" : "goes"} back to To check: confirm it again before it can be claimed.`;
+  const fieldsOf = async (billId: string) => (await db.select({ f: bills.confirmedFields }).from(bills).where(eq(bills.id, billId)))[0]!.f;
+  it("a confirmed bill: the move says it goes back to To check, the result the same in the past; Undo puts the confirmations back", async () => {
+    const mickey = await person("Mickey");
+    const here = await billed(mickey, 900);
+    await db.update(bills).set({ confirmedFields: ["total", "date", "billNo", "vendor", "gstin"] }).where(eq(bills.id, here.billId));
+    const there = await on(mickey, "2026-12-20", 900);
+    const was = await state(mickey, here.id);
+    const move = { type: "MoveBill", billId: here.billId, toExpenseId: there.id };
+    expect(said(await act(mickey, here.ref, move))).toContain(recheck(here.billRef, false));
+    const done = await run(mickey, here.ref, move);
+    expect(said(done)).toContain(recheck(here.billRef, true));
+    expect(await fieldsOf(here.billId)).toEqual([]);
+    if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
+    expect(done.undo).toEqual({ type: "MoveBill", billId: here.billId, toExpenseId: here.id, confirm: ["total", "date", "billNo", "vendor", "gstin"] });
+    expect(said(await run(mickey, here.ref, done.undo))).toEqual([`Undone. ${here.billRef} is back on ${here.ref}.`]);
+    expect(await state(mickey, here.id)).toEqual(was);
+    expect(await fieldsOf(here.billId)).toEqual(["total", "date", "billNo", "vendor", "gstin"]);
+  });
+
+  it("a confirmed bill on the next claim: it comes off it, said, and there is no Undo (moving back can't put it on that claim again)", async () => {
+    const mickey = await person("Mickey");
+    const here = await billed(mickey, 900);
+    await db.update(bills).set({ confirmedFields: ["total", "date", "billNo", "vendor", "gstin"] }).where(eq(bills.id, here.billId));
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [here.billId] }));
+    const there = await on(mickey, "2026-12-20", 900);
+    const done = await run(mickey, here.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id });
+    expect(done).toMatchObject({ ok: true, state: "done", undo: null });
+    expect(said(done)).toEqual(expect.arrayContaining([`${here.billRef} came off your next claim.`, recheck(here.billRef, true)]));
+  });
+
   it("refusal: a bill with money back on it stays, said plainly with the next step; another's payment, or a move into this one of a bill not its own, changes nothing", async () => {
     const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
     const here = await billed(mickey, 900);

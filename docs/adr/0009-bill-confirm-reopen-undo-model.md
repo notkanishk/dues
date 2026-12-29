@@ -13,3 +13,7 @@ Reviewing a Bill ends with one confirm. Three rules govern what happens after it
 - The Bill state machine has a transition from confirmed back to review. `docs/spec/FUNCTIONAL.md` §3.2 describes field confirmation and this transition.
 - Every confirm, reopen, edit and undo is an audit log entry with the Bill Reference and the field, so Cmd+Z labels come from the log.
 - Once a Bill is on a submitted Claim, none of this applies: its values are locked (FUNCTIONAL §3.2) and Undo confirm is no longer offered. A recalled Claim (§3.3) makes its Bills editable again; each stays confirmed until a value changes (FUNCTIONAL §3.2). Owner, 21 Nov 2026: "yes".
+
+## Amendment, 29 Dec 2026: the Undo rule for every screen (owner Q5)
+
+Bill review keeps the model above. Everywhere else the owner adopted one rule: Undo wherever one existing command puts back exactly what was there, offered only while the engine takes it, refused with words if anything changed since; never for what reached someone else or the outside world (mail, Paperless, an answer another person was told about). "Nearly the same" gets no Undo; the result says how to change it instead. A moved bill is checked again (owner Q6, same day), so a Move's Undo on the payment page confirms again exactly the fields that Move unconfirmed, and a Move that also took the Bill off a claim has no Undo.

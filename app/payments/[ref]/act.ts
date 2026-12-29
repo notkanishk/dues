@@ -7,7 +7,7 @@ import { changeAt, ITSELF as HOME_ITSELF, nameFor, previewThenExecute, refsFor, 
 import type { Books, ExpenseRead } from "@/app/_home/view";
 import * as HW from "@/app/_home/words";
 import type { AnyCommand } from "@/src/books/books";
-import { moneyWords, refundedOf } from "@/src/books/core";
+import { BILL_FIELDS, moneyWords, refundedOf } from "@/src/books/core";
 import type {
   Actor,
   AddPart,
@@ -99,7 +99,8 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ReturnBill"), billId: id }).strict(),
   z.object({ type: z.literal("ExpectRefund"), billId: id, amount: rupees, reason: z.enum(["cancelled", "partial"]).optional(), claimAs: z.enum(["net", "full"]).optional() }).strict(),
   z.object({ type: z.literal("DetachBill"), billId: id }).strict(),
-  z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id }).strict(),
+  // confirm: only a Move's Undo, with the fields that Move unconfirmed (the engine refuses it once any was confirmed since)
+  z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id, confirm: z.array(z.enum(BILL_FIELDS)).optional() }).strict(),
   z.object({ type: z.literal("CloseOrder"), billId: id, choice: z.enum(["refund_coming", "claim_without_bill", "not_claiming"]) }).strict(),
   z.object({ type: z.literal("UndoCloseOrder"), billId: id }).strict(),
   z.object({ type: z.literal("ClaimRefundShortfall"), refundId: id }).strict(),
@@ -190,6 +191,8 @@ const ITSELF: Partial<Record<PayCommand["type"], readonly HW.ChangeEvent["type"]
   // an Undo's own reversal runs at once; only what else it changes (a bill off the next claim) asks first
   UndoCloseOrder: ["RemainderWriteOffWithdrawn", "RefundWithdrawn", "BillWithdrawn", "ExpectedBillReopened"],
   UndoClaimRefundShortfall: ["BillWithdrawn"],
+  // a Move's Undo confirms again what that Move unconfirmed: part of "back exactly", said by its own result line
+  MoveBill: ["FieldsConfirmed"],
 };
 /**
  * This page's words for what a command does: what you paid and its bill to come said on this payment, the rest as Home
@@ -549,10 +552,14 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "MoveBill": {
       // a move back here is the Undo of a move away (owner H2)
       if (command.toExpenseId === f.here) return { ok: true, state: "done", lines: [run([W.UNDONE], W.MOVE.back((await f.bill(command.billId)) ?? "The bill", f.ref), ...past)], undo: null };
-      const u: PayUndo = { type: "MoveBill", billId: command.billId, toExpenseId: f.here };
+      // a bill the move sent back to To check is confirmed again by its Undo; one it also took off the next claim has no
+      // Undo (moving back can't put it on that claim again: no exact reverse)
+      const rechecked = events.find((e) => e.type === "FieldsUnconfirmed");
+      const offClaim = events.some((e) => e.type === "BillRemovedFromClaim" && e.billId === command.billId);
+      const u: PayUndo = { type: "MoveBill", billId: command.billId, toExpenseId: f.here, ...(rechecked?.type === "FieldsUnconfirmed" && { confirm: rechecked.fields }) };
       // "E-183 kept the ₹900.00 you paid, now with no bill. Add a bill…" is already its next step
       const stepSaid = events.some((e) => e.type === "PaymentLeftWithoutBill" && e.expenseId === f.here);
-      return { ok: true, state: "done", lines: stepSaid ? past : [...past, await then(past)], undo: (await f.undoable(u)) ? u : null };
+      return { ok: true, state: "done", lines: stepSaid ? past : [...past, await then(past)], undo: !(rechecked && offClaim) && (await f.undoable(u)) ? u : null };
     }
     case "CloseOrder": {
       const u: PayUndo = { type: "UndoCloseOrder", billId: command.billId };

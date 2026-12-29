@@ -227,6 +227,7 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 #### Scenario: Moving a Check's bill has no Undo
 - **WHEN** the Claimant answers a Check with "Move to E-12" (29 Dec 2026, SPEC-undo §2)
 - **THEN** the result offers no Undo, since moving it back would not bring the Check back, and ends "To move it back, open E-12 and use Move to another payment."
+- **AND** a Bill that was confirmed goes back to To check, listed before Go ahead and in the result, as any moved bill does (expense-tracking "A moved bill is checked again"; owner Q6, 29 Dec 2026)
 
 #### Scenario: Check ranking
 - **WHEN** a bill fits two Expenses, one matching on vendor and one matching on exact amount within the window, and neither matches on order number

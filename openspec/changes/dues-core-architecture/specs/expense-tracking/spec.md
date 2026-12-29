@@ -420,6 +420,13 @@ The system SHALL show an online Expense as an Order page: at the top the Payment
 - **WHEN** the Claimant moves a Bill to another payment
 - **THEN** the Bill belongs to that Expense
 
+#### Scenario: A moved bill is checked again
+- **WHEN** the Claimant moves confirmed B-431, which has its document and is on the next Makerspace claim, to E-12, by any Move: Move to another payment, a close's Move, a Check's Move, or "Paid for these together?" (owner Q6, 29 Dec 2026)
+- **THEN** every review field of B-431 is unconfirmed, so it is To check again, and it comes off the next claim; it goes on no claim by itself, even once confirmed again
+- **AND** the step lists it before Go ahead, "B-431 goes back to To check: confirm it again before it can be claimed.", and the result says it in the past, "B-431 went back to To check: …"
+- **AND** a Bill not confirmed, or an entry without a bill, moves as it is; the invoice-added notice's Move never takes a Bill with a confirmed field
+- **AND** the payment page's Undo of that Move puts the confirmations back exactly, refused once a field was confirmed since; a Move that also took the Bill off a claim has no Undo, since moving it back cannot put it on that claim again
+
 #### Scenario: Move of a Bill larger than the target's remainder
 - **WHEN** the Claimant moves a Bill of ₹2,100.00 to an Expense with ₹1,500.00 still to cover
 - **THEN** the Bill moves; what that Expense still expected is used up and the ₹600.00 more shows there as a Mismatch, never refused (owner money rule: never block)

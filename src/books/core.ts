@@ -313,9 +313,11 @@ const CLOSE_CHOICES: readonly string[] = ["refund_coming", "claim_without_bill",
 export type UndoCloseOrder = { readonly type: "UndoCloseOrder" } & ({ readonly billId: string } | { readonly expenseId: string });
 /**
  * "Move to another payment" (W2.9): a Fulfilled Bill belongs to another of the Claimant's Expenses. While either Expense
- * still expects goods, its expected Bill takes the difference (moving it back undoes an auto-attach's split).
+ * still expects goods, its expected Bill takes the difference (moving it back undoes an auto-attach's split). A confirmed
+ * Bill with a document is checked again where it lands (movedRecheck). confirm: the move back that is a Move's Undo (the
+ * payment page), with the fields that Move unconfirmed: confirmed again, refused ("changed") once any field was since.
  */
-export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string };
+export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string; readonly confirm?: readonly BillField[] };
 /** "Detach" (W2.9): a Fulfilled Bill becomes its own invoice-only Expense, as an unmatched Invoice would (W4). */
 export type DetachBill = { readonly type: "DetachBill"; readonly billId: string };
 /**
@@ -1931,6 +1933,14 @@ function leftBehind(expense: ExpenseState, bill: BillState, out: readonly Event[
     ? [{ type: "ExpenseDeleted", expenseId: expense.id, billMovedTo: toExpenseId, byMoveOf: bill.id }]
     : [{ type: "PaymentLeftWithoutBill", expenseId: expense.id, amount: expense.amount }];
 }
+/**
+ * A moved bill is checked again (owner Q6, 29 Dec 2026): a confirmed Bill with a document that a Claimant moves onto
+ * another payment (MoveBill, and so a close's Move, a Check's and a merge's) goes through review again, every field
+ * unconfirmed on the Bill its document lands on (billId, expenseId), and off its draft Claim, joining none until confirmed.
+ * One not confirmed, or with no document, moves as it is. MoveAttach never takes a confirmed field (attachRefusal).
+ */
+const movedRecheck = (bill: BillState, billId: string, expenseId: string): Event[] =>
+  bill.paperlessId !== null && billConfirmed(bill) ? [{ type: "FieldsUnconfirmed", billId, expenseId, fields: [...BILL_FIELDS] }] : [];
 /** A Bill's document with the values the Bill holds now, to land elsewhere (MoveAttach, MoveBill into an entry). */
 const docOf = (bill: BillState): AttachDoc => ({ kind: bill.kind!, billNo: bill.billNo, billDate: bill.billDate, paperlessId: bill.paperlessId!, remarks: bill.remarks, ...(bill.vendor && { vendor: bill.vendor }), ...(bill.gstin && { gstin: bill.gstin }) });
 const attachedFields = (b: BillState): AttachedFields => ({
@@ -2892,6 +2902,17 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     }
     case "MoveBill":
     case "DetachBill": {
+      // A Move's Undo: the move back, then the fields that Move unconfirmed confirmed again (ConfirmFields' own rules), all
+      // or nothing; anything confirmed since, and it is no longer exactly what the Move left.
+      if (command.type === "MoveBill" && command.confirm !== undefined) {
+        const { confirm, ...back } = command;
+        const at = findBill(slice, command.billId);
+        if (at.ok && at.bill.confirmed?.length) return { ...reject("invalid_transition"), detail: "changed" };
+        const moved = decideOne(slice, back, actor, now);
+        if (!moved.ok) return moved;
+        const again = decideOne(moved.events.reduce(apply, slice), { type: "ConfirmFields", billId: command.billId, fields: confirm }, actor, now);
+        return again.ok ? ok([...moved.events, ...again.events], [...moved.jobs, ...again.jobs]) : again;
+      }
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       const { expense } = found;
@@ -2961,8 +2982,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         // Its draft Claim follows as a moved Bill's would, on the entry's Bill: the same draft in the same Fund; another
         // Fund's (made if none) past the duplicate guard on the moved Bill (C3); none into an Expense with no What for.
         const misfit = draftMisfit(target, expense.fundId);
+        const recheck = movedRecheck(bill, entry.id, target.id);
         const rejoin: Event[] | Rejected =
-          bill.claim !== "draft" || entry.claim
+          bill.claim !== "draft" || entry.claim || recheck.length
             ? []
             : misfit === null
               ? [{ type: "BillAddedToClaim", billId: entry.id, expenseId: target.id, claimId: bill.claimId! }]
@@ -2977,6 +2999,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
             { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId: target.id, over },
             { type: "BillWithdrawn", ...at, amount: bill.amount, ...repointed(slice, bill.id, entry.id) },
             landed,
+            ...recheck,
             ...carried,
             ...rejoin.map((e) => (e.type === "BillAddedToClaim" && e.billId === bill.id ? { ...e, billId: entry.id } : e)),
             ...emptied,
@@ -3000,15 +3023,17 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Into another Fund, or an Expense with no What for, the Bill comes off its draft first, as CorrectExpense takes it off;
       // into another Fund, it then goes on that Fund's draft, made if none (C3).
       const misfit = draftMisfit(target, expense.fundId);
-      const off = misfit ? offDraft(expense.id, [bill]) : [];
-      const onto = misfit === "fund" ? moveOntoDraft(slice, target.claimantId, target.fundId, target.id, [bill]) : [];
+      // Checked again, it leaves its draft and joins none (movedRecheck).
+      const recheck = movedRecheck(bill, bill.id, target.id);
+      const off = misfit || recheck.length ? offDraft(expense.id, [bill]) : [];
+      const onto = misfit === "fund" && !recheck.length ? moveOntoDraft(slice, target.claimantId, target.fundId, target.id, [bill]) : [];
       if (!Array.isArray(onto)) return onto;
       // Moved to an Expense its Check names, the Check is answered; moved anywhere else, it stays open (claims "Moved to another
       // Fund with an open Check").
       const answered: Event[] = bill.couldAlsoBe?.includes(target.id) ? [{ type: "CheckCleared", billId: bill.id, expenseId: expense.id, by: "moved" }] : [];
       // A move the Check offered teaches the payee it lands on (SPEC-people §3); any other move does not.
       const learned = answered.length ? aliasLearned(slice, target, bill) : [];
-      return ok([...restored, ...off, ...out, ...answered, moved, ...into, ...onto, ...emptied, ...learned]);
+      return ok([...restored, ...off, ...out, ...answered, moved, ...recheck, ...into, ...onto, ...emptied, ...learned]);
     }
     case "RaiseCheck": {
       // Only Intake raises a Check, as it attaches the Bill (owner C2); a Claimant, an admin or a token is forbidden, first.
