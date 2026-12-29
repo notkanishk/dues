@@ -275,6 +275,11 @@ The system SHALL let any Claimant make "my version" of a Fund's mail, form, file
 - **WHEN** a Claimant makes a draft Claim's files again after a template edit
 - **THEN** the copy is replaced by the templates of the new files; once the Claim is sent its copy never changes, until it is recalled and its files made again
 
+#### Scenario: The first-sent copy is kept through a recall
+- **WHEN** a sent Claim is recalled, its files made again after a template edit, and it is sent again
+- **THEN** its copy is the new files' templates, and the first-sent copy (the copy as it stood when the Claim was first sent) is unchanged; a Claim never sent has none
+- **AND** nothing shows the first-sent copy yet: it is stored only
+
 ### Requirement: Form and PDF generation
 The system SHALL fill the Fund's form template from the Claimant profile and the Claim lines (a no-bill line is one line with its text, amount and remark in the remarks column), and any approver names the form prints are part of the template text, not profile data, grouped by Purpose with lines of no Purpose together and first (no heading, so they never read as part of a Purpose), with the rounded total and the amount in words, SHALL render it to PDF with Gotenberg from that template, and for Makerspace the output MUST match the university's current form.
 

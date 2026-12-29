@@ -157,20 +157,39 @@ describe("Make the files", () => {
     expect(done.ok && done.state === "done" && done.lines.map(HW.plain)).toEqual(["Claim 2026/December1 is sent, waiting for money.", "Its 2 bills can't change until the money comes or you take the claim back.", "Its name is fixed from now on.", "Nothing for you to do until it comes."]);
   });
 
-  it("4.8f (owner Q9): sent, recalled and made again, the claim's copy is the new files' templates", async () => {
+  it("4.8f (owner Q9, 29 Dec): sent, recalled, made again and sent again, the copy is the new files' templates and the first-sent copy stays the first", async () => {
     const kim = await person("Kim");
     const f = await fund(kim);
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
-    const copy = async () => (await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, id)))[0]!.copy;
+    const copies = async () => (await db.select({ copy: claims.templateCopy, first: claims.firstSentCopy }).from(claims).where(eq(claims.id, id)))[0]!;
     const made = await makeFiles(deps(), kim, id);
     if (!made.ok) throw new Error(JSON.stringify(made));
+    expect((await copies()).first).toBeNull(); // made, never sent: no first-sent copy
     ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-23", formDigest: made.linesDigest }));
-    expect((await copy())?.mail).toEqual(MAIL);
+    expect((await copies()).copy?.mail).toEqual(MAIL);
+    expect((await copies()).first?.mail).toEqual(MAIL);
     ok(await books.execute(kim, { type: "RecallClaim", claimId: id }));
     ok(await books.execute(kim, { type: "EditFund", fundId: f, mail: { ...MAIL, subject: "Second try {claim_name}" } }));
-    expect((await copy())?.mail).toEqual(MAIL); // recalled, not yet made again: the copy is still the sent files'
-    expect((await makeFiles(deps(), kim, id)).ok).toBe(true);
-    expect((await copy())?.mail).toEqual({ ...MAIL, subject: "Second try {claim_name}" });
+    expect((await copies()).copy?.mail).toEqual(MAIL); // recalled, not yet made again: the copy is still the sent files'
+    const again = await makeFiles(deps(), kim, id);
+    if (!again.ok) throw new Error(JSON.stringify(again));
+    expect((await copies()).copy?.mail).toEqual({ ...MAIL, subject: "Second try {claim_name}" });
+    ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-24", formDigest: again.linesDigest }));
+    expect(await copies()).toMatchObject({ copy: { mail: { ...MAIL, subject: "Second try {claim_name}" } }, first: { mail: MAIL } });
+  });
+
+  it("first sent with no copy (no files made): a later resend never becomes the first-sent copy", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
+    const first = async () => (await db.select({ first: claims.firstSentCopy }).from(claims).where(eq(claims.id, id)))[0]!.first;
+    ok(await books.execute(kim, { type: "NameClaim", claimId: id })); // named, no files made: no copy to keep
+    ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-23" }));
+    ok(await books.execute(kim, { type: "RecallClaim", claimId: id }));
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-24", formDigest: made.linesDigest }));
+    expect(await first()).toBeNull();
   });
 
   it("a fund with no mail: no mail.txt and no mail", async () => {
