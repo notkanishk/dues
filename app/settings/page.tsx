@@ -7,6 +7,7 @@ import { Settings } from "./settings";
 import * as W from "./words";
 import "../_home/home.css";
 import "../payments/[ref]/payment.css";
+import "../claims/[id]/claim.css";
 import "./settings.css";
 
 export const dynamic = "force-dynamic";

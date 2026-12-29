@@ -4,6 +4,7 @@
 // question 3), so every row here is one the person may act on.
 import type { AnyCommand } from "@/src/books/books";
 import type { Mail } from "@/src/books/funds";
+import { DEFAULT_CLAIM_NAME } from "@/src/books/claim-names";
 import { preselect, startingMethod } from "@/src/books/purposes";
 import type { Money } from "@/src/money/money";
 import type { Books, PromptRead } from "../_home/view";
@@ -12,6 +13,7 @@ import * as W from "./words";
 
 type Ok<T> = Extract<Awaited<T>, { ok: true }>;
 export type FundRead = Ok<ReturnType<Books["funds"]>>["funds"][number];
+export type ClaimRead = Pick<Ok<ReturnType<Books["claims"]>>["claims"][number], "id" | "fundId" | "claimantId" | "name">;
 export type PurposeRead = Ok<ReturnType<Books["purposes"]>>["purposes"][number];
 export type ProfileRead = { readonly name: string; readonly fullName: string; readonly employeeCode: string; readonly designation: string; readonly timeZone: string; readonly nudgeAt: string };
 
@@ -32,6 +34,13 @@ export type FundRow = {
   /** Not an editor: the person has their own copy of the mail, and whether the team changed it since. */
   readonly mine: boolean;
   readonly teamUpdated: boolean;
+  /**
+   * The person's own newest claim of this fund, any state (name null while unnamed); null: none yet; "unchecked": the
+   * claims couldn't be read. For the preview's switch.
+   */
+  readonly lastClaim: { readonly name: string | null } | null | "unchecked";
+  /** The fund's claim-name pattern, for the sample's name. */
+  readonly namePattern: string;
 };
 export type SettingsView = {
   readonly name: string;
@@ -45,10 +54,12 @@ export type SettingsView = {
 
 const byName = <T>(key: (x: T) => string) => (a: T, b: T) => key(a).localeCompare(key(b), "en", { sensitivity: "base" });
 
-export function settingsView(raw: { readonly profile: ProfileRead; readonly claimantId: string; readonly funds: readonly FundRead[]; readonly purposes: readonly PurposeRead[]; readonly prompt: PromptRead; readonly now: Date }): SettingsView {
+export function settingsView(raw: { readonly profile: ProfileRead; readonly claimantId: string; readonly funds: readonly FundRead[]; readonly purposes: readonly PurposeRead[]; readonly prompt: PromptRead; readonly claims: readonly ClaimRead[] | null; readonly now: Date }): SettingsView {
   const { profile, prompt } = raw;
   const time = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: profile.timeZone }).format(raw.now).toLowerCase().replace(/\s/g, "\u00a0"); // "4:12 pm", never torn
   const fundName = new Map(raw.funds.map((f) => [f.id, f.name]));
+  // oldest first (UUIDv7 ids), so the last one set per fund is the newest; an admin's list holds others' too: own only
+  const lastClaim = new Map((raw.claims ?? []).filter((c) => c.claimantId === raw.claimantId).map((c) => [c.fundId, { name: c.name ?? null }]));
   return {
     name: profile.name,
     you: { fullName: profile.fullName, employeeCode: profile.employeeCode, designation: profile.designation, timeZone: profile.timeZone, time, nudgeAt: profile.nudgeAt },
@@ -72,6 +83,8 @@ export function settingsView(raw: { readonly profile: ProfileRead; readonly clai
         hint: used.whatForHint ?? "",
         mine: !f.mayEditTeam && !!f.myVersion,
         teamUpdated: !f.mayEditTeam && f.teamUpdated,
+        lastClaim: raw.claims ? (lastClaim.get(f.id) ?? null) : "unchecked",
+        namePattern: f.effective.claimNamePattern ?? DEFAULT_CLAIM_NAME,
       };
     }),
     trips: {

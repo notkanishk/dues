@@ -130,30 +130,30 @@
 .clm .sslot .fld .r { font: 400 16px/1 var(--f-t); color: var(--ink-3); margin-right: 6px; }
 .clm .sslot .err { margin-top: 6px; }
 
-/* mail and files (board 5.11), the form's paper (board 5.10, never restyled) */
-.clm .ch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; height: 48px; }
-.clm .mf > div { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 8px; align-content: start; align-items: baseline; min-height: 36px; padding: 9px 16px 8px; border-top: 1px solid var(--divider); }
-.clm .mf dt { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); }
-.clm .mf dd { font: 400 13px/1.45 var(--f-t); color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
-.clm .mf dd.m { font-family: var(--f-m); font-stretch: 87.5%; font-size: 11.2px; font-weight: 400; }
+/* mail and files (board 5.11), the form's paper (board 5.10, never restyled); the mail and the paper also in Settings' fund preview (its own wrapper only, at the old weight) */
+:is(.clm, :where(.set .pv)) .ch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; height: 48px; }
+:is(.clm, :where(.set .pv)) .mf > div { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 8px; align-content: start; align-items: baseline; min-height: 36px; padding: 9px 16px 8px; border-top: 1px solid var(--divider); }
+:is(.clm, :where(.set .pv)) .mf dt { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); }
+:is(.clm, :where(.set .pv)) .mf dd { font: 400 13px/1.45 var(--f-t); color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+:is(.clm, :where(.set .pv)) .mf dd.m { font-family: var(--f-m); font-stretch: 87.5%; font-size: 11.2px; font-weight: 400; }
 .clm .cpy { min-width: 46px; justify-content: flex-end; padding: 12px 0; margin: -12px 0; }
-.clm .mb { position: relative; border-top: 1px solid var(--divider); padding: 14px 16px 16px; font: 400 13px/1.45 var(--f-t); color: var(--ink); }
-.clm .mb p { white-space: pre-line; overflow-wrap: anywhere; }
-.clm .mb p::before { content: ""; float: right; width: 96px; height: 19px; } /* "Copy body" takes the first line only */
-.clm .mb .cb { position: absolute; top: 14px; right: 16px; line-height: 19px; }
+:is(.clm, :where(.set .pv)) .mb { position: relative; border-top: 1px solid var(--divider); padding: 14px 16px 16px; font: 400 13px/1.45 var(--f-t); color: var(--ink); }
+:is(.clm, :where(.set .pv)) .mb p { white-space: pre-line; overflow-wrap: anywhere; }
+:is(.clm, :where(.set .pv)) .mb p::before { content: ""; float: right; width: 96px; height: 19px; } /* "Copy body" takes the first line only */
+:is(.clm, :where(.set .pv)) .mb .cb { position: absolute; top: 14px; right: 16px; line-height: 19px; }
 .clm .fl { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; align-items: start; min-height: 28px; padding: 4px 16px; border-top: 1px solid var(--divider); font: 400 13px/1.45 var(--f-t); }
 .clm .fl .g { color: var(--ink-3); margin-top: 1.5px; }
 .clm .fl .nmf { overflow-wrap: anywhere; }
 .clm .fl .sz { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
 .clm .fl .tg { display: flex; align-items: center; gap: 12px; margin: 5px 0 3px; }
 .clm .fnote { padding: 10px 16px 12px; border-top: 1px solid var(--divider); }
-.clm .ftl { display: flex; align-items: baseline; justify-content: space-between; padding: 0; max-width: 368px; margin-bottom: 14px; }
-.clm .paper { width: min(100%, 368px); aspect-ratio: 344 / 486; margin: 0; background: #fff; border-radius: 2px; box-shadow: var(--shadow-paper, 0 18px 40px rgba(40, 30, 80, .14)); overflow: hidden; }
-.clm .paper img { display: block; width: 100%; height: 100%; object-fit: contain; }
-@media not (prefers-color-scheme: light) { .clm .paper { --shadow-paper: 0 22px 50px rgba(0, 0, 0, .55); filter: brightness(.92); outline: 1px solid var(--line); } }
-.clm .fopen { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 0; margin: 4px 0 -12px; }
-.clm .ftl + .fopen { margin-top: -14px; } /* no paper: "Open the form" 12 under the heading */
-.clm .fopen .tbtn { padding: 12px 0; white-space: nowrap; }
+:is(.clm, :where(.set .pv)) .ftl { display: flex; align-items: baseline; justify-content: space-between; padding: 0; max-width: 368px; margin-bottom: 14px; }
+:is(.clm, :where(.set .pv)) .paper { width: min(100%, 368px); aspect-ratio: 344 / 486; margin: 0; background: #fff; border-radius: 2px; box-shadow: var(--shadow-paper, 0 18px 40px rgba(40, 30, 80, .14)); overflow: hidden; }
+:is(.clm, :where(.set .pv)) .paper img { display: block; width: 100%; height: 100%; object-fit: contain; }
+@media not (prefers-color-scheme: light) { :is(.clm, :where(.set .pv)) .paper { --shadow-paper: 0 22px 50px rgba(0, 0, 0, .55); filter: brightness(.92); outline: 1px solid var(--line); } }
+:is(.clm, :where(.set .pv)) .fopen { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 0; margin: 4px 0 -12px; }
+:is(.clm, :where(.set .pv)) .ftl + .fopen { margin-top: -14px; } /* no paper: "Open the form" 12 under the heading */
+:is(.clm, :where(.set .pv)) .fopen .tbtn { padding: 12px 0; white-space: nowrap; }
 /* the page's one moment: the paper lands once the files are made, the plates fade in with it */
 @keyframes clm-land { from { transform: translateY(18px); opacity: 0; } }
 @keyframes clm-in { from { opacity: 0; } }

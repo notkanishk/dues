@@ -37,11 +37,13 @@ export const thereNow = (time: string) => `${time} there now`;
 export const YOUR_DETAILS = "Your details";
 export const useDevice = (zone: string) => `Use this device's: ${zone}`;
 export const ZONE_FINE = "Dues uses it to know which day is today.";
-/** The blank form fields, in row order, as words: "employee code", "full name and designation". */
-export const missing = (p: Parameters<typeof blankProfileFields>[0]) => {
-  const names = blankProfileFields(p).map((f) => PROFILE[f].toLowerCase());
+/** Form fields, in row order, as words: "employee code", "full name and designation". */
+export const fieldWords = (fields: readonly ReturnType<typeof blankProfileFields>[number][]) => {
+  const names = fields.map((f) => PROFILE[f].toLowerCase());
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
 };
+/** The blank form fields as words. */
+export const missing = (p: Parameters<typeof blankProfileFields>[0]) => fieldWords(blankProfileFields(p));
 export const DETAILS_SAVED = "Saved your details.";
 export const FORM_READY = `Your claim form has everything it needs. ${NOTHING}`;
 export const addWhenYouHave = (what: string) => `Add your ${what} when you have it.`;
@@ -123,6 +125,28 @@ export const FUND = {
   hid: (f: string) => `Hid ${f} from your payments.`,
   back: (f: string) => `${f} is back on your payments.`,
   first: (f: string) => `${f} is now first.`,
+};
+
+// ---- A fund's preview (SPEC fund preview 29 Dec §3, §4) ----
+export const PREVIEW = {
+  show: "Show",
+  edit: "Edit",
+  title: "Preview",
+  sample: "Sample",
+  useLast: "Use my last claim",
+  none: (fund: string) => `You have no claim from ${fund} yet.`,
+  bills: (name: string | null) => `The bills of ${name ?? "your next claim"}, in this mail and form.`,
+  gone: "That claim is gone, so this shows the sample again.",
+  unchecked: "Dues couldn't check your claims just now.",
+  noMail: (editor: boolean) => `No claim mail yet. Write it under ${editor ? CLAIM_MAIL : MY_MAIL}.`,
+  notVariables: (names: readonly string[]) => `${names.length === 1 ? "Not a variable" : "Not variables"}: ${names.map((x) => `{${x}}`).join(", ")}`,
+  updating: "Updating",
+  notUpdated: "Not updated",
+  making: "Making the form",
+  builtIn: "The built-in form. This fund has no form of its own yet.",
+  converter: "Dues couldn't make the form just now. Try again in a minute.",
+  profile: (fields: Parameters<typeof fieldWords>[0]) => `${NUDGE.text(fieldWords(fields))[0]} Close this and add ${fields.length > 1 ? "them" : "it"} under You.`,
+  fundGone: "Dues can't find this fund any more. Close this to see your funds.",
 };
 
 // ---- Trips and events ----

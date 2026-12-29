@@ -241,7 +241,7 @@ The system SHALL show on the Funds page the form and the mail side by side, fill
 
 #### Scenario: Use my last claim
 - **WHEN** the Claimant switches on "Use my last claim"
-- **THEN** the preview is filled from their last Claim of that Fund
+- **THEN** the preview is filled from their last Claim of that Fund, under the name "Make the files" would give it now
 
 ### Requirement: Personal versions and the snapshot
 The system SHALL let any Claimant make "my version" of a Fund's mail, form, file-name pattern or "What for?" hint, which overrides the team version only for them and can be undone with "Reset to team version"; SHALL show one line, "Team version updated. Compare", when the team version changes under a personal version, which "Keep mine" acknowledges; and SHALL keep with each filed Claim a snapshot of the template version it used, which later edits MUST NOT change. Who edits the team version is in identity-access.

@@ -14,16 +14,17 @@ const SPACED_VARIABLE = /( ?)\{([\w-]+)\}( ?)/g;
 
 /**
  * Fills every {name} from `values`; a {name} with no value refuses the whole fill, naming each once in order. A value that
- * is "" takes one space with it ("Claim {date_range} for" reads "Claim for", never with a double space).
+ * is "" takes one space with it ("Claim {date_range} for" reads "Claim for", never with a double space). The refusal
+ * carries the text filled around each unknown, left as typed, for a preview to show and mark (SPEC fund preview §2).
  */
-export function fillTemplate(template: string, values: Readonly<Record<string, string>>): Filled<{ text: string }> | Unknown {
+export function fillTemplate(template: string, values: Readonly<Record<string, string>>): Filled<{ text: string }> | (Unknown & { text: string }) {
   const unknown = new Set<string>();
   const text = template.replace(SPACED_VARIABLE, (raw, before: string, name: string, after: string) => {
     if (!Object.hasOwn(values, name)) return unknown.add(name), raw;
     const value = values[name]!;
     return value === "" ? (before && after ? " " : "") : before + value + after;
   });
-  return unknown.size ? { ok: false, unknown: [...unknown] } : { ok: true, text };
+  return unknown.size ? { ok: false, unknown: [...unknown], text } : { ok: true, text };
 }
 
 /** What the mail variables are made from: the Claim's lines as the package has them. */
@@ -76,7 +77,7 @@ function breakdown(lines: MailClaim["lines"]): string {
  * The Fund's mail filled for one Claim: subject and body from the template and nothing else; To and CC as the Fund
  * (or the Claimant's version of it) has them. Refused, naming each, if subject or body holds a variable Dues does not fill.
  */
-export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | Unknown {
+export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | (Unknown & { mail: Mail }) {
   const total = claimTotal(claim.lines.map((l) => l.amount));
   const values = {
     claimant: claim.claimant,
@@ -90,8 +91,9 @@ export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> |
   };
   const subject = fillTemplate(mail.subject, values);
   const body = fillTemplate(mail.body, values);
-  if (!subject.ok || !body.ok) return { ok: false, unknown: [...new Set([...(subject.ok ? [] : subject.unknown), ...(body.ok ? [] : body.unknown)])] };
-  return { ok: true, mail: { ...mail, subject: subject.text, body: body.text } };
+  const filled = { ...mail, subject: subject.text, body: body.text };
+  if (!subject.ok || !body.ok) return { ok: false, unknown: [...new Set([...(subject.ok ? [] : subject.unknown), ...(body.ok ? [] : body.unknown)])], mail: filled };
+  return { ok: true, mail: filled };
 }
 
 /** A named Claim's name and the month it was named in ("2026-11"), in the Claimant's zone. */
@@ -134,7 +136,7 @@ export function claimName(input: NameInput): Filled<Named> | Unknown | { readonl
   // ponytail: count + 1 of every name given this month, stepping past one taken in a month a rename moved; never reused.
   for (let n = input.others.filter((o) => o.month === month).length + 1; ; n++) {
     const filled = fillTemplate(input.pattern, { Month: monthName, n: String(n) });
-    if (!filled.ok) return filled;
+    if (!filled.ok) return { ok: false, unknown: filled.unknown };
     const name = `${at.year}/${filled.text}`;
     if (!taken.has(name)) return { ok: true, name, month };
     if (!input.pattern.includes("{n}")) return { ok: false, clash: name };

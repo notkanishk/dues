@@ -49,6 +49,46 @@
 .set .tu { margin-bottom: 8px; }
 .set .sh-also .also { margin-top: 0; padding-top: 0; border-top: 0; }
 
+/* a fund's preview (SPEC fund preview 29 Dec): the claim page's mail rows and paper (claim.css, shared under .set), bare:
+ * no plate border or fill, so the rows' hairlines alone part them; the paper keeps its shadow (Paper Stays Paper) */
+.set .pva { display: block; height: 0; } /* where the chips sit unstuck: the steady switch measures it */
+.set .pvc { position: sticky; top: -18px; z-index: 1; margin: 0 -20px; padding: 0 20px 12px; background: var(--plate-2); } /* the body's 18 top padding: stuck flush with its top */
+.set .pvc .lbl { margin-top: 14px; }
+.set .pv .ttl { padding: 0; margin: 0; font: 600 16px/1.3 var(--f-n); }
+.set .pv .tag { display: inline-flex; align-items: center; font: 400 12.5px/1.4 var(--f-t); padding: 1px 7px; border-radius: 4px; background: var(--tint); color: var(--ink); white-space: nowrap; }
+.set .pvh { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 16px; margin-top: 18px; }
+.set .pvt { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+.set .pvs { flex: 1 0 100%; } /* phone: the switch on its own line, so it never moves */
+.set .pvs label { display: flex; align-items: center; gap: 10px; min-height: 44px; font: 500 14px/1.35 var(--f-t); cursor: pointer; }
+.set .pvs input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--accent-dense); cursor: pointer; }
+.set .pvs input:disabled { opacity: .45; cursor: default; }
+.set .pvs input:disabled + span { color: var(--ink-2); cursor: default; }
+.set .pvs input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.set .pvs .fine { min-height: 18px; margin-top: -6px; } /* one line in every state */
+.set .pvm { margin-top: 16px; }
+.set .pv .ch { padding: 0; height: auto; margin-bottom: 12px; } /* as the form's head: both heads on one line, the first hairline on the paper's top */
+.set .pv :is(.mf > div, .mb) { padding-inline: 0; }
+.set .pv .mb { padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
+.set .pv .mb p::before { content: none; } /* no Copy body here */
+.set .pv .unk { text-decoration: underline dotted; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.set .pvn { padding: 12px 0; }
+.set .pvm .mk { margin-top: 8px; }
+.set .pvf { margin-top: 24px; }
+.set .pvf .ftl { margin-bottom: 12px; max-width: none; }
+.set .pvf .ftl .fine { min-height: 18px; color: var(--ink-2); }
+.set .pvf .paper { transition: opacity var(--t-fold) ease-out; }
+.set .pvf .paper.dim { opacity: .6; }
+.set .pvf .paper img { animation: set-land 160ms ease-out; } /* the one moment: each new page, once decoded */
+@keyframes set-land { from { transform: translateY(8px); opacity: .4; } }
+.set .pvf .paper.slot { display: grid; place-items: center; background: var(--slot); box-shadow: none; filter: none; outline: 0; }
+.set .pvf .paper.slot span { font: 400 12px/16px var(--f-t); color: var(--ink-2); }
+.set .pvf .paper.slot.none { background: none; border: 1px dashed var(--line-strong); }
+.set .pvb { margin-top: 12px; }
+.set .pvf .err { margin-top: 12px; align-items: flex-start; }
+.set .pvf .err .g { margin-top: 1.5px; }
+.set .pvr { min-height: 44px; margin-left: -6px; padding: 0 6px; }
+@media (forced-colors: active) { .set .pv .tag { border: 1px solid CanvasText; } }
+
 /* touch: the row's quiet buttons reach 44 */
 @media (pointer: coarse) {
   .set .row .ra .tbtn { position: relative; }
@@ -74,4 +114,16 @@
   .set .foot { grid-row: 6; }
   .set :is(.dr, .nr) { padding-inline: var(--rx); }
   .set .row .l1 { font-size: 14px; }
+
+  /* a fund's sheet with its preview: the claim page's three columns, edit | mail | form; the preview stays put while the fields scroll */
+  .set .sheet.wide { width: min(1280px, 100% - 64px); }
+  .set .wide .sh-body { display: grid; grid-template-columns: minmax(380px, 480fr) minmax(300px, 384fr) minmax(280px, 368px); grid-template-rows: auto auto auto 1fr; column-gap: 24px; align-content: start; }
+  .set .wide .sh-body > * { grid-column: 1; }
+  .set .wide .pv { grid-column: 2 / 4; grid-row: 1 / -1; align-self: start; position: sticky; top: -18px; display: grid; grid-template-columns: subgrid; align-items: start; padding-bottom: 24px; }
+  .set .wide .pvh { grid-column: 1 / -1; margin-top: 0; flex-wrap: nowrap; align-items: flex-start; }
+  .set .wide .pvs { flex: none; display: flex; flex-direction: column; align-items: flex-end; }
+  .set .wide .pvs label { min-height: 28px; flex-direction: row-reverse; }
+  .set .wide .pvs .fine { margin-top: 2px; text-align: right; }
+  .set .wide .pvf { margin-top: 16px; }
+  .set .wide .sh-foot > * { max-width: 440px; } /* Cancel and Save, and what they say, under column 1 */
 }
