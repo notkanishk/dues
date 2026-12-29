@@ -413,6 +413,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
                     onMove={(toExpenseId) => r.move && run(k, { type: "MoveAttach", billId: r.move.billId, toExpenseId }, 1)}
                     onUndoHeld={(u) => undoHeld(k, u)}
                     onGo={() => asking && run(k, asking.command, asking.answer, asking, held[k] ? undoDone(k) : undefined)}
+                    onChoose={(always) => asking?.ask && run(k, { ...asking.command, always } as HomeCommand, asking.answer, { ...asking, fingerprint: always ? asking.ask.always : asking.ask.once })}
                     onCancel={cancelAsk}
                   />
                 ))}
@@ -641,7 +642,7 @@ function NeedItem(p: {
   error: string | undefined;
   onAnswer(c: HomeCommand, i: number): void;
   onGo(): void;
-  /** Always (true) or Only this time (false), where the preview asks (a Check's answer, Q1 29 Dec). */
+  /** Always (true) or Only this time (false), where the preview asks (a Check's answer, Q1 29 Dec; Home's Move, 29 Dec evening). */
   onChoose(always: boolean): void;
   onCancel(): void;
   onUndo(u: HomeCommand): void;
@@ -689,7 +690,7 @@ function NeedItem(p: {
   );
 }
 
-function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: Asking | null; busy: boolean; error: string | undefined; onOk(): void; onUndo(): void; onMove(toExpenseId: string): void; onUndoHeld(u: HomeCommand): void; onGo(): void; onCancel(): void }) {
+function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: Asking | null; busy: boolean; error: string | undefined; onOk(): void; onUndo(): void; onMove(toExpenseId: string): void; onUndoHeld(u: HomeCommand): void; onGo(): void; onChoose(always: boolean): void; onCancel(): void }) {
   const { row } = p;
   // Move's picker: open until the engine's preview (This also happens) takes its place; a refusal keeps it open to pick again
   const [picking, setPicking] = useState(false);
@@ -732,7 +733,7 @@ function DoneItem(p: { k: string; row: DoneRow; held: Held | undefined; asking: 
             <MoveTo payRef={row.move.ref} busy={p.busy} onPick={(m) => p.onMove(m.id)} onCancel={closePicker} />
           </div>
         )}
-        {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} />}
+        {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} ask={p.asking.ask && { question: p.asking.ask.question, onAlways: () => p.onChoose(true), onOnce: () => p.onChoose(false) }} />}
         {p.error && <Err text={p.error} />}
       </div>
     </div>
