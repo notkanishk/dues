@@ -327,6 +327,8 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
       return line([E(e.expenseId), t(tense, " keeps the ", " kept the "), amountPart(e.amount), ` ${whose(e.expenseId) ?? "you"} paid, now with no bill. Add a bill, or claim it with no bill.`]);
     case "BillCancelled": return line([B(e.billId), t(tense, " is cancelled.", " was cancelled.")]); // #114
     case "BillMoved": case "BillMovedFromDuplicate": return line([B(e.billId), t(tense, " moves to ", " moved to "), E(e.toExpenseId), "."]); // #117
+    // A moved bill is checked again (owner Q6, 29 Dec); bill review's own unconfirm is its screen's (ITSELF)
+    case "FieldsUnconfirmed": return line([B(e.billId), t(tense, " goes back to To check: ", " went back to To check: "), "confirm it again before it can be claimed."]);
     case "ExpenseClosed": return line([E(e.expenseId), t(tense, " is closed.", " was closed.")]); // #118
     case "ExpenseClosedAsDuplicate": return line([E(e.expenseId), t(tense, " is closed as the same payment as ", " was closed as the same payment as "), E(e.keptExpenseId), "."]); // #118
     case "OrderRefSaved": return line([E(e.expenseId), t(tense, " gets order number ", " now has order number "), e.orderRef, "."]);

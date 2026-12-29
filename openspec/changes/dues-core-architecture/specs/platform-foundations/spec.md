@@ -96,7 +96,7 @@ The system SHALL write an audit entry (who, what, when, from-state, to-state) be
 - **THEN** the state change is not applied
 
 ### Requirement: Automatic changes are shown
-When one action of a Claimant changes other things too (a Bill leaves a draft Claim, a draft Claim is removed, money is written off, paperless-ngx tags change), the system SHALL list each of those changes in plain words before the Claimant confirms, and SHALL list what happened in the action's result, with Undo. Nothing MUST change that the list did not name. This holds on every screen and for every path into Books, so each command's result names every change it made.
+When one action of a Claimant changes other things too (a Bill leaves a draft Claim, a draft Claim is removed, money is written off, paperless-ngx tags change), the system SHALL list each of those changes in plain words before the Claimant confirms, and SHALL list what happened in the action's result, with Undo wherever one existing command puts back exactly what was there, offered only while the engine takes it and refused with words if anything changed since, and never for what reached someone else or the outside world (owner Q5, 29 Dec 2026). Nothing MUST change that the list did not name. This holds on every screen and for every path into Books, so each command's result names every change it made.
 
 #### Scenario: Listed before confirming
 - **WHEN** a Claimant is about to remove B-431, the only Bill on the Makerspace draft
@@ -112,7 +112,7 @@ When one action of a Claimant changes other things too (a Bill leaves a draft Cl
 
 #### Scenario: Named in the result
 - **WHEN** a Claimant removes the last Bill from the Makerspace draft
-- **THEN** the result says the Bill is back in Ready to file and the draft had no Bills left and is gone, with Undo
+- **THEN** the result says the Bill is back in Ready to file and the draft had no Bills left and is gone (no Undo: the claim page has none, owner 23 Dec 2026)
 - **AND** it ends "Prepare the claim again from Home.", as Take all off does (29 Dec 2026, SPEC-undo §2)
 
 #### Scenario: Nothing unnamed

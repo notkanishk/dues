@@ -148,7 +148,7 @@ A Bill with a document whose values the Claimant has confirmed in bill review, f
 _Avoid_: Verified, approved, reviewed
 
 **To check** (of a Bill):
-A Bill with a document that is not yet confirmed: some of its values still wait for the Claimant. It stays to check while held or on a Draft Claim; checking never takes it off either.
+A Bill with a document that is not yet confirmed: some of its values still wait for the Claimant. It stays to check while held or on a Draft Claim; checking never takes it off either. A confirmed Bill the Claimant moves to another payment is to check again, and off any Claim until confirmed again.
 _Avoid_: Estimated (that is about the total only), unreviewed, pending
 
 **Not on the bill**:
