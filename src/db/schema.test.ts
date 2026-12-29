@@ -576,3 +576,36 @@ describe("Migration 0055: drop landed_by_move", () => {
     }
   });
 });
+
+// Task 4.8f (owner Q9): each Claim keeps a copy of the templates its form was made with.
+describe("Migration 0056: template_copy", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0056_template_copy.sql", import.meta.url), "utf8");
+  const column = "select data_type, is_nullable from information_schema.columns where table_schema = 'public' and table_name = 'claims' and column_name = 'template_copy'";
+
+  it("adds a nullable jsonb column on a database at main's schema, keeps existing Claims, and runs again harmlessly", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      // main's schema
+      await client.query("alter table claims drop column if exists template_copy");
+      await client.query("drop trigger if exists form_templates_never_change on form_templates");
+      await client.query("drop function if exists form_templates_never_change()");
+      const before = (await client.query("select count(*)::int as n from claims")).rows[0];
+      await client.query(migration());
+      await client.query(migration());
+      expect((await client.query(column)).rows).toEqual([{ data_type: "jsonb", is_nullable: "YES" }]);
+      expect((await client.query("select count(*)::int as n from claims")).rows[0]).toEqual(before);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
+  it("refuses to change or delete a stored form file, so a copy's key always names the bytes it was made with", async () => {
+    const { rows } = await pool.query("insert into form_templates (content) values ($1) returning id", [Buffer.from(`PK fictional form ${randomUUID()}`)]);
+    const id = rows[0].id;
+    await expect(pool.query("update form_templates set content = $2 where id = $1", [id, Buffer.from(`PK another form ${randomUUID()}`)])).rejects.toMatchObject({ message: expect.stringMatching(/form files never change/) });
+    await expect(pool.query("delete from form_templates where id = $1", [id])).rejects.toMatchObject({ message: expect.stringMatching(/form files never change/) });
+    expect((await pool.query("select count(*)::int as n from form_templates where id = $1", [id])).rows[0]).toEqual({ n: 1 });
+  });
+});

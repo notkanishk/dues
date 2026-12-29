@@ -97,6 +97,10 @@ The reason an open Expense shows once nothing is expected or missing, no Refund 
 Where an Expense's money comes from and how it is claimed: a name, a mail and form template, and optionally the Claimant's own Advance. Each Fund files as its own Claim. Each Claimant orders their Funds, and the first in their order is the default Fund; Makerspace is first until they reorder.
 _Avoid_: Budget, account, pot
 
+**Template copy**:
+The mail and form templates a Claim's files were made with, kept with that Claim so a later edit to the Fund's templates, team or personal, never changes its record. Made again while the Claim is a draft; fixed once it is sent.
+_Avoid_: Snapshot, template version
+
 **Purpose**:
 An optional group inside a Fund that a Claimant puts Expenses into, such as a trip or an event. Its Expenses form one breakdown group in that Fund's Claim.
 _Avoid_: Category, project, tag

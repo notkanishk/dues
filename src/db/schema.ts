@@ -1,5 +1,6 @@
 import { isNull, type SQLWrapper, sql } from "drizzle-orm";
 import { type AutoAttach, type DifferentFor, type NewerFile, BILL_FIELDS, CLOSE_REASONS, DEFAULT_TIME_ZONE, PAID_MORE_REASON_MAX, PICK_NOTICES } from "../books/core";
+import type { TemplateCopy } from "../books/funds";
 import { type AnyPgColumn, bigint, customType, boolean, char, check, date, foreignKey, index, integer, jsonb, pgSequence, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 // Keys and References (ADR 0005). The key is a UUIDv7 from Postgres's own uuidv7(), so every
@@ -704,6 +705,11 @@ export const claims = pgTable(
     // The linesDigest of the form last attached (AttachClaimForm, design §6): SubmitClaim refuses stale_form when the
     // lines no longer give it. Null: no form attached.
     formDigest: text("form_digest"),
+    // The effective templates the form last attached was made with (owner Q9, 29 Dec 2026: "keep a copy with each claim"):
+    // mail as written, the form file by its key and the sha256 of the bytes filled (form_templates rows never change: 0056's
+    // trigger), so a later template edit or deploy changes no Claim's record. Replaced with each new form on a draft; a sent
+    // Claim's is never touched. Null: no form attached since 0056.
+    templateCopy: jsonb("template_copy").$type<TemplateCopy>(),
     currency: currency(),
     createdAt: createdAt(),
   },
