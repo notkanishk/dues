@@ -26,7 +26,7 @@ vi.mock("./actions", () => ({
     new Promise<Previewed>((resolve, reject) => previews.push({ fundId, last, answer: (a) => (a instanceof Error ? reject(a) : resolve(a)) })),
 }));
 
-const fund = (f: Partial<FundRow>): FundRow => ({ id: "f-1", name: "Makerspace", notes: "", team: true, archived: false, hidden: false, advance: null, mayEdit: false, first: true, line: "Everyone", mail: null, hint: "", mine: false, teamUpdated: false, lastClaim: null, namePattern: "{Month}{n}", ...f });
+const fund = (f: Partial<FundRow>): FundRow => ({ id: "f-1", name: "Makerspace", notes: "", team: true, archived: false, hidden: false, advance: null, mayEdit: false, first: true, line: "Everyone", mail: null, hint: "", mine: false, ownMail: false, teamUpdated: false, lastClaim: null, namePattern: "{Month}{n}", ...f });
 const view = (funds: FundRow[]): SettingsView => ({
   name: "Dexter",
   you: { fullName: "Dexter Lab", employeeCode: "DL-1", designation: "Scholar", timeZone: "Asia/Kolkata", time: "4:12\u00a0pm", nudgeAt: "09:00" },
@@ -264,6 +264,14 @@ describe("a fund's preview", () => {
     expect(pv().hidden).toBe(true);
     expect(chip("Edit").checked).toBe(true);
     expect(document.querySelector(".pe")!.textContent).toContain("That name is taken.");
+  });
+
+  it("an editor who also holds an own copy is told their claims use it, and can use the team's again", async () => {
+    wide(false);
+    await open(editor({ mine: true, ownMail: true }));
+    const box = document.querySelector<HTMLDetailsElement>("details.mail")!;
+    expect(box.textContent).toContain(W.OWN_COPY_USED);
+    expect(button(W.USE_TEAMS_AGAIN)).toBeTruthy();
   });
 
   it("a refusal of a Claim mail field opens the closed Claim mail, so it is seen", async () => {

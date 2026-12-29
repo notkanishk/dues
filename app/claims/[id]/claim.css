@@ -154,6 +154,10 @@
 :is(.clm, :where(.set .pv)) .mb p { white-space: pre-line; overflow-wrap: anywhere; }
 :is(.clm, :where(.set .pv)) .mb p::before { content: ""; float: right; width: 96px; height: 19px; } /* "Copy body" takes the first line only */
 :is(.clm, :where(.set .pv)) .mb .cb { position: absolute; top: 14px; right: 16px; line-height: 19px; }
+/* An unknown variable as typed (owner Q14): shape, not colour, so it holds in forced colours. */
+:is(.clm, :where(.set .pv)) .unk { text-decoration: underline dotted; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.clm .mb + .mk { align-items: flex-start; padding: 0 16px 14px; margin-top: -4px; }
+.clm .mb + .mk .g { margin-top: 1.5px; flex: none; }
 .clm .fl { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; align-items: start; min-height: 28px; padding: 4px 16px; border-top: 1px solid var(--divider); font: 400 13px/1.45 var(--f-t); }
 .clm .fl .g { color: var(--ink-3); margin-top: 1.5px; }
 .clm .fl .nmf { overflow-wrap: anywhere; }
@@ -219,6 +223,7 @@
   .clm :is(.ch, .mf > div, .fl) { padding-inline: 20px; }
   .clm .mb { padding: 14px 20px 16px; }
   .clm .mb .cb { right: 20px; }
+  .clm .mb + .mk { padding-inline: 20px; }
   .clm .fnote { padding-inline: 20px; }
   .clm .foot { padding: 24px 0 0; }
 }

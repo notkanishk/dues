@@ -51,7 +51,7 @@ export async function listFunds(q: Q, actor: Actor, view: "settings" | "prompt")
       hidden: setting?.hidden ?? false,
       /** The Actor's own Advance total on it, null while off; never another Claimant's. */
       advance: money(setting?.advancePaise ?? null, "INR"),
-      mayEditTeam: fund.creatorId === actor.claimantId || isAdmin(actor),
+      mayEditTeam: mayEditTeam(fund.creatorId, actor),
       claimNamePattern: fund.claimNamePattern,
       teamVersion,
       myVersion,
@@ -76,6 +76,9 @@ const byOrder = (a: Ordered, b: Ordered) => {
   const [x, y] = [rank(a), rank(b)];
   return x[0] - y[0] || x[1] - y[1] || (a.fund.id < b.fund.id ? -1 : 1);
 };
+
+/** identity-access: only an admin and the creator edit the team version; anyone else is offered "my version". */
+export const mayEditTeam = (creatorId: string | null, actor: Actor) => creatorId === actor.claimantId || isAdmin(actor);
 
 // ---- Commands (design §1 Fund family) ------------------------------------------------------------------------------
 
@@ -259,11 +262,10 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
   }
   const fund = own(slice.funds, command.fundId);
   if (!fund) return reject("not_found");
-  // identity-access: only an admin and the creator edit the team version; anyone else is offered "my version".
-  const mayEditTeam = fund.creatorId === actor.claimantId || isAdmin(actor);
+  const mayEdit = mayEditTeam(fund.creatorId, actor);
   switch (command.type) {
     case "EditFund": {
-      if (!mayEditTeam) return reject("forbidden");
+      if (!mayEdit) return reject("forbidden");
       const bad = invalidField(command, TEAM_FIELDS, slice);
       if (bad) return reject("validation", bad);
       const changes = changesOf(fund.fields, { ...command, name: command.name?.trim() }, TEAM_FIELDS);
@@ -272,13 +274,13 @@ export function decideFund(slice: FundSlice, command: FundCommand, actor: Actor)
       return ok({ type: "FundEdited", fundId: fund.id, changes, teamVersion: fund.teamVersion + (bumped ? 1 : 0) });
     }
     case "ShareFund":
-      if (!mayEditTeam) return reject("forbidden");
+      if (!mayEdit) return reject("forbidden");
       return fund.team ? reject("invalid_transition") : ok({ type: "FundShared", fundId: fund.id });
     case "ArchiveFund":
-      if (!mayEditTeam) return reject("forbidden");
+      if (!mayEdit) return reject("forbidden");
       return fund.archived ? reject("invalid_transition") : ok({ type: "FundArchived", fundId: fund.id });
     case "UnarchiveFund":
-      if (!mayEditTeam) return reject("forbidden");
+      if (!mayEdit) return reject("forbidden");
       return fund.archived ? ok({ type: "FundUnarchived", fundId: fund.id }) : reject("invalid_transition");
     case "SetPersonalVersion": {
       if (!fund.team) return reject("invalid_transition"); // a private Fund has one version, its creator's
@@ -477,10 +479,15 @@ export async function writeFund(tx: Tx, event: FundEvent, at: Date, command: Fun
  * claim-name templates. Notes are not selected, so no Claim, mail or form built from this can carry them.
  */
 export type FundTemplates = Pick<TeamFields, "mail" | "formTemplate" | "fileNamePattern" | "claimNamePattern">;
-export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<FundTemplates | null> {
+/** Whose the mail is: the Claimant's own copy, or the team's; and whether the Actor may edit the Fund (where a fix is made). */
+export type MailFrom = { readonly mine: boolean; readonly mayEdit: boolean };
+/** A person's own copy holds a mail, so their claims use it, not the team's: the one rule (claim page, Settings). */
+export const holdsOwnMail = (copy: { readonly mail?: unknown } | null | undefined): boolean => copy?.mail != null;
+export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly templates: FundTemplates; readonly mailFrom: MailFrom } | null> {
   if (!isUuid(fundId) || !isUuid(claimantId)) return null; // either id malformed: not found, never a database error
   const [row] = await q
     .select({
+      creatorId: funds.creatorId,
       team: { mail: funds.mail, formTemplate: funds.formTemplate, fileNamePattern: funds.fileNamePattern, claimNamePattern: funds.claimNamePattern },
       // A not-null column first: Drizzle nulls a left-joined object when its first column is null, which dropped a version with no mail.
       mine: { basedOn: fundVersions.basedOn, mail: fundVersions.mail, formTemplate: fundVersions.formTemplate, fileNamePattern: fundVersions.fileNamePattern },
@@ -489,11 +496,15 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId
     .leftJoin(fundVersions, and(eq(fundVersions.fundId, funds.id), eq(fundVersions.claimantId, claimantId)))
     .where(and(eq(funds.id, fundId), reachable(actor)));
   if (!row) return null;
+  const mine = holdsOwnMail(row.mine);
   return {
-    mail: (row.mine?.mail ?? row.team.mail) as Mail | null,
-    formTemplate: row.mine?.formTemplate ?? row.team.formTemplate,
-    fileNamePattern: row.mine?.fileNamePattern ?? row.team.fileNamePattern,
-    claimNamePattern: row.team.claimNamePattern,
+    templates: {
+      mail: (mine ? row.mine!.mail : row.team.mail) as Mail | null,
+      formTemplate: row.mine?.formTemplate ?? row.team.formTemplate,
+      fileNamePattern: row.mine?.fileNamePattern ?? row.team.fileNamePattern,
+      claimNamePattern: row.team.claimNamePattern,
+    },
+    mailFrom: { mine, mayEdit: mayEditTeam(row.creatorId, actor) },
   };
 }
 
@@ -507,12 +518,12 @@ export type TemplateCopy = Omit<FundTemplates, "formTemplate"> & { readonly form
  * The Actor's effective templates for a Claim of this Fund and the form file they name, read together so the form filled and
  * the key a copy records are one read; template null when none is set.
  */
-export async function formTemplateOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly templates: FundTemplates; readonly template: Uint8Array | null } | null> {
-  const templates = await templatesOf(q, actor, fundId, claimantId);
-  if (!templates) return null;
-  if (!templates.formTemplate) return { templates, template: null };
-  const [row] = await q.select({ content: formTemplates.content }).from(formTemplates).where(eq(formTemplates.id, templates.formTemplate));
-  return { templates, template: row!.content };
+export async function formTemplateOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly templates: FundTemplates; readonly mailFrom: MailFrom; readonly template: Uint8Array | null } | null> {
+  const read = await templatesOf(q, actor, fundId, claimantId);
+  if (!read) return null;
+  if (!read.templates.formTemplate) return { ...read, template: null };
+  const [row] = await q.select({ content: formTemplates.content }).from(formTemplates).where(eq(formTemplates.id, read.templates.formTemplate));
+  return { ...read, template: row!.content };
 }
 
 // ---- The Advance, read (expense-tracking "Advance balance", "Home lists and the Advance block") --------------------

@@ -173,6 +173,8 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
     /** The templates this package was made with, the form by the bytes filled: attached with the form as the Claim's copy (owner Q9). */
     templates: copy,
     package: pkg,
+    /** Whose the mail is and whether the builder may edit the Fund: where an unknown variable in it is fixed. */
+    mailFrom: form.mailFrom,
     docx: rendered.docx,
     formPdf: rendered.pdf,
     /** The Bill files the mail carries: shrunk copies where sizing shrank them, originals otherwise. */

@@ -75,7 +75,7 @@ function breakdown(lines: MailClaim["lines"]): string {
 
 /**
  * The Fund's mail filled for one Claim: subject and body from the template and nothing else; To and CC as the Fund
- * (or the Claimant's version of it) has them. Refused, naming each, if subject or body holds a variable Dues does not fill.
+ * (or the Claimant's version of it) has them. Not ok, naming each, if subject or body holds a variable Dues does not fill; its mail then keeps each as typed.
  */
 export function fillMail(mail: Mail, claim: MailClaim): Filled<{ mail: Mail }> | (Unknown & { mail: Mail }) {
   const total = claimTotal(claim.lines.map((l) => l.amount));
@@ -202,12 +202,17 @@ export type ClaimPackage = {
   readonly groups: readonly FormGroup[];
   readonly total: Money;
   readonly totalInWords: string;
+  /** The mail filled, each unknown variable left as typed (owner Q14). */
   readonly mail: Mail | null;
+  /** The mail's unknown variables, for the claim page to mark; none when it has none or there is no mail. */
+  readonly unknownInMail: readonly string[];
   /** Edited file names that making them safe changed, for the filing review to show (platform-foundations "Automatic changes are shown"). */
   readonly renamed: readonly Renamed[];
 };
-/** design §6 `template_invalid`: the file-name pattern or the mail names a variable Dues does not fill. */
+/** design §6 `template_invalid`: the Fund's Word form can't be filled (a tag Dues does not fill, or a broken file). */
 export type TemplateInvalid = { readonly ok: false; readonly code: "template_invalid"; readonly unknown: readonly string[] };
+/** design §6 `file_name_pattern_invalid`: the Fund's file-name pattern names a variable Dues does not fill. */
+export type FileNamePatternInvalid = { readonly ok: false; readonly code: "file_name_pattern_invalid"; readonly unknown: readonly string[] };
 /** design §6 `missing_profile_field`: a profile field the form prints is blank; the Claimant fills it in. */
 export type MissingProfileField = { readonly ok: false; readonly code: "missing_profile_field"; readonly fields: readonly (keyof ClaimantProfile)[] };
 /** design §6 `file_name_clash`: two names edited at the filing review are one file name (case and Unicode form ignored); the Claimant fixes one there. */
@@ -358,19 +363,19 @@ export const claimFileNames = (claimName: string, lines: readonly ClaimLine[], p
  * The package's data, built from a Claim, the Claimant's effective templates and profile (design §6 `build`, without the
  * PDF): the profile for the form; the lines grouped by Purpose for the form and the mail breakdown, each with its file
  * name (none for a No bill); the total rounded up and in words; the filled mail (null when the Fund has none); the edited
- * file names that making them safe changed. Refused, naming each, when the file-name pattern or the mail names a variable
- * Dues does not fill, when a profile field the form prints is blank, or when two edited file names are the same. Stores nothing.
+ * file names that making them safe changed. A mail variable Dues does not fill is left as typed and listed (owner Q14).
+ * Refused, naming each, when the file-name pattern names a variable Dues does not fill, when a profile field the form prints is blank, or when two edited file names are the same. Stores nothing.
  */
 export function build(
   claim: PackageClaim,
   templates: Pick<FundTemplates, "mail" | "fileNamePattern">,
   profile: ClaimantProfile,
-): ClaimPackage | TemplateInvalid | MissingProfileField | FileNameClash {
+): ClaimPackage | FileNamePatternInvalid | MissingProfileField | FileNameClash {
   const pattern = templates.fileNamePattern ?? DEFAULT_FILE_NAME;
-  const unknownFile = [...pattern.matchAll(VARIABLE)].map((m) => m[1]).filter((v) => !FILE_VARIABLES.includes(v));
+  const unknown = [...new Set([...pattern.matchAll(VARIABLE)].map((m) => m[1]).filter((v) => !FILE_VARIABLES.includes(v)))];
+  if (unknown.length) return { ok: false, code: "file_name_pattern_invalid", unknown };
+  // An unknown mail variable prints as typed and is marked at filing, never refused (owner Q14).
   const mail = templates.mail && fillMail(templates.mail, { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines });
-  const unknown = [...new Set([...unknownFile, ...(mail && !mail.ok ? mail.unknown : [])])];
-  if (unknown.length) return { ok: false, code: "template_invalid", unknown };
   const blank = blankProfileFields(profile);
   if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
   const form = formName(claim.claimName);
@@ -385,5 +390,5 @@ export function build(
   });
   const groups = byPurpose(formLines).map(([purpose, same]) => ({ purpose, lines: same.map((f) => f.line) }));
   const total = claimTotal(claim.lines.map((l) => l.amount));
-  return { ok: true, profile, form, groups, total, totalInWords: amountInWords(total), mail: mail && mail.ok ? mail.mail : null, renamed: files.renamed };
+  return { ok: true, profile, form, groups, total, totalInWords: amountInWords(total), mail: mail ? mail.mail : null, unknownInMail: mail && !mail.ok ? mail.unknown : [], renamed: files.renamed };
 }

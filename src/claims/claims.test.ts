@@ -299,10 +299,10 @@ describe("Claim package build", () => {
       ]);
     });
 
-    it("A file-name pattern naming a variable Dues does not fill refuses the build and names it", () => {
+    it("A file-name pattern naming a variable Dues does not fill refuses the build as the file names' fault, and names it", () => {
       expect(build({ claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop}" }, PROFILE)).toEqual({
         ok: false,
-        code: "template_invalid",
+        code: "file_name_pattern_invalid",
         unknown: ["shop"],
       });
     });
@@ -310,7 +310,7 @@ describe("Claim package build", () => {
     it("A hyphenated variable such as {shop-name} is refused as unknown, never left in a name", () => {
       expect(build({ claimName: "2026/November1", lines: [line()] }, { mail: null, fileNamePattern: "{what} {shop-name}" }, PROFILE)).toEqual({
         ok: false,
-        code: "template_invalid",
+        code: "file_name_pattern_invalid",
         unknown: ["shop-name"],
       });
     });
@@ -576,9 +576,22 @@ describe("Claim package build", () => {
       });
     });
 
-    it("A Fund with no mail builds with no mail; one whose mail names an unknown variable refuses the build, naming it", () => {
-      expect(built([line()])).toMatchObject({ ok: true, mail: null });
-      expect(built([line()], { to: [], cc: [], subject: "{approver}", body: "" })).toEqual({ ok: false, code: "template_invalid", unknown: ["approver"] });
+    it("A Fund with no mail builds with no mail and nothing unknown", () => {
+      expect(built([line()])).toMatchObject({ ok: true, mail: null, unknownInMail: [] });
+    });
+
+    it("Q14: an unknown mail variable never refuses: the mail prints it as typed, the rest filled, and lists it once for marking", () => {
+      const mail: Mail = { to: ["accounts@example.test"], cc: [], subject: "Claim {claim_name} from {claimnt}", body: "Dear sir, {claimnt} asks {total}." };
+      expect(built([line({ amount: rs("410.40") })], mail)).toMatchObject({
+        ok: true,
+        mail: { to: ["accounts@example.test"], cc: [], subject: "Claim 2026/November1 from {claimnt}", body: "Dear sir, {claimnt} asks ₹411.00." },
+        unknownInMail: ["claimnt"],
+      });
+    });
+
+    it("Q14: an unknown file-name variable still refuses, even beside an unknown mail variable, naming only the file names'", () => {
+      const mail: Mail = { to: [], cc: [], subject: "{claimnt}", body: "" };
+      expect(build({ claimName: "2026/November1", lines: [line()] }, { mail, fileNamePattern: "{whatt}" }, PROFILE)).toEqual({ ok: false, code: "file_name_pattern_invalid", unknown: ["whatt"] });
     });
 
     it("Mail from the Claim's lines: {date_range}, {purpose} and {breakdown} filled from the same lines as the form", () => {

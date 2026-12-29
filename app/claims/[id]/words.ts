@@ -2,6 +2,8 @@
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
 import { ago, amountPart, type Line, refPart } from "../../_home/words";
+import type { MailFrom } from "@/src/books/funds";
+import { CLAIM_MAIL, USE_TEAMS_AGAIN, YOUR_COPY } from "../../settings/words";
 
 const n = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -153,6 +155,18 @@ export const NOT_SAVED = "No files were saved. Try again.";
 // ---- Mail, form, files ----
 export const MAIL = { title: "Mail", fine: "For your own mail", to: "To", cc: "CC", subject: "Subject", copy: "Copy", copied: "Copied", body: "Copy body" };
 export const copyName = (what: string) => `Copy ${what}`;
+/** The mark under a mail with a variable Dues does not fill (owner Q14), the claim page's and the Fund sheet's. */
+export const notVariables = (names: readonly string[]) => `${names.length === 1 ? "Not a variable" : "Not variables"}: ${names.map((x) => `{${x}}`).join(", ")}`;
+/** The claim page's: where the unknown variables are fixed, by Settings' own section names: the person's copy, the fund's mail, or an admin (review P1). */
+/** Who can fix a fund's mail, file names or claim name: its editors (settings words `forbidden`). The form file is an admin's only. */
+const askFix = (fund: string, what: string) => `Ask the person who added the ${fund} fund, or an admin, to fix its ${what}.`;
+export const fixMailIn = (fund: string, count: number, from: MailFrom) => {
+  const mail = `the ${fund} fund's ${CLAIM_MAIL.toLowerCase()}`;
+  if (!from.mine && !from.mayEdit) return askFix(fund, CLAIM_MAIL.toLowerCase());
+  // an editor edits the team's mail in Settings, never their own copy: the way out is the team's again
+  if (from.mine && from.mayEdit) return `Your claims use your own copy of ${mail}. In Settings, under ${CLAIM_MAIL}, choose ${USE_TEAMS_AGAIN}.`;
+  return `Fix ${count === 1 ? "it" : "them"} in Settings, in ${from.mine ? `${YOUR_COPY.toLowerCase()} ` : ""}${mail}.`;
+};
 export const COPY_WHAT = { to: "To", cc: "CC", subject: "the subject", body: "the body" };
 export const FORM = { title: "Form", open: "Open the form", page: "The filled form, page 1" };
 export const formRounded = (total: Money): Line => ["Rounded up to ", amountPart(total)];
@@ -202,7 +216,9 @@ export const REFUSED = {
   failed: "That didn't go through. Nothing changed. Try again.",
   profile: (fields: readonly ProfileField[]) => `Dues couldn't fill the form: your ${list(fields.map((f) => FIELD[f]))} ${fields.length === 1 ? "is" : "are"} missing. Add ${fields.length === 1 ? "it" : "them"} under Your details, then make the files.`,
   template: (fund: string) => `The ${fund} form can't be filled as it is. Ask an admin to fix the fund's form.`,
-  namePattern: (fund: string) => `The ${fund} claim name can't be made as it is. Ask an admin to fix the fund's claim name.`,
+  fileNames: (fund: string, unknown: readonly string[]) =>
+    `The ${fund} fund's file names use ${list(unknown.map((x) => `{${x}}`))}, which Dues doesn't fill. ${askFix(fund, "file names")}`,
+  namePattern: (fund: string) => `The ${fund} claim name can't be made as it is. ${askFix(fund, "claim name")}`,
   converter: "Dues couldn't turn the form into a PDF just now. Nothing changed. Try again in a minute.",
   paperless: "Dues couldn't fetch the bill files just now. Nothing changed. Try again in a minute.",
   missing: (ref: string) => `The file for bill ${ref} is missing. Add it again from that payment, or take ${ref} off this claim.`,

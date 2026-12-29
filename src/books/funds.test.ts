@@ -249,6 +249,21 @@ describe("Personal versions", () => {
     }
   });
 
+  it("the claim's mail says whose it is: the Claimant's own copy, or the team's, and whether this Claimant may edit the fund", async () => {
+    const [mickey, dexter, courage, minnie] = [claimant(), claimant(), claimant(), admin()];
+    const fundId = await sharedBy(mickey);
+    ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, mail: mail("dexter@lab.example.org") }));
+    ok(await books.execute(courage, { type: "SetPersonalVersion", fundId, formTemplate: forms.dexter })); // a copy with no mail of its own
+    const from = async (actor: Actor) => {
+      const read = await books.formTemplateFile(actor, fundId);
+      return read.ok && read.mailFrom;
+    };
+    expect(await from(dexter)).toEqual({ mine: true, mayEdit: false });
+    expect(await from(mickey)).toEqual({ mine: false, mayEdit: true });
+    expect(await from(minnie)).toEqual({ mine: false, mayEdit: true });
+    expect(await from(courage)).toEqual({ mine: false, mayEdit: false });
+  });
+
   it("an empty version is no version: setting no field, or every field back to the team's, leaves the Claimant on the team version", async () => {
     const [mickey, dexter] = [claimant(), claimant()];
     const fundId = await sharedBy(mickey);
