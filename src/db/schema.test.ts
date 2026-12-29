@@ -611,8 +611,8 @@ describe("Migration 0056: template_copy", () => {
 });
 
 // Task 4.8f (owner, 29 Dec 2026): each Claim also keeps the template copy it was first sent with.
-describe("Migration 0057: first_sent_copy", () => {
-  const migration = () => readFileSync(new URL("../../drizzle/0057_first_sent_copy.sql", import.meta.url), "utf8");
+describe("Migration 0058: first_sent_copy", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0058_first_sent_copy.sql", import.meta.url), "utf8");
   const column = "select data_type, is_nullable from information_schema.columns where table_schema = 'public' and table_name = 'claims' and column_name = 'first_sent_copy'";
 
   it("adds a nullable jsonb column on a database at main's schema, keeps existing Claims, and runs again harmlessly", async () => {
