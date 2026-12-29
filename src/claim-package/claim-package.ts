@@ -3,7 +3,7 @@
 // the Paperless port and fills through src/claims' pure parts; it lives outside src/claims because it reaches Postgres and
 // Paperless (src/claims stays pure: claims.test.ts "No send path"). Nothing here sends mail; nothing calls it yet.
 import type { createBooks } from "@/src/books/books";
-import { type Actor, described } from "@/src/books/core";
+import { type Actor, claimLine } from "@/src/books/core";
 import { sha256Of, type TemplateCopy } from "@/src/books/funds";
 import { DEFAULT_CLAIM_NAME } from "@/src/books/claim-names";
 import { build, type ClaimLine, type ClaimantProfile, type MailClaim, type PackageClaim } from "@/src/claims/claims";
@@ -103,27 +103,7 @@ export async function nameNow(books: PackageDeps["books"], actor: Actor, claim: 
 
 /** The form's lines of a Claim as claimForPackage reads it: what a build is made from (the claim page's names too). */
 export function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
-  return claim.lines.map((l): ClaimLine => {
-    // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
-    if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
-    const what = [l.description, l.whatFor].find(described);
-    if (!what) throw new Error(`Bill ${l.billId} is on a Claim without a What for`);
-    return {
-      billId: l.billId,
-      kind: l.kind,
-      what,
-      amount: l.amount,
-      remark: l.remark,
-      billNo: l.billNo,
-      billDate: l.billDate,
-      paidOn: l.paidOn,
-      purpose: l.purposeId ? (purposeName.get(l.purposeId) ?? null) : null,
-      vendor: l.vendor,
-      // {person}: the colleague a Payback paid (FUNCTIONAL §2 Person); no Orderer is stored yet.
-      person: l.payback ? l.payee : null,
-      fileName: l.fileName,
-    };
-  });
+  return claim.lines.map((l) => claimLine(l, l.purposeId ? (purposeName.get(l.purposeId) ?? null) : null));
 }
 
 type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];

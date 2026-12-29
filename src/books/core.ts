@@ -3742,13 +3742,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const to = new Map(command.names.map((n) => [n.billId, n.name]));
       // The build's rule on the Claim's lines after it. The Fund's pattern only names files no one named, which take a
       // number rather than clash, so the default stands in for it here.
-      const lines = view.lines.map(({ billId, expenseId, amount, remark }): ClaimLine => {
+      const lines = view.lines.map(({ billId, expenseId, amount, remark }) => {
         const e = slice.expenses[expenseId]!;
         const b = billOf.get(billId)!;
-        return {
-          billId, kind: b.kind ?? "invoice", what: [b.description, e.whatFor].find(described) ?? "", amount, remark, billNo: b.billNo, billDate: b.billDate, paidOn: e.paidOn,
-          purpose: e.purposeName ?? null, vendor: b.vendor ?? e.vendor ?? null, person: e.payback ? (e.payee ?? null) : null, fileName: to.has(billId) ? to.get(billId)! : (b.fileName ?? null),
-        };
+        const facts = { ...b, billId, amount, remark, whatFor: e.whatFor, paidOn: e.paidOn, vendor: b.vendor ?? e.vendor ?? null, payee: e.payee, payback: e.payback === true };
+        return claimLine({ ...facts, fileName: to.has(billId) ? to.get(billId)! : (b.fileName ?? null) }, e.purposeName ?? null);
       });
       const files = claimFileNames(slice.claimNameNow ?? claim.name ?? "", lines, null);
       if (!files.ok) return { ok: false, reason: "validation", field: "fileName", detail: "file_name_clash", billIds: files.lines };
@@ -4031,6 +4029,35 @@ export function claimView(slice: Slice, claimId: string) {
   lines.sort((a, b) => (a.billId < b.billId ? -1 : a.billId > b.billId ? 1 : 0)); // Bill keys are UUIDv7: in the order made
   const amounts = lines.map((l) => l.amount);
   return { lines, sum: sum(amounts), total: claimTotal(amounts) };
+}
+
+/** A Claim line's facts as claimForPackage reads them, which the engine reads the same from its Bill and Payment. */
+export type LineFacts = {
+  readonly billId: string;
+  readonly kind?: BillState["kind"] | null;
+  readonly description?: string | null;
+  readonly whatFor?: string | null;
+  readonly amount: Money;
+  readonly remark: string | null;
+  readonly billNo: string | null;
+  readonly billDate: string | null;
+  readonly paidOn: string | null;
+  readonly vendor: string | null;
+  readonly payee?: string | null;
+  readonly payback: boolean;
+  readonly fileName?: string | null;
+};
+/**
+ * The one rule from a Claim line's facts to the line the form prints and its file is named from (ClaimLine): the package
+ * build (packageLines) and NameBillFiles' clash check both read it. purpose: the Purpose's name, null for none.
+ */
+export function claimLine(l: LineFacts, purpose: string | null): ClaimLine {
+  // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
+  if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
+  const what = [l.description, l.whatFor].find(described);
+  if (!what) throw new Error(`Bill ${l.billId} is on a Claim without a What for`);
+  // {person}: the colleague a Payback paid (FUNCTIONAL §2 Person); no Orderer is stored yet.
+  return { billId: l.billId, kind: l.kind, what, amount: l.amount, remark: l.remark, billNo: l.billNo, billDate: l.billDate, paidOn: l.paidOn, purpose, vendor: l.vendor, person: l.payback ? (l.payee ?? null) : null, fileName: l.fileName ?? null };
 }
 
 /**

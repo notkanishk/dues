@@ -245,7 +245,8 @@ export async function renameFiles(books: Books, actor: Actor, claimId: string, r
   const own: Actor = { ...actor, roles: actor.roles.filter((r) => r !== "admin") };
   const { names: sent, digest, key } = parsed.data;
   const r = await books.execute(own, { type: "NameBillFiles", claimId, linesDigest: digest, names: sent }, { idempotencyKey: key });
-  if (!r.ok && r.reason === "stale_form") return { ok: false, said: W.NAMES.changed };
+  // idempotency_conflict: this key went with other lines (the claim changed and the page read it again in between)
+  if (!r.ok && (r.reason === "stale_form" || r.reason === "idempotency_conflict")) return { ok: false, said: W.NAMES.changed };
   if (!r.ok && r.detail !== "file_name_clash") return { ok: false };
   const [read, purposes] = await Promise.all([books.claimForPackage(own, claimId), books.purposes(own)]);
   if (!read.ok || !purposes.ok) return { ok: false };

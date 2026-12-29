@@ -678,6 +678,11 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
           onClose={(lines) => {
             setSheet(null);
             if (!lines) return;
+            if (!lines.length) {
+              // Books held these names already: nothing changed, so the files in hand stay
+              setToast({ t: Date.now(), lines: [[W.NAMES.already]] });
+              return say(W.NAMES.already);
+            }
             // the files in hand no longer carry these names; said here, once (the read that follows finds none in hand)
             const all = [...lines, [outOfDate("names") ? W.NAMES.outOfDate : `${W.NEXT.make}.`]];
             setToast({ t: Date.now(), lines: all });
@@ -1126,7 +1131,8 @@ function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: {
   const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ text: string; bad: readonly string[] } | null>(null);
-  // one key per save, reused until it succeeds (as run's): a lost answer retried saves once
+  // one key per save of these names on these lines (digest), reused until it succeeds: a lost answer retried saves once,
+  // and a retry after the page read again goes under a fresh key
   const pending = useRef<{ action: string; k: string } | null>(null);
   const sheet = useSheet(opener, () => onClose(null));
   const lineOf = new Map(names.lines.map((l) => [l.billId, l]));
@@ -1156,7 +1162,7 @@ function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: {
     setBusy(true);
     setErr(null);
     try {
-      const action = JSON.stringify(changes);
+      const action = JSON.stringify([changes, digest]);
       if (pending.current?.action !== action) pending.current = { action, k: key() };
       const r = await rename(claimId, changes, digest, pending.current.k);
       setBusy(false);

@@ -33,12 +33,13 @@ vi.mock("./actions", () => ({
   rename: async (_id: string, names: unknown, digest: string, key: string) => {
     renames.push({ names, digest });
     keys.push(key);
+    if (renamed instanceof Error) throw renamed;
     return renamed;
   },
 }));
 const renames: { names: unknown; digest: string }[] = [];
 const keys: string[] = [];
-let renamed: RenameResult = { ok: true, lines: [] };
+let renamed: RenameResult | Error = { ok: true, lines: [] };
 
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
 const row = (i: number, more: Partial<Row> = {}): Row => ({
@@ -703,5 +704,31 @@ describe("File names", () => {
     expect(keys[2]).not.toBe(keys[0]);
     const sent = await mount({ ...named(), status: "sent", names: null, sent: { on: "20 Dec", days: 3, day: "2026-12-20" } });
     expect(button(sent, W.NAMES.open)).toBeUndefined();
+  });
+
+  it("a lost answer, then the page reads again: the retry goes with the new digest under a new key", async () => {
+    keys.length = 0;
+    renamed = new Error("lost");
+    const host = await mount(named());
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    await reread({ ...named(), linesDigest: "d2" });
+    renamed = { ok: true, lines: [W.NAMES.named("E-1", "Club Kit")] };
+    await save(host);
+    expect(renames.map((r) => r.digest)).toEqual(["d1", "d2"]);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("names Books already holds: said in the past with no step, and the files in hand stay", async () => {
+    renamed = { ok: true, lines: [] };
+    const host = await mount(named());
+    await makeFiles(host);
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toBe("These names were already saved. Nothing for you to do.");
+    expect(live(host)).toContain("These names were already saved. Nothing for you to do.");
+    expect(host.querySelector("#files-h")).not.toBeNull();
   });
 });

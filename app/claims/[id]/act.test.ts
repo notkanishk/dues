@@ -696,6 +696,21 @@ describe("File names", () => {
     expect(await stored(b.billId)).toBeNull();
   });
 
+  it("refused after another tab renamed a file: the words say the claim changed, never only its bills; a retry under the same key after the page read again says the same; names already stored say so", async () => {
+    const changed = "This claim changed since this page was read. Nothing was saved. Close this and open File names again.";
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
+    const id = await draft(mickey, a.billId, b.billId);
+    const d1 = (await read(mickey, id))!.linesDigest!;
+    const key = randomUUID();
+    expect((await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], d1, key)).ok).toBe(true); // the answer lost
+    expect(await rename(mickey, id, [{ billId: b.billId, name: "Wire" }], d1)).toEqual({ ok: false, said: changed });
+    const d2 = (await read(mickey, id))!.linesDigest!;
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], d2, key)).toEqual({ ok: false, said: changed });
+    // the same names again, now stored: nothing changes, said by the sheet (no lines)
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], d2)).toEqual({ ok: true, lines: [] });
+  });
+
   it("own only: another's claim, an admin's too, a bill off this claim, a No bill and a malformed list are refused, saving nothing", async () => {
     const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
     const [a, loose] = [await billed(mickey), await billed(mickey, 5_000, "Glue")];

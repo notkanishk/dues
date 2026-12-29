@@ -266,12 +266,14 @@ export const NAMES = {
   clash: (refs: readonly string[], name: string, where = "") =>
     refs.length === 2 ? `${refs[0]} and ${refs[1]} would both be named ${name}. Change one of them${where}.` : `${list(refs)} would all be named ${name}. Change all but one${where}.`,
   reserved: (ref: string, name: string, where = "") => `${ref}'s file can't be named ${name}: the form or mail.txt has that name. Change it${where}.`,
-  changed: "The bills changed since this page was read. Nothing was saved. Close this and open File names again.",
+  changed: "This claim changed since this page was read. Nothing was saved. Close this and open File names again.",
   // The result (past): each name changed, then any other file numbered because of it.
   named: (ref: string, name: string): Line => [refPart(ref), "'s file is now named ", refPart(name), "."],
   namedSafe: (ref: string, name: string, typed: string): Line => [refPart(ref), "'s file is now named ", refPart(name), ". You typed ", refPart(typed), "."],
   usualAgain: (ref: string, name: string): Line => [refPart(ref), "'s file has its usual name again, ", refPart(name), "."],
   outOfDate: "The files made before are out of date. Make the files again.",
+  /** A save Books found nothing to change in: every name already stored (a retry of a save that landed, or another tab's). */
+  already: "These names were already saved. Nothing for you to do.",
   /** The Files list: a file whose name its Claimant gave, and what they typed when Dues changed it. */
   renamed: "renamed",
   typedAs: "typed as",
