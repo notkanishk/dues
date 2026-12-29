@@ -30,12 +30,14 @@ vi.mock("./actions", () => ({
   },
   make: async () => built,
   details: async () => ({ ok: true }),
-  rename: async (_id: string, names: unknown, digest: string) => {
+  rename: async (_id: string, names: unknown, digest: string, key: string) => {
     renames.push({ names, digest });
+    keys.push(key);
     return renamed;
   },
 }));
 const renames: { names: unknown; digest: string }[] = [];
+const keys: string[] = [];
 let renamed: RenameResult = { ok: true, lines: [] };
 
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
@@ -643,6 +645,17 @@ describe("File names", () => {
     expect(host.ownerDocument.querySelector("dialog.sheet [aria-live]")!.textContent).toContain("would both be named Club Kit");
   });
 
+  it("names stored that already clash: an untouched field shows its usual name, and emptying it names that name", async () => {
+    const lines = [line("b-1", "Solder", "Club Kit"), line("b-2", "Rivets", "club kit"), line("b-3", "Wire")];
+    const host = await mount({ ...named(lines), ...view([row(1, { whatFor: "Solder" }), row(2, { whatFor: "Rivets" }), row(3, { whatFor: "Wire" })]), names: { claimName: "2026/December1", pattern: null, lines } });
+    await open(host);
+    expect([1, 2, 3].map((i) => field(host, `b-${i}`).value)).toEqual(["Club Kit", "club kit", "Wire Invoice"]);
+    await type(field(host, "b-3"), "");
+    expect(under(host, "b-3")).toBe("Left empty, it gets the usual name, Wire Invoice.");
+    await type(field(host, "b-1"), "");
+    expect(under(host, "b-1")).toBe("Left empty, it gets the usual name, Solder Invoice.");
+  });
+
   it("with files in hand: listed before Save; after it the files go, step 1 says a file name changed, said once", async () => {
     renamed = { ok: true, lines: [W.NAMES.named("E-1", "Club Kit")] };
     const host = await mount(named());
@@ -673,13 +686,21 @@ describe("File names", () => {
     expect(rows).toEqual(["Solder flux.pdf" + W.NAMES.renamed + W.NAMES.typedAs + " Solder: flux", "Club Kit.pdf" + W.NAMES.renamed]);
   });
 
-  it("a refused save stays open with the words under the fields; nowhere on a sent claim", async () => {
+  it("a refused save stays open with the words under the fields; saved again, the same names go with the same key, other names with a new one; nowhere on a sent claim", async () => {
     renamed = { ok: false, said: W.NAMES.changed };
+    keys.length = 0;
     const host = await mount(named());
     await open(host);
     await type(field(host, "b-1"), "Club Kit");
     await save(host);
     expect(host.ownerDocument.querySelector("dialog.sheet")!.textContent).toContain(W.NAMES.changed);
+    await save(host);
+    await type(field(host, "b-1"), "Club Kits");
+    await save(host);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
     const sent = await mount({ ...named(), status: "sent", names: null, sent: { on: "20 Dec", days: 3, day: "2026-12-20" } });
     expect(button(sent, W.NAMES.open)).toBeUndefined();
   });

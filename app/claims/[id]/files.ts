@@ -5,10 +5,11 @@
 import PizZip from "pizzip";
 import type { Actor } from "@/src/books/core";
 import { buildClaimPackage, type PackageDeps } from "@/src/claim-package/claim-package";
-import type { ClaimPackage } from "@/src/claims/claims";
+import type { ClaimPackage, FileNameClash } from "@/src/claims/claims";
 import type { MailFrom } from "@/src/books/funds";
 import type { Books } from "@/app/_home/view";
 import { ownDraft } from "./load";
+import { clashGroups } from "./names";
 import * as W from "./words";
 
 export type FilesDeps = PackageDeps & {
@@ -45,7 +46,7 @@ export type Made =
     }
   | { readonly ok: false; readonly said: string; readonly profile?: true };
 
-type Refusal = { readonly ok: false; readonly reason?: string; readonly field?: string; readonly code?: string; readonly lines?: readonly string[]; readonly billId?: string; readonly fields?: readonly string[]; readonly unknown?: readonly string[] };
+type Refusal = { readonly ok: false; readonly reason?: string; readonly field?: string; readonly code?: string; readonly lines?: readonly string[]; readonly billId?: string; readonly fields?: readonly string[]; readonly unknown?: readonly string[]; readonly groups?: FileNameClash["groups"] };
 
 export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string): Promise<Made> {
   const file = await ownDraft(deps.books, actor, claimId);
@@ -116,7 +117,7 @@ function refused(r: Refusal, ref: (billId: string) => string, fund: string): Mad
     case "too_big":
       return { ok: false, said: W.REFUSED.tooBig(first) };
     case "file_name_clash":
-      return { ok: false, said: W.REFUSED.clash((r.lines ?? []).map(ref)) };
+      return { ok: false, said: W.REFUSED.clash(clashGroups(r, ref)) };
     case "name_moved":
       return { ok: false, said: W.REFUSED.nameMoved };
     case "validation":

@@ -13,7 +13,7 @@ import type { Money } from "@/src/money/money";
 import { FILE_NAME_MAX } from "@/src/books/core";
 import { fileNow } from "@/src/books/reminders";
 import { nameNow } from "@/src/claim-package/claim-package";
-import { changesOf, clashWords, outcomeOf, savedLines } from "./names";
+import { clashWords, outcomeOf, savedLines } from "./names";
 import { namesOf, ownClaim, ownDraft } from "./load";
 import { checkHref } from "./view";
 import * as W from "./words";
@@ -230,37 +230,36 @@ const RENAME = z
   .object({
     names: z.array(z.object({ billId: id, name: z.string().max(FILE_NAME_MAX).nullable() }).strict()).min(1).max(200),
     digest: z.string().max(128),
+    key: z.string().min(1).max(100),
   })
   .strict();
 /**
- * File names' Save names (SPEC file names 29 Dec §7): on the person's OWN claim being prepared, each bill one of its own with
- * a file. Refused, saving nothing, when the lines changed since the page read them (digest) or when the names clash (the
- * build's rule, every line named). Then the NameBillFile commands, all or none, and what changed, said. A lost answer
- * retried (the names already stored, the digest the one read before them) says what was saved and saves nothing more.
- * ponytail: Books keys only a list of one, so the step is unkeyed; the digest makes the retry safe.
+ * File names' Save names (SPEC file names 29 Dec §7): on the person's OWN claim being prepared, one NameBillFiles under the
+ * sheet's key. Books refuses it, saving nothing, when the lines changed since the page read them (digest) or when the
+ * claim's names after it clash (the build's rule); the clash is said with every line named. What changed is said from what
+ * it changed from (the command's events), so a lost answer retried with the same key answers exactly as the first time.
  */
 export async function renameFiles(books: Books, actor: Actor, claimId: string, raw: unknown): Promise<RenameResult> {
   const parsed = RENAME.safeParse(raw);
   if (!parsed.success || typeof claimId !== "string") return { ok: false };
   const own: Actor = { ...actor, roles: actor.roles.filter((r) => r !== "admin") };
-  if (!(await ownDraft(books, own, claimId))) return { ok: false };
+  const { names: sent, digest, key } = parsed.data;
+  const r = await books.execute(own, { type: "NameBillFiles", claimId, linesDigest: digest, names: sent }, { idempotencyKey: key });
+  if (!r.ok && r.reason === "stale_form") return { ok: false, said: W.NAMES.changed };
+  if (!r.ok && r.detail !== "file_name_clash") return { ok: false };
   const [read, purposes] = await Promise.all([books.claimForPackage(own, claimId), books.purposes(own)]);
-  if (!read.ok || read.claim.claimantId !== actor.claimantId || read.claim.status !== "draft" || !purposes.ok) return { ok: false };
+  if (!read.ok || !purposes.ok) return { ok: false };
   const c = read.claim;
-  const line = new Map(c.lines.map((l) => [l.billId, l]));
-  if (parsed.data.names.some((n) => line.get(n.billId)?.kind == null || line.get(n.billId)!.kind === "no_bill" || (n.name !== null && !n.name.trim()))) return { ok: false };
   const naming = await nameNow(books, own, c);
   const names = await namesOf(books, own, c, new Map(purposes.purposes.map((p) => [p.id, p.name])), (naming.ok ? naming.name : c.name) ?? "");
-  const ref = (billId: string) => line.get(billId)?.reference ?? "";
-  const changes = changesOf(names, new Map(parsed.data.names.map((n) => [n.billId, n.name])));
-  if (parsed.data.digest !== c.linesDigest) {
-    if (changes.length) return { ok: false, said: W.NAMES.changed };
-    const now = outcomeOf(names, parsed.data.names); // what was saved, as stored now
-    return now.ok ? { ok: true, lines: savedLines({ ...now, others: [] }, ref) } : { ok: false, said: W.NAMES.changed };
+  const ref = (billId: string) => c.lines.find((l) => l.billId === billId)?.reference ?? "";
+  if (!r.ok) {
+    const clash = outcomeOf(names, sent);
+    return clash.ok ? { ok: false, said: W.NAMES.changed } : { ok: false, said: clashWords(clash, ref), billIds: clash.lines };
   }
-  if (!changes.length) return { ok: true, lines: [] };
-  const outcome = outcomeOf(names, changes);
-  if (!outcome.ok) return { ok: false, said: clashWords(outcome, ref), billIds: outcome.lines };
-  const r = await books.executeAll(own, changes.map((ch) => ({ type: "NameBillFile" as const, billId: ch.billId, name: ch.name })));
-  return r.ok ? { ok: true, lines: savedLines(outcome, ref) } : { ok: false };
+  const named = r.events.flatMap((e) => (e.type === "BillFileNamed" ? [e] : []));
+  const from = new Map(named.map((e) => [e.billId, e.from]));
+  const before = { ...names, lines: names.lines.map((l) => (from.has(l.billId) ? { ...l, fileName: from.get(l.billId)! } : l)) };
+  const outcome = outcomeOf(before, named.map((e) => ({ billId: e.billId, name: e.to })));
+  return { ok: true, lines: outcome.ok ? savedLines(outcome, ref) : [] }; // Books stored it, so it never clashes
 }

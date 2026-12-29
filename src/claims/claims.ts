@@ -34,9 +34,24 @@ export type MailClaim = {
   readonly lines: readonly Pick<ClaimLine, "amount" | "what" | "kind" | "purpose" | "billDate" | "paidOn">[];
 };
 
+/**
+ * Map.groupBy for this file: its rules run in the browser too (the claim page's names, the fund sheet's mail), and Next's
+ * default targets (Chrome 111, Safari 16.4, Firefox 111) lack Map.groupBy (Chrome 117, Safari 17.4, Firefox 119).
+ */
+const groupBy = <T, K>(items: readonly T[], key: (item: T) => K) => {
+  const groups = new Map<K, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const group = groups.get(k);
+    if (group) group.push(item);
+    else groups.set(k, [item]);
+  }
+  return groups;
+};
+
 /** Lines of no Purpose together and first; then each Purpose in the order first met (the form's and the breakdown's order). */
 const byPurpose = <T extends { readonly purpose: string | null }>(items: readonly T[]) =>
-  [...Map.groupBy(items, (i) => i.purpose)].sort((a, b) => Number(b[0] === null) - Number(a[0] === null)); // stable
+  [...groupBy(items, (i) => i.purpose)].sort((a, b) => Number(b[0] === null) - Number(a[0] === null)); // stable
 
 const DATE_PART = { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" } as const;
 /**
@@ -321,17 +336,17 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string, form: st
     return { line, values, name: made || kind, edited: line.fileName !== null && made !== "", numberInPattern: line.fileName === null && made !== "" && pattern.includes("{n}") };
   });
   const withFile = slots.filter((s) => s !== null);
-  const edited = Map.groupBy(
+  const edited = groupBy(
     withFile.filter((s) => s.edited),
     (s) => key(s.name),
   );
   const clashes = withFile.filter((s) => s.edited && (edited.get(key(s.name))!.length > 1 || RESERVED.has(key(s.name))));
   if (clashes.length) {
-    const groups = [...Map.groupBy(clashes, (s) => key(s.name)).values()].map((same) => ({ name: same[0]!.name, lines: same.map((s) => s.line.billId) }));
+    const groups = [...groupBy(clashes, (s) => key(s.name)).values()].map((same) => ({ name: same[0]!.name, lines: same.map((s) => s.line.billId) }));
     return { ok: false, code: "file_name_clash", lines: clashes.map((s) => s.line.billId), groups };
   }
   const generated = withFile.filter((s) => !s.edited);
-  const shared = new Set([...Map.groupBy(generated, (s) => key(s.name))].filter(([, same]) => same.length > 1).map(([k]) => k));
+  const shared = new Set([...groupBy(generated, (s) => key(s.name))].filter(([, same]) => same.length > 1).map(([k]) => k));
   const needsNumber = (name: string) => shared.has(key(name)) || edited.has(key(name)) || RESERVED.has(key(name));
   const taken = new Set([...edited.keys(), ...generated.filter((s) => !needsNumber(s.name)).map((s) => key(s.name))]);
   const next = new Map<string, number>();

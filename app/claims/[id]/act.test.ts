@@ -644,9 +644,9 @@ describe("r2 item 3: a bill reopened and raised in one step waits for its new am
   });
 });
 
-// SPEC file names 29 Dec §7: the sheet's one action. Own only, the digest the page read, one clash rule, all or none.
+// SPEC file names 29 Dec §7: the sheet's one action, one keyed command. Own only, the digest the page read, one clash rule, all or none.
 describe("File names", () => {
-  const rename = (actor: Actor, id: string, names: unknown, digest: string) => renameFiles(books, actor, id, { names, digest });
+  const rename = (actor: Actor, id: string, names: unknown, digest: string, key = randomUUID()) => renameFiles(books, actor, id, { names, digest, key });
   const stored = async (billId: string) => (await db.select({ n: bills.fileName }).from(bills).where(eq(bills.id, billId)))[0]!.n;
 
   it("the read gives the sheet the claim's name, the pattern and each line; saving says each name and the file numbered because of it", async () => {
@@ -669,21 +669,31 @@ describe("File names", () => {
     expect(await stored(a.billId)).toBeNull();
   });
 
-  it("a clash saves nothing and names every line; a stale digest saves nothing; a lost answer retried saves once", async () => {
+  it("a clash saves nothing and names every line; a stale digest saves nothing", async () => {
     const mickey = await person("Mickey");
     const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
     const id = await draft(mickey, a.billId, b.billId);
     const { linesDigest } = (await read(mickey, id))!;
     expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }, { billId: b.billId, name: "club kit" }], linesDigest!)).toEqual({ ok: false, said: W.NAMES.clash([a.billRef, b.billRef], "Club Kit"), billIds: [a.billId, b.billId] });
     expect(await rename(mickey, id, [{ billId: a.billId, name: "mail" }], linesDigest!)).toEqual({ ok: false, said: W.NAMES.reserved(a.billRef, "mail"), billIds: [a.billId] });
-    expect(await stored(a.billId)).toBeNull();
     expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], "0".repeat(64))).toEqual({ ok: false, said: W.NAMES.changed });
     expect(await stored(a.billId)).toBeNull();
-    const first = await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], linesDigest!);
-    expect(first.ok).toBe(true);
-    // the answer was lost: the same names again with the digest read before them say what was saved, and save nothing more
-    expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], linesDigest!)).toEqual({ ok: true, lines: [W.NAMES.named(a.billRef, "Club Kit")] });
+  });
+
+  it("two tabs never store a clash; a lost answer retried with its key saves once and answers as the first time, the file numbered included", async () => {
+    const mickey = await person("Mickey");
+    const [a, b] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets")];
+    const id = await draft(mickey, a.billId, b.billId);
+    const { linesDigest } = (await read(mickey, id))!;
+    const key = randomUUID();
+    const first = await rename(mickey, id, [{ billId: a.billId, name: "Rivets Invoice" }], linesDigest!, key);
+    expect(first).toEqual({ ok: true, lines: [W.NAMES.named(a.billRef, "Rivets Invoice"), W.NAMES.named(b.billRef, "Rivets Invoice 1")] });
+    expect(await rename(mickey, id, [{ billId: a.billId, name: "Rivets Invoice" }], linesDigest!, key)).toEqual(first);
     expect(await db.select().from(auditLog).where(and(eq(auditLog.entityId, a.billId), eq(auditLog.event, "BillFileNamed")))).toHaveLength(1);
+    // the other tab read the claim before that save, so its digest is stale too; read again, the clash is refused
+    const now = (await read(mickey, id))!.linesDigest!;
+    expect(await rename(mickey, id, [{ billId: b.billId, name: "rivets invoice" }], now)).toEqual({ ok: false, said: W.NAMES.clash([a.billRef, b.billRef], "Rivets Invoice"), billIds: [a.billId, b.billId] });
+    expect(await stored(b.billId)).toBeNull();
   });
 
   it("own only: another's claim, an admin's too, a bill off this claim, a No bill and a malformed list are refused, saving nothing", async () => {

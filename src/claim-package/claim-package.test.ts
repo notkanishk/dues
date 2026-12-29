@@ -110,6 +110,10 @@ const must = <T extends { ok: boolean }>(r: T) => {
   return r as Extract<T, { ok: true }>;
 };
 
+/** A name stored on a bill as NameBillFiles keeps it; straight to the row, so names that clash (stored before a later
+ * month renamed the claim, or on a bill moved onto the draft) can be set up too: NameBillFiles itself never stores a clash. */
+const storeName = (billId: string, fileName: string) => db.update(bills).set({ fileName }).where(eq(bills.id, billId));
+
 describe("Claim package build (tasks 4.5–4.8)", () => {
   it("names the draft at build and returns the form PDF, the Bill files under their names, the filled mail, the zip and the .eml", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
@@ -246,18 +250,18 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     expect(built.package.groups.flatMap((g) => g.lines.map((l) => l.file))).toEqual(["Servo Dexter Invoice", "Solder Invoice"]);
   });
 
-  it("a name stored with NameBillFile reaches the build, made safe and listed in renamed; two stored that clash refuse naming both lines (4.8i/4.8j)", async () => {
+  it("a stored name reaches the build, made safe and listed in renamed; two stored that clash refuse naming both lines (4.8i/4.8j)", async () => {
     now = new Date("2026-11-20T10:00:00.000Z");
     const mickey = claimant();
     const fundId = await fund(mickey);
     const [flux, kit, other] = [await billed(mickey, fundId, 18_050, "Solder"), await billed(mickey, fundId, 9_000, "Rivets"), await billed(mickey, fundId, 7_000, "Wire")];
     const claimId = await draft(mickey, flux, kit, other);
-    ok(await books.execute(mickey, { type: "NameBillFile", billId: flux, name: "Solder: flux" }));
+    await storeName(flux, "Solder: flux");
     const built = must(await buildClaimPackage(deps(), mickey, claimId));
     expect(built.package.renamed).toEqual([{ billId: flux, typed: "Solder: flux", used: "Solder flux" }]);
     expect(built.zip && Object.keys(new PizZip(built.zip).files)).toContain("Solder flux.pdf");
-    ok(await books.execute(mickey, { type: "NameBillFile", billId: kit, name: "Club Kit" }));
-    ok(await books.execute(mickey, { type: "NameBillFile", billId: other, name: "club kit" }));
+    await storeName(kit, "Club Kit");
+    await storeName(other, "club kit");
     expect(await buildClaimPackage(deps(), mickey, claimId)).toMatchObject({ ok: false, code: "file_name_clash", lines: [kit, other] });
   });
 
@@ -586,6 +590,18 @@ describe("Fund preview form (previewForm)", () => {
     const fundId = await fund(mickey, { mail: { ...MAIL, body: "Dear {claimnt}" }, fileNamePattern: "{shop} {what}" });
     await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
     expect(must(await previewForm(deps(), mickey, fundId, false)).form).toMatchObject({ ok: true });
+    expect(must(await previewForm(deps(), mickey, fundId, true)).form).toMatchObject({ ok: true });
+  });
+
+  it("a last claim whose stored file names clash still makes the form: the preview shows no bill files, so it reads no names", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const [kit, other] = [await billed(mickey, fundId, 9_000, "Rivets"), await billed(mickey, fundId, 7_000, "Wire")];
+    const claimId = await draft(mickey, kit, other);
+    await storeName(kit, "Club Kit");
+    await storeName(other, "club kit");
+    expect(await buildClaimPackage(deps(), mickey, claimId)).toMatchObject({ ok: false, code: "file_name_clash" });
     expect(must(await previewForm(deps(), mickey, fundId, true)).form).toMatchObject({ ok: true });
   });
 

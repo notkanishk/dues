@@ -490,6 +490,22 @@ describe("Claim package build", () => {
         ],
       });
     });
+
+    it("names and the mail run in a browser without Map.groupBy (the claim page and the fund sheet run them; Next's default targets, Safari 16.4 and Chrome 111, lack it)", () => {
+      const groupBy = Map.groupBy;
+      // @ts-expect-error: the browsers the build targets have none
+      delete Map.groupBy;
+      try {
+        const lines = [line({ billId: "b-3", fileName: "Club Kit" }), line({ billId: "b-g" }), line({ billId: "b-h" }), line({ billId: "b-7", fileName: "club kit" })];
+        expect(claims.claimFileNames("2026/November1", lines, null)).toMatchObject({ groups: [{ name: "Club Kit", lines: ["b-3", "b-7"] }] });
+        expect(claims.claimFileNames("2026/November1", lines.slice(1, 3), null)).toMatchObject({ names: [{ name: "Solder Invoice 1" }, { name: "Solder Invoice 2" }] });
+        // the fund sheet fills the mail as you type
+        const mailed = fillMail({ to: [], cc: [], subject: "{purpose}", body: "" }, { claimant: "Dexter", claimName: "2026/November1", lines: [line({ purpose: "Robot" }), line()] });
+        expect(mailed).toMatchObject({ ok: true, mail: { subject: "Robot" } });
+      } finally {
+        Map.groupBy = groupBy;
+      }
+    });
   });
 
   describe("Form and breakdown", () => {

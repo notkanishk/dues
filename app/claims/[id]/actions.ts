@@ -38,10 +38,10 @@ export async function details(fields: unknown): Promise<DetailsResult> {
   return saveDetails((a, changes) => claimants().updateProfile(a, changes), actor, fields);
 }
 
-/** File names' Save names, on the person's own claim being prepared: digest, the lines the page read. */
-export async function rename(claimId: string, names: unknown, digest: unknown): Promise<RenameResult> {
+/** File names' Save names, on the person's own claim being prepared: digest, the lines the page read; key, one per save, reused until it succeeds. */
+export async function rename(claimId: string, names: unknown, digest: unknown, key: unknown): Promise<RenameResult> {
   const actor = await homeActor();
-  return renameFiles(homeBooks(), actor, claimId, { names, digest });
+  return renameFiles(homeBooks(), actor, claimId, { names, digest, key });
 }
 
 /** No Paperless configured: every bill file is unavailable (never a guess). */

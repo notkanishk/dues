@@ -358,6 +358,7 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "RemoveBill":
       return [0, await expenseOf(tx, bills, command.billId)];
     case "DiscardClaim":
+    case "NameBillFiles":
     case "AttachClaimForm":
     case "SubmitClaim":
     case "RecallClaim":
@@ -452,8 +453,6 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
       const [doc] = await tx.select({ billId: documents.billId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
       return [0, doc?.billId ? await expenseOf(tx, bills, doc.billId) : []];
     }
-    case "NameBillFile":
-      return [0, await expenseOf(tx, bills, command.billId)];
     case "SetBillShare": // the other holders' shares are Slice.peers, their Claimants locked (ownersOf)
       return [0, await expenseOf(tx, bills, command.billId)];
     case "PickWhoClaims": {
@@ -2181,7 +2180,10 @@ type Staged =
   | Rejected;
 
 async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: string[], at: Date, enqueue: Deps["enqueue"]): Promise<Staged> {
-  const slice = await loadSlice(tx, actor, command);
+  const loaded = await loadSlice(tx, actor, command);
+  // File names reserve the form's, which is the Claim's name now: NameClaim's rule, as Make the files names it (nameNow).
+  const naming = command.type === "NameBillFiles" ? decideClaimName(await loadNameSlice(tx, actor, { type: "NameClaim", claimId: command.claimId }, (id) => zoneOf(tx, id)), at) : null;
+  const slice: Slice = naming?.ok && naming.events[0] ? { ...loaded, claimNameNow: naming.events[0].name } : loaded;
   // Nothing is decided on a Claimant whose lock is not held: a Bill changed owner after the owners were read. Rerun.
   if ([...Object.values(slice.expenses), ...Object.values(slice.claims ?? {})].some((e) => !owners.includes(e.claimantId))) throw new OwnersMoved();
   const decision = decide(slice, command, actor, at);

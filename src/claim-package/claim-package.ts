@@ -82,7 +82,8 @@ export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | 
     if (!read.ok || !purposes.ok) return { ok: false as const, reason: "claim_gone" as const };
     // the name Make the files would give it now (a sent claim refuses naming and keeps its own)
     const naming = await nameNow(deps.books, actor, read.claim);
-    claim = { claimName: (naming.ok ? naming.name : read.claim.name) ?? newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))) };
+    // The preview shows the form and the mail, never the bill files: their stored names (which may clash) are left out.
+    claim = { claimName: (naming.ok ? naming.name : read.claim.name) ?? newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))).map((l) => ({ ...l, fileName: null })) };
     profile = await deps.profile(actor.claimantId);
   } else ({ claim, profile } = sampleClaim(form.templates.claimNamePattern ?? DEFAULT_CLAIM_NAME));
   const mailClaim: MailClaim = { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines };

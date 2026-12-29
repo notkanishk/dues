@@ -20,10 +20,13 @@ const nameAt = (files: ReturnType<typeof filesOf>, names: Names, billId: string)
 
 /**
  * A line's usual name: the build's with only its own name null (number included), the others as given; while those clash
- * among themselves, as stored.
+ * among themselves, as if each clashing one had its usual name too (resetting is the way out of a clash).
  */
-export const usualName = (names: Names, values: Values, billId: string) =>
-  nameAt(filesOf(names, new Map([...values, [billId, null]])), names, billId) ?? nameAt(filesOf(names, new Map([[billId, null]])), names, billId) ?? "";
+export const usualName = (names: Names, values: Values, billId: string) => {
+  const own = new Map([...values, [billId, null]]);
+  const files = filesOf(names, own);
+  return nameAt(files.ok ? files : filesOf(names, new Map([...own, ...files.lines.map((b) => [b, null] as const)])), names, billId) ?? "";
+};
 
 /**
  * The one rule for "edited" (SPEC §4): each field typed in (texts, by bill) as it is stored. Empty, or equal to its usual
@@ -79,6 +82,7 @@ export const savedLines = (outcome: Extract<Outcome, { ok: true }>, ref: Ref): L
   ...outcome.mine.map((m) => (m.usual ? W.NAMES.usualAgain(ref(m.billId), m.name) : m.typed !== null ? W.NAMES.namedSafe(ref(m.billId), m.name, m.typed) : W.NAMES.named(ref(m.billId), m.name))),
   ...outcome.others.map((o) => W.NAMES.named(ref(o.billId), o.name)),
 ];
-/** A clash in this sheet's words, every line named: two or more sharing a name, or one meeting the form or mail.txt. */
-export const clashWords = (clash: FileNameClash, ref: Ref) =>
-  (clash.groups ?? []).map((g) => (g.lines.length === 1 ? W.NAMES.reserved(ref(g.lines[0]!), g.name) : W.NAMES.clash(g.lines.map(ref), g.name))).join(" ");
+/** A clash's groups by bill number, every line named, for its words (W.clashSaid, W.REFUSED.clash). */
+export const clashGroups = (clash: Pick<FileNameClash, "groups">, ref: Ref): W.Clashes => (clash.groups ?? []).map((g) => ({ name: g.name, refs: g.lines.map(ref) }));
+/** A clash in this sheet's words. */
+export const clashWords = (clash: FileNameClash, ref: Ref) => W.clashSaid(clashGroups(clash, ref));

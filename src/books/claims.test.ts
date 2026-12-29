@@ -1493,47 +1493,82 @@ describe("Money answers, 15 Dec 2026", () => {
   });
 });
 
-// Tasks 4.8i/4.8j (SPEC file names 29 Dec §7): NameBillFile keeps the name a Claimant gives a Bill's file, as typed.
-describe("NameBillFile", () => {
-  const name = (billId: string, to: string | null): Command => ({ type: "NameBillFile", billId, name: to });
+// Tasks 4.8i/4.8j (SPEC file names 29 Dec §7; fix round 1): NameBillFiles keeps the names a Claimant gives a Claim's Bill
+// files, as typed: one sheet's save, one command, checked for a clash against the Claim's names after it.
+describe("NameBillFiles", () => {
+  const read = async (actor: Actor, claimId: string) => {
+    const r = await books.claimForPackage(actor, claimId);
+    if (!r.ok) throw new Error("expected the Claim");
+    return r.claim;
+  };
+  const name = async (actor: Actor, claimId: string, names: readonly { billId: string; name: string | null }[], linesDigest?: string): Promise<Command> => ({
+    type: "NameBillFiles",
+    claimId,
+    linesDigest: linesDigest ?? (await read(actor, claimId)).linesDigest,
+    names,
+  });
   const stored = async (billId: string) => (await db.select({ fileName: bills.fileName }).from(bills).where(eq(bills.id, billId)))[0]!.fileName;
   /** A bill number of its own: one used before, by an earlier run's Claimant, would make it a duplicate. */
   const no = () => `GPB-${randomUUID().slice(0, 8)}`;
 
-  it("on a draft: stores the name as typed, BillFileNamed audited on the bill; the same name again changes nothing; null is the usual name again", async () => {
+  it("on a draft: stores each name as typed in one step, BillFileNamed audited on each bill; a retry with its key answers the same; the same names again change nothing; null is the usual name again", async () => {
     const mickey = claimant();
-    const a = await invoice(mickey, 18000, no());
-    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    const [a, b] = [await invoice(mickey, 18000, no()), await invoice(mickey, 9000, no())];
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId)));
     const key = randomUUID();
-    expect(ok(await books.execute(mickey, name(a.billId, "Solder: flux"), { idempotencyKey: key })).events).toEqual([
+    const command = await name(mickey, claimId, [{ billId: a.billId, name: "Solder: flux" }, { billId: b.billId, name: "Club Kit" }]);
+    const first = ok(await books.execute(mickey, command, { idempotencyKey: key })).events;
+    expect(first).toEqual([
       { type: "BillFileNamed", billId: a.billId, expenseId: a.expenseId, claimId, from: null, to: "Solder: flux" },
+      { type: "BillFileNamed", billId: b.billId, expenseId: b.expenseId, claimId, from: null, to: "Club Kit" },
     ]);
-    expect(await stored(a.billId)).toBe("Solder: flux");
-    expect(await commandRows(mickey, "NameBillFile")).toMatchObject([{ event: "BillFileNamed", entity: "bill", entityId: a.billId, ownerId: mickey.claimantId }]);
-    // A lost answer retried with its key saves once.
-    expect(ok(await books.execute(mickey, name(a.billId, "Solder: flux"), { idempotencyKey: key })).events).toHaveLength(1);
-    expect(ok(await books.execute(mickey, name(a.billId, "Solder: flux"))).events).toEqual([]);
-    expect(await commandRows(mickey, "NameBillFile")).toHaveLength(1);
-    expect(ok(await books.execute(mickey, name(a.billId, null))).events).toMatchObject([{ type: "BillFileNamed", from: "Solder: flux", to: null }]);
+    expect([await stored(a.billId), await stored(b.billId)]).toEqual(["Solder: flux", "Club Kit"]);
+    expect(await commandRows(mickey, "NameBillFiles")).toMatchObject([{ event: "BillFileNamed", entityId: a.billId }, { event: "BillFileNamed", entityId: b.billId }]);
+    // A lost answer retried with its key saves once and answers as the first time, the digest it was sent with included.
+    expect(ok(await books.execute(mickey, command, { idempotencyKey: key })).events).toEqual(first);
+    expect(await commandRows(mickey, "NameBillFiles")).toHaveLength(2);
+    expect(ok(await books.execute(mickey, await name(mickey, claimId, [{ billId: a.billId, name: "Solder: flux" }]))).events).toEqual([]);
+    expect(ok(await books.execute(mickey, await name(mickey, claimId, [{ billId: a.billId, name: null }]))).events).toMatchObject([{ type: "BillFileNamed", from: "Solder: flux", to: null }]);
     expect(await stored(a.billId)).toBeNull();
   });
 
-  it("is refused, writing nothing: a sent Claim's bill and a bill on no Claim (invalid_transition), a No bill, a blank or over-500 name (validation fileName), another person's bill (not_found)", async () => {
+  it("is refused, writing nothing: a sent Claim, a bill not on this Claim and a No bill (invalid_transition)", async () => {
     const mickey = claimant();
     const sent = await invoice(mickey, 18000, no());
-    await sentClaim(mickey, sent.billId);
-    await refusedLeavesNoTrace(mickey, name(sent.billId, "Club Kit"), { ok: false, reason: "invalid_transition" });
+    const sentId = await sentClaim(mickey, sent.billId);
+    await refusedLeavesNoTrace(mickey, await name(mickey, sentId, [{ billId: sent.billId, name: "Club Kit" }]), { ok: false, reason: "invalid_transition" });
     const loose = await invoice(mickey, 9000, no());
-    await refusedLeavesNoTrace(mickey, name(loose.billId, "Club Kit"), { ok: false, reason: "invalid_transition" });
     const cash = await entry(mickey, 4000);
+    const claimId = claimIdOf(await books.execute(mickey, create(cash.billId)));
+    const digest = (await read(mickey, claimId)).linesDigest;
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: loose.billId, name: "Club Kit" }], digest), { ok: false, reason: "invalid_transition" });
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: cash.billId, name: "Auto" }], digest), { ok: false, reason: "invalid_transition" });
+  });
+
+  it("is refused, writing nothing: a blank or over-500 name (validation fileName), another person's Claim (not_found), lines changed since read (stale_form); an admin may name", async () => {
+    const mickey = claimant();
     const draft = await invoice(mickey, 7000, no());
-    claimIdOf(await books.execute(mickey, create(cash.billId, draft.billId)));
-    await refusedLeavesNoTrace(mickey, name(cash.billId, "Auto"), { ok: false, reason: "invalid_transition" });
-    for (const bad of ["", "   ", "a".repeat(501)]) await refusedLeavesNoTrace(mickey, name(draft.billId, bad), { ok: false, reason: "validation", field: "fileName" });
-    await refusedLeavesNoTrace(claimant(), name(draft.billId, "Club Kit"), { ok: false, reason: "not_found" });
+    const claimId = claimIdOf(await books.execute(mickey, create(draft.billId)));
+    const digest = (await read(mickey, claimId)).linesDigest;
+    for (const bad of ["   ", "a".repeat(501)]) await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: draft.billId, name: bad }], digest), { ok: false, reason: "validation", field: "fileName" });
+    await refusedLeavesNoTrace(claimant(), await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], digest), { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], "an older read"), { ok: false, reason: "stale_form" });
     expect(await stored(draft.billId)).toBeNull();
-    // An admin may name it, as any bill rule allows.
-    expect(ok(await books.execute(admin(), name(draft.billId, "Club Kit"))).events).toHaveLength(1);
+    expect(ok(await books.execute(admin(), await name(mickey, claimId, [{ billId: draft.billId, name: "Club Kit" }], digest))).events).toHaveLength(1);
+  });
+
+  it("a clash is never stored: names that clash among themselves, with a name stored before (another tab), or with the form or mail.txt", async () => {
+    const mickey = claimant();
+    const [a, b, c] = [await invoice(mickey, 18000, no()), await invoice(mickey, 9000, no()), await invoice(mickey, 7000, no())];
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId, b.billId, c.billId)));
+    const form = (await named(claimId)).replace(/^2026\/November(\d+)$/, "November_Reimbursement_Form-$1");
+    const clash = (billIds: string[]) => ({ ok: false, reason: "validation", field: "fileName", detail: "file_name_clash", billIds });
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: a.billId, name: "Club Kit" }, { billId: b.billId, name: "club kit" }]), clash([a.billId, b.billId]) as Result);
+    ok(await books.execute(mickey, await name(mickey, claimId, [{ billId: a.billId, name: "Club Kit" }])));
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: c.billId, name: "CLUB KIT" }]), clash([a.billId, c.billId]) as Result);
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: b.billId, name: "mail" }]), clash([b.billId]) as Result);
+    await refusedLeavesNoTrace(mickey, await name(mickey, claimId, [{ billId: b.billId, name: form }]), clash([b.billId]) as Result);
+    expect([await stored(b.billId), await stored(c.billId)]).toEqual([null, null]);
   });
 
   it("the read carries each line's name, and a rename makes the lines' digest new: files made before are refused stale_form", async () => {
@@ -1541,16 +1576,11 @@ describe("NameBillFile", () => {
     const a = await invoice(mickey, 18000, no());
     const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
     await named(claimId);
-    const read = async () => {
-      const r = await books.claimForPackage(mickey, claimId);
-      if (!r.ok) throw new Error("expected the Claim");
-      return r.claim;
-    };
-    const before = await read();
+    const before = await read(mickey, claimId);
     expect(before.lines.map((l) => l.fileName)).toEqual([null]);
     ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: before.linesDigest, templates: noTemplates }));
-    ok(await books.execute(mickey, name(a.billId, "Club Kit")));
-    const after = await read();
+    ok(await books.execute(mickey, await name(mickey, claimId, [{ billId: a.billId, name: "Club Kit" }])));
+    const after = await read(mickey, claimId);
     expect(after.lines.map((l) => l.fileName)).toEqual(["Club Kit"]);
     expect(after.linesDigest).not.toBe(before.linesDigest);
     await refusedLeavesNoTrace(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25", formDigest: before.linesDigest }, { ok: false, reason: "stale_form" });

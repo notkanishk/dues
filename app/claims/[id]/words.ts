@@ -231,10 +231,8 @@ export const REFUSED = {
     refs.length === 1
       ? `Bill ${refs[0]} isn't checked yet, so Dues won't make the files. Check it, or take it off this claim.`
       : `Bills ${list(refs)} aren't checked yet, so Dues won't make the files. Check them, or take them off this claim.`,
-  clash: (refs: readonly string[]) =>
-    refs.length === 1
-      ? `Bill ${refs[0]}'s file has the name of the form or mail.txt. Change it under File names, then make the files.`
-      : `Bills ${list(refs)} have files with the same name. Change one under File names, then make the files.`,
+  /** A clash of the names Dues keeps, found when making the files: the sheet's words, saying where to change them. */
+  clash: (groups: Clashes) => `${clashSaid(groups, " under File names")} Then make the files.`,
 };
 
 // ---- Your details (the form's profile fields; brief: a small sheet, plain words) ----
@@ -265,9 +263,9 @@ export const NAMES = {
   inHand: "The files made before go out of date. Make them again after saving.",
   save: "Save names",
   none: "No bill on this claim has a file, so there are no names to change.",
-  clash: (refs: readonly string[], name: string) =>
-    refs.length === 2 ? `${refs[0]} and ${refs[1]} would both be named ${name}. Change one of them.` : `${list(refs)} would all be named ${name}. Change all but one.`,
-  reserved: (ref: string, name: string) => `${ref}'s file can't be named ${name}: the form or mail.txt has that name. Change it.`,
+  clash: (refs: readonly string[], name: string, where = "") =>
+    refs.length === 2 ? `${refs[0]} and ${refs[1]} would both be named ${name}. Change one of them${where}.` : `${list(refs)} would all be named ${name}. Change all but one${where}.`,
+  reserved: (ref: string, name: string, where = "") => `${ref}'s file can't be named ${name}: the form or mail.txt has that name. Change it${where}.`,
   changed: "The bills changed since this page was read. Nothing was saved. Close this and open File names again.",
   // The result (past): each name changed, then any other file numbered because of it.
   named: (ref: string, name: string): Line => [refPart(ref), "'s file is now named ", refPart(name), "."],
@@ -278,3 +276,9 @@ export const NAMES = {
   renamed: "renamed",
   typedAs: "typed as",
 };
+
+/** A file-name clash, by group: bills sharing a name, or one bill on the form's or mail.txt's. */
+export type Clashes = readonly { readonly name: string; readonly refs: readonly string[] }[];
+/** The one wording of a clash, a sentence per group: the sheet says it on Save, Make the files adds where to change them. */
+export const clashSaid = (groups: Clashes, where = "") =>
+  groups.map((g) => (g.refs.length === 1 ? NAMES.reserved(g.refs[0]!, g.name, where) : NAMES.clash(g.refs, g.name, where))).join(" ");

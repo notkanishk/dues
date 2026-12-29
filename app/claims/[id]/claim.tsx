@@ -1126,18 +1126,15 @@ function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: {
   const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ text: string; bad: readonly string[] } | null>(null);
+  // one key per save, reused until it succeeds (as run's): a lost answer retried saves once
+  const pending = useRef<{ action: string; k: string } | null>(null);
   const sheet = useSheet(opener, () => onClose(null));
   const lineOf = new Map(names.lines.map((l) => [l.billId, l]));
   // the table's order, files only: a no-bill row has no file and no field
   const fields = rows.filter((r) => r.on && lineOf.has(r.billId) && lineOf.get(r.billId)!.kind !== "no_bill");
   const ref = (billId: string) => rows.find((r) => r.billId === billId)?.ref ?? "";
-  const stored = filesOf(names);
-  const shown = (billId: string) => {
-    const l = lineOf.get(billId)!;
-    const i = names.lines.indexOf(l);
-    const file = stored.ok ? stored.names[i] : null;
-    return texts.get(billId) ?? l.fileName ?? (file && "name" in file ? file.name : "");
-  };
+  // as typed, else as stored, else its usual name (names stored that clash leave the others theirs)
+  const shown = (billId: string) => texts.get(billId) ?? lineOf.get(billId)!.fileName ?? usualName(names, new Map(), billId);
   const values = valuesOf(names, texts);
   const changes = changesOf(names, values);
   const outcome = outcomeOf(names, changes);
@@ -1159,7 +1156,9 @@ function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: {
     setBusy(true);
     setErr(null);
     try {
-      const r = await rename(claimId, changes, digest);
+      const action = JSON.stringify(changes);
+      if (pending.current?.action !== action) pending.current = { action, k: key() };
+      const r = await rename(claimId, changes, digest, pending.current.k);
       setBusy(false);
       if (r.ok) return onClose(r.lines);
       setErr({ text: r.said ?? failWords(), bad: r.billIds ?? [] });
