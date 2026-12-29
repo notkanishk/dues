@@ -351,7 +351,7 @@ The system SHALL target about 18 MB of raw files per mail, because base64 in mai
 - **THEN** the mail carries the original and the filing review does not list it
 
 ### Requirement: File names from the Fund's pattern
-The system SHALL name each Bill's file that has one in the package from the Fund's file-name pattern with the variables {purpose}, {what}, {vendor}, {person}, {n} and {kind}, where {what} is the Bill's description (which defaults to the Expense's "what for") and {kind} is "Invoice", "Bill", or "Payment" for a payment proof used as the Bill; SHALL drop an empty part with its separator; SHALL add {n} only when two names in one Claim would clash, in one numbering style; SHALL show every file name at the filing review and let the Claimant edit it for that one file; and MUST keep an edited name. The Makerspace default is "{purpose} - {what} {kind}".
+The system SHALL name each Bill's file that has one in the package from the Fund's file-name pattern with the variables {purpose}, {what}, {vendor}, {person}, {n} and {kind}, where {what} is the Bill's description (which defaults to the Expense's "what for") and {kind} is "Invoice", "Bill", or "Payment" for a payment proof used as the Bill; SHALL drop an empty part with its separator; SHALL add {n} only when two names in one Claim would clash, in one numbering style; SHALL show every file name on the claim page and let the Claimant edit it for that one file while the Claim is being prepared; and MUST keep an edited name with its Bill. The Makerspace default is "{purpose} - {what} {kind}".
 
 #### Scenario: Makerspace default with no Purpose
 - **WHEN** an Invoice for the Expense "Solder" has no Purpose
