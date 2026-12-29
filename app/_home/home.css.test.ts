@@ -64,9 +64,12 @@ describe("home.css", () => {
   });
 
   it("owner Q5 (29 Dec): below 1180 px an ask's or confirm's Cancel takes its own full-width line after the answers; a laptop keeps one row", () => {
-    expect(rule(".home .also .acts > .btn:last-child")).toMatch(/flex-basis: 100%;/);
+    // Only Also's Cancel (fix round 1, P2): no other .also .acts row (payment, settings, finished) has its last button stretched
+    expect(readFileSync(join(__dirname, "../_shared/also.tsx"), "utf8")).toMatch(/className="btn gh sm cancel" onClick=\{onCancel\}/);
+    expect(css).not.toMatch(/:last-child\s*\{[^}]*flex-basis/);
+    expect(rule(".home .also .acts > .cancel")).toMatch(/flex-basis: 100%;/);
     const lap = block(css, css.indexOf("@media (min-width: 1180px)"));
-    expect(block(lap, lap.indexOf(".home .also .acts > .btn:last-child {"))).toMatch(/flex-basis: auto;/);
+    expect(block(lap, lap.indexOf(".home .also .acts > .cancel {"))).toMatch(/flex-basis: auto;/);
     expect(css).not.toMatch(/\.brk|> \.end\b/); // the one rule replaces the per-row break and edge pull (#126 fix round 1)
   });
 

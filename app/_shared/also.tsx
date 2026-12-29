@@ -54,7 +54,7 @@ export function Also({ lines, busy, onGo, onCancel, ask }: { lines: readonly Lin
           </button>
         )}
         {/* last: on its own full-width line below 1180 px (home.css, owner Q5) */}
-        <button type="button" className="btn gh sm" onClick={onCancel}>
+        <button type="button" className="btn gh sm cancel" onClick={onCancel}>
           {W.CANCEL}
         </button>
       </div>

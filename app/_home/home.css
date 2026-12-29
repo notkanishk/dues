@@ -217,7 +217,7 @@ body:has(> .home) { margin: 0; background: #111312; }
 .home .acts .btn { height: 36px; padding: 0 16px; }
 .home .acts .tbtn { height: 36px; padding: 0 6px; }
 .home .acts > .tbtn:first-child { margin-left: -6px; } /* a lone text button (Withdraw, a result's Undo) starts on the text column */
-.home .also .acts > .btn:last-child { flex-basis: 100%; } /* Cancel: its own full-width line after the answers below 1180 px (owner Q5, 29 Dec) */
+.home .also .acts > .cancel { flex-basis: 100%; } /* Cancel: its own full-width line after the answers below 1180 px (owner Q5, 29 Dec) */
 .home .also { position: relative; z-index: 1; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .home .also li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
 .home .also .q { font: 400 14px/1.5 var(--f-t); color: var(--ink); margin-bottom: 4px; text-wrap: balance; }
@@ -302,7 +302,7 @@ body:has(> .home) { margin: 0; background: #111312; }
   .home :is(.nr .l1, .lists .l1, .wr .am .a, .rt-r > .a) { font-size: 14px; }
   .home .acts :is(.btn, .tbtn) { height: 30px; }
   .home .acts .btn { padding: 0 14px; }
-  .home .also .acts > .btn:last-child { flex-basis: auto; } /* room for all: Cancel stays in the row */
+  .home .also .acts > .cancel { flex-basis: auto; } /* room for all: Cancel stays in the row */
   .home .nr > .g { margin-top: 1.5px; } /* 14/1.35 */
   .home .acct { top: 60px; right: max(32px, (100% - 1280px) / 2); }
 }
