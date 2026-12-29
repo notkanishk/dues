@@ -52,12 +52,22 @@ describe("Fund templates", () => {
     expect(fillMail(mail("Contingency reimbursement", "Please find attached."), claim)).toEqual({ ok: true, mail: mail("Contingency reimbursement", "Please find attached.") });
   });
 
-  it("An unknown variable refuses the fill and names it", () => {
-    expect(fillMail(mail("Claim {claim_name} for {approver}", "{total} {Total} {approver}"), claim)).toEqual({ ok: false, unknown: ["approver", "Total"] });
+  it("An unknown variable refuses the fill and names it, with the mail filled around it and each unknown left as typed", () => {
+    expect(fillMail(mail("Claim {claim_name} for {approver}", "{total} {Total} {approver}"), claim)).toEqual({
+      ok: false,
+      unknown: ["approver", "Total"],
+      mail: mail("Claim 2026/November1 for {approver}", "₹2,361.00 {Total} {approver}"),
+    });
   });
 
   it("A hyphenated name in braces is an unknown variable, refused rather than left in the mail", () => {
-    expect(fillMail(mail("Claim {claim-name}", "Total {total}"), claim)).toEqual({ ok: false, unknown: ["claim-name"] });
+    expect(fillMail(mail("Claim {claim-name}", "Total {total}"), claim)).toEqual({ ok: false, unknown: ["claim-name"], mail: mail("Claim {claim-name}", "Total ₹2,361.00") });
+  });
+
+  // SPEC fund preview §8.2: the Fund sheet shows the mail as typed with the unknown marked; filing still refuses it.
+  it("\"Dear {claimnt}\": refused naming it, the body kept as typed; build refuses it as before", () => {
+    expect(fillMail(mail("Claim", "Dear {claimnt}"), claim)).toEqual({ ok: false, unknown: ["claimnt"], mail: mail("Claim", "Dear {claimnt}") });
+    expect(fillTemplate("Dear {claimnt}", {})).toEqual({ ok: false, unknown: ["claimnt"], text: "Dear {claimnt}" });
   });
 
   it("Text in braces that is not a variable name is left alone", () => {
