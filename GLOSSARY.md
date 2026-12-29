@@ -98,7 +98,7 @@ Where an Expense's money comes from and how it is claimed: a name, a mail and fo
 _Avoid_: Budget, account, pot
 
 **Template copy**:
-The mail and form templates a Claim's files were made with, kept with that Claim so a later edit to the Fund's templates, team or personal, never changes its record. Made again while the Claim is a draft; fixed once it is sent.
+The mail and form templates a Claim's files were made with, kept with that Claim so a later edit to the Fund's templates, team or personal, never changes its record. Made again while the Claim is a draft; fixed once it is sent. The copy a Claim was first sent with is kept too, unchanged by any recall or resend.
 _Avoid_: Snapshot, template version
 
 **Purpose**:

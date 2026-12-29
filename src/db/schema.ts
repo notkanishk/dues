@@ -710,6 +710,9 @@ export const claims = pgTable(
     // trigger), so a later template edit or deploy changes no Claim's record. Replaced with each new form on a draft; a sent
     // Claim's is never touched. Null: no form attached since 0056.
     templateCopy: jsonb("template_copy").$type<TemplateCopy>(),
+    // The templateCopy the Claim was first sent with (owner, 29 Dec 2026: "keep the first-sent copy too"): set by its first
+    // ClaimSubmitted and never replaced by a recall, a new form or a resend. Null: never sent since 0057.
+    firstSentCopy: jsonb("first_sent_copy").$type<TemplateCopy>(),
     currency: currency(),
     createdAt: createdAt(),
   },
