@@ -230,9 +230,8 @@ describe("the order confirmation follows its bill (owner Q1)", () => {
     expect(after.expenses["e-1"]!.proofs!.some(paysFor)).toBe(false);
   });
 
-  it("apply never makes a second copy, nor one without its flag: it moves the one document, as the writer does", () => {
+  it("apply never makes a second copy, nor one without its flag: an event naming another holder fails loudly", () => {
     const at = withConfirmation(); // 51 on e-1; a stale event names e-2 as where it is
-    const after = apply(at, { type: "OrderConfirmationMoveUndone", paperlessId: 51, fromExpenseId: "e-2", toExpenseId: "e-1" });
-    expect(Object.values(after.expenses).flatMap((e) => (e.proofs ?? []).filter((p) => p.paperlessId === 51))).toEqual([{ paperlessId: 51, movedFrom: null, order: true }]);
+    expect(() => apply(at, { type: "OrderConfirmationMoveUndone", paperlessId: 51, fromExpenseId: "e-2", toExpenseId: "e-1" })).toThrow("e-2 does not hold document 51");
   });
 });

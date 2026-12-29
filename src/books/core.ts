@@ -4928,14 +4928,21 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ProofMoveFromDuplicateUndone":
     case "OrderConfirmationMoved":
     case "OrderConfirmationMoveUndone": {
-      // The one document moves from whichever Expense holds it, with its flag, as the writer moves its one row: never a copy.
-      const order = Object.values(slice.expenses).some((e) => e.proofs?.some((p) => p.paperlessId === event.paperlessId && p.order));
-      const proof = { paperlessId: event.paperlessId, movedFrom: movedFromOf(event), ...(order && { order }) };
-      const expenses = Object.fromEntries(
-        Object.entries(slice.expenses).map(([id, e]) => [id, e.proofs?.some((p) => p.paperlessId === event.paperlessId) ? { ...e, proofs: e.proofs.filter((p) => p.paperlessId !== event.paperlessId) } : e]),
-      );
-      const to = expenses[event.toExpenseId]!;
-      return { ...slice, expenses: { ...expenses, [to.id]: { ...to, proofs: [...(to.proofs ?? []), proof] } } };
+      // The one document moves from the Expense that holds it, with its flag, as the writer moves its one row. An event
+      // naming another holder is a bug: it fails here, never a silent copy (a copy without its flag would count as payment proof).
+      const from = slice.expenses[event.fromExpenseId];
+      const held = from?.proofs?.find((p) => p.paperlessId === event.paperlessId);
+      if (!from || !held) throw new Error(`${event.type}: ${event.fromExpenseId} does not hold document ${event.paperlessId}`);
+      const to = slice.expenses[event.toExpenseId]!;
+      const proof = { paperlessId: event.paperlessId, movedFrom: movedFromOf(event), ...(held.order && { order: held.order }) };
+      return {
+        ...slice,
+        expenses: {
+          ...slice.expenses,
+          [from.id]: { ...from, proofs: (from.proofs ?? []).filter((p) => p.paperlessId !== event.paperlessId) },
+          [to.id]: { ...to, proofs: [...(to.proofs ?? []), proof] },
+        },
+      };
     }
     case "AutoAttached":
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
