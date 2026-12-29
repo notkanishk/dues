@@ -178,6 +178,19 @@ describe("Make the files", () => {
     expect(await copies()).toMatchObject({ copy: { mail: { ...MAIL, subject: "Second try {claim_name}" } }, first: { mail: MAIL } });
   });
 
+  it("first sent with no copy (no files made): a later resend never becomes the first-sent copy", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
+    const first = async () => (await db.select({ first: claims.firstSentCopy }).from(claims).where(eq(claims.id, id)))[0]!.first;
+    ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-23" }));
+    ok(await books.execute(kim, { type: "RecallClaim", claimId: id }));
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-24", formDigest: made.linesDigest }));
+    expect(await first()).toBeNull();
+  });
+
   it("a fund with no mail: no mail.txt and no mail", async () => {
     const kim = await person("Kim");
     const f = await fund(kim, null);
