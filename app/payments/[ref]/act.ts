@@ -490,8 +490,10 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     case "DeleteExpense": {
       return { ok: true, state: "done", lines: [run(W.deleted(f.ref), ...past, [HW.NOTHING])], undo: undoable(events) ? { type: "UndoDeleteExpense", expenseId: command.expenseId } : null };
     }
-    case "UndoDeleteExpense":
-      return { ok: true, state: "done", lines: [run(W.restored(f.ref), ...past)], undo: null };
+    case "UndoDeleteExpense": {
+      const said = [W.restored(f.ref), ...past];
+      return { ok: true, state: "done", lines: [run(...said, await then(said))], undo: null };
+    }
     case "MarkRefundReceived": {
       const got = command.amount ?? f.expected!;
       const less = f.expected && got.paise < f.expected.paise ? minus(f.expected, got) : null;
@@ -502,18 +504,20 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines, undo: null, ...(less && (await f.short(command.refundId)) && { short: { refundId: command.refundId, amount: less } }) };
     }
     case "CorrectExpense":
-    case "CorrectPart":
-      return { ok: true, state: "done", lines: [[W.SHEET.changed], ...past, notSaved ?? [HW.NOTHING]], undo: null };
+    case "CorrectPart": {
+      const said = [[W.SHEET.changed], ...past];
+      return { ok: true, state: "done", lines: [...said, notSaved ?? (await then(said))], undo: null };
+    }
     case "AddPart": {
       const added = events.find((x) => x.type === "PartAdded");
-      if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: past, undo: null };
+      if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
       const said = [W.PARTS.paidIn(added.paid.to, await f.parts()), ...past, ...(f.billGoes ? [W.PARTS.billGoes(f.billGoes, true)] : [])];
       const u: PayUndo = { type: "RemovePart", partId: added.partId };
       return { ok: true, state: "done", lines: [...said, await then(said)], undo: (await f.undoable(u)) ? u : null };
     }
     case "RemovePart": {
       const gone = events.find((x) => x.type === "PartRemoved");
-      if (gone?.type !== "PartRemoved") return { ok: true, state: "done", lines: past, undo: null };
+      if (gone?.type !== "PartRemoved") return { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
       // back as it was: the payment it became joins again, else the same facts are added again
       const u: PayUndo = gone.toExpenseId
         ? { type: "AddPart", expenseId: gone.expenseId, fromExpenseId: gone.toExpenseId }
@@ -536,13 +540,15 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       // the one may-I rule (Home's too); the page's own guard does not apply: a Same bill twice may close this payment
       return { ok: true, state: "done", lines: await row(...past), undo: await f.undoKeep(events) };
     }
-    case "ResolveDuplicate":
-      return { ok: true, state: "done", lines: [[W.ASK.duplicate.differentDone], ...past, [HW.NOTHING]], undo: null };
+    case "ResolveDuplicate": {
+      const said = [[W.ASK.duplicate.differentDone], ...past];
+      return { ok: true, state: "done", lines: [...said, await then(said)], undo: null };
+    }
     // no Undo either way: a merge's moves have no exact reverse here, and "apart" is remembered for good
-    case "AnswerMerge":
-      return command.answer === "separate"
-        ? { ok: true, state: "done", lines: [[W.MERGE.separateSaid], ...past, [HW.NOTHING]], undo: null }
-        : { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
+    case "AnswerMerge": {
+      const said = command.answer === "separate" ? [[W.MERGE.separateSaid], ...past] : past;
+      return { ok: true, state: "done", lines: [...said, await then(said)], undo: null };
+    }
     case "MarkAsPayback": {
       // its next step is on Home ("Ask … to confirm"), not in this payment's status
       // the Undo gives back the Orderer the mark recorded (the engine reads it)
@@ -567,7 +573,10 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       return { ok: true, state: "done", lines: await row([W.UNDONE], ...past), undo: null };
     case "MoveBill": {
       // a move back here is the Undo of a move away (owner H2)
-      if (command.toExpenseId === f.here) return { ok: true, state: "done", lines: [run([W.UNDONE], W.MOVE.back((await f.bill(command.billId)) ?? "The bill", f.ref), ...past)], undo: null };
+      if (command.toExpenseId === f.here) {
+        const said = [[W.UNDONE], W.MOVE.back((await f.bill(command.billId)) ?? "The bill", f.ref), ...past];
+        return { ok: true, state: "done", lines: [run(...said, await then(said))], undo: null };
+      }
       // a bill the move sent back to To check is confirmed again by its Undo; one it also took off the next claim has no
       // Undo (moving back can't put it on that claim again: no exact reverse)
       const rechecked = events.find((e) => e.type === "FieldsUnconfirmed");
