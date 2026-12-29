@@ -647,7 +647,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
             {step2}
             {step3}
           </ol>
-          {made?.mail && <MailPlate mail={made.mail} copied={copied} onCopy={copy} unknown={made.unknownInMail} fix={W.fixMailIn(view.fund, made.unknownInMail.length)} />}
+          {made?.mail && <MailPlate mail={made.mail} copied={copied} onCopy={copy} unknown={made.unknownInMail} fix={W.fixMailIn(view.fund, made.unknownInMail.length, made.mailFrom)} />}
         </div>
         <div className={`c3${made ? " land" : ""}`}>{made && <Made made={made} total={view.total} view={view} />}</div>
 

@@ -2,6 +2,8 @@
 // spec's drafts, all pending the owner's yes). Home's words where the same thing is said. Plain words: "bill", never "invoice".
 import { formatRupees, type Money } from "@/src/money/money";
 import { ago, amountPart, type Line, refPart } from "../../_home/words";
+import type { MailFrom } from "@/src/books/funds";
+import { CLAIM_MAIL, YOUR_COPY } from "../../settings/words";
 
 const n = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -154,8 +156,12 @@ export const MAIL = { title: "Mail", fine: "For your own mail", to: "To", cc: "C
 export const copyName = (what: string) => `Copy ${what}`;
 /** The mark under a mail with a variable Dues does not fill (owner Q14), the claim page's and the Fund sheet's. */
 export const notVariables = (names: readonly string[]) => `${names.length === 1 ? "Not a variable" : "Not variables"}: ${names.map((x) => `{${x}}`).join(", ")}`;
-/** The claim page's: where the unknown variables are fixed. */
-export const fixMailIn = (fund: string, count: number) => `Fix ${count === 1 ? "it" : "them"} in Settings, in the ${fund} fund's claim mail.`;
+/** The claim page's: where the unknown variables are fixed, by Settings' own section names: the person's copy, the fund's mail, or an admin (review P1). */
+export const fixMailIn = (fund: string, count: number, from: MailFrom) => {
+  const mail = `the ${fund} fund's ${CLAIM_MAIL.toLowerCase()}`;
+  if (!from.mine && !from.mayEdit) return `Ask an admin to fix ${mail}.`;
+  return `Fix ${count === 1 ? "it" : "them"} in Settings, in ${from.mine ? `${YOUR_COPY.toLowerCase()} ` : ""}${mail}.`;
+};
 export const COPY_WHAT = { to: "To", cc: "CC", subject: "the subject", body: "the body" };
 export const FORM = { title: "Form", open: "Open the form", page: "The filled form, page 1" };
 export const formRounded = (total: Money): Line => ["Rounded up to ", amountPart(total)];

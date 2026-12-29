@@ -80,7 +80,9 @@ export const ADD_FUND = "Add a fund";
 export const NOTES = "Notes";
 export const NOTES_FINE = "Shown in Dues only, never in the claim mail or form.";
 export const CLAIM_MAIL = "Claim mail";
-export const MY_MAIL = "Your copy of the claim mail";
+/** Settings' section for a non-editor's mail; the claim page names it too (claims/[id]/words fixMailIn). */
+export const YOUR_COPY = "Your copy of";
+export const MY_MAIL = `${YOUR_COPY} the ${CLAIM_MAIL.toLowerCase()}`;
 export const MY_MAIL_FINE = "Only you use your copy.";
 export const MAIL = { to: "To", cc: "CC", subject: "Subject", body: "Message", hint: "Hint for What for?" } as const;
 export const MAIL_FINE = "Separate addresses with commas.";

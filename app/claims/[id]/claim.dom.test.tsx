@@ -50,7 +50,7 @@ const zip = () => {
 };
 const madeOk = (): Made => ({
   ok: true, name: "MS/1", folder: "MS-1", linesDigest: "d1", note: null, form: "Form.pdf", zip: zip(), page: null,
-  mail: { to: ["finance@example.test"], cc: [], subject: "Claim MS/1", body: "Please find attached." }, unknownInMail: [],
+  mail: { to: ["finance@example.test"], cc: [], subject: "Claim MS/1", body: "Please find attached." }, unknownInMail: [], mailFrom: { mine: false, mayEdit: true },
   files: [{ name: "Form.pdf", size: 9, was: null }, { name: "E-1.pdf", size: 8, was: null }, { name: "mail.txt", size: 5, was: null }],
 });
 
@@ -222,12 +222,25 @@ describe("the files", () => {
     expect([...host.querySelectorAll(".unk")].map((x) => x.textContent)).toEqual(["{claimnt}", "{claimnt}"]);
     const said = host.querySelector(".mk.low")!.textContent;
     expect(said).toContain("Not a variable: {claimnt}");
-    expect(said).toContain(W.fixMailIn("Makerspace", 1));
-    expect(W.fixMailIn("Makerspace", 1)).toBe("Fix it in Settings, in the Makerspace fund's claim mail.");
+    expect(said).toContain("Fix it in Settings, in the Makerspace fund's claim mail.");
     expect(live(host)).toContain("Not a variable: {claimnt}");
     await click(host.querySelector<HTMLButtonElement>(`button[aria-label="${W.copyName(W.COPY_WHAT.subject)}"]`)!);
     await click(host.querySelector<HTMLButtonElement>(`button[aria-label="${W.copyName(W.COPY_WHAT.body)}"]`)!);
     expect(copiedText).toEqual(["Claim MS/1 from {claimnt}", "Dear sir, {claimnt} asks."]);
+  });
+  // Review P1: where the fix is made follows whose mail it is (templatesOf) and who may edit the fund, as Settings shows them.
+  it.each([
+    ["a Claimant whose own copy holds the typo", { mine: true, mayEdit: false }, ["Fix it in Settings, in your copy of the Makerspace fund's claim mail.", "Fix them in Settings, in your copy of the Makerspace fund's claim mail."]],
+    ["an editor of the fund, on the team mail", { mine: false, mayEdit: true }, ["Fix it in Settings, in the Makerspace fund's claim mail.", "Fix them in Settings, in the Makerspace fund's claim mail."]],
+    ["a Claimant who isn't an editor, on the team mail", { mine: false, mayEdit: false }, ["Ask an admin to fix the Makerspace fund's claim mail.", "Ask an admin to fix the Makerspace fund's claim mail."]],
+  ] as const)("Q14: %s is told where the mail is fixed", async (_, mailFrom, [one, two]) => {
+    expect(W.fixMailIn("Makerspace", 1, mailFrom)).toBe(one);
+    expect(W.fixMailIn("Makerspace", 2, mailFrom)).toBe(two);
+    const host = await mount(view());
+    built = { ...madeOk(), mail: { to: ["finance@example.test"], cc: [], subject: "Claim from {claimnt}", body: "Hi" }, unknownInMail: ["claimnt"], mailFrom } as Made;
+    await click(button(host, W.MAKE.button)!);
+    await run(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(host.querySelector(".mk.low")!.textContent).toContain(one);
   });
   it("a mail with no unknown variable has no mark", async () => {
     const host = await mount(view());

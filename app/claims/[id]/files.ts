@@ -6,6 +6,7 @@ import PizZip from "pizzip";
 import type { Actor } from "@/src/books/core";
 import { buildClaimPackage, type PackageDeps } from "@/src/claim-package/claim-package";
 import type { ClaimPackage } from "@/src/claims/claims";
+import type { MailFrom } from "@/src/books/funds";
 import type { Books } from "@/app/_home/view";
 import { ownDraft } from "./load";
 import * as W from "./words";
@@ -27,6 +28,7 @@ export type Made =
       readonly note: string | null;
       readonly mail: ClaimPackage["mail"];
       readonly unknownInMail: ClaimPackage["unknownInMail"];
+      readonly mailFrom: MailFrom;
       readonly form: string;
       readonly files: readonly MadeFile[];
       readonly zip: Uint8Array;
@@ -66,6 +68,7 @@ export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string):
     note: built.note,
     mail: built.mail,
     unknownInMail: built.package.unknownInMail,
+    mailFrom: built.mailFrom,
     form: `${built.package.form}.pdf`,
     files,
     zip: built.zip,

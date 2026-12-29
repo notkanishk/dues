@@ -206,7 +206,7 @@ describe("Make the files", () => {
     const f = await fund(kim, { ...MAIL, subject: "Reimbursement {claim_name} from {claimnt}", body: "Dear sir, {claimnt} asks {total}." });
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     const made = await makeFiles(deps(), kim, id);
-    expect(made).toMatchObject({ ok: true, unknownInMail: ["claimnt"], mail: { body: "Dear sir, {claimnt} asks ₹100.00." } });
+    expect(made).toMatchObject({ ok: true, unknownInMail: ["claimnt"], mailFrom: { mine: false, mayEdit: true }, mail: { body: "Dear sir, {claimnt} asks ₹100.00." } });
     expect(made.ok && made.mail?.subject).toMatch(/^Reimbursement .+ from \{claimnt\}$/);
   });
 
