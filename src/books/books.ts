@@ -49,6 +49,7 @@ import {
   locked,
   type ExpenseState,
   partsOf,
+  movedFromOf,
   paysFor,
   type ExpenseStatus,
   fileBlock,
@@ -493,8 +494,11 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "UndoDeleteExpense": {
       // And the Expense now holding the bill whose Move removed it (owner N8): the Undo moves that bill back, as MoveBill would.
       if (!isUuid(command.expenseId)) return [0, []];
+      // And wherever the order confirmations that went with it are now (owner Q1): they come back with it.
       const [row] = await tx.select({ billId: expenses.removedByMoveOf }).from(expenses).where(eq(expenses.id, command.expenseId));
-      return row?.billId ? [1, [command.expenseId, ...(await expenseOf(tx, bills, row.billId))]] : [0, [command.expenseId]];
+      if (!row?.billId) return [0, [command.expenseId]];
+      const orders = await tx.selectDistinct({ id: documents.expenseId }).from(documents).where(and(eq(documents.movedFrom, command.expenseId), eq(documents.orderConfirmation, true)));
+      return [1, [command.expenseId, ...(await expenseOf(tx, bills, row.billId)), ...orders.flatMap((r) => (r.id ? [r.id] : []))]];
     }
     case "CloseExpense": {
       // Each Move it choice loads its target under its owner's lock, as MoveBill does, and may take a new id for a Fund's new
@@ -1377,6 +1381,8 @@ function entityOf(event: Event): [Entity, string] {
       return ["expense", event.expenseId];
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone":
+    case "OrderConfirmationMoved":
+    case "OrderConfirmationMoveUndone":
       return ["expense", event.toExpenseId];
     case "AutoAttached":
     case "NoticeAcknowledged":
@@ -1867,7 +1873,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       return;
     case "ProofMovedFromDuplicate":
     case "ProofMoveFromDuplicateUndone":
-      await tx.update(documents).set({ expenseId: event.toExpenseId, movedFrom: event.type === "ProofMovedFromDuplicate" ? event.fromExpenseId : null }).where(eq(documents.paperlessId, event.paperlessId));
+    case "OrderConfirmationMoved":
+    case "OrderConfirmationMoveUndone":
+      await tx.update(documents).set({ expenseId: event.toExpenseId, movedFrom: movedFromOf(event) }).where(eq(documents.paperlessId, event.paperlessId));
       return;
     case "AutoAttached":
       await tx.update(documents).set({ autoAttach: event.attach }).where(eq(documents.paperlessId, event.paperlessId));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Actor, apply, BILL_FIELDS, type BillState, type Command, decide, type Event, type ExpenseState, MAKERSPACE, NO_LINKS, type Slice, toCheck } from "./core";
+import { type Actor, apply, BILL_FIELDS, type BillState, type Command, decide, type Event, type ExpenseState, MAKERSPACE, NO_LINKS, paysFor, type Slice, toCheck } from "./core";
 import { fileNow, homeLists } from "./reminders";
 
 // A moved bill is checked again (owner Q6, 29 Dec 2026): a confirmed Bill with a document, moved onto another payment by
@@ -167,5 +167,71 @@ describe("a moved bill is checked again (owner Q6)", () => {
     const date = (WAS as { values: Record<string, unknown> }).values.date;
     const back = { ...move("b-1", "e-1"), confirm: ALL, was: { ...WAS, values: { date } } } as Command;
     expect(decide(after, back, mickey, now)).toMatchObject({ ok: false, reason: "validation" });
+  });
+});
+
+// The order confirmation follows its bill (owner Q1, 29 Dec 2026): an invoice-only Expense its Bill's Move removes gives
+// its order confirmations to the payment the Bill lands on, in the same command; a payment proof never moves this way.
+describe("the order confirmation follows its bill (owner Q1)", () => {
+  /** e-1: Intake's invoice-only Expense for b-1, holding order confirmation 51 (and `more` proofs). */
+  const invoiceOnly = (more: ExpenseState["proofs"] = []) => expense({ id: "e-1", source: "document", bills: [invoice("b-1", { confirmed: [] })], proofs: [{ paperlessId: 51, movedFrom: null, order: true }, ...more] });
+  const withConfirmation = (more: ExpenseState["proofs"] = [], e2: Partial<ExpenseState> = {}): Slice => ({ ...books(), expenses: { ...books().expenses, "e-1": invoiceOnly(more), "e-2": { ...books().expenses["e-2"]!, ...e2 } } });
+  const went: Event = { type: "OrderConfirmationMoved", paperlessId: 51, fromExpenseId: "e-1", toExpenseId: "e-2" } as Event;
+
+  it("MoveBill: e-1 goes and its order confirmation goes with the bill to e-2, beside one e-2 already holds", () => {
+    const own = { paperlessId: 52, movedFrom: null, order: true as const };
+    const { events, after } = run(withConfirmation([], { proofs: [own] }), move());
+    expect(events).toContainEqual({ type: "ExpenseDeleted", expenseId: "e-1", billMovedTo: "e-2", byMoveOf: "b-1" });
+    expect(events).toContainEqual(went);
+    expect(after.expenses["e-2"]!.proofs).toEqual([own, { paperlessId: 51, movedFrom: "e-1", order: true }]);
+    expect(after.expenses["e-1"]!.proofs).toEqual([]);
+    // Paperless: its Expense ID is written again by the write-back every moved document gets (#119, documentJobs)
+    const d = decide(withConfirmation(), move(), mickey, now);
+    expect(d.ok && d.jobs).toContainEqual({ name: "paperless.setTags", data: { paperlessId: 51, addTags: [], removeTags: ["inbox"] } });
+  });
+
+  it("a payment proof never moves: e-1 holding one stays, with both its documents", () => {
+    const paid = { paperlessId: 53, movedFrom: null };
+    const { events, after } = run(withConfirmation([paid]), move());
+    expect(types(events)).not.toContain("OrderConfirmationMoved");
+    expect(types(events)).not.toContain("ExpenseDeleted");
+    expect(after.expenses["e-1"]!.proofs).toEqual([{ paperlessId: 51, movedFrom: null, order: true }, paid]);
+  });
+
+  it("AnswerMerge: each invoice's order confirmation goes with its bill to the payment", () => {
+    const payment = expense({ id: "e-9", amount: rupees(180000), mergeWith: ["e-1", "e-3"], bills: [bill({ id: "b-9", amount: rupees(180000), fulfilledOn: null })] });
+    const e3 = expense({ id: "e-3", source: "document", bills: [invoice("b-3", { paperlessId: 42, confirmed: [] })] });
+    const { events, after } = run({ newIds: [], links, expenses: { "e-1": invoiceOnly(), "e-3": e3, "e-9": payment } }, { type: "AnswerMerge", expenseId: "e-9", answer: "merge" });
+    expect(events).toContainEqual({ ...went, toExpenseId: "e-9" });
+    expect(after.expenses["e-9"]!.proofs).toEqual([{ paperlessId: 51, movedFrom: "e-1", order: true }]);
+  });
+
+  it("Undo of the delete puts the bill and its order confirmation back exactly", () => {
+    const before = withConfirmation();
+    const moved = run(before, move()).after;
+    const { events, after } = run(moved, { type: "UndoDeleteExpense", expenseId: "e-1" });
+    expect(events).toContainEqual({ type: "OrderConfirmationMoveUndone", paperlessId: 51, fromExpenseId: "e-2", toExpenseId: "e-1" });
+    expect(after.expenses["e-1"]!.proofs).toEqual(before.expenses["e-1"]!.proofs);
+    expect(after.expenses["e-2"]!.proofs ?? []).toEqual([]);
+  });
+
+  // fix round 1, P1: the move back can already return it (B goes too, leftBehind); it comes back once, still an order confirmation
+  it("Undo after its holder's own bill moved on: the confirmation comes back once, by one path, still an order confirmation", () => {
+    const b = expense({ id: "e-3", source: "document", bills: [invoice("b-3", { paperlessId: 42, confirmed: [] })] });
+    const start: Slice = { ...withConfirmation(), expenses: { ...withConfirmation().expenses, "e-3": b } };
+    const onB = run(start, move("b-1", "e-3")).after; // A goes, 51 to B
+    const moved = run(onB, move("b-3", "e-2")).after; // B's own bill to the recorded payment; B keeps A's bill
+    const { events, after } = run(moved, { type: "UndoDeleteExpense", expenseId: "e-1" });
+    const about51 = events.filter((e) => "paperlessId" in e && e.paperlessId === 51);
+    expect(about51).toHaveLength(1); // one line before Go ahead and in the result
+    const copies = Object.values(after.expenses).flatMap((e) => (e.proofs ?? []).filter((p) => p.paperlessId === 51).map((p) => ({ on: e.id, ...p })));
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ on: "e-1", order: true });
+    expect(after.expenses["e-1"]!.proofs!.some(paysFor)).toBe(false);
+  });
+
+  it("apply never makes a second copy, nor one without its flag: an event naming another holder fails loudly", () => {
+    const at = withConfirmation(); // 51 on e-1; a stale event names e-2 as where it is
+    expect(() => apply(at, { type: "OrderConfirmationMoveUndone", paperlessId: 51, fromExpenseId: "e-2", toExpenseId: "e-1" })).toThrow("e-2 does not hold document 51");
   });
 });

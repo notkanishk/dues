@@ -153,6 +153,14 @@ describe("words", () => {
     const refs = { bill: () => null, expense: () => "E-2", purpose: () => null };
     expect(W.plain(W.changeLine({ type: "ProofMovedFromDuplicate", paperlessId: 1, fromExpenseId: "e-1", toExpenseId: "e-2" } as never, refs, "now")!)).toBe("Its proof of payment moves to E-2.");
   });
+  it("the order confirmation follows its bill (owner Q1, 29 Dec): said before Go ahead and in the result, and by its Undo", () => {
+    const refs = { bill: () => null, expense: (id: string) => ({ "e-14": "E-14", "e-15": "E-15" })[id] ?? null, purpose: () => null };
+    const say = (e: object, tense: "now" | "past") => W.plain(W.changeLine(e as never, refs, tense)!);
+    const went = { type: "OrderConfirmationMoved", paperlessId: 1, fromExpenseId: "e-14", toExpenseId: "e-15" };
+    expect([say(went, "now"), say(went, "past")]).toEqual(["The order confirmation goes with it to E-15.", "The order confirmation went with it to E-15."]);
+    const back = { type: "OrderConfirmationMoveUndone", paperlessId: 1, fromExpenseId: "e-15", toExpenseId: "e-14" };
+    expect([say(back, "now"), say(back, "past")]).toEqual(["The order confirmation goes back with it to E-14.", "The order confirmation went back with it to E-14."]);
+  });
   it("payment parts (owner P1, 28 Dec): each part event has its own line, never the default 'changes too'", () => {
     const refs = { bill: () => null, expense: (id: string) => ({ "e-213": "E-213", "e-214": "E-214" })[id] ?? null, purpose: () => null };
     const facts = { expenseId: "e-213", partId: "p-1", amount: rs(3000), paidOn: "2026-12-19", paymentMethodId: null, paid: { from: rs(3000), to: rs(6000) } };

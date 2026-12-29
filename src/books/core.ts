@@ -1042,6 +1042,9 @@ export type Event =
   /** A Payment proof (a document, no Bill) moved with "Same payment" to the Expense kept, and back by its Undo. */
   | { readonly type: "ProofMovedFromDuplicate"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
   | { readonly type: "ProofMoveFromDuplicateUndone"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
+  /** An order confirmation that went with its Bill when the Bill's Move removed its Expense (owner Q1), and back by that Undo. */
+  | { readonly type: "OrderConfirmationMoved"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
+  | { readonly type: "OrderConfirmationMoveUndone"; readonly paperlessId: number; readonly fromExpenseId: string; readonly toExpenseId: string }
   /** "Same payment as E-x?" answered different: not asked again. */
   | { readonly type: "SamePaymentDeclined"; readonly expenseId: string; readonly otherId: string }
   /** The merge offered on this payment answered (AnswerMerge): asked no more, either way. */
@@ -1304,6 +1307,8 @@ export type Proof = { readonly paperlessId: number; readonly movedFrom: string |
  * The one rule for "is this proof a payment proof" (#126 fix round 1): every document held as one is, but an order
  * confirmation (invoice-first, Q7): it says what was ordered, not that it was paid. Books' candidates and core alike ask it.
  */
+/** Where a moved Payment proof came from, for its Undo; null once it is back (one rule for core and the writer). */
+export const movedFromOf = (e: { readonly type: string; readonly fromExpenseId: string }) => (e.type === "ProofMovedFromDuplicate" || e.type === "OrderConfirmationMoved" ? e.fromExpenseId : null);
 export const paysFor = (proof: { readonly order?: boolean | null }) => !proof.order;
 /**
  * A part as partsOf gives it: id null and amount, day or method possibly blank for the first, and its screenshots.
@@ -1989,8 +1994,10 @@ function leftBehind(expense: ExpenseState, bill: BillState, out: readonly Event[
   const rest = expense.bills.some((b) => b.id !== bill.id && (!b.cancelled || (b.usedUp && ownNoBill(b) && !b.home)));
   if (rest || out.length || !expense.amount || expense.refunds.length || expense.writtenOff.paise || expense.payback || expense.paidBackBy) return [];
   const madeFromBill = expense.source === "document" && !expense.proofs?.some(paysFor) && expense.amount.paise === bill.amount!.paise;
+  // Its order confirmations go with the bill (owner Q1); a payment proof never does (it would have kept the Expense).
+  const orders = (expense.proofs ?? []).filter((p) => !paysFor(p)).map((p): Event => ({ type: "OrderConfirmationMoved", paperlessId: p.paperlessId, fromExpenseId: expense.id, toExpenseId }));
   return madeFromBill
-    ? [{ type: "ExpenseDeleted", expenseId: expense.id, billMovedTo: toExpenseId, byMoveOf: bill.id }]
+    ? [...orders, { type: "ExpenseDeleted", expenseId: expense.id, billMovedTo: toExpenseId, byMoveOf: bill.id }]
     : [{ type: "PaymentLeftWithoutBill", expenseId: expense.id, amount: expense.amount }];
 }
 /**
@@ -2835,8 +2842,10 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
           const moved = moveOne({ ...after, newIds: slice.newIds.slice(used) }, id, choice.toExpenseId);
           if (!moved.ok) return moved;
           used += moved.events.filter((e) => e.type === "ClaimCreated").length;
-          // The close settles the Payment its last Bill leaves (leftBehind is MoveBill's own).
-          take(moved.events.filter((e) => e.type !== "PaymentLeftWithoutBill" && !(e.type === "ExpenseDeleted" && e.expenseId === expense.id)));
+          // The close settles the Payment its last Bill leaves (leftBehind is MoveBill's own); closed, not removed, it keeps
+          // its order confirmations (owner Q1 moves them only off a removed one).
+          const removal = (e: Event) => (e.type === "ExpenseDeleted" && e.expenseId === expense.id) || (e.type === "OrderConfirmationMoved" && e.fromExpenseId === expense.id);
+          take(moved.events.filter((e) => e.type !== "PaymentLeftWithoutBill" && !removal(e)));
           moveJobs.push(...moved.jobs);
           continue;
         }
@@ -3523,7 +3532,14 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (stays(moved.expense, moved.bill)) return { ...reject("invalid_transition"), detail: "money_back", billIds };
       const back = decideOne(apply(slice, restored), { type: "MoveBill", billId: moved.bill.id, toExpenseId: expense.id }, actor, now);
       if (!back.ok) return back;
-      return ok([restored, ...back.events], [...jobs, ...back.jobs]);
+      // The order confirmations that went with it come back too, from wherever they are after the move back (the shell
+      // loads their holder): one the move back already returned (its holder went too, leftBehind) is not returned twice.
+      // ponytail: one a later Same payment moved on (movedFrom rewritten) is not followed; it stays there.
+      const backed = back.events.reduce(apply, apply(slice, restored));
+      const orders = Object.values(backed.expenses).flatMap((e) =>
+        (e.proofs ?? []).filter((p) => p.order && p.movedFrom === expense.id).map((p): Event => ({ type: "OrderConfirmationMoveUndone", paperlessId: p.paperlessId, fromExpenseId: e.id, toExpenseId: expense.id })),
+      );
+      return ok([restored, ...back.events, ...orders], [...jobs, ...back.jobs]);
     }
     case "AnswerSamePayment": {
       const asker = own(slice.expenses, command.expenseId);
@@ -4909,11 +4925,16 @@ export function apply(slice: Slice, event: Event): Slice {
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, mergeWith: null } } };
     }
     case "ProofMovedFromDuplicate":
-    case "ProofMoveFromDuplicateUndone": {
-      const from = slice.expenses[event.fromExpenseId]!;
+    case "ProofMoveFromDuplicateUndone":
+    case "OrderConfirmationMoved":
+    case "OrderConfirmationMoveUndone": {
+      // The one document moves from the Expense that holds it, with its flag, as the writer moves its one row. An event
+      // naming another holder is a bug: it fails here, never a silent copy (a copy without its flag would count as payment proof).
+      const from = slice.expenses[event.fromExpenseId];
+      const held = from?.proofs?.find((p) => p.paperlessId === event.paperlessId);
+      if (!from || !held) throw new Error(`${event.type}: ${event.fromExpenseId} does not hold document ${event.paperlessId}`);
       const to = slice.expenses[event.toExpenseId]!;
-      const order = from.proofs?.find((p) => p.paperlessId === event.paperlessId)?.order;
-      const proof = { paperlessId: event.paperlessId, movedFrom: event.type === "ProofMovedFromDuplicate" ? event.fromExpenseId : null, ...(order && { order }) };
+      const proof = { paperlessId: event.paperlessId, movedFrom: movedFromOf(event), ...(held.order && { order: held.order }) };
       return {
         ...slice,
         expenses: {
