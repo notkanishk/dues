@@ -48,10 +48,12 @@ const fileOf = (id: number) => Uint8Array.from({ length: 400 }, (_, i) => (i < 4
  */
 const billed = async (actor: Actor, fundId: string, paise: number, whatFor: string, set: Partial<typeof bills.$inferInsert> = {}, log: { payee?: string; payback?: boolean } = {}) => {
   const doc = newDoc();
-  const [logged, added] = ok(
+  // By type, not position: a Payback may first add its payee to the team list (PersonAdded), depending on earlier rows.
+  const { events } = ok(
     await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-12", payee: "Gizmo Parts Bazaar", whatFor, fundId, ...log }),
-  ).events;
-  if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
+  );
+  const added = events.find((e) => e.type === "BillAdded");
+  if (!events.some((e) => e.type === "ExpenseLogged") || added?.type !== "BillAdded") throw new Error("expected an Expense");
   await db.update(bills).set({ kind: "invoice", billNo: `GPB-${doc}`, billDate: "2026-11-12", paperlessId: doc, ...set }).where(eq(bills.id, added.billId));
   await db.insert(documents).values({ paperlessId: doc, claimantId: actor.claimantId, billId: added.billId, checksum: sha256Of(fileOf(doc)) });
   return added.billId;
