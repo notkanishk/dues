@@ -5,6 +5,7 @@ import { db, pool } from "@/src/db/index";
 import { auditLog } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
+import { named } from "@/test/people";
 
 // Payment methods through Books' Interface against a real Postgres (DATABASE_URL): identity-access "Claimant-defined
 // Payment methods" (data and commands only; matching a confirmation by its hints is Intake's, Phase 2), and
@@ -12,8 +13,6 @@ import type { Actor } from "./core";
 
 const NOW = new Date("2026-11-27T10:00:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 const NO_HINTS = { bank: null, cardLast4: null, upiHandle: null };
 
 const ok = (result: Result) => {
@@ -39,11 +38,11 @@ afterAll(() => pool.end());
 
 describe("Claimant-defined Payment methods", () => {
   it("none is hard-coded: a new Claimant has no Payment method", async () => {
-    expect(await methodsOf(claimant())).toEqual([]);
+    expect(await methodsOf(await named())).toEqual([]);
   });
 
   it("Method with hints: \"Travel card\" with the hint card ending 1234 is the Claimant's, active, audited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const result = ok(await books.execute(mickey, { type: "CreatePaymentMethod", label: "Travel card", hints: { cardLast4: "1234" } }));
     expect(result.events).toEqual([
       {
@@ -62,7 +61,7 @@ describe("Claimant-defined Payment methods", () => {
   });
 
   it("carries every hint: bank name, card last four digits and UPI handle, each optional; listed oldest first", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const cash = await method(mickey, "Cash");
     const savings = await method(mickey, "Savings account", { bank: "Acme Bank", upiHandle: "mickey@acme" });
     expect(await methodsOf(mickey)).toEqual([
@@ -72,7 +71,7 @@ describe("Claimant-defined Payment methods", () => {
   });
 
   it("rename and hints: \"Travel card\" becomes \"Travel credit card\" ending 5678, from and to audited; keeping every value writes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await method(mickey, "Travel card", { cardLast4: "1234" });
     const edited = ok(await books.execute(mickey, { type: "EditPaymentMethod", paymentMethodId: id, label: "Travel credit card", hints: { cardLast4: "5678" } }));
     expect(edited.events).toEqual([
@@ -92,7 +91,7 @@ describe("Claimant-defined Payment methods", () => {
   });
 
   it("Archived method: archiving it marks it archived, audited active → archived; archiving it again is invalid_transition", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = await method(mickey);
     expect(ok(await books.execute(mickey, { type: "ArchivePaymentMethod", paymentMethodId: id })).events).toEqual([{ type: "PaymentMethodArchived", paymentMethodId: id }]);
     expect(await methodsOf(mickey)).toMatchObject([{ id, archived: true }]);
@@ -101,7 +100,7 @@ describe("Claimant-defined Payment methods", () => {
   });
 
   it("refuses a blank label and a card hint that is not four digits as validation, and writes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     expect(await books.execute(mickey, { type: "CreatePaymentMethod", label: "  ", hints: {} })).toEqual({ ok: false, reason: "validation", field: "label" });
     for (const cardLast4 of ["123", "12345", "12a4"])
       expect(await books.execute(mickey, { type: "CreatePaymentMethod", label: "Travel card", hints: { cardLast4 } }), cardLast4).toEqual({ ok: false, reason: "validation", field: "hints" });
@@ -114,7 +113,7 @@ describe("Claimant-defined Payment methods", () => {
   });
 
   it("takes blank or whitespace-only hints as none, on create and on edit", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const blank = { bank: "", cardLast4: "  ", upiHandle: " " };
     const created = ok(await books.execute(mickey, { type: "CreatePaymentMethod", label: "Cash", hints: blank })).events[0];
     expect(created).toMatchObject({ type: "PaymentMethodCreated", hints: NO_HINTS });
@@ -126,7 +125,7 @@ describe("Claimant-defined Payment methods", () => {
 
 describe("Payment method access", () => {
   it("Methods are private: another Claimant does not see it, and editing or archiving it is not_found, the same as one that does not exist", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const id = await method(mickey);
     expect(await methodsOf(dexter)).toEqual([]);
     for (const paymentMethodId of [id, randomUUID(), "not-a-uuid", "constructor", "__proto__", "toString"]) {
@@ -138,7 +137,7 @@ describe("Payment method access", () => {
   });
 
   it("an admin by session sees and archives another Claimant's method, audited with the admin as actor and the Claimant as owner; over MCP or Intake it is not_found", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const id = await method(mickey);
     for (const via of ["mcp", "intake"] as const) {
       const remote = { ...minnie, via };
@@ -175,14 +174,14 @@ const methodOfExpense = async (actor: Actor, expenseId: string) => {
 
 describe("The Expense's Payment method", () => {
   it("a Payment records the Claimant's method named; one naming none has none (\"not recorded\")", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const card = await method(mickey);
     expect(await methodOfExpense(mickey, await pay(mickey, { paymentMethodId: card }))).toBe(card);
     expect(await methodOfExpense(mickey, await pay(mickey))).toBeNull();
   });
 
   it("Payment method correction: CorrectExpense changes it under the same lock, audited from and to", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [cash, card] = [await method(mickey, "Cash"), await method(mickey)];
     const expenseId = await pay(mickey, { paymentMethodId: cash });
     expect(ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, paymentMethodId: card })).events).toEqual([
@@ -193,7 +192,7 @@ describe("The Expense's Payment method", () => {
   });
 
   it("Archived method: no longer taken by a new Payment or a correction; an Expense that used it keeps it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const card = await method(mickey);
     const expenseId = await pay(mickey, { paymentMethodId: card });
     ok(await books.execute(mickey, { type: "ArchivePaymentMethod", paymentMethodId: card }));
@@ -208,7 +207,7 @@ describe("The Expense's Payment method", () => {
   });
 
   it("another Claimant's method cannot be linked and does not leak: not_found, the same as one that does not exist", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const theirs = await method(dexter);
     const expenseId = await pay(mickey);
     const audit = (await auditOf(expenseId)).length;
@@ -221,7 +220,7 @@ describe("The Expense's Payment method", () => {
   });
 
   it("an admin by session correcting another Claimant's Expense links only that Claimant's own method, never the admin's", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const [card, adminsOwn] = [await method(mickey), await method(minnie, "Admin card")];
     const expenseId = await pay(mickey);
     expect(await books.execute(minnie, { type: "CorrectExpense", expenseId, paymentMethodId: adminsOwn })).toEqual({ ok: false, reason: "not_found" });
@@ -238,7 +237,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
   };
 
   it("Default Cash: an active method labelled \" cash \" is preselected, not the Claimant's other methods", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await method(mickey, "Travel card");
     const paidCash = await method(mickey, " cash ");
     await method(mickey, "Cashback card");
@@ -246,7 +245,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
   });
 
   it("matches \"Cash\" in any case, and follows a rename into or out of it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const wallet = await method(mickey, "Wallet");
     expect(await preselected(mickey)).toBeNull();
     ok(await books.execute(mickey, { type: "EditPaymentMethod", paymentMethodId: wallet, label: "CASH" }));
@@ -256,7 +255,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
   });
 
   it("No Cash method: none is preselected and none is created for them", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     expect(await preselected(mickey)).toBeNull();
     await method(mickey, "Travel card");
     expect(await preselected(mickey)).toBeNull();
@@ -264,14 +263,14 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
   });
 
   it("Archived Cash: a Claimant whose only method labelled Cash is archived has none preselected", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paidCash = await method(mickey, "Cash");
     ok(await books.execute(mickey, { type: "ArchivePaymentMethod", paymentMethodId: paidCash }));
     expect(await preselected(mickey)).toBeNull();
   });
 
   it("only the Claimant's own: another Claimant's Cash is never preselected, an admin's prompt included", async () => {
-    const [mickey, minnie, dexter] = [claimant(), admin(), claimant()];
+    const [mickey, minnie, dexter] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"]), await named("Dexter")];
     await method(mickey, "Cash");
     expect(await preselected(dexter)).toBeNull();
     expect(await preselected(minnie)).toBeNull();
@@ -280,7 +279,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
   });
 
   it("Cash ride: the entry made with the preselected method records Cash", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paidCash = await method(mickey, "Cash");
     const entry = ok(
       await books.execute(mickey, {
@@ -299,7 +298,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
 
   // The preselection is the prompt's (read outside any lock); a command takes only the method it names, checked under the lock.
   it("a payment or entry naming no method records none (\"not recorded\"), even with an active Cash", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     await method(mickey, "Cash");
     for (const type of ["LogExpense", "LogNoBillEntry"] as const) {
       const logged = ok(await books.execute(mickey, { type, kind: "service", amount: { paise: 6000, currency: "INR" }, paidOn: "2026-11-27", whatFor: "Auto to hardware market" })).events[0];
@@ -310,7 +309,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
   });
 
   it("Cash archived after the prompt preselected it: the entry sent with it is refused and nothing is written", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paidCash = await method(mickey, "Cash");
     const chosen = await preselected(mickey);
     expect(chosen).toBe(paidCash);
@@ -323,7 +322,7 @@ describe("Default Cash (decision P1): the payment prompt and the entry-without-a
 
 describe("The Payment method link's storage", () => {
   it("is refused by the database itself for another Claimant's method", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const theirs = await method(dexter);
     const expenseId = await pay(mickey);
     await expect(pool.query("update expenses set payment_method_id = $1 where id = $2", [theirs, expenseId])).rejects.toThrow(/expenses_payment_method_fk/);

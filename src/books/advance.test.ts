@@ -5,6 +5,7 @@ import { db, pool } from "@/src/db/index";
 import { auditLog, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, type CloseReason, type LogExpense, MAKERSPACE } from "./core";
+import { named } from "@/test/people";
 
 // The Advance through Books' Interface against a real Postgres (DATABASE_URL): identity-access "Advance is a personal
 // amount on a Fund"; expense-tracking "Advance balance", "Home lists and the Advance block", "Funds and Purposes work with
@@ -12,8 +13,6 @@ import { type Actor, type CloseReason, type LogExpense, MAKERSPACE } from "./cor
 
 const NOW = new Date("2026-11-27T10:00:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 
 const ok = (result: Result) => {
@@ -55,7 +54,7 @@ afterAll(() => pool.end());
 
 describe("Advance is a personal amount on a Fund", () => {
   it("Default off: a new Claimant's Advance is off on every Fund, and every block is hidden", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     // Other tests' team Funds are in the shared database too: every block is hidden, Makerspace and Travel grant among them.
     const all = await blocks(mickey);
@@ -67,7 +66,7 @@ describe("Advance is a personal amount on a Fund", () => {
   });
 
   it("Turn on: ₹10,000.00 on Makerspace makes the total ₹10,000.00, audited as AdvanceTurnedOn off → on", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     expect(ok(await setAdvance(mickey, MAKERSPACE, 1_000_000)).events).toEqual([
       { type: "AdvanceTurnedOn", fundId: MAKERSPACE, claimantId: mickey.claimantId, total: rupees(1_000_000) },
     ]);
@@ -78,7 +77,7 @@ describe("Advance is a personal amount on a Fund", () => {
   });
 
   it("Edit the total: ₹10,000.00 to ₹15,000.00 is the total and no top-up record; the audit log keeps the change", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000);
     expect(ok(await setAdvance(mickey, MAKERSPACE, 1_500_000)).events).toEqual([
@@ -96,7 +95,7 @@ describe("Advance is a personal amount on a Fund", () => {
   });
 
   it("Turn off: the block is hidden; turning it on again starts from the total entered then", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     expect(ok(await setAdvance(mickey, MAKERSPACE, null)).events).toEqual([{ type: "AdvanceTurnedOff", fundId: MAKERSPACE, claimantId: mickey.claimantId }]);
     expect(await blockOf(mickey, MAKERSPACE)).toEqual({ fundId: MAKERSPACE, name: "Makerspace", total: null, left: null, state: "hidden" });
@@ -111,7 +110,7 @@ describe("Advance is a personal amount on a Fund", () => {
   });
 
   it("Never shared: on a team Fund one Claimant's Advance is not another's, and theirs is unaffected", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     ok(await setAdvance(dexter, MAKERSPACE, 300_000));
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000);
@@ -120,11 +119,11 @@ describe("Advance is a personal amount on a Fund", () => {
     ok(await setAdvance(mickey, MAKERSPACE, null));
     expect(await blockOf(dexter, MAKERSPACE)).toMatchObject({ total: rupees(300_000), state: "green" });
     // Courage has none: Makerspace is a team Fund, yet no Advance of anyone's shows on it.
-    expect(await blockOf(claimant(), MAKERSPACE)).toMatchObject({ total: null, state: "hidden" });
+    expect(await blockOf(await named(), MAKERSPACE)).toMatchObject({ total: null, state: "hidden" });
   });
 
   it("is never visible to an admin by session either: an admin's blocks are their own Advance over their own Expenses", async () => {
-    const [dexter, minnie] = [claimant(), admin()];
+    const [dexter, minnie] = [await named("Dexter"), await named("Minnie", ["claimant", "admin"])];
     ok(await setAdvance(dexter, MAKERSPACE, 300_000));
     await pay(dexter, MAKERSPACE, 100_000);
     expect(await blockOf(minnie, MAKERSPACE)).toMatchObject({ total: null, state: "hidden" });
@@ -134,7 +133,7 @@ describe("Advance is a personal amount on a Fund", () => {
   });
 
   it("is set only on a Fund the Claimant has: another's private Fund or none is not_found; a bad total is validation", async () => {
-    const [mickey, dexter, minnie] = [claimant(), claimant(), admin()];
+    const [mickey, dexter, minnie] = [await named("Mickey"), await named("Dexter"), await named("Minnie", ["claimant", "admin"])];
     const travel = await fund(mickey);
     const audit = async () => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.entity, "advance")))[0]!.n;
     const before = await audit();
@@ -149,7 +148,7 @@ describe("Advance is a personal amount on a Fund", () => {
   });
 
   it("refuses an Actor without the claimant role, for the command and the query", async () => {
-    const roleless: Actor = { ...claimant(), roles: [] };
+    const roleless: Actor = { ...(await named()), roles: [] };
     expect(await setAdvance(roleless, MAKERSPACE, 1_000_000)).toEqual({ ok: false, reason: "forbidden" });
     expect(await books.advances(roleless)).toEqual({ ok: false, reason: "forbidden" });
   });
@@ -164,14 +163,14 @@ describe("The Advance's storage", () => {
 
 describe("Advance balance", () => {
   it("Payment lowers it: ₹10,000.00 total and a ₹2,500.00 Payment in Makerspace leave ₹7,500.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000);
     expect(await leftOf(mickey, MAKERSPACE)).toBe(750_000);
   });
 
   it("Refund raises it: a ₹500.00 Refund on a Makerspace Expense marked received raises it by ₹500.00, not before", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     const { billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
     const refund = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(50_000) })).events.find((e) => e.type === "RefundExpected");
@@ -182,7 +181,7 @@ describe("Advance balance", () => {
   });
 
   it("Refund received for less raises it by what came back: ₹500.00 expected, ₹480.00 received → ₹7,980.00 (owner decision A3)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     const { billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
     const refund = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(50_000) })).events.find((e) => e.type === "RefundExpected");
@@ -192,7 +191,7 @@ describe("Advance balance", () => {
   });
 
   it("Other Fund untouched: a ₹4,000.00 Payment in \"Travel grant\", with no Advance on, leaves Makerspace's ₹7,500.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000);
@@ -202,14 +201,14 @@ describe("Advance balance", () => {
   });
 
   it("Below zero: ₹10,000.00 total and ₹10,300.00 paid leave −₹300.00, and the block is red", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 1_030_000);
     expect(await blockOf(mickey, MAKERSPACE)).toMatchObject({ total: rupees(1_000_000), left: rupees(-30_000), state: "red" });
   });
 
   it("Moving an Expense from \"Travel grant\" into Makerspace lowers Makerspace by its Payment; moving it back raises it again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     ok(await setAdvance(mickey, travel, 500_000));
@@ -222,7 +221,7 @@ describe("Advance balance", () => {
   });
 
   it("Not claiming: with the Advance on, Advance left does not rise when ₹270.00 of an Order is written off", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     const { billId } = await pay(mickey, MAKERSPACE, 27_000, "online");
     ok(await books.execute(mickey, { type: "CloseOrder", billId, choice: "not_claiming" }));
@@ -230,7 +229,7 @@ describe("Advance balance", () => {
   });
 
   it("a written-off Refund does not raise it either: closing the Expense as written off leaves it where the Payment put it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     const { expenseId, billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
     const refund = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(50_000) })).events.find((e) => e.type === "RefundExpected");
@@ -242,7 +241,7 @@ describe("Advance balance", () => {
 
 describe("Advance left out of range", () => {
   it("is refused, not rounded: Payments summing past the safe-integer range throw instead of reading ₹1 short", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     ok(await setAdvance(mickey, travel, 1_000_000));
     // 2⁵² + (2⁵² + 1) = 2⁵³ + 1 paise: each a valid Payment, their sum past Number.MAX_SAFE_INTEGER.
@@ -259,7 +258,7 @@ describe("Closing an Expense with the Advance on", () => {
     ["duplicate", "counts the payment once: two ₹2,500.00 Expenses, one closed as duplicate, leave ₹7,500.00", 750_000],
     ["written_off", "stays spent: two ₹2,500.00 Expenses, one closed as written off, leave ₹5,000.00", 500_000],
   ] as const)("closed as %s %s", async (reason, _, left) => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000);
     const { expenseId } = await pay(mickey, MAKERSPACE, 250_000);
@@ -278,7 +277,7 @@ describe("An Expense closed as duplicate with the Advance on", () => {
   };
 
   it("drops its received Refund too: two ₹2,500.00 Orders, ₹500.00 back on one, that one closed as duplicate → ₹7,500.00, not ₹8,000.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000, "online");
     const { expenseId, billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
@@ -290,7 +289,7 @@ describe("An Expense closed as duplicate with the Advance on", () => {
   });
 
   it("drops a Refund received after closing: ₹500.00 kept expected on the duplicate, then received, leaves ₹7,500.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000, "online");
     const { expenseId, billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
@@ -302,7 +301,7 @@ describe("An Expense closed as duplicate with the Advance on", () => {
   });
 
   it("keeps a written-off one's received Refund: ₹500.00 back on an Order closed as written off still raises it: ₹5,500.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 250_000, "online");
     const { expenseId, billId } = await pay(mickey, MAKERSPACE, 250_000, "online");
@@ -316,7 +315,7 @@ describe("An Expense closed as duplicate with the Advance on", () => {
 describe("A draft Expense with the Advance on", () => {
   // ponytail: the spec is silent on drafts; held out of Σ Payments until the owner confirms (see advancesOf).
   it("is no Payment until confirmed: a ₹2,500.00 draft in Makerspace leaves ₹10,000.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     const { expenseId } = await pay(mickey, MAKERSPACE, 250_000);
     // No command makes a draft yet (Intake does, later): the row is set as Intake will write it.
@@ -328,7 +327,7 @@ describe("A draft Expense with the Advance on", () => {
 describe("Home Advance block", () => {
   // ₹10,000.00 total; ₹15% of it is ₹1,500.00.
   const leftAt = async (left: number) => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     await pay(mickey, MAKERSPACE, 1_000_000 - left);
     return (await blockOf(mickey, MAKERSPACE))!.state;
@@ -349,7 +348,7 @@ describe("Home Advance block", () => {
   });
 
   it("One block per Fund: the Advance on for two Funds gives a block for each, in the Claimant's order", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     ok(await books.execute(mickey, { type: "OrderFunds", fundIds: [travel, MAKERSPACE] }));
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
@@ -363,7 +362,7 @@ describe("Home Advance block", () => {
 
 describe("Funds and Purposes work with the Advance on or off", () => {
   it("Advance off: a Claimant still chooses Funds, uses Purposes and logs into each; turning it on changes neither", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     const trip = ok(await books.execute(mickey, { type: "CreatePurpose", name: "Robotics trip", fundId: travel })).events[0];
     if (trip?.type !== "PurposeCreated") throw new Error("expected PurposeCreated");
@@ -392,7 +391,7 @@ describe("Funds on the upload prompt: the chip", () => {
   };
 
   it("Chip with the Advance: \"Makerspace\" while off, \"Makerspace · Advance\" while on, and \"Makerspace\" again once off", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     expect(await chipOf(mickey, MAKERSPACE)).toBe("Makerspace");
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     expect(await chipOf(mickey, MAKERSPACE)).toBe("Makerspace · Advance");
@@ -401,7 +400,7 @@ describe("Funds on the upload prompt: the chip", () => {
   });
 
   it("is the Claimant's own: another Claimant's Advance on Makerspace, an admin's included, leaves their chip \"Makerspace\"", async () => {
-    const [mickey, dexter, minnie] = [claimant(), claimant(), admin()];
+    const [mickey, dexter, minnie] = [await named("Mickey"), await named("Dexter"), await named("Minnie", ["claimant", "admin"])];
     ok(await setAdvance(mickey, MAKERSPACE, 1_000_000));
     expect(await chipOf(dexter, MAKERSPACE)).toBe("Makerspace");
     expect(await chipOf(minnie, MAKERSPACE)).toBe("Makerspace");
@@ -410,7 +409,7 @@ describe("Funds on the upload prompt: the chip", () => {
   });
 
   it("names any Fund the same way: \"Travel grant · Advance\" with its Advance on", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const travel = await fund(mickey);
     ok(await setAdvance(mickey, travel, 500_000));
     expect(await chipOf(mickey, travel)).toBe("Travel grant · Advance");
@@ -443,7 +442,7 @@ describe("Advance left, for any command sequence across two Funds", () => {
     // A rare path not yet met is aimed at when its step comes up, so any seed meets every counter below, not one chosen.
     const aim = (k: string) => !kinds.has(k);
     for (let run = 0; run < 4; run++) {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const travel = await fund(mickey);
       const fundIds = [MAKERSPACE, travel];
       // Both on from the start, so most steps check a live Advance; SetAdvance turns one off a quarter of the time.

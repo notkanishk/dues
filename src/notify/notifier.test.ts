@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { claimants } from "@/src/db/schema";
 import { notifierFromEnv, type Push, type Subscription, webPush } from "./notifier";
+import { named } from "@/test/people";
 
 // The Web Push adapter (design §9 Notifier; reminders "Web Push delivery") against a real Postgres, with the push service
 // faked: one subscription per device, a gone one (404/410) removed, any other failure never the caller's error.
@@ -10,11 +10,7 @@ import { notifierFromEnv, type Push, type Subscription, webPush } from "./notifi
 const KEYS = { publicKey: "public", privateKey: "private", subject: "mailto:admin@example.org" };
 const PUSH: Push = { title: "Dues", body: "2 things need you", url: "/#needs" };
 const device = (endpoint = `https://fcm.googleapis.com/fcm/send/${randomUUID()}`): Subscription => ({ endpoint, keys: { p256dh: "p256dh", auth: "auth" } });
-const claimant = async (name: string) => {
-  const id = randomUUID();
-  await db.insert(claimants).values({ id, sub: randomUUID(), name, email: `${name.toLowerCase()}-${id}@example.org` });
-  return id;
-};
+const claimant = async (name: string) => (await named(name)).claimantId;
 /** A push service that answers each endpoint with its status (201 unless set), recording what it was sent. */
 const service = (status: Record<string, number> = {}) => {
   const sent: { endpoint: string; payload: Push }[] = [];

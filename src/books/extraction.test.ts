@@ -6,6 +6,7 @@ import { auditLog, bills, claims } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { fold, type Confirmed, type Reading } from "@/src/reading/fold";
 import { type Actor, BILL_FIELDS, type ReviseExtraction } from "./core";
+import { named } from "@/test/people";
 
 // Readings fold into a Bill (task 3.2b; document-intake "Readings and proposals", "Late Reading never overwrites") through
 // Books' Interface against a real Postgres. Fictional shops; fresh Claimants in every test.
@@ -21,9 +22,8 @@ let nextPaperlessId = 800_000_000 + Math.floor(Math.random() * 100_000_000);
 
 /** A Claimant's ₹1,180.00 shop Expense whose Bill has its Invoice document, read as `intake` and as the Claimant. */
 async function billWithDocument() {
-  const claimantId = randomUUID();
-  const mickey: Actor = { claimantId, roles: ["claimant"], via: "session" };
-  const intake: Actor = { claimantId, roles: ["claimant"], via: "intake" };
+  const mickey = await named("Mickey");
+  const intake: Actor = { ...mickey, via: "intake" };
   const [logged, added] = ok(
     await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(118000), paidOn: "2026-11-19", payee: "Gizmo Parts Bazaar", whatFor: "Stepper drivers" }),
   ).events;

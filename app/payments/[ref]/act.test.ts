@@ -4,7 +4,7 @@ import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
 import { eq } from "drizzle-orm";
-import { bills, claimants, claims, documents } from "@/src/db/schema";
+import { bills, claims, documents } from "@/src/db/schema";
 import * as W from "@/app/_home/words";
 import * as W2 from "./words";
 import type { ExpenseRead } from "@/app/_home/view";
@@ -19,16 +19,12 @@ import { nameFor, undoKeepWhich } from "@/app/_home/act";
 import { moveTargets, partSources, readPayment, screenshotOf } from "./load";
 import { editCommand } from "./payment";
 import { parseAmount } from "@/src/money/money";
+import { named } from "@/test/people";
 
 // One payment's page against a real Postgres (payment spec, tests 7, 11, 12, 16; the money checklist: own only, preview =
 // result, retry-safe Edit and Delete, Undo of Delete restores exactly). Fresh people in every test; invented shops.
 const NOW = new Date("2026-12-23T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const person = async (name: string, admin = false): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles: admin ? ["claimant", "admin"] : ["claimant"], via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
   return r;
@@ -75,7 +71,7 @@ afterAll(async () => {
 
 describe("own only (brief: an admin too)", () => {
   it("12: the page reads the person's own payment by its number; another's, an admin's look included, and a deleted one are not found", async () => {
-    const [mickey, admin] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, admin] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const { ref } = await paid(mickey);
     expect((await read(mickey, ref))?.ref).toBe(ref);
     expect(await read(admin, ref)).toBeNull();
@@ -87,7 +83,7 @@ describe("own only (brief: an admin too)", () => {
   });
 
   it("16: the action refuses a command on another's payment (an admin's too) and any command outside the page's list", async () => {
-    const [mickey, admin] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, admin] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const theirs = await paid(mickey);
     const mine = await paid(admin);
     // the admin names their own payment in the address but another's in the command
@@ -102,7 +98,7 @@ describe("own only (brief: an admin too)", () => {
 
 describe("Delete and its Undo", () => {
   it("7: Delete runs (nothing else changes) and offers Undo; Undo brings the payment back exactly as it was", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const before = await books.expense(mickey, id);
     const done = await run(mickey, ref, { type: "DeleteExpense", expenseId: id });
@@ -116,7 +112,7 @@ describe("Delete and its Undo", () => {
   });
 
   it("retry-safe: a Delete whose answer was lost, sent again with its key, deletes once and says it was deleted", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const key = randomUUID();
     const first = await run(mickey, ref, { type: "DeleteExpense", expenseId: id }, key);
@@ -126,7 +122,7 @@ describe("Delete and its Undo", () => {
   });
 
   it("money 1: Delete that takes a bill off the next claim lists it first, says it in the past, and offers no Undo", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey);
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [p.billId] }));
     const del = { type: "DeleteExpense", expenseId: p.id };
@@ -143,7 +139,7 @@ describe("Delete and its Undo", () => {
 
   it("round 3, item 3: a hand-made Undo after a Delete that took a bill off the next claim is refused in plain words; the payment stays deleted", async () => {
     const { REFUSED } = await import("./words");
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey);
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [p.billId] }));
     await run(mickey, p.ref, { type: "DeleteExpense", expenseId: p.id });
@@ -158,7 +154,7 @@ describe("Delete and its Undo", () => {
 
   it("round 3, item 5: Undo refused because the reader took one of its documents in again since says so in plain words", async () => {
     const { REFUSED } = await import("./words");
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey);
     const del = await run(mickey, p.ref, { type: "DeleteExpense", expenseId: p.id });
     expect(del).toMatchObject({ ok: true, undo: { type: "UndoDeleteExpense" } });
@@ -175,7 +171,7 @@ describe("Delete and its Undo", () => {
   });
 
   it("Undo is offered only for Delete: Edit and Refund received have none", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     expect(await run(mickey, ref, { type: "CorrectExpense", expenseId: id, whatFor: "Solder wire, 2 rolls" })).toMatchObject({ ok: true, state: "done", undo: null });
   });
@@ -183,7 +179,7 @@ describe("Delete and its Undo", () => {
 
 describe("Edit (CorrectExpense)", () => {
   it("11: what the preview lists is what runs, in the past tense; a retry with the same key changes it once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 2770, "online"); // an order: its bill still to come waits for the difference
     const edit = { type: "CorrectExpense", expenseId: id, amount: rs(3000), payee: "Sample Tools Pvt" };
     const key = randomUUID();
@@ -201,7 +197,7 @@ describe("Edit (CorrectExpense)", () => {
 
 describe("Edit on a payment with parts (parts fix round 1, P1)", () => {
   it("the sheet holds the first part: a typo there fixed changes only it, the added part stays, the total counts each once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 2770);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(1000), paidOn: "2026-12-19", paymentMethodId: null }));
     const v = await read(mickey, ref);
@@ -226,7 +222,7 @@ describe("Edit: Kind and Ordered by (SPEC-people §1, §2)", () => {
   const amountOf = (m: { paise: number } | null) => (m ? (m.paise / 100).toFixed(2) : "");
 
   it("Someone else ordered it: the preview says a new name joins, and Details shows Ordered by them", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const courage = `Courage ${randomUUID().slice(0, 8)}`;
     const v = (await read(mickey, ref))!;
@@ -241,7 +237,7 @@ describe("Edit: Kind and Ordered by (SPEC-people §1, §2)", () => {
   }, 30_000);
 
   it("the Edit sheet corrects a wrong answer: Paying someone back makes it a Payback, and Ordered by is not sent", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const v = (await read(mickey, ref))!;
     expect(v.edit.kind).toBe("shop");
@@ -252,7 +248,7 @@ describe("Edit: Kind and Ordered by (SPEC-people §1, §2)", () => {
 
 describe("Edit: a Kind answer on the other payments to that person (fix round 1, 4)", () => {
   it("the preview lists each other payment by its number with what changes and says there is no Undo; the result says how one goes back", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const daisy = `Daisy ${randomUUID().slice(0, 8)}`;
     const shot = async (rupees: number) => {
       const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: Math.floor(Math.random() * 1e9), read: { type: "payment", amount: rs(rupees), paidOn: "2026-12-15", payee: daisy, payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() }, payeeIsPerson: true }));
@@ -276,7 +272,7 @@ describe("money 2: what you paid, edited, takes its bill to come along", () => {
   for (const kind of ["shop", "online"] as const)
     for (const to of [2000, 3000])
       it(`${kind}, ₹2,770.00 to ₹${to}: the preview and the result say what you paid and the bill to come, which follows`, async () => {
-        const mickey = await person("Mickey");
+        const mickey = await named("Mickey");
         const { id, ref } = await paid(mickey, 2770, kind);
         const edit = { type: "CorrectExpense", expenseId: id, amount: rs(to) };
         const shown = to.toLocaleString("en-IN");
@@ -291,7 +287,7 @@ describe("money 2: what you paid, edited, takes its bill to come along", () => {
       });
 
   it("a bill with its document stays as it is; the payment then doesn't add up, as the engine says", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     const edit = { type: "CorrectExpense", expenseId: p.id, amount: rs(1000) };
     const pre = await act(mickey, p.ref, edit);
@@ -308,7 +304,7 @@ describe("money 2: what you paid, edited, takes its bill to come along", () => {
 
 describe("round 3, item 2: only this payment's own bill to come is \"the bill to come\"", () => {
   it("₹2,000.00 claimed without a bill on a Draft Claim, Payment corrected from ₹5,000.00 to ₹4,000.00: said as money claimed with no bill on your next claim", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 5000, "online");
     const r = await books.expense(mickey, id);
     if (!r.ok) throw new Error("expected the payment");
@@ -358,7 +354,7 @@ describe("r2 item 3: a bill reopened and raised in one step waits for its new am
 
 describe("money 3: retry-safe", () => {
   it("Edit: a lost answer, then a changed field sent with the same key, reports the first save and what was not saved; a fresh key saves the rest", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 2770);
     const key = randomUUID();
     await run(mickey, ref, { type: "CorrectExpense", expenseId: id, amount: rs(2000) }, key);
@@ -374,7 +370,7 @@ describe("money 3: retry-safe", () => {
   });
 
   it("Refund received: a second press after a lost answer, even with another amount, gets the first result", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref, refundId } = await cancelled(mickey);
     const key = randomUUID();
     const first = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) }, key);
@@ -386,7 +382,7 @@ describe("money 3: retry-safe", () => {
 
 describe("money 5: the page refuses commands on a closed, settled or deleted payment", () => {
   it("a hand-made Delete or Refund received on a closed payment is refused; on a deleted one only its Undo runs", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const closed = await paid(mickey);
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId: closed.id, reason: "written_off", refunds: {} }));
     expect(await run(mickey, closed.ref, { type: "DeleteExpense", expenseId: closed.id })).toEqual({ ok: false });
@@ -399,7 +395,7 @@ describe("money 5: the page refuses commands on a closed, settled or deleted pay
   });
 
   it("money 6: a command with a smuggled extra field is refused", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     expect(await run(mickey, ref, { type: "DeleteExpense", expenseId: id, claimantId: randomUUID() })).toEqual({ ok: false });
     expect(await run(mickey, ref, { type: "CorrectExpense", expenseId: id, whatFor: "x", status: "settled" })).toEqual({ ok: false });
@@ -420,7 +416,7 @@ const cancelled = async (actor: Actor) => {
 
 describe("Refund received (MarkRefundReceived)", () => {
   it("the status is Refund to come with its main button; received short, preview and result say the same shortfall (round 3, item 4), then the page re-reads", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref, refundId } = await cancelled(mickey);
     const v = await read(mickey, ref);
     expect(v?.status).toMatchObject({ title: "Refund to come", main: { kind: "refund", refundId, amount: rs(1800) } });
@@ -441,7 +437,7 @@ describe("Refund received (MarkRefundReceived)", () => {
   });
 
   it("money 4: all of it back lists nothing else, so it runs at once; the result ends with the next step", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref, refundId } = await cancelled(mickey);
     const all = { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1800) };
     const pre = await act(mickey, ref, all);
@@ -452,7 +448,7 @@ describe("Refund received (MarkRefundReceived)", () => {
   });
 
   it("own only: a refund that is not on the payment in the address is refused", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const theirs = await cancelled(mickey);
     const mine = await paid(minnie);
     expect(await run(minnie, mine.ref, { type: "MarkRefundReceived", refundId: theirs.refundId, refundedOn: "2026-12-23" })).toEqual({ ok: false });
@@ -461,7 +457,7 @@ describe("Refund received (MarkRefundReceived)", () => {
 
 describe("the page's data", () => {
   it("a shop payment whose bill is to come: Needs a bill, Add the bill its main button, the sentence ends Add the bill.", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey, 6400);
     const v = await read(mickey, ref);
     expect(v?.status.title).toBe("Needs a bill");
@@ -486,7 +482,7 @@ const moreOf = async (actor: Actor, ref: string, billId: string) => {
 
 describe("a bill's More: only what the engine takes for that bill", () => {
   it("a bill to come offers Item cancelled, Refund coming (cancelled) and No more bills coming with its three choices; an arrived bill offers Item returned, Refund coming with both ways to claim, and Move to another payment", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const order = await paid(mickey, 2770, "online");
     const toCome = (await state(mickey, order.id)).bills[0]!;
     const v = await read(mickey, order.ref);
@@ -503,7 +499,7 @@ describe("a bill's More: only what the engine takes for that bill", () => {
   });
 
   it("no More on a cancelled bill, nor anywhere on a closed payment", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref, id } = await cancelled(mickey);
     const gone = (await state(mickey, id)).bills[0]!;
     expect(await moreOf(mickey, ref, gone.id)).toEqual([]);
@@ -514,7 +510,7 @@ describe("a bill's More: only what the engine takes for that bill", () => {
   });
 
   it("under ₹10.00 left, No more bills coming offers only Don't claim it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 1005, "online");
     const toCome = (await state(mickey, id)).bills[0]!;
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome.id, amount: rs(1000), fulfilledOn: "2026-12-16" }));
@@ -525,7 +521,7 @@ describe("a bill's More: only what the engine takes for that bill", () => {
 
 describe("a bill's More: each step asks first, runs once, and says what ran", () => {
   it("Item cancelled on a bill to come: lists the refund it makes, runs only with Go ahead, says it in the past, no Undo; a retry with its key changes it once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 1800, "online");
     const billId = (await state(mickey, id)).bills[0]!.id;
     const c = { type: "CancelBill", billId };
@@ -543,7 +539,7 @@ describe("a bill's More: each step asks first, runs once, and says what ran", ()
   });
 
   it("Item returned on an arrived bill: it is cancelled and its money expected back", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     const pre = await act(mickey, p.ref, { type: "ReturnBill", billId: p.billId });
     expect(said(pre)).toEqual([`${p.billRef} is cancelled.`, "Dues waits for a ₹900.00 refund."]);
@@ -552,7 +548,7 @@ describe("a bill's More: each step asks first, runs once, and says what ran", ()
   });
 
   it("Refund coming on an arrived bill, claimed less the refund: the refund is expected and the bill claims what is left", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 1000);
     const c = { type: "ExpectRefund", billId: p.billId, amount: rs(200), reason: "partial", claimAs: "net" };
     expect(said(await act(mickey, p.ref, c))).toEqual(["Dues waits for a ₹200.00 refund."]);
@@ -565,7 +561,7 @@ describe("a bill's More: each step asks first, runs once, and says what ran", ()
   });
 
   it("Refund coming on a bill to come: part of it cancelled, the bill to come waits for the rest", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 1800, "online");
     const billId = (await state(mickey, id)).bills[0]!.id;
     const c = { type: "ExpectRefund", billId, amount: rs(300), reason: "cancelled" };
@@ -579,7 +575,7 @@ describe("a bill's More: each step asks first, runs once, and says what ran", ()
   });
 
   it("Make it its own payment: an order's arrived bill becomes a payment of its own, named in the result", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 3000, "online");
     const toCome = (await state(mickey, id)).bills[0]!.id;
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome, amount: rs(1000), fulfilledOn: "2026-12-16" }));
@@ -600,7 +596,7 @@ describe("No more bills coming (CloseOrder): the leftover goes exactly one place
   ] as const;
   for (const [choice, line, where] of cases)
     it(`${choice}: one place for the ₹770.00 left, with Undo back to exactly before`, async () => {
-      const mickey = await person("Mickey");
+      const mickey = await named("Mickey");
       const { id, ref } = await paid(mickey, 2770, "online");
       const toCome = (await state(mickey, id)).bills[0]!.id;
       ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome, amount: rs(2000), fulfilledOn: "2026-12-16" }));
@@ -627,7 +623,7 @@ describe("No more bills coming (CloseOrder): the leftover goes exactly one place
 
 describe("Claim the shortfall (ClaimRefundShortfall): offered while the engine takes it, once", () => {
   it("a refund back short: the result offers Claim the ₹20.00, the status's main button too; claimed once, with Undo back to before", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref, refundId } = await cancelled(mickey);
     const got = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) });
     expect(got).toMatchObject({ ok: true, state: "done", short: { refundId, amount: rs(20) } });
@@ -651,7 +647,7 @@ describe("Claim the shortfall (ClaimRefundShortfall): offered while the engine t
   });
 
   it("a refund back in full offers no claim", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref, refundId } = await cancelled(mickey);
     const got = await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23" });
     expect(got.ok && got.state === "done" && got.short).toBeUndefined();
@@ -660,7 +656,7 @@ describe("Claim the shortfall (ClaimRefundShortfall): offered while the engine t
 
 describe("Close this payment (CloseExpense): every refund and bill answered, the same money once", () => {
   it("the sheet asks what the engine needs: Still claim it only when not the same as another payment; never Move", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     const v = await read(mickey, p.ref);
     expect(v?.close?.written_off?.bills).toEqual([{ billId: p.billId, ref: p.billRef, amount: rs(900), choices: ["keep", "drop"] }]);
@@ -669,7 +665,7 @@ describe("Close this payment (CloseExpense): every refund and bill answered, the
   });
 
   it("a refund and a bill left unanswered are refused in plain words; answered, the preview lists what runs and the result says it, closed", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref, refundId } = await cancelled(mickey);
     const v = await read(mickey, ref);
     expect(v?.close?.written_off?.refunds).toEqual([{ refundId, amount: rs(1800) }]);
@@ -684,7 +680,7 @@ describe("Close this payment (CloseExpense): every refund and bill answered, the
   });
 
   it("own only: a close naming a refund of another payment is refused", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const a = await cancelled(mickey);
     const b = await paid(mickey);
     expect(await run(mickey, b.ref, { type: "CloseExpense", expenseId: b.id, reason: "written_off", refunds: { [a.refundId]: "written_off" } })).toEqual({ ok: false });
@@ -693,7 +689,7 @@ describe("Close this payment (CloseExpense): every refund and bill answered, the
 
 describe("own only, part 2: a bill or refund command must name this payment's own", () => {
   it("a bill of another payment (another person's, or the person's own other one) is refused", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const theirs = await billed(mickey);
     const other = await billed(minnie);
     const mine = await paid(minnie);
@@ -728,7 +724,7 @@ const split = async (actor: Actor, paidRs: number, arrivedRs: number) => {
 
 describe("r2 money 1: Undo after No more bills coming only when the server would run it", () => {
   it("the order whose arrived ₹1,000.00 bill is paid back, ₹500.00 to come, Don't claim it: the payment is settled, so no Undo", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const o = await split(mickey, 1500, 1000);
     await sent(mickey, o.arrived, true);
     const done = await run(mickey, o.ref, { type: "CloseOrder", billId: o.toCome, choice: "not_claiming" });
@@ -739,7 +735,7 @@ describe("r2 money 1: Undo after No more bills coming only when the server would
   });
 
   it("still open after it: Undo offered, as before", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const o = await split(mickey, 1500, 1000);
     expect(await run(mickey, o.ref, { type: "CloseOrder", billId: o.toCome, choice: "not_claiming" })).toMatchObject({ ok: true, undo: { type: "UndoCloseOrder", billId: o.toCome } });
   });
@@ -747,7 +743,7 @@ describe("r2 money 1: Undo after No more bills coming only when the server would
 
 describe("r2 money 2: Claim the full bill says what the engine does", () => {
   it("the two chips preview differently: less the refund waits for it; the full bill does not track it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 1000);
     const net = { type: "ExpectRefund", billId: p.billId, amount: rs(200), reason: "partial", claimAs: "net" };
     const full = { ...net, claimAs: "full" };
@@ -756,7 +752,7 @@ describe("r2 money 2: Claim the full bill says what the engine does", () => {
   });
 
   it("one chip's fingerprint never runs the other: Claim the full bill under the less-the-refund preview asks again", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 1000);
     const net = { type: "ExpectRefund", billId: p.billId, amount: rs(200), reason: "partial", claimAs: "net" };
     const pre = await act(mickey, p.ref, net);
@@ -766,7 +762,7 @@ describe("r2 money 2: Claim the full bill says what the engine does", () => {
   });
 
   it("the fingerprint covers the command: answers whose lines match still never run under another's preview", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     const close = (reason: string) => ({ type: "CloseExpense", expenseId: p.id, reason, refunds: {}, bills: { [p.billId]: { choice: "drop" } } });
     const pre = await act(mickey, p.ref, close("written_off"));
@@ -778,7 +774,7 @@ describe("r2 money 2: Claim the full bill says what the engine does", () => {
   });
 
   it("Claim the full bill runs: the result says the same, and the bill still claims all of it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 1000);
     const done = await run(mickey, p.ref, { type: "ExpectRefund", billId: p.billId, amount: rs(200), reason: "partial", claimAs: "full" });
     expect((said(done) as string[])[0]).toBe("You claim the whole ₹1,000.00. The ₹200.00 coming back is not tracked by Dues.");
@@ -786,7 +782,7 @@ describe("r2 money 2: Claim the full bill says what the engine does", () => {
   });
 
   it("a bill on a sent claim offers only the full bill, and says the sent claim already asks for it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 1000);
     await sent(mickey, p.billId);
     const row = (await read(mickey, p.ref))?.rows[0];
@@ -798,7 +794,7 @@ describe("r2 money 2: Claim the full bill says what the engine does", () => {
 
 describe("r2 money 3: No more bills coming says where the money goes", () => {
   it("Refund coming is the whole rest; Claim it with no bill shows what the engine adds, not the rest, where the two differ", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const o = await split(mickey, 2770, 2000);
     // its document read ₹200.00 more than the part that arrived: only ₹570.00 of the ₹770.00 is left uncovered
     await db.update(bills).set({ amountPaise: 220000 }).where(eq(bills.id, o.arrived));
@@ -815,7 +811,7 @@ describe("r2 money 3: No more bills coming says where the money goes", () => {
 
 describe("r2 money 4: Close with Still claim it says the payment stays open, and what it writes off", () => {
   it("₹1,000.00 paid, its bill ₹900.00 kept: listed before Close payment and said in the past after, never Payment changed.", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 1000);
     await db.update(bills).set({ amountPaise: 90000 }).where(eq(bills.id, p.billId));
     const c = { type: "CloseExpense", expenseId: p.id, reason: "written_off", refunds: {}, bills: { [p.billId]: { choice: "keep" } } };
@@ -829,7 +825,7 @@ describe("r2 money 4: Close with Still claim it says the payment stays open, and
   });
 
   it("answers that change nothing preview nothing (the sheet sends nothing and says Nothing changes.)", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     const c = { type: "CloseExpense", expenseId: p.id, reason: "written_off", refunds: {}, bills: { [p.billId]: { choice: "keep" } } };
     expect(await act(mickey, p.ref, c)).toMatchObject({ ok: true, state: "preview", lines: [] });
@@ -840,19 +836,19 @@ describe("r2 spec 8: each Close refusal in its own sentence", () => {
   const close = (p: { id: string; billId: string }, reason: string, choice: string) => ({ type: "CloseExpense", expenseId: p.id, reason, refunds: {}, bills: { [p.billId]: { choice } } });
   it("a bill that can't be kept (the same as another payment)", async () => {
     const { CLOSE } = await import("./words");
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     expect(await run(mickey, p.ref, close(p, "duplicate", "keep"))).toEqual({ ok: false, said: CLOSE.cantKeep(p.billRef) });
   });
   it("a bill that can't be left on a claim (it is on none sent)", async () => {
     const { CLOSE } = await import("./words");
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     expect(await run(mickey, p.ref, close(p, "written_off", "leave"))).toEqual({ ok: false, said: CLOSE.cantLeave(p.billRef) });
   });
   it("too much kept: the bill comes to more than what you paid", async () => {
     const { CLOSE } = await import("./words");
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const p = await billed(mickey, 900);
     await db.update(bills).set({ amountPaise: 100000 }).where(eq(bills.id, p.billId));
     expect(await run(mickey, p.ref, close(p, "written_off", "keep"))).toEqual({ ok: false, said: CLOSE.tooMuch });
@@ -879,7 +875,7 @@ describe("r2 money 5: the page's guard refuses every part-2 command on a closed,
   ];
   for (const how of ["closed", "settled", "deleted"] as const)
     it(`${how}: every part-2 command refused`, async () => {
-      const mickey = await person("Mickey");
+      const mickey = await named("Mickey");
       const c = await cancelled(mickey);
       const p = { ...c, billId: (await state(mickey, c.id)).bills[0]!.id };
       if (how === "closed") ok(await books.execute(mickey, { type: "CloseExpense", expenseId: p.id, reason: "written_off", refunds: { [p.refundId]: "written_off" } }));
@@ -892,7 +888,7 @@ describe("r2 money 5: the page's guard refuses every part-2 command on a closed,
 
 describe("r2 money 5: Claim the shortfall is retry-safe", () => {
   it("a second press after a lost answer, with the same key, claims once and says the same", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref, refundId } = await cancelled(mickey);
     await run(mickey, ref, { type: "MarkRefundReceived", refundId, refundedOn: "2026-12-23", amount: rs(1780) });
     const key = randomUUID();
@@ -930,7 +926,7 @@ const sharedInvoice = async (one: Actor, two: Actor, rupees = 6000) => {
 
 describe("Same bill twice? (KeepWhich): kept on this page, Undo from here", () => {
   it("keeping this payment lists what moves and closes first, runs on Go ahead, says it in the past, and Undo restores both exactly", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { mine, other } = await twice(mickey);
     const [before, otherBefore] = [await state(mickey, mine.id), await state(mickey, other.id)];
     const keep = { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: mine.billId };
@@ -947,7 +943,7 @@ describe("Same bill twice? (KeepWhich): kept on this page, Undo from here", () =
   });
 
   it("keeping the other one closes this payment; its Undo still runs from this (closed) page", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { mine, other } = await twice(mickey);
     const done = await run(mickey, mine.ref, { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: other.billId });
     expect(done).toMatchObject({ ok: true, state: "done", undo: { type: "UndoKeepWhich", expenseId: mine.id } });
@@ -957,7 +953,7 @@ describe("Same bill twice? (KeepWhich): kept on this page, Undo from here", () =
   });
 
   it("refused where the engine refuses it: no warning between them, another person's bill, or an Undo of a pair this payment is not in", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [a, b] = [await billed(mickey, 910), await billed(mickey, 3333)];
     expect(await run(mickey, a.ref, { type: "KeepWhich", billId: a.billId, otherId: b.billId, keep: a.billId })).toEqual({ ok: false });
     const theirs = await billed(dexter, 910);
@@ -972,7 +968,7 @@ describe("Same bill twice? (KeepWhich): kept on this page, Undo from here", () =
 
 describe("I paid them back (MarkAsPayback)", () => {
   it("says first that this payment becomes paying them back, runs on Go ahead, says what to do next, with its Undo", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine] = await sharedInvoice(mickey, dexter);
     const mark = { type: "MarkAsPayback", expenseId: mine.id };
     const pre = await act(mickey, mine.ref, mark);
@@ -984,7 +980,7 @@ describe("I paid them back (MarkAsPayback)", () => {
   });
 
   it("refused where the engine refuses it: a bill nobody else has", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const alone = await billed(mickey);
     expect(await run(mickey, alone.ref, { type: "MarkAsPayback", expenseId: alone.id })).toEqual({ ok: false });
     expect((await state(mickey, alone.id)).payback).toBe(false);
@@ -993,7 +989,7 @@ describe("I paid them back (MarkAsPayback)", () => {
 
 describe("How much of it did you pay? (SetBillShare)", () => {
   it("your part is listed first, runs on Go ahead, and Undo puts it back to none", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine] = await sharedInvoice(mickey, dexter);
     const before = await state(mickey, mine.id);
     const part = { type: "SetBillShare", billId: mine.billId, share: rs(2500) };
@@ -1007,7 +1003,7 @@ describe("How much of it did you pay? (SetBillShare)", () => {
   });
 
   it("refused where the engine refuses it, in words: more than is left, the whole bill or more, a bill nobody else has", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine, theirs] = await sharedInvoice(mickey, dexter);
     ok(await books.execute(dexter, { type: "SetBillShare", billId: theirs.billId, share: rs(4000) }));
     expect(await run(mickey, mine.ref, { type: "SetBillShare", billId: mine.billId, share: rs(2500) })).toEqual({ ok: false, said: "That's more than is left of the bill." });
@@ -1025,7 +1021,7 @@ describe("the page's data: each Home question under its bill, a button only wher
   const plainAsk = (a: Awaited<ReturnType<typeof askOf>>) => a && { title: a.title, text: W.plain(a.text), answers: a.answers.map((x) => [x.label, W.plain(x.line), x.command]), share: a.share };
 
   it("Same bill twice?: keep this payment or the other, each as the engine takes it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { mine, other } = await twice(mickey);
     expect(plainAsk(await askOf(mickey, mine.ref, mine.billId))).toEqual({
       title: "Same bill twice?",
@@ -1041,7 +1037,7 @@ describe("the page's data: each Home question under its bill, a button only wher
   });
 
   it("You both have it: I paid Dexter back for it; then, once Dexter says his part, How much of it did you pay? with what is left", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine, theirs] = await sharedInvoice(mickey, dexter);
     expect(plainAsk(await askOf(mickey, mine.ref, mine.billId))).toEqual({
       title: "Dexter has this bill too",
@@ -1054,7 +1050,7 @@ describe("the page's data: each Home question under its bill, a button only wher
   });
 
   it("a bill like both another of yours and someone else's: one question, the one with the most to press (Keep)", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const rupees = 100_000 + Math.floor(Math.random() * 1e6);
     await paid(dexter, rupees);
     const [first, second] = [await paid(mickey, rupees), await paid(mickey, rupees)];
@@ -1065,7 +1061,7 @@ describe("the page's data: each Home question under its bill, a button only wher
   });
 
   it("a bill with no question has none", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const alone = await billed(mickey, 100_000 + Math.floor(Math.random() * 1e6)); // an amount nobody else has
     expect(await askOf(mickey, alone.ref, alone.billId)).toBeNull();
   });
@@ -1081,7 +1077,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   const DIFFERENT = ["Different bills", "Dues won't ask about these two again. There's no Undo for this."];
 
   it("your own pair: offered beside Keep, said first, runs on Go ahead, said in the past, and the question goes", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { mine, other, rupees } = await twice(mickey);
     const c = { type: "ResolveDuplicate", billId: mine.billId, otherId: other.billId, as: "different" };
     const ask = await askOf(mickey, mine.ref, mine.billId);
@@ -1115,7 +1111,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   const CLAIMED_NOW = "The other bill was claimed just now, so Dues can't take Different bills here. Ask an admin if these are different bills.";
 
   it("28 Dec: a pair with another person's bill offers Different bills; the preview says she is told, the result the same in the past", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { mine, theirs, rupees } = await across(mickey, minnie);
     const c = { type: "ResolveDuplicate", billId: mine.billId, otherId: theirs.billId, as: "different" };
     const ask = await askOf(mickey, mine.ref, mine.billId);
@@ -1131,7 +1127,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("28 Dec: Minnie is told, on Home under Done for you, until she says OK; Mickey is not", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { mine, theirs } = await across(mickey, minnie);
     ok(await books.execute(mickey, differentOf(mine.billId, theirs.billId)));
     const ref = (await state(minnie, theirs.id)).bills[0]!.reference;
@@ -1150,7 +1146,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("r2 1: two people say Different on one bill of Minnie's: one Notice each, naming its own sayer; OK clears that one only", async () => {
-    const [mickey, minnie, donald] = [await person("Mickey"), await person("Minnie"), await person("Donald")];
+    const [mickey, minnie, donald] = [await named("Mickey"), await named("Minnie"), await named("Donald")];
     const rupees = 100_000 + Math.floor(Math.random() * 1e6);
     const b1 = await billOf(minnie, rupees);
     const [m1, d1] = [await billOf(mickey, rupees), await billOf(donald, rupees)];
@@ -1169,7 +1165,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("r2 2: Minnie sends her bill on a claim, and her OK still clears the Notice", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { mine, theirs } = await across(mickey, minnie);
     ok(await books.execute(mickey, differentOf(mine.billId, theirs.billId)));
     await claimed(minnie, theirs.billId);
@@ -1182,7 +1178,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("r2 3, 6: a retried Different (its answer lost) says what it did, Minnie told included, from what ran", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { mine, theirs, rupees } = await across(mickey, minnie);
     const key = randomUUID();
     const first = await run(mickey, mine.ref, differentOf(mine.billId, theirs.billId), key);
@@ -1192,7 +1188,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("28 Dec: a pair with a bill someone already claimed offers nothing, says to ask an admin (P5a), and the engine refuses Different", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { mine, theirs } = await across(mickey, minnie);
     await claimed(minnie, theirs.billId);
     const ask = await askOf(mickey, mine.ref, mine.billId);
@@ -1204,7 +1200,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("r2 4: Minnie sends her bill on a claim between Mickey's preview and his Go ahead: refused, in true words with a next step", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { mine, theirs } = await across(mickey, minnie);
     const c = differentOf(mine.billId, theirs.billId);
     const pre = await act(mickey, mine.ref, c);
@@ -1216,7 +1212,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("r2 5: a bill like both a claimed bill and another person's live one: the page asks the one it can answer, as Home says", async () => {
-    const [mickey, minnie, donald] = [await person("Mickey"), await person("Minnie"), await person("Donald")];
+    const [mickey, minnie, donald] = [await named("Mickey"), await named("Minnie"), await named("Donald")];
     const rupees = 100_000 + Math.floor(Math.random() * 1e6);
     const [b1, d1] = [await billOf(minnie, rupees), await billOf(donald, rupees)];
     await claimed(minnie, b1.billId);
@@ -1227,7 +1223,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
   }, 30_000);
 
   it("own rows only: a pair holding none of your bills is refused, by the page and by the engine", async () => {
-    const [mickey, minnie, donald] = [await person("Mickey"), await person("Minnie"), await person("Donald")];
+    const [mickey, minnie, donald] = [await named("Mickey"), await named("Minnie"), await named("Donald")];
     const { mine } = await across(mickey, minnie);
     const pair = await across(donald, minnie);
     const c = { type: "ResolveDuplicate", billId: pair.mine.billId, otherId: pair.theirs.billId, as: "different" } as const;
@@ -1239,7 +1235,7 @@ describe("r2 1, 28 Dec: Different bills, on your own pair or one with another pe
 
 describe("r2 2: I paid them back has its Undo; the next step names them", () => {
   it("Undo after the result clears the mark exactly; refused with its reason while offered", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine] = await sharedInvoice(mickey, dexter);
     const before = await state(mickey, mine.id);
     const done = await run(mickey, mine.ref, { type: "MarkAsPayback", expenseId: mine.id });
@@ -1267,7 +1263,7 @@ describe("r3 2: the name in I paid them back's next step and its Undo refusal is
   });
 
   it("a payment holding B-1 shared with Courage and B-2 shared with Dexter: the Undo refusal names the one asked, Dexter", async () => {
-    const [mickey, dexter, courage] = [await person("Mickey"), await person("Dexter"), await person("Courage")];
+    const [mickey, dexter, courage] = [await named("Mickey"), await named("Dexter"), await named("Courage")];
     const invoice = async (billId: string, billNo: string, rupees: number) => db.update(bills).set({ kind: "invoice", billNo, amountPaise: rupees * 100, paperlessId: 7, fulfilledOn: "2026-12-15" }).where(eq(bills.id, billId));
     const [x, y] = [`ST-${randomUUID().slice(0, 8)}`, `ST-${randomUUID().slice(0, 8)}`];
     // Mickey's order, split in two bills: B-1 (₹4,000, Courage holds it too) and B-2 (₹2,000, Dexter holds it too), asked
@@ -1286,7 +1282,7 @@ describe("r3 2: the name in I paid them back's next step and its Undo refusal is
 
 describe("r3 4: Undo of I paid them back, refused on a payment not marked or closed, says which", () => {
   it("not marked as a payback; then closed", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine] = await sharedInvoice(mickey, dexter);
     const undo = { type: "UndoMarkAsPayback", expenseId: mine.id };
     expect(await run(mickey, mine.ref, undo)).toEqual({ ok: false, said: "This payment isn't marked as you paying them back. Nothing for you to do." });
@@ -1302,7 +1298,7 @@ describe("r2 3: a way out is always said", () => {
     return row?.kind === "bill" ? row.ask : undefined;
   };
   it("(a) the part field shows on a bill with a refund on it", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine, theirs] = await sharedInvoice(mickey, dexter);
     ok(await books.execute(dexter, { type: "SetBillShare", billId: theirs.billId, share: rs(3500) }));
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: mine.billId, amount: rs(100), reason: "partial", claimAs: "net" }));
@@ -1310,7 +1306,7 @@ describe("r2 3: a way out is always said", () => {
   });
 
   it("(b) parts over the bill: the words say to lower yours or ask them, the field stays, no minus amount", async () => {
-    const [mickey, dexter] = [await person("Mickey"), await person("Dexter")];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [mine, theirs] = await sharedInvoice(mickey, dexter);
     await db.update(bills).set({ sharePaise: 400_000 }).where(eq(bills.id, mine.billId));
     await db.update(bills).set({ sharePaise: 400_000 }).where(eq(bills.id, theirs.billId));
@@ -1321,7 +1317,7 @@ describe("r2 3: a way out is always said", () => {
   });
 
   it("(d) Keep refused: the plain reason, and whether keeping the other one works; the question says it too", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { mine, other } = await twice(mickey);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: other.billId, amount: rs(100), reason: "partial", claimAs: "net" }));
     expect(await run(mickey, mine.ref, { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: mine.billId })).toEqual({
@@ -1336,7 +1332,7 @@ describe("r2 3: a way out is always said", () => {
 
 describe("r2 4: a repeated Undo of Same bill twice whose answer was lost says its first result", () => {
   it("same key, same answer, run once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { mine, other } = await twice(mickey);
     ok(await books.execute(mickey, { type: "KeepWhich", billId: mine.billId, otherId: other.billId, keep: mine.billId }));
     const key = randomUUID();
@@ -1365,7 +1361,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   };
 
   it("load: the payments waiting for a bill first, newest first; every other open one apart; never its own, a closed, a deleted or another person's", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const here = await billed(mickey);
     const older = await on(mickey, "2026-12-10");
     const newer = await on(mickey, "2026-12-20", 750);
@@ -1384,7 +1380,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   });
 
   it("act: a bill's More offers it; the move is previewed with what else changes, runs as previewed and offers Undo, which puts back exactly what was", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const here = await billed(mickey, 900);
     const there = await on(mickey, "2026-12-20", 900);
     expect(await moreOf(mickey, here.ref, here.billId)).toContain("move");
@@ -1416,7 +1412,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   const recheck = (ref: string, past: boolean) => `${ref} ${past ? "went" : "goes"} back to To check: confirm it again before it can be claimed.`;
   const fieldsOf = async (billId: string) => (await db.select({ f: bills.confirmedFields }).from(bills).where(eq(bills.id, billId)))[0]!.f;
   it("a confirmed bill: the move says it goes back to To check, the result the same in the past; Undo puts the confirmations back", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const here = await billed(mickey, 900);
     await db.update(bills).set({ confirmedFields: ["total", "date", "billNo", "vendor", "gstin"] }).where(eq(bills.id, here.billId));
     const there = await on(mickey, "2026-12-20", 900);
@@ -1435,7 +1431,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   });
 
   it("a confirmed bill on the next claim: it comes off it, said, and there is no Undo (moving back can't put it on that claim again)", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const here = await billed(mickey, 900);
     await db.update(bills).set({ confirmedFields: ["total", "date", "billNo", "vendor", "gstin"] }).where(eq(bills.id, here.billId));
     ok(await books.execute(mickey, { type: "CreateClaim", billIds: [here.billId] }));
@@ -1448,7 +1444,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   // fix round 1, items 1, 3 and 7
   const ALL5 = ["total", "date", "billNo", "vendor", "gstin"];
   const movedAway = async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const here = await billed(mickey, 900);
     await db.update(bills).set({ confirmedFields: ALL5 }).where(eq(bills.id, here.billId));
     const there = await on(mickey, "2026-12-20", 900);
@@ -1469,7 +1465,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     expect(await run(mickey, here.ref, undo)).toEqual({ ok: false, said: "You paid more than this bill, so Undo can't confirm it again by itself. Move it here again from the payment it is on now, then say why you paid more when you check it." });
   });
   it("confirm is taken only as an Undo (a move back here), and never empty", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const here = await billed(mickey, 900);
     const there = await on(mickey, "2026-12-20", 900);
     const was = { values: { total: 90000 }, checksum: null };
@@ -1479,7 +1475,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   });
   // fix round 1, item 2: the entry's own bill, on the next claim, comes off it too; both said before and after
   it("onto an entry whose no-bill line is on the next claim: both come off it, said before Go ahead and after", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const here = await billed(mickey, 900);
     await db.update(bills).set({ confirmedFields: ALL5 }).where(eq(bills.id, here.billId));
     const there = await on(mickey, "2026-12-20", 900);
@@ -1495,7 +1491,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   });
   // fix round 1, item 5: Detach is a move onto a new payment, so it is checked again too, listed
   it("Make it its own payment: a confirmed bill goes back to To check, said before Go ahead", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey, 3000, "online");
     const toCome = (await state(mickey, id)).bills[0]!.id;
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome, amount: rs(1000), fulfilledOn: "2026-12-16" }));
@@ -1505,7 +1501,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
   });
 
   it("refusal: a bill with money back on it stays, said plainly with the next step; another's payment, or a move into this one of a bill not its own, changes nothing", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const here = await billed(mickey, 900);
     const there = await on(mickey, "2026-12-20");
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: here.billId, amount: rs(100), reason: "partial" }));
@@ -1534,7 +1530,7 @@ describe("payment parts on the page", () => {
   };
 
   it("Add a part, typed: the preview is what runs, in the past; Undo (RemovePart) puts it back exactly", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const before = await amounts(mickey, id);
     const add = { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" };
@@ -1548,7 +1544,7 @@ describe("payment parts on the page", () => {
   });
 
   it("Add a part from a payment Dues has: it leaves the lists with its bill to come; Undo gives it back, same number", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const other = await paid(mickey, 3000);
     const add = { type: "AddPart", expenseId: id, fromExpenseId: other.id };
@@ -1573,7 +1569,7 @@ describe("payment parts on the page", () => {
   });
 
   it("r2 2, 3: a lost-answer Add a part replays its own result (2 goes, not 3); a different Add a part with that key runs", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const key = randomUUID();
     const first = { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" };
@@ -1591,7 +1587,7 @@ describe("payment parts on the page", () => {
   });
 
   it("r2 2: a lost-answer CorrectPart, then another field with that key, says the first save and what was not saved", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
     const partId = (await read(mickey, ref))!.parts[1]!.id!;
@@ -1602,7 +1598,7 @@ describe("payment parts on the page", () => {
   });
 
   it("a part's sheet: CorrectPart says what you paid, with no Undo; a part of another payment is refused", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
     const partId = (await read(mickey, ref))!.parts[1]!.id!;
@@ -1617,7 +1613,7 @@ describe("payment parts on the page", () => {
   });
 
   it("Remove this part: the preview is what runs; Undo (AddPart with the same facts) puts the money back", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
     const before = await amounts(mickey, id);
@@ -1632,7 +1628,7 @@ describe("payment parts on the page", () => {
   });
 
   it("r2 13: Remove a part under a bill that has come: the preview and the result say it will no longer add up", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
     const bill = (await read(mickey, ref))!;
@@ -1647,7 +1643,7 @@ describe("payment parts on the page", () => {
   });
 
   it("Remove a part that was a payment: it is a payment of its own again; Undo joins it again", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const other = await paid(mickey, 3000);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other.id }));
@@ -1661,7 +1657,7 @@ describe("payment parts on the page", () => {
   });
 
   it("Already in Dues?: the person's bare payments within 30 days either side, nearest day first; never another's, nor one holding a bill", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const here = await paid(mickey); // 15 Dec
     const log = async (actor: Actor, paidOn: string) => {
       const e = ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rs(500), paidOn, payee: "Sample Tools" })).events[0];
@@ -1679,7 +1675,7 @@ describe("payment parts on the page", () => {
   });
 
   it("a part's Screenshot link: only the person's own payment's own screenshot is served", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie")];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie")];
     const { id, ref } = await paid(mickey);
     const { partId } = (ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" })).events.find((x) => x.type === "PartAdded") as { partId: string });
     const paperlessId = Math.floor(Math.random() * 1e9);
@@ -1694,7 +1690,7 @@ describe("payment parts on the page", () => {
   });
 
   it("r3 2: Close and Delete of a payment with a joined part are refused: remove its joined parts first", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     const other = await paid(mickey, 3000);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, fromExpenseId: other.id }));
@@ -1709,7 +1705,7 @@ describe("payment parts on the page", () => {
   });
 
   it("r2 10: Delete of a payment with typed parts: they go with it, said before and after; Undo brings them back", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { id, ref } = await paid(mickey);
     ok(await books.execute(mickey, { type: "AddPart", expenseId: id, amount: rs(3000), paidOn: "2026-12-19" }));
     const before = await amounts(mickey, id);
@@ -1767,7 +1763,7 @@ describe("Add the bill", () => {
   });
 
   it("sends the file with this payment's Expense ID, makes it the person's in Paperless, and queues its intake once", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const doc = docId();
     const { paperless, seen } = paperlessAt(doc);
@@ -1784,7 +1780,7 @@ describe("Add the bill", () => {
   });
 
   it("own only: another's payment, or one not found, sends nothing", async () => {
-    const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const { ref } = await paid(mickey);
     const { paperless, seen } = paperlessAt(docId());
     expect(await add(minnie, ref, pdf(), paperless)).toEqual({ ok: false });
@@ -1793,7 +1789,7 @@ describe("Add the bill", () => {
   });
 
   it("a file too big or of a kind Dues can't read is refused in plain words before anything is sent", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const { paperless, seen } = paperlessAt(docId());
     const big = new File([new Uint8Array(MAX_BILL_BYTES + 1).fill(0x25)], "scan.pdf", { type: "application/pdf" });
@@ -1804,7 +1800,7 @@ describe("Add the bill", () => {
   });
 
   it("Paperless down or timed out: couldn't send it, nothing kept", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const doc = docId();
     const down = paperlessAt(doc, { "POST /api/documents/post_document/": { status: 503, json: { detail: "down" } } });
@@ -1817,7 +1813,7 @@ describe("Add the bill", () => {
   });
 
   it("a duplicate is never sent twice: Paperless's document number, and the bill and payment when it is the person's own in Dues", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const held = await billed(mickey);
     const [{ paperlessId }] = await db.select({ paperlessId: bills.paperlessId }).from(bills).where(eq(bills.id, held.billId));
@@ -1835,7 +1831,7 @@ describe("Add the bill", () => {
     const elsewhere = dup(other);
     expect(sentWords(await add(mickey, ref, pdf(), elsewhere.paperless))).toEqual([W2.ADD_BILL.duplicate(other, null)]);
     // a colleague's: never its number
-    const minnie = await person("Minnie");
+    const minnie = await named("Minnie");
     const hers = await paid(minnie);
     const colleagues = dup(other);
     expect(sentWords(await add(minnie, hers.ref, pdf(), colleagues.paperless, "minnie@lab.example.org"))).toEqual([W2.ADD_BILL.notThisPayment]);
@@ -1845,7 +1841,7 @@ describe("Add the bill", () => {
   });
 
   it("a file Paperless already holds is never uploaded again, also where Paperless keeps duplicates: found by its checksum", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const other = docId();
     const file = pdf();
@@ -1856,7 +1852,7 @@ describe("Add the bill", () => {
   });
 
   it("handover refused (403): sent, the person told an admin sorts it, the admin's note names the fix; sending the same file again hands it over", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const doc = docId();
     const refused = paperlessAt(doc, { [`PATCH /api/documents/${doc}/`]: { status: 403, json: { detail: "Insufficient permissions." } } });
@@ -1874,7 +1870,7 @@ describe("Add the bill", () => {
     expect(again.seen.filter((x) => x.method === "PATCH").map((x) => x.json)).toEqual([{ owner: 7 }]);
     expect(await waitingJobs(doc)).toHaveLength(1);
     // someone else sending that file is not handed it: its Expense ID is another payment's
-    const minnie = await person("Minnie");
+    const minnie = await named("Minnie");
     const hers = await paid(minnie);
     const t2 = fixture("task-duplicate");
     const third = docId();
@@ -1886,7 +1882,7 @@ describe("Add the bill", () => {
   });
 
   it("no Paperless user has the person's email, or two do: not handed over, told the same, noted for an admin with that reason", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const doc = docId();
     const none = paperlessAt(doc, { "GET /api/users/": { json: { count: 0, next: null, previous: null, results: [] } } });
@@ -1902,7 +1898,7 @@ describe("Add the bill", () => {
   });
 
   it("an upload that timed out but reached Paperless: the retry finds it by its checksum with this payment's Expense ID, hands it over and queues it", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await paid(mickey);
     const doc = docId();
     const SAME = randomUUID();
@@ -1916,7 +1912,7 @@ describe("Add the bill", () => {
   });
 
   it("a colleague's document carrying this payment's Expense ID is never handed over or queued: someone else's", async () => {
-    const minnie = await person("Minnie");
+    const minnie = await named("Minnie");
     const { ref } = await paid(minnie);
     const doc = docId();
     // Mickey (user 7) owns it in Paperless; it carries Minnie's payment as its Expense ID
@@ -1927,7 +1923,7 @@ describe("Add the bill", () => {
   });
 
   it("a payment no longer waiting for a bill (a stale page) is refused, by the read that shows the button, and nothing is sent", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const { ref } = await billed(mickey);
     expect((await read(mickey, ref))?.status.main?.kind).not.toBe("add");
     const { paperless, seen } = paperlessAt(docId());
@@ -1958,7 +1954,7 @@ describe("one payment for several bills on the page", () => {
   };
 
   it("Put their bills here: asked with both, the preview is what runs, then two bill rows and no question", async () => {
-    const courage = await person("Courage");
+    const courage = await named("Courage");
     const { id, ref, refs } = await together(courage);
     const view = await read(courage, ref);
     expect(view?.merge?.title).toBe("Paid for these together?");
@@ -1985,7 +1981,7 @@ describe("one payment for several bills on the page", () => {
   }, 30_000); // page reads and a run over three payments
 
   it("Keep them apart: said once, never asked again; a merge after it is refused", async () => {
-    const courage = await person("Courage");
+    const courage = await named("Courage");
     const { id, ref } = await together(courage);
     const p = await act(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "separate" });
     expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual(["Dues won't ask about these again.", W.NO_UNDO]);
@@ -1998,13 +1994,13 @@ describe("one payment for several bills on the page", () => {
   // fix round 1: asked only while the offer holds; the engine's refusals in plain words; a draft's bill comes off, listed
   // (whether it is asked at all follows the same engine answer, offers.merge: view.test.ts "asked only while the offer holds")
   it("the payment's amount corrected since: a merge sent anyway is refused in plain words", async () => {
-    const courage = await person("Courage");
+    const courage = await named("Courage");
     const { id, ref } = await together(courage);
     ok(await books.execute(courage, { type: "CorrectExpense", expenseId: id, amount: rs(3000) }));
     expect(await run(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "merge" })).toEqual({ ok: false, said: W2.MERGE.changed });
   });
   it("one of their bills on a claim sent since: a merge says to take that claim back", async () => {
-    const courage = await person("Courage");
+    const courage = await named("Courage");
     const { id, ref, others: [other] } = await together(courage);
     ok(await books.execute(courage, { type: "CorrectExpense", expenseId: other!.id, whatFor: "Servo motors" }));
     await sent(courage, other!.bills[0]!.id);
@@ -2012,7 +2008,7 @@ describe("one payment for several bills on the page", () => {
   });
 
   it("one of their bills on a draft claim: the preview and the result say it comes off", async () => {
-    const courage = await person("Courage");
+    const courage = await named("Courage");
     const { id, ref, others: [other] } = await together(courage);
     ok(await books.execute(courage, { type: "CorrectExpense", expenseId: other!.id, whatFor: "Servo motors" }));
     ok(await books.execute(courage, { type: "CreateClaim", billIds: [other!.bills[0]!.id] }));
@@ -2026,7 +2022,7 @@ describe("one payment for several bills on the page", () => {
   });
 
   it("own only: another person's answer on it is refused and changes nothing", async () => {
-    const [courage, dexter] = [await person("Courage"), await person("Dexter")];
+    const [courage, dexter] = [await named("Courage"), await named("Dexter")];
     const { id, ref } = await together(courage);
     expect(await run(dexter, ref, { type: "AnswerMerge", expenseId: id, answer: "merge" })).toEqual({ ok: false });
     expect((await read(courage, ref))?.merge?.answers).toHaveLength(2);
@@ -2039,7 +2035,7 @@ describe("A learned shop name cleared from the payment page is never silent", ()
   const cleared = (payee: string, tense: "is" | "was") => `Dues no longer takes ${payee} as Sample Tools: this one ${tense} Courage Hardware.`;
 
   it("Move: a Check's bill moved to the payment whose payee stood for another shop", async () => {
-    const mickey = await person("Mickey");
+    const mickey = await named("Mickey");
     const payee = `GatewayPay Merchant ${randomUUID().slice(0, 6)}`;
     const amount = { paise: 61_000 + Math.floor(Math.random() * 1000), currency: "INR" as const };
     const pay = async (to: string, paidOn: string) => {

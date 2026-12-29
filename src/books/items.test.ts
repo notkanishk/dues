@@ -2,10 +2,11 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq, or } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims, documents, expenses } from "@/src/db/schema";
+import { auditLog, bills, claims, documents, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, BILL_FIELDS, MAKERSPACE } from "./core";
 import { readyFigures } from "./reminders";
+import { named } from "@/test/people";
 
 // Reminders through Books' Interface against a real Postgres (reminders spec; tasks 5.7, 5.8, 5.8a, 5.8b): items(actor, now)
 // and home(actor) read the Actor's own books, in the Claimant's zone. Fresh Claimants in every test; invented shops and amounts.
@@ -14,7 +15,6 @@ import { readyFigures } from "./reminders";
 const LOGGED = new Date("2026-11-25T06:30:00.000Z");
 const DAY = 86_400_000;
 const books = createBooks({ db, now: () => LOGGED, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
@@ -29,11 +29,7 @@ const shop = async (actor: Actor, whatFor: string | null = "Solder") => {
   return { expenseId: logged.expenseId, billId: added.billId };
 };
 /** A Claimant with a profile row in this zone (identity-access "Claimant time zone"); Books tests' Actors otherwise have none. */
-const inZone = async (timeZone: string) => {
-  const actor = claimant();
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name: "Dexter", email: "dexter@example.org", timeZone });
-  return actor;
-};
+const inZone = (timeZone: string) => named("Dexter", undefined, { timeZone });
 /**
  * Every item but Possible duplicate: these tests log the same ₹250.00 shop payment for many Claimants, which the duplicate
  * guard rightly warns about across Claimants; its own tests (possible-duplicates.test.ts) give each Claimant an amount of their own.
@@ -56,7 +52,7 @@ afterAll(() => pool.end());
 
 describe("items(actor, now)", () => {
   it("raises Invoice waiting 15 days after paid-on and Needs description for a payment with no what for, each with its Reference", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId } = await shop(mickey, null);
     const items = await itemsOf(mickey, new Date(LOGGED.getTime() + 15 * DAY));
     expect(items).toEqual([
@@ -66,7 +62,7 @@ describe("items(actor, now)", () => {
   });
 
   it("Goods late carries the expected Bill's Reference, not the Expense's", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [, added] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(80000), paidOn: "2026-11-25", whatFor: "Servo" })).events;
     if (added?.type !== "BillAdded") throw new Error("expected a Bill");
     expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 8 * DAY))).toMatchObject([{ rule: "goods_late", billId: added.billId, days: 8, reference: expect.stringMatching(/^B-\d+$/) }]);
@@ -82,7 +78,7 @@ describe("items(actor, now)", () => {
   });
 
   it("Refund owed after 10 days from when the Refund was recorded, and gone once it is received", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [logged, added] = ok(await books.execute(mickey, { type: "LogExpense", kind: "online", amount: rupees(50000), paidOn: "2026-11-25", payee: "Gizmo Parts Bazaar", whatFor: "Servo" })).events;
     if (logged?.type !== "ExpenseLogged" || added?.type !== "BillAdded") throw new Error("expected an Expense");
     const refund = ok(await books.execute(mickey, { type: "CancelBill", billId: added.billId })).events[1];
@@ -94,7 +90,7 @@ describe("items(actor, now)", () => {
   });
 
   it("Claim unpaid 46 days after submission, from the Claimant's submitted Claims", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [, added] = ok(await books.execute(mickey, { type: "LogNoBillEntry", kind: "service", amount: rupees(12000), paidOn: "2026-11-19", whatFor: "Auto to hardware market" })).events;
     if (added?.type !== "BillAdded") throw new Error("expected an entry");
     const created = ok(await books.execute(mickey, { type: "CreateClaim", billIds: [added.billId] })).events[0];
@@ -108,7 +104,7 @@ describe("items(actor, now)", () => {
   });
 
   it("Draft waiting from when the draft was logged", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId } = await shop(mickey);
     await db.update(expenses).set({ draft: true }).where(eq(expenses.id, expenseId)); // drafts come from Intake (Phase 2)
     expect(await itemsOf(mickey, new Date(LOGGED.getTime() + 20 * 3_600_000))).toEqual([]);
@@ -116,7 +112,7 @@ describe("items(actor, now)", () => {
   });
 
   it("shows the viewer's own items; an admin sees others' only on the Everyone view, each in its own Claimant's name (owner M4)", async () => {
-    const [mickey, donald] = [claimant(), claimant()];
+    const [mickey, donald] = [await named("Mickey"), await named("Donald")];
     const mine = await shop(mickey);
     const theirs = await shop(donald);
     const later = new Date(LOGGED.getTime() + 15 * DAY);
@@ -139,7 +135,7 @@ describe("items(actor, now)", () => {
 
 describe("home(actor)", () => {
   it("lists Waiting for invoice, Ready to file with one File per Fund, and Filed awaiting money", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const waiting = await shop(mickey);
     const ready = await shop(mickey);
     await db.update(bills).set({ kind: "invoice", paperlessId: 7 }).where(eq(bills.id, ready.billId)); // no command attaches a document yet (Phase 2)
@@ -166,7 +162,7 @@ describe("home(actor)", () => {
   });
 
   it("splits a File's total into estimated (total not yet confirmed) and not estimated, and a draft Claim's the same way (owner FL3)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [checked, unchecked, drafted, cash] = [await shop(mickey), await shop(mickey), await shop(mickey), await shop(mickey)];
     for (const [i, b] of [checked, unchecked, drafted].entries()) await db.update(bills).set({ kind: "invoice", paperlessId: 9_100_000 + i, amountPaise: 10000 * (i + 1) }).where(eq(bills.id, b.billId));
     // A Bill with no document (the Claimant's own amount) is not estimated, and not "confirmed" either.
@@ -189,7 +185,7 @@ describe("home(actor)", () => {
   });
 
   it("names a draft Claim's lines and the Claim as it names ready Bills, so Home can show them (owner FL4)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const ready = await shop(mickey);
     await db.update(bills).set({ kind: "invoice", paperlessId: 8 }).where(eq(bills.id, ready.billId));
     const created = await books.execute(mickey, { type: "CreateClaim", billIds: [ready.billId] });
@@ -204,7 +200,7 @@ describe("home(actor)", () => {
   });
 
   it("shows the viewer's own lists; an admin sees others' only on the Everyone view (owner M4)", async () => {
-    const [mickey, donald] = [claimant(), claimant()];
+    const [mickey, donald] = [await named("Mickey"), await named("Donald")];
     const mine = await shop(mickey);
     const theirs = await shop(donald);
     const admin: Actor = { ...mickey, roles: ["claimant", "admin"] };
@@ -218,11 +214,6 @@ describe("home(actor)", () => {
   });
 
   it("shows each Claimant's copy of one shared file as held by the other, on the Everyone view", async () => {
-    const named = async (name: string) => {
-      const actor = claimant();
-      await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}@example.org`, timeZone: "Asia/Kolkata" });
-      return actor;
-    };
     const [mickey, donald] = [await named("Mickey"), await named("Donald")];
     const sum = randomUUID().replaceAll("-", "").repeat(2); // one file, both Claimants' Bills in the Makerspace Fund
     const withFile = async (actor: Actor) => {
@@ -242,7 +233,7 @@ describe("home(actor)", () => {
   });
 
   it("reads the Everyone view in the same number of queries for one Claimant or four", async () => {
-    const admin: Actor = { ...claimant(), roles: ["claimant", "admin"] };
+    const admin = await named("Scrooge", ["claimant", "admin"]);
     const queries = async (read: () => Promise<unknown>) => {
       const spy = vi.spyOn(pool, "query");
       try {
@@ -255,7 +246,7 @@ describe("home(actor)", () => {
     // Numbered, so the duplicate guard reads for it (an unnumbered Bill with no file has nothing to match).
     let paperlessId = 9_200_000;
     const readyFor = async () => {
-      const ready = await shop(claimant());
+      const ready = await shop(await named());
       await db.update(bills).set({ kind: "invoice", paperlessId: paperlessId++, billNo: `GPB-${randomUUID().slice(0, 8)}` }).where(eq(bills.id, ready.billId));
     };
     await readyFor();
@@ -270,12 +261,6 @@ describe("home(actor)", () => {
 });
 
 describe("everyone(actor, now)", () => {
-  /** A person with a name, as Everyone lists them (Disney names; an email of their own). */
-  const named = async (name: string, roles = ["claimant"]) => {
-    const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
-    await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${randomUUID()}@example.org` });
-    return actor;
-  };
   /** A shop payment whose bill has its document, checked: ready to claim. */
   const billed = async (actor: Actor) => {
     const { expenseId, billId } = await shop(actor);

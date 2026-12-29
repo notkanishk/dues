@@ -5,6 +5,7 @@ import { db, pool } from "@/src/db/index";
 import { auditLog, bills, claims, expenses, idempotencyKeys } from "@/src/db/schema";
 import { createBooks, ownJobs, type Result } from "./books";
 import { type Actor, type Job, MAKERSPACE, type Slice } from "./core";
+import { named } from "@/test/people";
 
 // Delete (owner, 14 Dec 2026: H6) through Books' Interface on a real Postgres: DeleteExpense and UndoDeleteExpense
 // (expense-tracking "Deleting an Expense"). Fresh Claimants and amounts in every test; invented shops.
@@ -12,7 +13,6 @@ import { type Actor, type Job, MAKERSPACE, type Slice } from "./core";
 const NOW = new Date("2026-12-14T06:30:00.000Z");
 const jobs: Job[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const unique = () => randomInt(10 ** 9, 2 ** 40);
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
@@ -49,7 +49,7 @@ afterAll(() => pool.end());
 
 describe("DeleteExpense", () => {
   it("deletes a mistaken Expense: preview lists what execute does, its documents go back to the inbox, and it is audited, never erased", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
     const preview = await books.preview(mickey, del(e.expenseId));
     const job: Job = { name: "paperless.setTags", data: { expenseId: e.expenseId, ...DELETE_TAGS } };
@@ -68,7 +68,7 @@ describe("DeleteExpense", () => {
   });
 
   it("is gone from the Expense read, Home's Ready to file, attention items and the Advance, and nothing else reaches it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     ok(await books.execute(mickey, { type: "SetAdvance", fundId: MAKERSPACE, total: rupees(10_000_000) }));
     const e = await shop(mickey, 300_000);
     await db.update(expenses).set({ whatFor: null }).where(eq(expenses.id, e.expenseId)); // a Needs description item
@@ -97,7 +97,7 @@ describe("DeleteExpense", () => {
   });
 
   it("takes its Bills off a Draft Claim, and the draft goes when it empties", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
     const claimId = await draftOf(mickey, [e.billId]);
     expect(ok(await books.execute(mickey, del(e.expenseId))).events).toEqual([
@@ -109,18 +109,18 @@ describe("DeleteExpense", () => {
   });
 
   it("an admin by session deletes for the Claimant; another Claimant reaches nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
-    expect(await books.execute(claimant(), del(e.expenseId))).toEqual({ ok: false, reason: "not_found" });
-    const admin: Actor = { claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" };
+    expect(await books.execute(await named(), del(e.expenseId))).toEqual({ ok: false, reason: "not_found" });
+    const admin = await named("Scrooge", ["claimant", "admin"]);
     ok(await books.execute(admin, del(e.expenseId)));
     const [audit] = await db.select().from(auditLog).where(and(eq(auditLog.entityId, e.expenseId), eq(auditLog.event, "ExpenseDeleted")));
     expect(audit).toMatchObject({ actorId: admin.claimantId, ownerId: mickey.claimantId });
   });
 
   it("no longer holds its Bill against another Claimant's, nor warns of it as a Possible duplicate", async () => {
-    const minnie = claimant();
-    const mickey = claimant();
+    const minnie = await named("Minnie");
+    const mickey = await named("Mickey");
     const paise = unique();
     const billNo = `GP-${randomInt(10 ** 9)}`;
     const hers = await shop(minnie, paise, billNo);
@@ -139,7 +139,7 @@ describe("DeleteExpense", () => {
     const deleted = async (actor: Actor, expenseId: string) => ok(await books.preview(actor, del(expenseId))).events.find((e) => e.type === "ExpenseDeleted");
 
     it("an Expense Intake logged from a bill: Move to another payment", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const paperlessId = randomInt(10 ** 6, 10 ** 9);
       const read = { type: "bill" as const, total: rupees(unique()), billDate: "2026-12-10", vendor: "Gizmo Parts Bazaar", platform: null, orderRef: null, expenseId: null };
       const [logged, added] = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId, read, billKind: "invoice", billNo: `GP-${randomInt(10 ** 9)}` })).events;
@@ -148,7 +148,7 @@ describe("DeleteExpense", () => {
     });
 
     it("an Expense Intake logged from a payment confirmation: its proof stays with Dues until the delete is undone", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const paperlessId = randomInt(10 ** 6, 10 ** 9);
       const read = { type: "payment" as const, amount: rupees(unique()), paidOn: "2026-12-10", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() };
       const [logged] = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId, read })).events;
@@ -157,7 +157,7 @@ describe("DeleteExpense", () => {
     });
 
     it("a hand-logged Expense whose document Intake auto-attached: Move, or Undo attach; one with no document names none", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const paise = unique();
       const [logged] = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-12-10", payee: "Gizmo Parts Bazaar", whatFor: "Solder" })).events;
       if (logged?.type !== "ExpenseLogged") throw new Error("expected an Expense");
@@ -171,7 +171,7 @@ describe("DeleteExpense", () => {
   });
 
   it("a Same payment? question naming it is no longer asked", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const gone = await shop(mickey);
     const asking = await shop(mickey);
     await db.update(expenses).set({ samePaymentAs: gone.expenseId }).where(eq(expenses.id, asking.expenseId));
@@ -184,7 +184,7 @@ describe("DeleteExpense", () => {
 
 describe("DeleteExpense refused", () => {
   it("while any Bill is on a submitted or reimbursed Claim, naming those Bills; nothing changes and the Ledger is never touched", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
     const claimId = await submitted(mickey, [e.billId]);
     const refused = { ok: false, reason: "locked", detail: "claimed", billIds: [e.billId] };
@@ -196,20 +196,20 @@ describe("DeleteExpense refused", () => {
   });
 
   it("while it is in a Payback link (offered, or a copy merged), which has its own undo", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const offered = await shop(mickey);
     await db.update(bills).set({ paybackOffered: true }).where(eq(bills.id, offered.billId));
     expect(await books.execute(mickey, del(offered.expenseId))).toEqual({ ok: false, reason: "invalid_transition", detail: "payback" });
     const payer = await shop(mickey);
-    const copy = await shop(claimant());
+    const copy = await shop(await named());
     await db.update(expenses).set({ paidBackBy: payer.expenseId }).where(eq(expenses.id, copy.expenseId));
     await db.update(bills).set({ paidBackInto: payer.billId }).where(eq(bills.id, copy.billId));
     expect(await books.execute(mickey, del(payer.expenseId))).toEqual({ ok: false, reason: "invalid_transition", detail: "payback" });
   });
 
   it("while a colleague has offered a Payback link to one of its Bills, which they withdraw or the Claimant answers first", async () => {
-    const minnie = claimant();
-    const mickey = claimant();
+    const minnie = await named("Minnie");
+    const mickey = await named("Mickey");
     const paise = unique();
     const billNo = `GP-${randomInt(10 ** 9)}`;
     const hers = await shop(minnie, paise, billNo);
@@ -224,7 +224,7 @@ describe("DeleteExpense refused", () => {
   });
 
   it("while it is either side of a Same thing, which has its own undo", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const paise = unique();
     // A Possible duplicate: the kept one still waits for its document, the other has one (it moves to the kept one).
     const kept = await shop(mickey, paise);
@@ -238,7 +238,7 @@ describe("DeleteExpense refused", () => {
 
 describe("UndoDeleteExpense", () => {
   it("brings it back as it was, off any Claim, its documents out of the inbox; audited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
     await draftOf(mickey, [e.billId]);
     ok(await books.execute(mickey, del(e.expenseId)));
@@ -252,7 +252,7 @@ describe("UndoDeleteExpense", () => {
   });
 
   it("a closed Expense comes back closed, its documents out of the inbox with no reimb tag", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId: e.expenseId, reason: "written_off", refunds: {}, bills: { [e.billId]: { choice: "drop" } } }));
     ok(await books.execute(mickey, del(e.expenseId)));
@@ -263,17 +263,17 @@ describe("UndoDeleteExpense", () => {
   });
 
   it("is refused on an Expense that is not deleted, and reaches no other Claimant's", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const e = await shop(mickey);
     expect(await books.execute(mickey, undo(e.expenseId))).toEqual({ ok: false, reason: "invalid_transition" });
     ok(await books.execute(mickey, del(e.expenseId)));
-    expect(await books.execute(claimant(), undo(e.expenseId))).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), undo(e.expenseId))).toEqual({ ok: false, reason: "not_found" });
   });
 });
 
 describe("Books' shell", () => {
   it("replays a result stored before results named their jobs as naming none", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const command = { type: "LogExpense" as const, kind: "shop" as const, amount: rupees(unique()), paidOn: "2026-12-10", payee: "Gizmo Parts Bazaar", whatFor: "Solder" };
     const key = randomUUID();
     await db.insert(idempotencyKeys).values({ key, claimantId: mickey.claimantId, command, result: { ok: true, events: [] }, at: NOW });

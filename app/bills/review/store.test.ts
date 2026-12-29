@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims as claimsTable, documents } from "@/src/db/schema";
+import { bills, claims as claimsTable, documents } from "@/src/db/schema";
 import type { RawExtraction } from "@/src/reading/extractor";
 import type { Page, Word } from "@/src/reading/page-text";
 import { createReadings } from "@/src/reading/store";
@@ -13,6 +13,7 @@ import type { PageImages } from "@/src/review/pages";
 import { readHome } from "../../_home/load";
 import * as HW from "../../_home/words";
 import { storeReview } from "./store";
+import { named } from "@/test/people";
 
 // Bill review on real bills (brief 23 Dec), against a real Postgres: the batch is Home's "to check", each change a
 // Books command through Home's preview path. Invented shops; cartoon people. Files: a stand-in that renders nothing
@@ -36,11 +37,6 @@ const rs = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
   return r;
-};
-const named = async (name: string): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles: ["claimant"], via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
 };
 /** A paid shop bill Dues read: an Invoice with its document, values read, nothing confirmed. */
 const read = async (actor: Actor, paise: number, paperlessId = randomInt(10 ** 8)) => {

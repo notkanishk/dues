@@ -5,11 +5,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor, Job, SetTags } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, documents, expenses } from "@/src/db/schema";
+import { bills, claims, documents, expenses } from "@/src/db/schema";
 import { paperlessHttp } from "@/src/paperless/http";
 import { fixture, fixtureServer, library, list, type Route, servers } from "@/test/paperless-fake";
 import { createIntakeQueues, INTAKE_QUEUE } from "@/src/intake/jobs";
 import { createWriteBackQueue, enqueueTo, startWriteBack, WRITE_BACK, writeBack, writeBackHealth } from "./paperless";
+import { named } from "@/test/people";
 
 // Paperless write-back (tasks 3.11, 3.12; document-intake "Write-back to paperless-ngx"): after Books commits, the
 // Reaction writes each document's tags, document type, correspondent and custom fields from Postgres, through the HTTP
@@ -17,7 +18,6 @@ import { createWriteBackQueue, enqueueTo, startWriteBack, WRITE_BACK, writeBack,
 
 const NOW = new Date("2026-11-20T10:00:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;
@@ -54,7 +54,7 @@ afterAll(() => pool.end());
 
 describe("a Bill's document", () => {
   it("gets the job's tags and, from Postgres, its type, correspondent, Expense ID, Bill ID, Amount and Bill no in one write", async () => {
-    const bill = await shopBill(claimant(), 101, "SE/2611/0042");
+    const bill = await shopBill(await named(), 101, "SE/2611/0042");
     const { url, seen } = fixtureServer(routes());
     await reaction(url)({ billId: bill.billId, paperlessId: 101, addTags: ["reimb:ready"], removeTags: ["inbox"] });
     expect(patches(seen)).toEqual([
@@ -78,7 +78,7 @@ describe("a Bill's document", () => {
 
 describe("an Expense's documents", () => {
   it("every Bill of it with a document, but those of exceptBillIds; a Bill with no document is skipped", async () => {
-    const bill = await shopBill(claimant(), 101);
+    const bill = await shopBill(await named(), 101);
     const [left] = await db.insert(bills).values({ expenseId: bill.expenseId, kind: "invoice", paperlessId: 102, amountPaise: 1_000 }).returning();
     const [kept] = await db.insert(bills).values({ expenseId: bill.expenseId, kind: "informal", paperlessId: 103, amountPaise: 99, billNo: null }).returning();
     await db.insert(bills).values({ expenseId: bill.expenseId, kind: "no_bill", amountPaise: 500 });
@@ -100,7 +100,7 @@ describe("an Expense's documents", () => {
 
 describe("a deleted Expense's documents (expense-tracking \"Deleting an Expense\")", () => {
   it("go back to the inbox and lose Dues' fields: clearFields writes each of them empty", async () => {
-    const bill = await shopBill(claimant(), 101);
+    const bill = await shopBill(await named(), 101);
     const { url, seen } = fixtureServer(routes());
     await reaction(url)({ expenseId: bill.expenseId, addTags: ["inbox"], removeTags: ["reimb:ready", "reimb:claimed", "reimb:reimbursed"], clearFields: true });
     expect(patches(seen)).toEqual([
@@ -157,7 +157,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   it("loses inbox and gets its Expense ID and type, with no reimb:* tag and no correspondent (a hand edit stays)", async () => {
     const id = docId();
     const { queued, run, seen } = setup(id);
-    const expenseId = await screenshot(queued, claimant(), id);
+    const expenseId = await screenshot(queued, await named(), id);
     await db.update(expenses).set({ vendor: "Sample Electronics" }).where(eq(expenses.id, expenseId));
     await run();
     expect(lastWrite(seen, id)).toEqual({ tags: [9], document_type: 3, custom_fields: [{ field: 2, value: await refOf(expenseId) }] });
@@ -166,7 +166,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   it("moved by Same payment, it gets the kept Expense's ID; Undo gives it its own back", async () => {
     const [first, second] = [docId(), docId()];
     const { queued, run, seen } = setup(first, second);
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const unread = await screenshot(queued, mickey, first, null);
     const read = await screenshot(queued, mickey, second);
     ok(await queued.execute(mickey, { type: "AnswerSamePayment", expenseId: read, answer: "same" }));
@@ -180,7 +180,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   it("same with an invoice and a screenshot: both get the kept Expense's ID; Undo gives both back", async () => {
     const [bill, shot, kept] = [docId(), docId(), docId()];
     const { queued, run, seen } = setup(bill, shot, kept);
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     // An invoice attached to an Order, then moved onto the screenshot's Expense that asks "Same payment as …?"
     ok(await queued.execute(mickey, { type: "LogExpense", kind: "online", amount: { paise: 487_000, currency: "INR" }, paidOn: "2026-11-19", payee: "Sample Electronics", whatFor: "Solder" }));
     const read = { type: "bill" as const, total: { paise: 210_000, currency: "INR" as const }, billDate: "2026-11-18", vendor: "Sample Electronics", platform: null, orderRef: null, expenseId: null };
@@ -201,7 +201,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   it("merged as a Payment part, it gets the payment's ID; RemovePart gives it its own back", async () => {
     const [mine, shot] = [docId(), docId()];
     const { queued, run, seen } = setup(mine, shot);
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const payment = await screenshot(queued, mickey, mine, 600_000);
     const other = await screenshot(queued, mickey, shot);
     const added = ok(await queued.execute(mickey, { type: "AddPart", expenseId: payment, fromExpenseId: other })).events.find((e) => e.type === "PartAdded");
@@ -216,7 +216,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   it("deleted with its Expense, it goes back to the inbox with its Expense ID cleared", async () => {
     const id = docId();
     const { queued, run, seen } = setup(id);
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = await screenshot(queued, mickey, id);
     ok(await queued.execute(mickey, { type: "DeleteExpense", expenseId }));
     await run();
@@ -226,7 +226,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   it("brought back by UndoDeleteExpense, it loses inbox and gets its Expense ID again", async () => {
     const id = docId();
     const { queued, run, seen } = setup(id);
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = await screenshot(queued, mickey, id);
     ok(await queued.execute(mickey, { type: "DeleteExpense", expenseId }));
     ok(await queued.execute(mickey, { type: "UndoDeleteExpense", expenseId }));
@@ -235,7 +235,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   });
 
   it("an Expense's ready or close job (with reimb:*) writes its proof with no reimb:* tag", async () => {
-    const actor = claimant();
+    const actor = await named();
     const bill = await shopBill(actor, 101);
     const proof = docId();
     await db.insert(documents).values({ paperlessId: proof, claimantId: actor.claimantId, expenseId: bill.expenseId });
@@ -246,7 +246,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
   });
 
   it("a Claim's job leaves its Expenses' proofs alone", async () => {
-    const actor = claimant();
+    const actor = await named();
     const bill = await shopBill(actor, 101);
     const proof = docId();
     await db.insert(documents).values({ paperlessId: proof, claimantId: actor.claimantId, expenseId: bill.expenseId });
@@ -260,7 +260,7 @@ describe("a Payment proof that is not the Bill (W3 step 3, task 3.12.3)", () => 
 
 describe("a Claim's documents", () => {
   it("every Bill on it, with the Claim field the job sets", async () => {
-    const actor = claimant();
+    const actor = await named();
     const one = await shopBill(actor, 101);
     const two = await shopBill(actor, 102);
     const created = ok(await books.execute(actor, { type: "CreateClaim", billIds: [one.billId, two.billId] })).events[0];
@@ -275,11 +275,6 @@ describe("a Claim's documents", () => {
 describe("a Payback's merged copy (paybacks, PB3)", () => {
   it("never writes the colleague's Expense onto the document their merged copy shares with the payer's Bill", async () => {
     // Dexter paid Sample Tools and holds the invoice (document 101); Mickey paid Dexter back, with no document of his own.
-    const named = async (name: string): Promise<Actor> => {
-      const actor = claimant();
-      await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-      return actor;
-    };
     const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const jobs: Job[] = [];
     const queued = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
@@ -313,7 +308,7 @@ describe("when paperless fails", () => {
   const job = (billId: string) => ({ billId, paperlessId: 101, addTags: ["reimb:ready"], removeTags: ["inbox"] });
 
   it("throws while paperless is down, so the queue retries; the retry writes what one run would, however often it runs", async () => {
-    const bill = await shopBill(claimant(), 101);
+    const bill = await shopBill(await named(), 101);
     const down = fixtureServer(routes({ "GET /api/custom_fields/": { status: 503, json: { detail: "down" } } }));
     await expect(reaction(down.url)(job(bill.billId))).rejects.toThrow(/unavailable/);
     expect(patches(down.seen)).toEqual([]);
@@ -326,7 +321,7 @@ describe("when paperless fails", () => {
   });
 
   it("throws naming a custom field paperless lacks, and writes nothing: Dues never creates one (task 3.13)", async () => {
-    const bill = await shopBill(claimant(), 101);
+    const bill = await shopBill(await named(), 101);
     const { url, seen } = fixtureServer(routes({ "GET /api/custom_fields/": list("custom-fields-2", "custom-fields-amount") }));
     await expect(reaction(url)(job(bill.billId))).rejects.toThrow('paperless has no custom field \\"Bill ID\\"');
     expect(seen.filter((s) => s.method !== "GET")).toEqual([]);
@@ -335,7 +330,7 @@ describe("when paperless fails", () => {
   it("skips a document paperless no longer has, or hides from Dues (task 3.13), writes the others, and counts it for the heartbeat", async () => {
     const health = () => writeBackHealth({ getQueue: async () => null, getBlockedKeys: async () => [] });
     const before = (await health()).writeBack.notFound;
-    const bill = await shopBill(claimant(), 101);
+    const bill = await shopBill(await named(), 101);
     await db.insert(bills).values({ expenseId: bill.expenseId, kind: "payment_proof", paperlessId: 999, amountPaise: 100 });
     const { url, seen } = fixtureServer(routes());
     await reaction(url)({ expenseId: bill.expenseId, addTags: ["reimb:ready"], removeTags: [] });
@@ -357,7 +352,7 @@ describe("on the queue (pg-boss)", () => {
   const job = { name: "paperless.setTags" as const, data: { billId: randomUUID(), paperlessId: 101, addTags: ["reimb:ready"], removeTags: [] } };
 
   it("keeps each Claimant's jobs in Books' order, and a job paperless keeps failing holds back only its own Claimant's", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const [stuck, after, theirs] = [await shopBill(mickey, 102), await shopBill(mickey, 103), await shopBill(dexter, 101)];
     await createWriteBackQueue(boss); // as web does at start, before it enqueues
     const tag = (bill: { billId: string }, paperlessId: number) => ({ name: WRITE_BACK, data: { billId: bill.billId, paperlessId, addTags: ["reimb:ready"], removeTags: [] } });
@@ -404,7 +399,7 @@ describe("on the queue (pg-boss)", () => {
   });
 
   it("the worker writes back once Books commits: SubmitClaim tags its documents reimb:claimed with the Claim field", async () => {
-    const actor = claimant();
+    const actor = await named();
     const one = await shopBill(actor, 101);
     const queued = createBooks({ db, now: () => NOW, enqueue });
     const created = ok(await queued.execute(actor, { type: "CreateClaim", billIds: [one.billId] })).events[0];

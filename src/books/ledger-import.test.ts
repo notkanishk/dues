@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims, expenses, ledgerLines } from "@/src/db/schema";
+import { auditLog, bills, claims, expenses, ledgerLines } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor } from "./core";
 import { importKeys, type LedgerRow, parseLedgerCsv } from "./ledger-import";
+import { named } from "@/test/people";
 
 // Ledger import (duplicate-guard "Ledger import", "Block rules", "Cross-Claimant disclosure"; design "Import of existing
 // claim history into the Ledger"; tasks 5.1, 5.2). The history file is test/fixtures/ledger.csv: invented shops,
@@ -102,12 +103,6 @@ describe("ImportLedgerLines through Books", () => {
   const ok = (result: Result): Extract<Result, { ok: true }> => {
     if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
     return result;
-  };
-  /** A Claimant with a profile row, so a hit on their history can say by whom. */
-  const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
-    const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
-    await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}@example.org` });
-    return actor;
   };
   const { rows } = parseLedgerCsv(FIXTURE);
   const importing = (claimantId: string, these: readonly LedgerRow[] = rows, dryRun = false) => ({ type: "ImportLedgerLines" as const, claimantId, rows: these, dryRun });

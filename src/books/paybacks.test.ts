@@ -2,9 +2,10 @@ import { randomInt, randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, pool } from "@/src/db/index";
-import { auditLog, bills, claimants, claims as claimsTable, documents, expenses } from "@/src/db/schema";
+import { auditLog, bills, claims as claimsTable, documents, expenses } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import { type Actor, MAKERSPACE } from "./core";
+import { named } from "@/test/people";
 
 // Payback linking through Books' Interface against a real Postgres (paybacks "Offer to link the colleague's Expense",
 // "Undo of the link", "Unlinked shared Bill blocks both Claimants", "Payback is not a duplicate"; reminders "Link as
@@ -14,11 +15,6 @@ import { type Actor, MAKERSPACE } from "./core";
 
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const named = async (name: string, roles = ["claimant"]): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles, via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);

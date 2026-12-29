@@ -10,12 +10,13 @@ import { createBooks, type Result } from "@/src/books/books";
 import { type Actor, BILL_FIELDS } from "@/src/books/core";
 import { sha256Of } from "@/src/books/funds";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, documents } from "@/src/db/schema";
+import { bills, claims, documents } from "@/src/db/schema";
 import * as HW from "@/app/_home/words";
 import { claimAct } from "./act";
 import { type FilesDeps, makeFiles } from "./files";
 import { readClaimPage } from "./load";
 import * as W from "./words";
+import { named } from "@/test/people";
 
 const books = createBooks({ db, now: () => new Date("2026-12-23T06:30:00.000Z"), enqueue: async () => {} });
 const PROFILE = { fullName: "Kim Possible", employeeCode: "LAB-0042", designation: "Research Scholar" };
@@ -23,11 +24,6 @@ const MAIL = { to: ["accounts@example.org"], cc: ["labhead@example.org"], subjec
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
   return r;
-};
-const person = async (name: string, admin = false): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles: admin ? ["claimant", "admin"] : ["claimant"], via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
 };
 const fund = async (actor: Actor, mail: typeof MAIL | null = MAIL) => {
   const e = ok(await books.execute(actor, { type: "CreateFund", name: `Toontown grant ${randomUUID().slice(0, 6)}`, mail })).events[0];
@@ -82,7 +78,7 @@ const storeName = (billId: string, fileName: string) => db.update(bills).set({ f
 
 describe("Make the files", () => {
   it("9: names the claim and returns the files the package holds, in its order, with their sizes, the mail, the zip and the bills' digest", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const a = await billed(kim, f, 118_050, "Solder wire");
     const b = await billed(kim, f, 86_550, "Multimeter probes");
@@ -108,7 +104,7 @@ describe("Make the files", () => {
     const builtIn = { key: "built-in", sha256: createHash("sha256").update(readFileSync("src/claims/claim-form.docx")).digest("hex") };
     expect(kept!.copy).toEqual({ mail: MAIL, fileNamePattern: null, claimNamePattern: null, form: builtIn });
     // a template edit after the files were made (a new form file and a new mail) leaves the copy as it was
-    const gru = await person("Gru", true);
+    const gru = await named("Gru", ["claimant", "admin"]);
     const stored = await books.storeFormTemplate(gru, new PizZip(readFileSync("src/claims/claim-form.docx")).file("customXml/edited.xml", randomUUID()).generate({ type: "uint8array" }));
     if (!stored.ok) throw new Error("expected a stored form");
     ok(await books.execute(kim, { type: "EditFund", fundId: f, formTemplate: stored.id, mail: { ...MAIL, subject: "Edited {claim_name}" } }));
@@ -119,7 +115,7 @@ describe("Make the files", () => {
   });
 
   it("stale files: the page's read carries the claim's lines digest, computed as the build's; a change to the bills changes it", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const [a, b] = [await billed(kim, f, 10_000, "Solder wire"), await billed(kim, f, 20_000, "Glue sticks")];
     const id = await draft(kim, a.billId, b.billId);
@@ -133,7 +129,7 @@ describe("Make the files", () => {
 
   // 4.8m, the form made is the form sent (design §6). Two tests, each under the 5 s limit over a tunnel.
   const sentClaim = async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const [a, b] = [await billed(kim, f, 10_000, "Solder wire"), await billed(kim, f, 20_000, "Glue sticks")];
     const id = await draft(kim, a.billId, b.billId);
@@ -162,7 +158,7 @@ describe("Make the files", () => {
   });
 
   it("4.8f (owner Q9, 29 Dec): sent, recalled, made again and sent again, the copy is the new files' templates and the first-sent copy stays the first", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     const copies = async () => (await db.select({ copy: claims.templateCopy, first: claims.firstSentCopy }).from(claims).where(eq(claims.id, id)))[0]!;
@@ -183,7 +179,7 @@ describe("Make the files", () => {
   });
 
   it("first sent with no copy (no files made): a later resend never becomes the first-sent copy", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     const first = async () => (await db.select({ first: claims.firstSentCopy }).from(claims).where(eq(claims.id, id)))[0]!.first;
@@ -197,7 +193,7 @@ describe("Make the files", () => {
   });
 
   it("a fund with no mail: no mail.txt and no mail", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim, null);
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     const made = await makeFiles(deps(), kim, id);
@@ -206,7 +202,7 @@ describe("Make the files", () => {
   });
 
   it("Q14: an unknown mail variable makes the files; the mail keeps it as typed and names it for marking", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim, { ...MAIL, subject: "Reimbursement {claim_name} from {claimnt}", body: "Dear sir, {claimnt} asks {total}." });
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     const made = await makeFiles(deps(), kim, id);
@@ -215,7 +211,7 @@ describe("Make the files", () => {
   });
 
   it("Q14: an unknown file-name variable refuses in the file names' words, naming it; a bad Word file keeps the form's words", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const name = `Toontown grant ${randomUUID().slice(0, 6)}`;
     const e = ok(await books.execute(kim, { type: "CreateFund", name, mail: MAIL, fileNamePattern: "{whatt} {kind}" })).events[0];
     if (e?.type !== "FundCreated") throw new Error("expected a fund");
@@ -229,7 +225,7 @@ describe("Make the files", () => {
   });
 
   it("own only: another's claim, an admin's look too, is refused and stays unnamed", async () => {
-    const [kim, minnie] = [await person("Kim"), await person("Minnie", true)];
+    const [kim, minnie] = [await named("Kim"), await named("Minnie", ["claimant", "admin"])];
     const f = await fund(kim);
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     expect(await makeFiles(deps(), minnie, id)).toEqual({ ok: false, said: W.REFUSED.gone });
@@ -237,7 +233,7 @@ describe("Make the files", () => {
   });
 
   it("a bill on the claim that is not checked: refused, naming it, until it is checked or taken off; nothing is named", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const [a, b] = [await billed(kim, f, 10_000, "Solder wire"), await billed(kim, f, 20_000, "Glue sticks")];
     const id = await draft(kim, a.billId, b.billId);
@@ -249,7 +245,7 @@ describe("Make the files", () => {
   });
 
   it("file names (SPEC 29 Dec §3, §7): each bill file names its bill, renamed with what was typed when Dues changed it; a clash of names is refused in the new words", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const [a, b, c] = [await billed(kim, f, 10_000, "Solder"), await billed(kim, f, 20_000, "Rivets"), await billed(kim, f, 30_000, "Wire")];
     const id = await draft(kim, a.billId, b.billId, c.billId);
@@ -275,7 +271,7 @@ describe("Make the files", () => {
   });
 
   it("7: each refusal is said in plain words, naming the bill; nothing is named", async () => {
-    const kim = await person("Kim");
+    const kim = await named("Kim");
     const f = await fund(kim);
     const a = await billed(kim, f, 10_000, "Solder wire");
     const id = await draft(kim, a.billId);

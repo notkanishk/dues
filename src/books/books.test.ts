@@ -7,6 +7,7 @@ import { retagJob } from "@/test/retag";
 import { auditLog, bills, claims, expenses, refunds, writeOffs } from "@/src/db/schema";
 import { createBooks, lockClaimant, type Result } from "./books";
 import { type Actor, type Command, type LogExpense, MAKERSPACE } from "./core";
+import { named } from "@/test/people";
 
 // Scenario tests through Books' Interface against a real Postgres (DATABASE_URL), design §1.
 // Every test uses fresh Claimants, so counts are exact while other test files share the database.
@@ -15,7 +16,6 @@ const NOW = new Date("2026-11-20T10:00:00.000Z");
 const jobs: unknown[] = [];
 const books = createBooks({ db, now: () => NOW, enqueue: async (_tx, job) => void jobs.push(job) });
 
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 const logExpense = (kind: LogExpense["kind"], paise: number, extra: Partial<LogExpense> = {}): LogExpense => ({
   type: "LogExpense",
@@ -48,7 +48,7 @@ afterAll(() => pool.end());
 
 describe("LogExpense", () => {
   it("opens an online Expense of ₹1,299.00 with one expected Bill of ₹1,299.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     jobs.length = 0;
     const result = await books.execute(mickey, logExpense("online", 129900, { orderRef: "402-0000000-0000001" }));
     expect(result).toMatchObject({ ok: true, events: [{ type: "ExpenseLogged" }, { type: "BillAdded", fulfilledOn: null }] });
@@ -75,7 +75,7 @@ describe("LogExpense", () => {
   });
 
   it("Shop Expense: ₹250.00 logged → one Fulfilled Bill of ₹250.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const read = await books.expense(mickey, expenseIdOf(await books.execute(mickey, logExpense("shop", 25000))));
     expect(read).toMatchObject({
       ok: true,
@@ -85,7 +85,7 @@ describe("LogExpense", () => {
   });
 
   it("writes one audit entry per event, in the same transaction, with who, when and the states", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const result = await books.execute(mickey, logExpense("online", 50000), { idempotencyKey: `k-${randomUUID()}` });
     const expenseId = expenseIdOf(result);
     const rows = await auditRowsOf(mickey);
@@ -101,7 +101,7 @@ describe("LogExpense", () => {
   });
 
   it("refuses an invalid command as validation and changes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     expect(await books.execute(mickey, logExpense("shop", 0))).toEqual({ ok: false, reason: "validation", field: "amount" });
     expect(await expensesOf(mickey)).toBe(0);
     expect(await auditRowsOf(mickey)).toEqual([]);
@@ -110,7 +110,7 @@ describe("LogExpense", () => {
 
 describe("Transactions", () => {
   it("Failed audit write blocks the change: no audit row, no state row", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const key = `taken-${randomUUID()}`;
     // Another entry already holds this key, so the audit insert fails.
     await db.insert(auditLog).values({ actorId: randomUUID(), ownerId: randomUUID(), command: "x", event: "x", entity: "x", entityId: randomUUID(), idempotencyKey: key });
@@ -120,7 +120,7 @@ describe("Transactions", () => {
   });
 
   it("writes the audit row before the state row it describes (design D2)", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     // Scoped to this Claimant, so other test files sharing the database are untouched.
     await pool.query(`create or replace function test_audit_first() returns trigger language plpgsql as $$
       begin
@@ -139,7 +139,7 @@ describe("Transactions", () => {
   });
 
   it("a failure after the writes rolls back every audit and state row", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     // The idempotency record is the last write; make it fail once the audit and state rows are in.
     await pool.query(`create or replace function test_refuse_boom() returns trigger language plpgsql as $$
       begin if new.key = 'boom' then raise exception 'boom'; end if; return new; end $$`);
@@ -160,7 +160,7 @@ describe("A list of commands: one step, one transaction", () => {
     return r.ok ? r.expense.whatFor : null;
   };
   it("previews them in order, each seeing the ones before it, and writes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100, { whatFor: "Solder" })));
     const say = { type: "CorrectExpense", expenseId: id, whatFor: "Flux" } as const;
     const p = await books.previewAll(mickey, [say, say]);
@@ -170,7 +170,7 @@ describe("A list of commands: one step, one transaction", () => {
   });
 
   it("executes all or none: a refused command anywhere leaves nothing changed and no audit row", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100, { whatFor: "Solder" })));
     const audits = (await auditRowsOf(mickey)).length;
     const r = await books.executeAll(mickey, [{ type: "CorrectExpense", expenseId: id, whatFor: "Flux" }, { type: "CorrectBill", billId: randomUUID(), amount: rupees(50) }]);
@@ -185,7 +185,7 @@ describe("A list of commands: one step, one transaction", () => {
 
 describe("Idempotency", () => {
   it("returns the original result when a key is replayed, and writes nothing more", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const key = `k-${randomUUID()}`;
     const first = await books.execute(mickey, logExpense("shop", 25000), { idempotencyKey: key });
     const again = await books.execute(mickey, logExpense("shop", 25000), { idempotencyKey: key });
@@ -195,14 +195,14 @@ describe("Idempotency", () => {
   });
 
   it("refuses the same key with a different command as idempotency_conflict", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const key = `k-${randomUUID()}`;
     await books.execute(mickey, logExpense("shop", 25000), { idempotencyKey: key });
     expect(await books.execute(mickey, logExpense("shop", 26000), { idempotencyKey: key })).toEqual({
       ok: false,
       reason: "idempotency_conflict",
     });
-    expect(await books.execute(claimant(), logExpense("shop", 25000), { idempotencyKey: key })).toEqual({
+    expect(await books.execute(await named(), logExpense("shop", 25000), { idempotencyKey: key })).toEqual({
       ok: false,
       reason: "idempotency_conflict",
     });
@@ -212,7 +212,7 @@ describe("Idempotency", () => {
 
 describe("Idempotency races", () => {
   it("one Claimant sending one key twice at once gets one Expense and the same result twice", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const key = `k-${randomUUID()}`;
     const [a, b] = await Promise.all([0, 1].map(() => books.execute(mickey, logExpense("shop", 25000), { idempotencyKey: key })));
     expect(a).toEqual(b);
@@ -221,8 +221,8 @@ describe("Idempotency races", () => {
   });
 
   it("two Claimants sending one new key at once: one is served, the other is refused as idempotency_conflict", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     const key = `k-${randomUUID()}`;
     // Hold the winner's transaction open after its writes, so the loser has read no key and its insert must wait, then fail.
     await pool.query(`create or replace function test_hold_key() returns trigger language plpgsql as $$
@@ -244,8 +244,8 @@ describe("Idempotency races", () => {
 
 describe("Authorization", () => {
   it("reads another Claimant's Expense as not_found, the same as one that does not exist", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     const id = expenseIdOf(await books.execute(mickey, logExpense("online", 100)));
     expect(await books.expense(dexter, id)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.expense(dexter, randomUUID())).toEqual({ ok: false, reason: "not_found" });
@@ -255,8 +255,8 @@ describe("Authorization", () => {
 
 describe("Concurrency (design D5)", () => {
   it("serialises a Claimant's writes and never blocks another Claimant", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     // Another writer holds Mickey's lock mid-command.
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
@@ -280,7 +280,7 @@ describe("Concurrency (design D5)", () => {
   });
 
   it("loses no write when one Claimant logs ten Expenses at once", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const results = await Promise.all(Array.from({ length: 10 }, (_, i) => books.execute(mickey, logExpense("shop", 100 + i))));
     expect(results.every((r) => r.ok)).toBe(true);
     const reads = await Promise.all(results.map((r) => books.expense(mickey, expenseIdOf(r))));
@@ -296,7 +296,7 @@ describe("Concurrency (design D5)", () => {
 
 describe("Derivation on read", () => {
   it("feeds Refunds from the refunds table: expected, then received", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
     // A Refund beside a live Bill, which no command makes: the row goes in directly, to test the read alone.
     const [refund] = await db.insert(refunds).values({ expenseId: id, amountPaise: 30000, reason: "cancelled" }).returning();
@@ -311,7 +311,7 @@ describe("Derivation on read", () => {
   });
 
   it("Ready to file: a ₹1,000.00 shop Expense whose one Bill has its document, Open amount ₹0.00, on no Claim", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const id = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
     expect(await books.expense(mickey, id)).toMatchObject({ ok: true, expense: { reason: { code: "bill_missing" } } });
     // No command attaches a document yet (LogDocument, Phase 2): the link goes in directly.
@@ -347,7 +347,7 @@ describe("Order flow", () => {
   const billsOf = async (actor: Actor, id: string) => (await read(actor, id)).bills.map((b) => [b.amount?.paise, b.status]);
 
   it("First delivery: an Invoice of ₹1,200.00 on a ₹3,000.00 Order → a Fulfilled Bill of ₹1,200.00, expected Bill ₹1,800.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     expect(await billsOf(mickey, expenseId)).toEqual([[300000, "expected"]]);
 
@@ -366,10 +366,10 @@ describe("Order flow", () => {
   });
 
   it("another Claimant's Bill is not_found and nothing changes", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     const split = { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(100), fulfilledOn: "2026-11-21" } as const;
-    expect(await books.execute(claimant(), split)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), split)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(mickey, { ...split, billId: randomUUID() })).toEqual({ ok: false, reason: "not_found" });
     expect(await billsOf(mickey, expenseId)).toEqual([[300000, "expected"]]);
     expect(await auditRowsOf(mickey)).toHaveLength(2);
@@ -388,7 +388,7 @@ describe("Order flow", () => {
   const refundsOf = async (actor: Actor, id: string) => (await read(actor, id)).refunds.map((r) => [r.amount.paise, r.reason, r.status]);
 
   it("Partial cancellation, then Cancel everything left: ₹500.00 of ₹1,800.00, then the ₹1,300.00 remainder", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await fulfilled(mickey);
 
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(50000) }));
@@ -420,7 +420,7 @@ describe("Order flow", () => {
   });
 
   it("Cancelled before fulfilment: an expected Bill of ₹800.00 → cancelled, and an expected Refund of ₹800.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     expect(await billsOf(mickey, expenseId)).toEqual([[80000, "cancelled"]]);
@@ -428,7 +428,7 @@ describe("Order flow", () => {
   });
 
   it("refuses cancelling more than the remainder, or a cancelled Bill, and changes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await fulfilled(mickey);
     expect(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(180001) })).toEqual({
       ok: false,
@@ -443,7 +443,7 @@ describe("Order flow", () => {
   });
 
   it("Return of a ready Bill: ₹600.00 → cancelled for good, and an expected Refund of ₹600.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 60000)));
     // No command attaches a document yet (LogDocument, Phase 2): the link goes in directly.
     await db.update(bills).set({ paperlessId: 7 }).where(eq(bills.expenseId, expenseId));
@@ -463,7 +463,7 @@ describe("Order flow", () => {
   });
 
   it("Refund received, then settling: a ₹3,000.00 Order with ₹1,200.00 returned and ₹1,800.00 cancelled settles once both Refunds are in", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId, fulfilledBillId } = await fulfilled(mickey);
     ok(await books.execute(mickey, { type: "ReturnBill", billId: fulfilledBillId }));
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
@@ -494,7 +494,7 @@ describe("Order flow", () => {
   });
 
   it("stores why each Bill was cancelled and which Bill each Refund came from: a return is told apart from a cancel", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId, fulfilledBillId } = await fulfilled(mickey);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(50000) }));
     ok(await books.execute(mickey, { type: "ReturnBill", billId: fulfilledBillId }));
@@ -513,12 +513,12 @@ describe("Order flow", () => {
   });
 
   it("refuses receiving a Refund twice, or another Claimant's, and keeps the first date", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [refund] = (await read(mickey, expenseId)).refunds;
     const mark = { type: "MarkRefundReceived", refundId: refund!.id, refundedOn: "2026-11-24" } as const;
-    expect(await books.execute(claimant(), mark)).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), mark)).toEqual({ ok: false, reason: "not_found" });
     ok(await books.execute(mickey, mark));
     expect(await books.execute(mickey, { ...mark, refundedOn: "2026-11-25" })).toEqual({ ok: false, reason: "invalid_transition" });
     expect((await read(mickey, expenseId)).refunds).toMatchObject([{ refundedOn: "2026-11-24", status: "received" }]);
@@ -536,7 +536,7 @@ describe("Order flow", () => {
     };
 
     it("claimed net: ₹1,000.00 with ₹200.00 back → the Bill stays ₹1,000.00, ₹800.00 claimable \"₹200.00 refunded\", ready to file once the money is in", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { expenseId, billId } = await invoiced(mickey);
       const made = ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
       expect(made.events).toMatchObject([{ type: "RefundExpected", expenseId, billId, amount: rupees(20000), reason: "partial", claimAs: "net" }]);
@@ -559,7 +559,7 @@ describe("Order flow", () => {
 
     // Owner, 4 Dec 2026: "will manage the difference outside of Dues". Claimed in full, the Refund is history only.
     it("filed in full: the ₹1,000.00 is claimable with no remark, the ₹200.00 recorded for history only, ready to file at once; never marked received", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { expenseId, billId } = await invoiced(mickey);
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial", claimAs: "full" }));
       const [refund] = (await read(mickey, expenseId)).refunds;
@@ -575,7 +575,7 @@ describe("Order flow", () => {
     });
 
     it("the Order page carries each Refund's claimAs, and shows one claimed in full as handled outside Dues", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { expenseId, expectedBillId } = await order(mickey, 80000);
       const split = ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(50000), fulfilledOn: "2026-11-21" }));
       const billId = split.events.flatMap((e) => (e.type === "BillAdded" ? [e.billId] : []))[0]!;
@@ -593,7 +593,7 @@ describe("Order flow", () => {
     });
 
     it("a Bill with nothing back is claimable at its amount; Item cancelled has no choice", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { expenseId } = await invoiced(mickey);
       expect(await read(mickey, expenseId)).toMatchObject({ bills: [{ claimable: rupees(100000), claimRemark: null }] });
       const placed = await order(mickey, 80000);
@@ -602,7 +602,7 @@ describe("Order flow", () => {
     });
 
     it("refuses more than is left of the Bill, the expected Bill, and an unknown choice, and changes nothing", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { expenseId, billId } = await invoiced(mickey);
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
       const before = await auditRowsOf(mickey);
@@ -619,7 +619,7 @@ describe("Order flow", () => {
 
     // Owner P8, 22 Dec 2026: a person can always return the rest.
     it("all that is left after ₹200.00 back is the Return of the rest: ₹800.00 expected back, the Bill cancelled, nothing left open", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const { expenseId, billId } = await invoiced(mickey);
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(20000), reason: "partial" }));
       ok(await books.execute(mickey, { type: "ExpectRefund", billId, amount: rupees(80000), reason: "partial" }));
@@ -631,7 +631,7 @@ describe("Order flow", () => {
 
   // Owner decision A3: Refund received records the amount actually received; the expected amount unless given.
   it("Refund received with no amount: the ₹800.00 expected is what came back, and the cancelled Order settles", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [refund] = (await read(mickey, expenseId)).refunds;
@@ -646,7 +646,7 @@ describe("Order flow", () => {
   });
 
   it("Refund received for less: ₹800.00 expected, ₹780.00 back after a bank fee → Open amount ₹20.00, \"mismatch ₹20.00\", on both pages", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [refund] = (await read(mickey, expenseId)).refunds;
@@ -664,7 +664,7 @@ describe("Order flow", () => {
   });
 
   it("Refund received for more: ₹800.00 expected, ₹820.00 back → Open amount −₹20.00, \"mismatch −₹20.00\"", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [refund] = (await read(mickey, expenseId)).refunds;
@@ -674,7 +674,7 @@ describe("Order flow", () => {
 
   // Owner decision A3b: the shortfall is reimbursed.
   it("Claim the difference: ₹800.00 expected, ₹780.00 received → a ₹20.00 No bill \"Refund short by ₹20.00\", ready to file; twice is refused; undo takes it back", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [refund] = (await read(mickey, expenseId)).refunds;
@@ -695,7 +695,7 @@ describe("Order flow", () => {
 
     const before = await auditRowsOf(mickey);
     expect(await books.execute(mickey, { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "invalid_transition" });
-    expect(await books.execute(claimant(), { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), { type: "ClaimRefundShortfall", refundId: refund!.id })).toEqual({ ok: false, reason: "not_found" });
     expect(await auditRowsOf(mickey)).toEqual(before);
 
     ok(await books.execute(mickey, { type: "UndoClaimRefundShortfall", refundId: refund!.id }));
@@ -726,27 +726,27 @@ describe("Order flow", () => {
     };
 
     it("is not moved to another Order", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const at = await shortfallBill(mickey);
       const other = await order(mickey, 50000);
       await refusedAndUnchanged(mickey, { type: "MoveBill", billId: at.billId, toExpenseId: other.expenseId }, at);
     });
 
     it("is not detached", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const at = await shortfallBill(mickey);
       await refusedAndUnchanged(mickey, { type: "DetachBill", billId: at.billId }, at);
     });
 
     it("is not returned", async () => {
-      const mickey = claimant();
+      const mickey = await named("Mickey");
       const at = await shortfallBill(mickey);
       await refusedAndUnchanged(mickey, { type: "ReturnBill", billId: at.billId }, at);
     });
   });
 
   it("refuses a received amount of ₹0.00 or below, and changes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 80000);
     ok(await books.execute(mickey, { type: "CancelBill", billId: expectedBillId }));
     const [refund] = (await read(mickey, expenseId)).refunds;
@@ -766,7 +766,7 @@ describe("Order flow", () => {
 // until Claims exist: no command puts a Bill on one yet.
 describe("Expense corrections", () => {
   it("Edit before submission: ₹1,000.00 corrected to ₹1,100.00 → the amount changes and an audit entry holds from and to", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
 
     ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(110000), payee: "Courage Hardware", paidOn: "2026-11-18" }));
@@ -793,17 +793,17 @@ describe("Expense corrections", () => {
   });
 
   it("keeping every value writes no audit entry; another Claimant's Expense is not_found", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 100000)));
     expect(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(100000) })).toEqual({ ok: true, events: [], jobs: [] });
-    expect(await books.execute(claimant(), { type: "CorrectExpense", expenseId, amount: rupees(1) })).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.execute(await named(), { type: "CorrectExpense", expenseId, amount: rupees(1) })).toEqual({ ok: false, reason: "not_found" });
     expect(await auditRowsOf(mickey)).toHaveLength(2);
     expect(await read(mickey, expenseId)).toMatchObject({ amount: rupees(100000) });
   });
 
   // An Order expects one Bill for the full Payment (W2.1); mismatch exists only once nothing is expected (FUNCTIONAL §3.1).
   it("Order Payment corrected: ₹1,000.00 → ₹900.00 moves the expected Bill to ₹900.00, Open amount ₹0.00 to the end", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 100000);
 
     const corrected = ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(90000) }));
@@ -835,7 +835,7 @@ describe("Expense corrections", () => {
   });
 
   it("Order Payment corrected up: ₹1,000.00 → ₹1,250.00 grows the expected Bill to ₹1,250.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 100000);
     const corrected = ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(125000) }));
     expect(corrected.events[1]).toEqual({ type: "ExpectedBillIncreased", billId: expectedBillId, expenseId, amount: rupees(125000) });
@@ -846,7 +846,7 @@ describe("Expense corrections", () => {
   // up; below that the rest is a Mismatch, never refused (money gaps item 4). The arrived bill doesn't follow: the used-up
   // one can still come back (payment round 3).
   it("a Payment correction of ₹3,000.00 with ₹1,200.00 Fulfilled: to ₹1,200.00 uses the expected Bill up; to ₹1,000.00 leaves a ₹200.00 Mismatch", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: expectedBillId, amount: rupees(120000), fulfilledOn: "2026-11-21" }));
     const events = ok(await books.execute(mickey, { type: "CorrectExpense", expenseId, amount: rupees(120000) })).events;
@@ -860,7 +860,7 @@ describe("Expense corrections", () => {
 // Bill corrections after a document is attached (expense-tracking), through execute.
 describe("Bill corrections", () => {
   it("Reader got the amount wrong: ₹1,180.00 → ₹1,108.00 shows differs from the document until confirmed, each step audited", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 118000)));
     // No command attaches a document yet (LogDocument, Phase 2): the link and kind go in directly.
     await db.update(bills).set({ paperlessId: 7, kind: "invoice" }).where(eq(bills.expenseId, expenseId));
@@ -882,7 +882,7 @@ describe("Bill corrections", () => {
   });
 
   it("refuses a Bill without its document and changes nothing", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const expenseId = expenseIdOf(await books.execute(mickey, logExpense("shop", 118000)));
     const billId = (await read(mickey, expenseId)).bills[0]!.id;
     expect(await books.execute(mickey, { type: "CorrectBill", billId, amount: rupees(110800) })).toEqual({ ok: false, reason: "invalid_transition" });
@@ -891,7 +891,7 @@ describe("Bill corrections", () => {
   });
 
   it("a Fulfilled Bill corrected on an Order still expecting goods moves the difference to the expected Bill", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     // ₹3,000.00 Order, ₹1,200.00 Fulfilled with its Invoice document: ₹1,800.00 still expected.
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     const split = ok(
@@ -929,7 +929,7 @@ describe("Closing an Expense", () => {
   const retag = (expenseId: string, addTags: string[]) => retagJob({ expenseId }, addTags);
 
   it("Close as written off: unclaimed Bills cancelled, the ₹500.00 Refund written off, closed, and the retag job enqueued", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, refundId } = await withRefund(mickey);
     jobs.length = 0;
 
@@ -954,7 +954,7 @@ describe("Closing an Expense", () => {
   });
 
   it("sums every written-off amount: ₹500.00 and ₹300.00 written off on closing count ₹800.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(50000) }));
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(30000) }));
@@ -968,7 +968,7 @@ describe("Closing an Expense", () => {
   });
 
   it("Duplicate keeps the Refund expected, adds no tag, and the Refund is still received later", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, refundId } = await withRefund(mickey);
     jobs.length = 0;
     ok(await books.execute(mickey, { type: "CloseExpense", expenseId, reason: "duplicate", refunds: { [refundId]: "expected" } }));
@@ -978,7 +978,7 @@ describe("Closing an Expense", () => {
   });
 
   it("refuses closing without an answer for each expected Refund: nothing changes and no job is enqueued", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId } = await withRefund(mickey);
     const before = await auditRowsOf(mickey);
     jobs.length = 0;
@@ -1014,7 +1014,7 @@ describe("The Order page", () => {
   };
 
   it("Page contents: ₹4,870.00 paid, a ₹2,100.00 Bill → the Payment first, the Bill with seller and status, \"Still expected ₹2,770\"", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId, billIds } = await orderWith(mickey, 210000);
     const shown = await page(mickey, expenseId);
     expect(Object.keys(shown)[0]).toBe("payment");
@@ -1036,7 +1036,7 @@ describe("The Order page", () => {
   });
 
   it("Item cancelled: ₹500.00 of the expected ₹2,770.00 → an expected Refund of ₹500.00, ₹2,270.00 expected, Refund received offered", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await orderWith(mickey, 210000);
     ok(await books.execute(mickey, { type: "ExpectRefund", billId: expectedBillId, amount: rupees(50000) }));
     expect(await page(mickey, expenseId)).toMatchObject({
@@ -1046,18 +1046,18 @@ describe("The Order page", () => {
   });
 
   it("is not_found for an Expense that is not an online Order", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const shop = expenseIdOf(await books.execute(mickey, logExpense("shop", 25000)));
     expect(await books.order(mickey, shop)).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("is not_found for another Claimant's Order", async () => {
-    const { expenseId } = await orderWith(claimant());
-    expect(await books.order(claimant(), expenseId)).toEqual({ ok: false, reason: "not_found" });
+    const { expenseId } = await orderWith(await named());
+    expect(await books.order(await named(), expenseId)).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("Leftover of ₹10.00 or more asks the three-way question; ₹1.00 asks \"Close the order?\"", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const ten = await orderWith(mickey, 486000);
     expect((await page(mickey, ten.expenseId)).stillExpected).toMatchObject({ amount: rupees(1000), ask: "three_way" });
     const one = await orderWith(mickey, 486900);
@@ -1065,7 +1065,7 @@ describe("The Order page", () => {
   });
 
   it("Leftover under ₹10: never silent until answered; yes writes the ₹1.00 off like Not claiming", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await orderWith(mickey, 486900);
     expect(await page(mickey, expenseId)).toMatchObject({ status: "open", reason: { code: "awaiting_goods" }, stillExpected: { ask: "close_order" } });
     ok(await books.execute(mickey, { type: "CloseOrder", billId: expectedBillId, choice: "not_claiming" }));
@@ -1082,7 +1082,7 @@ describe("The Order page", () => {
 
   // ₹4,870.00 − ₹2,100.00 − ₹2,500.00: ₹270.00 has no invoice.
   it("Refund coming: an expected Refund of ₹270.00, Refund received offered; undo → ₹270.00 expected again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await orderWith(mickey, 210000, 250000);
     ok(await books.execute(mickey, { type: "CloseOrder", billId: expectedBillId, choice: "refund_coming" }));
     expect(await page(mickey, expenseId)).toMatchObject({
@@ -1104,7 +1104,7 @@ describe("The Order page", () => {
   });
 
   it("Claim without a bill: a ready No bill of ₹270.00 with the Order's What for and remark \"No invoice from seller\", editable; undo removes it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await orderWith(mickey, 210000, 250000);
     ok(await books.execute(mickey, { type: "CloseOrder", billId: expectedBillId, choice: "claim_without_bill" }));
     const shown = await page(mickey, expenseId);
@@ -1128,7 +1128,7 @@ describe("The Order page", () => {
   });
 
   it("Not claiming: ₹270.00 written off, counted in the Open amount, nothing filed; undo → ₹270.00 expected again", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await orderWith(mickey, 210000, 250000);
     ok(await books.execute(mickey, { type: "CloseOrder", billId: expectedBillId, choice: "not_claiming" }));
     expect(await page(mickey, expenseId)).toMatchObject({ openAmount: rupees(0), refunds: [], stillExpected: null, closedOut: { choice: "not_claiming" } });
@@ -1145,7 +1145,7 @@ describe("The Order page", () => {
   });
 
   it("Undo after lock is refused: the ₹270.00 Refund received, undo is locked and nothing changes", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, expectedBillId } = await orderWith(mickey, 210000, 250000);
     ok(await books.execute(mickey, { type: "CloseOrder", billId: expectedBillId, choice: "refund_coming" }));
     const refundId = (await page(mickey, expenseId)).refunds[0]!.id;
@@ -1157,7 +1157,7 @@ describe("The Order page", () => {
   });
 
   it("Move: the ₹2,100.00 Bill belongs to the Claimant's other Order, whose expected Bill shrinks; both Open amounts stay ₹0.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const from = await orderWith(mickey, 210000);
     const to = await order(mickey, 300000);
     ok(await books.execute(mickey, { type: "MoveBill", billId: from.billIds[0]!, toExpenseId: to.expenseId }));
@@ -1175,7 +1175,7 @@ describe("The Order page", () => {
   });
 
   it("Move a ₹500.00 Bill into an Order expecting ₹500.00: its expected Bill is cancelled with no Refund; Open amount ₹0.00", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const from = await orderWith(mickey, 50000);
     const to = await order(mickey, 50000);
     ok(await books.execute(mickey, { type: "MoveBill", billId: from.billIds[0]!, toExpenseId: to.expenseId }));
@@ -1185,9 +1185,9 @@ describe("The Order page", () => {
   });
 
   it("Move to another Claimant's Expense is not_found and nothing changes", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const from = await orderWith(mickey, 210000);
-    const foreign = await order(claimant(), 300000);
+    const foreign = await order(await named(), 300000);
     const rows = (await auditRowsOf(mickey)).length;
     expect(await books.execute(mickey, { type: "MoveBill", billId: from.billIds[0]!, toExpenseId: foreign.expenseId })).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(mickey, { type: "MoveBill", billId: from.billIds[0]!, toExpenseId: "not-a-uuid" })).toEqual({ ok: false, reason: "not_found" });
@@ -1196,7 +1196,7 @@ describe("The Order page", () => {
   });
 
   it("Detach: the ₹2,100.00 Bill becomes its own invoice-only Expense with a Reference from the database; the audit records both", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const { expenseId, billIds } = await orderWith(mickey, 210000);
     const detached = ok(await books.execute(mickey, { type: "DetachBill", billId: billIds[0]! }));
     const logged = detached.events.find((e) => e.type === "ExpenseLogged");
@@ -1219,7 +1219,6 @@ describe("The Order page", () => {
 // identity-access "Role gate" and "Admin sees everything", design D5 and D6: the Actor is the only input that decides
 // identity, and every command and query goes through the one Seam.
 describe("Authorization at the Actor Seam", () => {
-  const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 
   // One Claimant's Order with a Fulfilled Bill, its expected remainder and an expected Refund, so every command has a target.
   const books3000 = async (actor: Actor) => {
@@ -1359,7 +1358,7 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("Missing role and Role removed: an Actor without claimant, an admin-only one included, is forbidden from every command and query, its own data included", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const t = await books3000(mickey);
     const before = await snapshot(mickey, t);
     for (const roles of [[], ["approver"], ["admin"]]) {
@@ -1377,8 +1376,8 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("another Claimant's entity is not_found from every command and query, the same as one that does not exist", async () => {
-    const mickey = claimant();
-    const dexter = claimant();
+    const mickey = await named("Mickey");
+    const dexter = await named("Dexter");
     const t = await books3000(mickey);
     const own = await books3000(dexter);
     const before = await snapshot(mickey, t);
@@ -1395,11 +1394,11 @@ describe("Authorization at the Actor Seam", () => {
   }, 15_000); // one round trip per command: 23 commands outrun the 5s default on a remote test database
 
   it("an admin over MCP or Intake carries only their own Claimant's scope: another Claimant's data is not_found", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const t = await books3000(mickey);
     const before = await snapshot(mickey, t);
     for (const via of ["mcp", "intake"] as const) {
-      const minnie: Actor = { ...admin(), via };
+      const minnie: Actor = { ...(await named("Scrooge", ["claimant", "admin"])), via };
       const { LogExpense: _ownOnly, LogNoBillEntry: _alsoOwn, LogDocument: _intakeOwn, ...touching } = everyCommand(t);
       for (const command of Object.values(touching)) {
         // RaiseCheck over MCP is forbidden before any lookup (owner C2); as Intake it finds nothing of Mickey's. ConfirmFields
@@ -1414,8 +1413,8 @@ describe("Authorization at the Actor Seam", () => {
   }, 30_000);
 
   it("Admin change audited: an admin reads another Claimant's Expense in full and corrects ₹3,000.00 to ₹3,100.00; actor is the admin, owner the Claimant", async () => {
-    const mickey = claimant();
-    const minnie = admin();
+    const mickey = await named("Mickey");
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const t = await books3000(mickey);
     expect(await books.expense(minnie, t.expenseId)).toEqual(await books.expense(mickey, t.expenseId));
     expect(await books.order(minnie, t.expenseId)).toEqual(await books.order(mickey, t.expenseId));
@@ -1434,7 +1433,7 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("Admin read audited (X2): an admin opening another Claimant's Expense or Order writes one read entry each, actor the admin and owner the Claimant, listed among that Expense's change entries", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const t = await books3000(mickey);
     const before = await db.select().from(auditLog).where(eq(auditLog.entityId, t.expenseId)).orderBy(auditLog.id);
     expect(before.length).toBeGreaterThan(0);
@@ -1452,7 +1451,7 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("no unaudited admin read (X2): when the read entry cannot be written, an admin's Expense or Order read fails and returns nothing; own reads still work", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const t = await books3000(mickey);
     // The same database, except that writing an audit row fails.
     const failing = new Proxy(db, {
@@ -1473,7 +1472,7 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("Own reads not logged (X2): a Claimant opening their own Expense or Order, and an admin opening their own, write nothing", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const [his, hers] = [await order(mickey, 300000), await order(minnie, 300000)];
     const rows = [(await auditRowsOf(mickey)).length, (await auditRowsOf(minnie)).length];
     for (const [who, id] of [[mickey, his.expenseId], [minnie, hers.expenseId]] as const) {
@@ -1484,10 +1483,10 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("a read that finds nothing writes nothing (X2): another Claimant, an admin over MCP, an id that does not exist, and an admin's Order page of an Expense that is not an Order", async () => {
-    const [mickey, dexter, minnie] = [claimant(), claimant(), admin()];
+    const [mickey, dexter, minnie] = [await named("Mickey"), await named("Dexter"), await named("Minnie", ["claimant", "admin"])];
     const t = await books3000(mickey);
     const shop = expenseIdOf(await books.execute(mickey, logExpense("shop", 45000)));
-    const mcp: Actor = { ...admin(), via: "mcp" };
+    const mcp: Actor = { ...(await named("Scrooge", ["claimant", "admin"])), via: "mcp" };
     expect(await books.expense(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.order(dexter, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
     expect(await books.expense(mcp, t.expenseId)).toEqual({ ok: false, reason: "not_found" });
@@ -1499,7 +1498,7 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("an admin's list reads write nothing (X2 covers opening an Expense, Order or Claim only): Funds, Purposes, Payment methods, the prompt, the Advance, templates", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     await books3000(mickey);
     ok(await books.execute(mickey, { type: "CreatePaymentMethod", label: "Cash" }));
     for (const r of [
@@ -1533,8 +1532,8 @@ describe("Authorization at the Actor Seam", () => {
   };
 
   it("an admin's command on another Claimant's Expense takes that Claimant's lock, not the admin's own", async () => {
-    const mickey = claimant();
-    const minnie = admin();
+    const mickey = await named("Mickey");
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const t = await books3000(mickey);
     const release = await holdLocks(mickey.claimantId);
     const correcting = books.execute(minnie, { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000) });
@@ -1548,8 +1547,8 @@ describe("Authorization at the Actor Seam", () => {
 
   // No spec moves a Bill between two Claimants (D5 names only Payback and duplicate resolution): refused until the owner decides.
   it("an admin moving a Bill from one Claimant's Expense to another's is refused as invalid_transition and nothing changes", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
-    const minnie = admin();
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const [from, to] = await Promise.all([books3000(mickey), books3000(dexter)]);
     const before = [await snapshot(mickey, from), await snapshot(dexter, to)];
     expect(await books.execute(minnie, { type: "MoveBill", billId: from.fulfilledBillId, toExpenseId: to.expenseId })).toEqual({
@@ -1581,8 +1580,8 @@ describe("Authorization at the Actor Seam", () => {
   };
 
   it("a move whose Bill changes owner while it waits is decided only under the new owner's lock", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
-    const minnie = admin();
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const from = await books3000(mickey);
     const to = await order(mickey, 500000);
     const elsewhere = await order(dexter, 500000);
@@ -1599,8 +1598,8 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("an admin's command waiting while the Bill changes owner underneath reruns under the new owner's lock and lands there", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
-    const minnie = admin();
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const from = await books3000(mickey);
     const elsewhere = await order(dexter, 500000);
     const move = await holdAndMove(mickey, from.fulfilledBillId, elsewhere.expenseId);
@@ -1614,8 +1613,8 @@ describe("Authorization at the Actor Seam", () => {
 
   // Two Claimants' locks are always taken in ID order (D5), so two commands taking both, in opposite directions, never deadlock.
   it("two admins moving Bills between the same two Claimants in opposite directions at once never deadlock", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
-    const [minnie, goofy] = [admin(), admin()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
+    const [minnie, goofy] = [await named("Minnie", ["claimant", "admin"]), await named("Goofy", ["claimant", "admin"])];
     const [m, d] = await Promise.all([books3000(mickey), books3000(dexter)]);
     // Both commands read their owners, then queue behind a writer holding both locks, so they meet at the locks.
     const release = await holdLocks(mickey.claimantId, dexter.claimantId);
@@ -1632,8 +1631,8 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("what an admin's command creates belongs to the Claimant it acts for; what an admin logs is the admin's own", async () => {
-    const mickey = claimant();
-    const minnie = admin();
+    const mickey = await named("Mickey");
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const t = await books3000(mickey);
     const detached = ok(await books.execute(minnie, { type: "DetachBill", billId: t.fulfilledBillId }));
     const logged = detached.events.find((e) => e.type === "ExpenseLogged");
@@ -1649,8 +1648,8 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("an idempotency key is its sender's: an admin's replay returns the first result; the owner sending it is refused, and the other way round", async () => {
-    const mickey = claimant();
-    const minnie = admin();
+    const mickey = await named("Mickey");
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const t = await books3000(mickey);
     const correct = { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000) } as const;
     const key = `k-${randomUUID()}`;
@@ -1668,8 +1667,8 @@ describe("Authorization at the Actor Seam", () => {
   });
 
   it("an admin and the owner sending one new key at once: one is served, the other refused as idempotency_conflict, one change made", async () => {
-    const mickey = claimant();
-    const minnie = admin();
+    const mickey = await named("Mickey");
+    const minnie = await named("Minnie", ["claimant", "admin"]);
     const t = await books3000(mickey);
     const key = `k-${randomUUID()}`;
     const correct = { type: "CorrectExpense", expenseId: t.expenseId, amount: rupees(310000) } as const;
@@ -1691,7 +1690,7 @@ describe("Authorization at the Actor Seam", () => {
     const ownerRows = async (owner: Actor) => (await db.select({ n: count() }).from(auditLog).where(eq(auditLog.ownerId, owner.claimantId)))[0]!.n;
     const outcomes = new Set<string>();
     const setUp = async () => {
-      const [mickey, dexter, minnie, courage] = [claimant(), claimant(), admin(), claimant()];
+      const [mickey, dexter, minnie, courage] = [await named("Mickey"), await named("Dexter"), await named("Minnie", ["claimant", "admin"]), await named("Courage")];
       const world = async (actor: Actor, owner: Actor) => {
         // An admin's LogExpense is the admin's own, so it goes into the admin's own one active Purpose, as the owner's goes into theirs.
         if (actor !== owner) ok(await books.execute(actor, { type: "CreatePurpose", name: "Robotics trip", fundId: MAKERSPACE }));
@@ -1750,7 +1749,7 @@ describe("Authorization at the Actor Seam", () => {
   }, 500_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41; three more with payment parts
 
   it("an id that names a built-in property (constructor, __proto__, toString) is refused as not_found or validation, never thrown", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const t = await books3000(mickey);
     const before = await snapshot(mickey, t);
     for (const id of ["constructor", "__proto__", "toString"]) {

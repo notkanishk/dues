@@ -4,22 +4,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createBooks, type Result } from "@/src/books/books";
 import type { Actor } from "@/src/books/core";
 import { db, pool } from "@/src/db/index";
-import { bills, claimants, claims, expenses, paymentMethods } from "@/src/db/schema";
+import { bills, claims, expenses, paymentMethods } from "@/src/db/schema";
 import { act, changesBeyond } from "./act";
 import { readHome } from "./load";
 import { UNDO_COMMANDS } from "./view";
 import * as W from "./words";
+import { named } from "@/test/people";
 
 // Home spec tests 3, 6, 7, 10 and 11 through Home's one action, against a real Postgres. Mickey paid Dexter back for a
 // Sample Tools order; both hold its bill. Fresh people and amounts in every test; invented shops.
 const MAKERSPACE = "00000000-0000-7000-8000-000000000001";
 const NOW = new Date("2026-11-25T06:30:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const named = async (name: string): Promise<Actor> => {
-  const actor: Actor = { claimantId: randomUUID(), roles: ["claimant"], via: "session" };
-  await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
-  return actor;
-};
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
   return r;

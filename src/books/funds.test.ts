@@ -11,6 +11,7 @@ import type { Actor } from "./core";
 import { type CreateFund, MAKERSPACE } from "./funds";
 import { build } from "@/src/claims/claims";
 import { fillForm } from "@/src/claims/form";
+import { named } from "@/test/people";
 
 // Fund scenarios through Books' Interface against a real Postgres (DATABASE_URL): claims "Funds define how a Claim is
 // made", identity-access "Fund sharing and edit rights", expense-tracking "Funds on the upload prompt".
@@ -18,8 +19,6 @@ import { fillForm } from "@/src/claims/form";
 
 const NOW = new Date("2026-11-27T10:00:00.000Z");
 const books = createBooks({ db, now: () => NOW, enqueue: async () => {} });
-const claimant = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant"], via: "session" });
-const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "admin"], via: "session" });
 
 /** A fictional Word file: just enough .docx for Dues to take it as a form template; `text` makes each one's bytes its own. */
 const docx = (text: string) => {
@@ -28,7 +27,7 @@ const docx = (text: string) => {
   return zip.generate({ type: "uint8array" });
 };
 const stored = async (text: string) => {
-  const read = await books.storeFormTemplate(admin(), docx(text));
+  const read = await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), docx(text));
   if (!read.ok) throw new Error(`expected a stored template, got ${JSON.stringify(read)}`);
   return read.id;
 };
@@ -82,7 +81,7 @@ afterAll(() => pool.end());
 
 describe("Makerspace is a Fund", () => {
   it("a Claimant who signs in for the first time has Makerspace, a team Fund, first in their order", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const read = await books.funds(mickey);
     expect(read.ok).toBe(true);
     if (!read.ok) return;
@@ -100,7 +99,7 @@ describe("Makerspace is a Fund", () => {
     try {
       await db.update(funds).set({ notes: "Set in the app" }).where(eq(funds.id, MAKERSPACE));
       await pool.query(seed);
-      expect((await listed(claimant())).filter((f) => f.id === MAKERSPACE)).toMatchObject([{ notes: "Set in the app" }]);
+      expect((await listed(await named())).filter((f) => f.id === MAKERSPACE)).toMatchObject([{ notes: "Set in the app" }]);
     } finally {
       await resetMakerspace();
     }
@@ -109,7 +108,7 @@ describe("Makerspace is a Fund", () => {
 
 describe("Fund sharing and edit rights", () => {
   it("Private by default: only its creator sees and uses a new Fund; to anyone else it is not_found", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await created(mickey);
 
     // Other tests' team Funds share this database, so only these two are compared.
@@ -136,7 +135,7 @@ describe("Fund sharing and edit rights", () => {
   });
 
   it("Share with team: the creator shares it and every Claimant can use it", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await created(mickey);
     expect(ok(await books.execute(mickey, { type: "ShareFund", fundId })).events).toEqual([{ type: "FundShared", fundId }]);
 
@@ -150,7 +149,7 @@ describe("Fund sharing and edit rights", () => {
   });
 
   it("Who edits the team version: a Claimant who is neither admin nor creator is refused as forbidden, nothing changes, and may make their own version", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     const before = await listed(mickey);
@@ -170,7 +169,7 @@ describe("Fund sharing and edit rights", () => {
   });
 
   it("Admin edit: an admin edits a team Fund's mail; every Claimant without their own version gets it, and the audit names the admin as actor", async () => {
-    const [mickey, dexter, courage, minnie] = [claimant(), claimant(), claimant(), admin()];
+    const [mickey, dexter, courage, minnie] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     ok(await books.execute(courage, { type: "SetPersonalVersion", fundId, mail: mail("courage@farm.example.org") }));
@@ -198,7 +197,7 @@ describe("Fund sharing and edit rights", () => {
   });
 
   it("an admin sees another Claimant's private Fund in Settings, never on their own prompt, and edits it by id, audited as actor", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await created(mickey);
     expect((await listed(minnie)).find((f) => f.id === fundId)).toMatchObject({ sharing: "private", mayEditTeam: true });
     const prompt = await books.prompt(minnie);
@@ -213,7 +212,7 @@ describe("Fund sharing and edit rights", () => {
   });
 
   it("Creator edit: the creator edits the team version and every Claimant without their own version gets it", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     ok(await books.execute(mickey, { type: "EditFund", fundId, fileNamePattern: "{vendor} {n}", claimNamePattern: "Trip{n}" }));
@@ -230,7 +229,7 @@ describe("Personal versions", () => {
   };
 
   it("My version: a Claimant's own mail, form, file-name pattern and hint are theirs only; other Claimants keep the team version", async () => {
-    const [mickey, dexter, courage] = [claimant(), claimant(), claimant()];
+    const [mickey, dexter, courage] = [await named("Mickey"), await named("Dexter"), await named("Courage")];
     const fundId = await sharedBy(mickey);
     const mine = { mail: mail("dexter@lab.example.org"), formTemplate: forms.dexter, fileNamePattern: "{n} {what}", whatForHint: "e.g. lab coat" };
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, ...mine }));
@@ -250,7 +249,7 @@ describe("Personal versions", () => {
   });
 
   it("the claim's mail says whose it is: the Claimant's own copy, or the team's, and whether this Claimant may edit the fund", async () => {
-    const [mickey, dexter, courage, minnie] = [claimant(), claimant(), claimant(), admin()];
+    const [mickey, dexter, courage, minnie] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await sharedBy(mickey);
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, mail: mail("dexter@lab.example.org") }));
     ok(await books.execute(courage, { type: "SetPersonalVersion", fundId, formTemplate: forms.dexter })); // a copy with no mail of its own
@@ -265,7 +264,7 @@ describe("Personal versions", () => {
   });
 
   it("an empty version is no version: setting no field, or every field back to the team's, leaves the Claimant on the team version", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await sharedBy(mickey);
     const versionOf = async () => (await listed(dexter)).find((f) => f.id === fundId)?.myVersion;
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId }));
@@ -279,7 +278,7 @@ describe("Personal versions", () => {
   });
 
   it("Keep mine: saving an unchanged version after a team edit acknowledges Team version updated and keeps the version", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await sharedBy(mickey);
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, mail: mail("dexter@lab.example.org") }));
     ok(await books.execute(mickey, { type: "EditFund", fundId, mail: mail("office@toontown.example.org") }));
@@ -292,13 +291,13 @@ describe("Personal versions", () => {
   });
 
   it("a private Fund has no personal version: its creator edits it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await created(mickey);
     expect(await books.execute(mickey, { type: "SetPersonalVersion", fundId, whatForHint: "x" })).toEqual({ ok: false, reason: "invalid_transition" });
   });
 
   it("Reset: Reset to team version puts the Claimant back on the team version", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await sharedBy(mickey);
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, fileNamePattern: "{n}" }));
     expect(ok(await books.execute(dexter, { type: "ResetToTeamVersion", fundId })).events).toEqual([
@@ -310,7 +309,7 @@ describe("Personal versions", () => {
   });
 
   it("Team version changed: an admin edits the team mail under a Claimant's version; that Claimant sees Team version updated, with both versions to compare", async () => {
-    const [mickey, dexter, courage, minnie] = [claimant(), claimant(), claimant(), admin()];
+    const [mickey, dexter, courage, minnie] = [await named("Mickey"), await named("Dexter"), await named("Courage"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await sharedBy(mickey);
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, mail: mail("dexter@lab.example.org") }));
     // Name, notes and the claim-name pattern are no part of "my version": editing them is no news to it.
@@ -332,7 +331,7 @@ describe("Personal versions", () => {
 
 describe("Fund fields", () => {
   it("Fund fields: the creator edits name, mail, notes, form template, file-name pattern, claim-name pattern and hint, and archives it", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await created(mickey);
     const fields = {
       name: "Robotics meet",
@@ -357,7 +356,7 @@ describe("Fund fields", () => {
   });
 
   it("refuses a Fund with no name, or a mail that is not To, CC, subject and body, by every path", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     const badMail = { to: "grants@toontown.example.org", cc: [], subject: "", body: "" } as never;
@@ -369,7 +368,7 @@ describe("Fund fields", () => {
   });
 
   it("Notes stay inside Dues: what a Claim is made from carries no notes, from the team version or anyone's own", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await created(mickey, { notes: "NOTE-ONLY-FOR-DUES" });
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, whatForHint: "e.g. bus" }));
@@ -390,7 +389,7 @@ describe("Funds on the upload prompt", () => {
   };
 
   it("Default order: a Claimant who has not ordered their Funds gets Makerspace first, then their Funds oldest first", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const [first, second] = [await created(mickey, { name: "Travel grant" }), await created(mickey, { name: "Robotics club" })];
     const read = await books.prompt(mickey);
     if (!read.ok) throw new Error("expected prompt");
@@ -399,7 +398,7 @@ describe("Funds on the upload prompt", () => {
   });
 
   it("Own order: moving Travel grant above Makerspace changes this Claimant's prompt and Settings only", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const travel = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId: travel }));
     ok(await books.execute(mickey, { type: "OrderFunds", fundIds: [travel, MAKERSPACE] }));
@@ -411,14 +410,14 @@ describe("Funds on the upload prompt", () => {
   });
 
   it("ordering a Fund the Claimant cannot see is not_found, and naming one twice is refused", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const secret = await created(dexter);
     expect(await books.execute(mickey, { type: "OrderFunds", fundIds: [secret, MAKERSPACE] })).toEqual({ ok: false, reason: "not_found" });
     expect(await books.execute(mickey, { type: "OrderFunds", fundIds: [MAKERSPACE, MAKERSPACE] })).toEqual({ ok: false, reason: "validation", field: "fundIds" });
   });
 
   it("Hidden Fund: a hidden Fund is not offered on that Claimant's prompt, other Claimants still see it, and it can be shown again", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const travel = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId: travel }));
     ok(await books.execute(mickey, { type: "HideFund", fundId: travel, hidden: true }));
@@ -431,7 +430,7 @@ describe("Funds on the upload prompt", () => {
   });
 
   it("Archive: an archived Fund is no longer offered on anyone's prompt and stays in Settings", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const travel = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId: travel }));
     ok(await books.execute(mickey, { type: "ArchiveFund", fundId: travel }));
@@ -441,7 +440,7 @@ describe("Funds on the upload prompt", () => {
   });
 
   it("Unarchive: the creator unarchives an archived Fund and it is offered on the prompt again, audited archived → team", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const travel = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId: travel }));
     ok(await books.execute(mickey, { type: "ArchiveFund", fundId: travel }));
@@ -461,13 +460,13 @@ describe("Funds on the upload prompt", () => {
   });
 
   it("Unarchive refused: neither creator nor admin is forbidden on a team Fund, and not_found on a private one; an admin over MCP or Intake is no admin; nothing is written", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const team = await created(mickey);
     const mine = await created(mickey, { name: "Science fair grant" });
     ok(await books.execute(mickey, { type: "ShareFund", fundId: team }));
     for (const fundId of [team, mine]) ok(await books.execute(mickey, { type: "ArchiveFund", fundId }));
     const rows = [(await auditOf(team)).length, (await auditOf(mine)).length];
-    for (const actor of [dexter, { ...admin(), via: "mcp" as const }, { ...admin(), via: "intake" as const }]) {
+    for (const actor of [dexter, { ...(await named("Scrooge", ["claimant", "admin"])), via: "mcp" as const }, { ...(await named("Scrooge", ["claimant", "admin"])), via: "intake" as const }]) {
       expect(await books.execute(actor, { type: "UnarchiveFund", fundId: team }), actor.via).toEqual({ ok: false, reason: "forbidden" });
       expect(await books.execute(actor, { type: "UnarchiveFund", fundId: mine }), actor.via).toEqual({ ok: false, reason: "not_found" });
     }
@@ -477,7 +476,7 @@ describe("Funds on the upload prompt", () => {
   });
 
   it("Hint: the prompt carries the Fund's What for? hint, the Claimant's own when they made one", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const travel = await created(mickey, { whatForHint: "e.g. soldering supplies" });
     ok(await books.execute(mickey, { type: "ShareFund", fundId: travel }));
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId: travel, whatForHint: "e.g. bus fare" }));
@@ -516,7 +515,7 @@ describe("Fund access, Actor by Fund state", () => {
   const PER_CLAIMANT = ["SetPersonalVersion", "ResetToTeamVersion", "HideFund", "OrderFunds", "fundTemplates"];
 
   const cell = async ({ op, state, who }: { op: string; state: State; who: Who }) => {
-    const [creator, other, minnie, courage] = [claimant(), claimant(), admin(), claimant()];
+    const [creator, other, minnie, courage] = [await named(), await named(), await named("Minnie", ["claimant", "admin"]), await named("Courage")];
     const fundId = state === "makerspace" ? MAKERSPACE : await created(creator);
     if (state === "team" || state === "archived") ok(await books.execute(creator, { type: "ShareFund", fundId }));
     if (state === "archived") ok(await books.execute(creator, { type: "ArchiveFund", fundId }));
@@ -592,7 +591,7 @@ describe("Fund commands in Books' shell", () => {
   });
 
   it("a repeated idempotency key returns the first result and creates one Fund", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const key = `fund-${randomUUID()}`;
     const [first, again] = [await books.execute(mickey, travelGrant(), { idempotencyKey: key }), await books.execute(mickey, travelGrant(), { idempotencyKey: key })];
     expect(again).toEqual(first);
@@ -602,7 +601,7 @@ describe("Fund commands in Books' shell", () => {
   });
 
   it("the creator's and an admin's edits at once queue on the creator's lock: both land and the team version counts both", async () => {
-    const [mickey, minnie] = [claimant(), admin()];
+    const [mickey, minnie] = [await named("Mickey"), await named("Minnie", ["claimant", "admin"])];
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     await Promise.all([
@@ -615,7 +614,7 @@ describe("Fund commands in Books' shell", () => {
   });
 
   it("two admins editing Makerspace at once queue up: both edits land and the team version counts both", async () => {
-    const [minnie, daisy] = [admin(), admin()];
+    const [minnie, daisy] = [await named("Minnie", ["claimant", "admin"]), await named("Daisy", ["claimant", "admin"])];
     try {
       await Promise.all([
         books.execute(minnie, { type: "EditFund", fundId: MAKERSPACE, fileNamePattern: "{n} a" }),
@@ -634,7 +633,7 @@ describe("Fund commands in Books' shell", () => {
   });
 
   it("a Claimant's own order, hiding and version share Makerspace's row with others in flight; an admin's edit waits for them", async () => {
-    const [dexter, minnie] = [claimant(), admin()];
+    const [dexter, minnie] = [await named("Dexter"), await named("Minnie", ["claimant", "admin"])];
     const settled = (p: Promise<unknown>, ms: number) => Promise.race([p.then(() => "done"), new Promise((r) => setTimeout(r, ms, "waiting"))]);
     // Another Claimant's per-Claimant command still open on Makerspace.
     const inFlight = await pool.connect();
@@ -674,15 +673,15 @@ describe("Form template file (F1)", () => {
 
   it("stores a .docx once: the same bytes again give the same file", async () => {
     const file = docx("Duckburg grant form");
-    const first = await books.storeFormTemplate(admin(), file);
+    const first = await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), file);
     expect(first).toMatchObject({ ok: true, id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    expect(await books.storeFormTemplate(admin(), file)).toEqual(first);
+    expect(await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), file)).toEqual(first);
   });
 
   it("only an admin stores one, through execute, audited with its size and checksum, never its bytes", async () => {
     const file = docx(`Gravity Falls form ${randomUUID()}`);
     const sha256 = createHash("sha256").update(file).digest("hex");
-    const [stan, dipper] = [admin(), claimant()];
+    const [stan, dipper] = [await named("Stan", ["claimant", "admin"]), await named("Dipper")];
     expect(await books.execute(dipper, { type: "StoreFormTemplate", file })).toEqual({ ok: false, reason: "forbidden" });
     expect(await books.storeFormTemplate(dipper, file)).toEqual({ ok: false, reason: "forbidden" });
     const result = ok(await books.execute(stan, { type: "StoreFormTemplate", file }));
@@ -698,24 +697,24 @@ describe("Form template file (F1)", () => {
   });
 
   it("the form builder reads the Fund's file, byte for byte; a personal version's file only for its Claimant; none set, none read", async () => {
-    const [mickey, dexter] = [claimant(), claimant()];
+    const [mickey, dexter] = [await named("Mickey"), await named("Dexter")];
     const fundId = await created(mickey, { formTemplate: null });
     expect(await fileOf(mickey, fundId)).toBeNull();
     const team = docx("Toontown team form");
-    const teamId = (await books.storeFormTemplate(admin(), team)) as { id: string };
+    const teamId = (await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), team)) as { id: string };
     ok(await books.execute(mickey, { type: "EditFund", fundId, formTemplate: teamId.id }));
     expect(await fileOf(mickey, fundId)).toEqual(team);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     ok(await books.execute(dexter, { type: "SetPersonalVersion", fundId, formTemplate: forms.dexter })); // a version with no mail of its own
     expect(await fileOf(dexter, fundId)).toEqual(docx("Dexter's own form"));
     expect(await fileOf(mickey, fundId)).toEqual(team);
-    expect(await books.formTemplateFile(claimant(), randomUUID())).toEqual({ ok: false, reason: "not_found" });
+    expect(await books.formTemplateFile(await named(), randomUUID())).toEqual({ ok: false, reason: "not_found" });
   });
 
   it("the form builder gets the stored bytes: the Claimant's form filled from the Fund's file is the form filled from the file itself", async () => {
     const template = new Uint8Array(readFileSync("src/claims/claim-form.docx"));
-    const mickey = claimant();
-    const fundId = await created(mickey, { formTemplate: ((await books.storeFormTemplate(admin(), template)) as { id: string }).id });
+    const mickey = await named("Mickey");
+    const fundId = await created(mickey, { formTemplate: ((await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), template)) as { id: string }).id });
     const line = { billId: "b1", kind: "invoice", what: "Solder", amount: { paise: 18_000, currency: "INR" }, remark: null, billNo: "GPB-1042", billDate: "2026-11-12", paidOn: "2026-11-10", purpose: null, vendor: null, person: null, fileName: null } as const;
     const pkg = build({ claimName: "2026/November1", lines: [line] }, { mail: null, fileNamePattern: null }, { fullName: "Johnny Bravo", employeeCode: "LAB-0042", designation: "Junior Research Fellow" });
     if (!pkg.ok) throw new Error(`expected a package, got ${JSON.stringify(pkg)}`);
@@ -726,29 +725,29 @@ describe("Form template file (F1)", () => {
 
   it("refuses a file that is not a Word .docx, and one over 5 MiB", async () => {
     const refused = { ok: false, reason: "validation", field: "formTemplate" };
-    expect(await books.storeFormTemplate(admin(), new TextEncoder().encode("%PDF-1.7 not a form"))).toEqual(refused);
+    expect(await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), new TextEncoder().encode("%PDF-1.7 not a form"))).toEqual(refused);
     const zip = new PizZip();
     zip.file("notes.txt", "no word/document.xml here");
-    expect(await books.storeFormTemplate(admin(), zip.generate({ type: "uint8array" }))).toEqual(refused);
+    expect(await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), zip.generate({ type: "uint8array" }))).toEqual(refused);
     const big = new PizZip(docx("Big form"));
     big.file("word/media/image1.png", new Uint8Array(5 * 1024 * 1024)); // stored, not deflated: the file is over 5 MiB
-    expect(await books.storeFormTemplate(admin(), big.generate({ type: "uint8array", compression: "STORE" }))).toEqual(refused);
+    expect(await books.storeFormTemplate(await named("Scrooge", ["claimant", "admin"]), big.generate({ type: "uint8array", compression: "STORE" }))).toEqual(refused);
   });
 
   it("a Fund names only a stored file: any other value is refused, by every path", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "ShareFund", fundId }));
     for (const formTemplate of ["travel-form.docx", randomUUID()]) {
       const refused = { ok: false, reason: "validation", field: "formTemplate" };
       expect(await books.execute(mickey, travelGrant({ formTemplate }))).toEqual(refused);
       expect(await books.execute(mickey, { type: "EditFund", fundId, formTemplate })).toEqual(refused);
-      expect(await books.execute(claimant(), { type: "SetPersonalVersion", fundId, formTemplate })).toEqual(refused);
+      expect(await books.execute(await named(), { type: "SetPersonalVersion", fundId, formTemplate })).toEqual(refused);
     }
   });
 
   it("the Fund's audit entry names the file it moved to, never its bytes", async () => {
-    const mickey = claimant();
+    const mickey = await named("Mickey");
     const fundId = await created(mickey);
     ok(await books.execute(mickey, { type: "EditFund", fundId, formTemplate: forms.meet }));
     const entries = await auditOf(fundId);
