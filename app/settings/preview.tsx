@@ -57,9 +57,11 @@ export function FundPreview({ fund, mail, editor, active, hidden }: { fund: Fund
   const [failed, setFailed] = useState<{ source: Source; said: string } | null>(null);
   const urls = useRef(new Set<string>());
   const asked = useRef(new Set<Source>());
+  const alive = useRef(true);
   const src: Source = last ? "last" : "sample";
 
   const url = (blob: Blob) => {
+    if (!alive.current) return ""; // an answer after the sheet closed: nothing is shown, so no address is made
     const u = URL.createObjectURL(blob);
     urls.current.add(u);
     return u;
@@ -70,7 +72,11 @@ export function FundPreview({ fund, mail, editor, active, hidden }: { fund: Fund
   };
   useEffect(() => {
     const made = urls.current;
-    return () => made.forEach((u) => URL.revokeObjectURL(u));
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      made.forEach((u) => URL.revokeObjectURL(u));
+    };
   }, []);
 
   const ask = async (source: Source) => {
@@ -118,7 +124,10 @@ export function FundPreview({ fund, mail, editor, active, hidden }: { fund: Fund
   // the last good answer stays while another is made; the mail and the tag follow only what has landed
   const shown = cur ?? answers[last ? "sample" : "last"];
   const claim = src === "last" && cur ? cur.claim : sampleMail(fund.namePattern);
-  const tag = src === "last" && cur ? (fund.lastClaim?.name ?? W.PREVIEW.nextClaim) : W.PREVIEW.sample;
+  // the claim's name as the server read it now; the load-time name only until that lands
+  const known = fund.lastClaim === "unchecked" ? null : fund.lastClaim;
+  const lastName = answers.last?.claim.claimName ?? known?.name ?? null;
+  const tag = src === "last" && cur ? cur.claim.claimName : W.PREVIEW.sample;
   const filled = mail && fillMail(mail, claim);
   const busy = !!pending[src];
   const err = failed?.source === src ? failed : null;
@@ -143,7 +152,7 @@ export function FundPreview({ fund, mail, editor, active, hidden }: { fund: Fund
               type="checkbox"
               role="switch"
               checked={last}
-              disabled={!fund.lastClaim}
+              disabled={!known}
               aria-describedby="pv-l"
               onChange={(e) => {
                 setLast(e.currentTarget.checked);
@@ -153,7 +162,7 @@ export function FundPreview({ fund, mail, editor, active, hidden }: { fund: Fund
             <span>{W.PREVIEW.useLast}</span>
           </label>
           <p className="fine" id="pv-l">
-            {!fund.lastClaim ? W.PREVIEW.none(fund.name) : gone ? W.PREVIEW.gone : W.PREVIEW.bills(fund.lastClaim.name)}
+            {fund.lastClaim === "unchecked" ? W.PREVIEW.unchecked : !known ? W.PREVIEW.none(fund.name) : gone ? W.PREVIEW.gone : W.PREVIEW.bills(lastName)}
           </p>
         </div>
       </div>

@@ -530,7 +530,8 @@ describe("Fund preview form (previewForm)", () => {
     ok(await books.execute(mickey, { type: "SubmitClaim", claimId: older, submittedOn: "2026-11-20" }));
     await draft(mickey, await billed(mickey, fundId, 25_050, "Servo"), await billed(mickey, fundId, 1_000, "Wire"));
     const last = must(await previewForm(deps(), mickey, fundId, true));
-    expect(last.claim).toMatchObject({ claimant: "Johnny Bravo", claimName: "Draft" });
+    // an unnamed draft shows the name Make the files would give it now, never "Draft"
+    expect(last.claim).toMatchObject({ claimant: "Johnny Bravo", claimName: "2026/November2" });
     expect(last.claim.lines.map((l) => l.what)).toEqual(["Servo", "Wire"]);
     expect(documentXml(converted.at(-1)!)).toContain("Johnny Bravo");
     // the sent one, read the same way as a draft's
@@ -542,6 +543,18 @@ describe("Fund preview form (previewForm)", () => {
     expect(must(await previewForm(deps(), sentOnly, sentFund, true)).claim).toMatchObject({ claimName: named.name, lines: [{ what: "Solder" }] });
     // the admin's own: none in this fund, though Mickey's are there for an admin to read
     expect(await previewForm(deps(), minnie, fundId, true)).toEqual({ ok: false, reason: "no_claim" });
+  });
+
+  it("last: a draft named last month shows the name Make the files would give it now, and stays as it was", async () => {
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const claimId = await draft(mickey, await billed(mickey, fundId, 10_000, "Solder"));
+    now = new Date("2026-10-20T10:00:00.000Z");
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).name).toBe("2026/October1");
+    now = new Date("2026-11-20T10:00:00.000Z");
+    expect(must(await previewForm(deps(), mickey, fundId, true)).claim.claimName).toBe("2026/November1");
+    expect(await labelOf(mickey, claimId)).toBe("2026/October1"); // read only
+    expect(must(await buildClaimPackage(deps(), mickey, claimId)).name).toBe("2026/November1");
   });
 
   it("last with a blank employee code: the form refusal names it and the claim still comes back", async () => {

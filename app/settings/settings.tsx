@@ -370,7 +370,7 @@ function useSave(onClose: (lines?: readonly Line[]) => void) {
       setFailed(failWords());
     }
   };
-  return { save, busy, failed, pending, clear: () => setPending(null), refuse: setFailed, err: (...names: string[]) => (field && names.includes(field.name) ? field.said : null) };
+  return { save, busy, failed, pending, field, clear: () => setPending(null), refuse: setFailed, err: (...names: string[]) => (field && names.includes(field.name) ? field.said : null) };
 }
 type Save = ReturnType<typeof useSave>;
 
@@ -600,6 +600,10 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
     if (b.scrollTop > at) restore.current = at;
     setPane(next);
   };
+  // a refused field is said under it, so a phone's Preview goes back to Edit to show it (the chips stay put)
+  useEffect(() => {
+    if (s.field) setPane("edit");
+  }, [s.field]);
   useLayoutEffect(() => {
     if (restore.current !== null && body.current) body.current.scrollTop = restore.current;
     restore.current = null;

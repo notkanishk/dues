@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { plain as said } from "@/app/_home/words";
+import { readSettings } from "./load";
 import { alsoLines, type SettingsView, settingsView } from "./view";
 
 // The starting-method line, by the engine's rule before and after (verify 28 Dec: adding the first Cash said nothing).
@@ -36,5 +37,21 @@ describe("a fund row's last claim and name pattern", () => {
       [null, "{Month} trip"],
       [null, "{Month}{n}"],
     ]);
+  });
+});
+
+// r2 fix 5: a refused claims read leaves Settings loading; each fund's switch says its claims went unchecked.
+describe("Settings when the claims can't be read", () => {
+  it("loads the rest, and every fund's last claim is unchecked", async () => {
+    const fund = { id: "f-1", name: "Makerspace", notes: null, sharing: "team", archived: false, hidden: false, advance: null, mayEditTeam: true, teamVersion: { mail: null, whatForHint: null }, effective: { mail: null, claimNamePattern: null }, teamUpdated: false };
+    const books = {
+      funds: async () => ({ ok: true, funds: [fund] }),
+      purposes: async () => ({ ok: true, purposes: [] }),
+      prompt: async () => ({ ok: true, funds: [], paymentMethods: [], preselectedFundId: null }),
+      claims: async () => ({ ok: false, reason: "not_found" }),
+    } as never;
+    const profile = async () => ({ name: "Dexter", fullName: "Dexter Lab", employeeCode: "", designation: "", timeZone: "Asia/Kolkata", nudgeAt: "09:00" });
+    const v = await readSettings({ books, profiles: { profile } as never }, { claimantId: "me", roles: ["claimant"], via: "session" });
+    expect(v.funds.map((f) => [f.name, f.lastClaim])).toEqual([["Makerspace", "unchecked"]]);
   });
 });

@@ -165,6 +165,13 @@ describe("a fund's preview", () => {
     expect(document.getElementById(sw().getAttribute("aria-describedby")!)?.textContent).toBe("You have no claim from Makerspace yet.");
   });
 
+  it("r2 fix 5: claims that couldn't be read leave the switch disabled, saying so", async () => {
+    wide(true);
+    await open(editor({ lastClaim: "unchecked" }));
+    expect(sw().disabled).toBe(true);
+    expect(document.getElementById(sw().getAttribute("aria-describedby")!)?.textContent).toBe("Dues couldn't check your claims just now.");
+  });
+
   it("item 9: on, off, on quickly shows only the last claim's answer, the tag only once it lands", async () => {
     wide(true);
     await open(editor({ lastClaim: { name: "2026/November2" } }));
@@ -222,6 +229,41 @@ describe("a fund's preview", () => {
     await click(button(W.TRY_AGAIN)!);
     expect(previews).toHaveLength(2);
     expect(pv().querySelector('[role="status"]')?.textContent).toBe("Updating");
+  });
+
+  it("r2 fix 3: the tag and the bills line show the claim name the answer brings, the load-time words only before it", async () => {
+    wide(true);
+    await open(editor({ lastClaim: { name: null } }));
+    const line = () => document.getElementById(sw().getAttribute("aria-describedby")!)?.textContent;
+    expect(line()).toBe("The bills of your next claim, in this mail and form.");
+    await click(sw());
+    await answer(1, last());
+    expect(pv().querySelector(".tag")?.textContent).toBe("2026/November2");
+    expect(line()).toBe("The bills of 2026/November2, in this mail and form.");
+  });
+
+  it("r2 fix 2: an answer landing after the sheet closed leaves no blob URL unrevoked", async () => {
+    wide(true);
+    await open(editor());
+    expect(pv().textContent).toContain(W.PREVIEW.making);
+    await click(button("Cancel")!);
+    await answer(0, sample());
+    expect([...made].filter((u) => !revoked.has(u))).toEqual([]);
+  });
+
+  it("r2 fix 4: on a phone, Save from Preview with a field refusal goes back to Edit, where the refusal shows; the chips stay", async () => {
+    wide(false);
+    await open(editor());
+    await typeIn("#fn", "Makerspace lab");
+    const chip = (label: string) => [...document.querySelectorAll<HTMLInputElement>('.pvc input[type="radio"]')].find((r) => r.parentElement?.textContent === label)!;
+    await click(chip("Preview"));
+    queue.push({ ok: false, said: "That name is taken.", field: "name" });
+    await click(button(W.SAVE)!);
+    await settle();
+    expect(document.querySelector<HTMLElement>(".pe")!.hidden).toBe(false);
+    expect(pv().hidden).toBe(true);
+    expect(chip("Edit").checked).toBe(true);
+    expect(document.querySelector(".pe")!.textContent).toContain("That name is taken.");
   });
 
   it("item 15: closing the sheet revokes every blob URL it made", async () => {

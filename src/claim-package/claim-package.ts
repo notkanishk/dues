@@ -47,14 +47,13 @@ export async function buildClaimPackage(deps: PackageDeps, actor: Actor, claimId
   // ponytail: preview, build, then store under the name built; a build of the same Claimant's naming in between moves {n}
   // (name_moved, nothing stored), so rebuild. 3 tries, then that refusal.
   for (let tries = 1; ; tries++) {
-    const naming = await deps.books.preview(actor, { type: "NameClaim", claimId });
-    if (!naming.ok) return naming;
     const read = await deps.books.claimForPackage(actor, claimId);
     if (!read.ok) return read;
+    const naming = await nameNow(deps.books, actor, read.claim);
+    if (!naming.ok) return naming;
     // A draft goes with its last Bill (D3), so none is empty; should one be, it is never built or named.
     if (!read.claim.lines.length) return { ok: false as const, reason: "invalid_transition" as const };
-    const event = naming.events[0];
-    const name = event?.type === "ClaimNamed" ? event.name : (read.claim.name ?? null);
+    const { name } = naming;
     if (name === null) throw new Error(`claim package: ${claimId} kept no name and was given none`); // decideClaimName names an unnamed draft
     const built = await assemble(deps, actor, read.claim, name);
     if (!built.ok) return built;
@@ -81,7 +80,9 @@ export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | 
     if (!newest) return { ok: false as const, reason: "no_claim" as const };
     const [read, purposes] = await Promise.all([deps.books.claimForPackage(actor, newest.id), deps.books.purposes(actor)]);
     if (!read.ok || !purposes.ok) return { ok: false as const, reason: "claim_gone" as const };
-    claim = { claimName: newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))) };
+    // the name Make the files would give it now (a sent claim refuses naming and keeps its own)
+    const naming = await nameNow(deps.books, actor, read.claim);
+    claim = { claimName: (naming.ok ? naming.name : read.claim.name) ?? newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))) };
     profile = await deps.profile(actor.claimantId);
   } else ({ claim, profile } = sampleClaim(form.templates.claimNamePattern ?? DEFAULT_CLAIM_NAME));
   const mailClaim: MailClaim = { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines };
@@ -89,6 +90,14 @@ export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | 
   if (!pkg.ok) return { ok: true as const, claim: mailClaim, form: pkg };
   const rendered = await renderForm(pkg, form.template ?? deps.genericForm, deps.converter);
   return { ok: true as const, claim: mailClaim, form: rendered.ok ? { ok: true as const, pdf: rendered.pdf, builtIn: !form.template } : rendered };
+}
+
+/** The name Make the files gives a Claim now: NameClaim's ClaimNamed, else the name it keeps (null: none). Reads only. */
+async function nameNow(books: PackageDeps["books"], actor: Actor, claim: Pick<ClaimRead, "id" | "name">) {
+  const naming = await books.preview(actor, { type: "NameClaim", claimId: claim.id });
+  if (!naming.ok) return naming;
+  const event = naming.events[0];
+  return { ok: true as const, name: event?.type === "ClaimNamed" ? event.name : (claim.name ?? null) };
 }
 
 /** The form's lines of a Claim as claimForPackage reads it: what a build is made from. */
