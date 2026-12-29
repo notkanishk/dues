@@ -507,7 +507,8 @@ describe("Move on a Check", () => {
     const check = r.events.find((e) => e.type === "CheckRaised") as { billId: string };
     const move = { type: "MoveBill", billId: check.billId, toExpenseId: other.expenseId };
     const p = await act(books, mickey, move);
-    const done = p.ok && p.state === "preview" ? await act(books, mickey, move, p.fingerprint, randomUUID()) : p;
+    if (!p.ok || p.state !== "preview") throw new Error(`expected preview, got ${JSON.stringify(p)}`);
+    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
     const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, other.expenseId));
     expect(done.lines.map(W.plain).at(-1)).toBe(`To move it back, open ${reference} and use Move to another payment.`);
