@@ -1,2 +1,0 @@
--- Expand only (#126 fix round 1): an order confirmation held as a Payment proof says so (paysFor); 0057 fills earlier rows.
-ALTER TABLE "documents" ADD COLUMN "order_confirmation" boolean DEFAULT false NOT NULL;
