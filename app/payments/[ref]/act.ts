@@ -510,14 +510,14 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
     }
     case "AddPart": {
       const added = events.find((x) => x.type === "PartAdded");
-      if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: past, undo: null };
+      if (added?.type !== "PartAdded") return { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
       const said = [W.PARTS.paidIn(added.paid.to, await f.parts()), ...past, ...(f.billGoes ? [W.PARTS.billGoes(f.billGoes, true)] : [])];
       const u: PayUndo = { type: "RemovePart", partId: added.partId };
       return { ok: true, state: "done", lines: [...said, await then(said)], undo: (await f.undoable(u)) ? u : null };
     }
     case "RemovePart": {
       const gone = events.find((x) => x.type === "PartRemoved");
-      if (gone?.type !== "PartRemoved") return { ok: true, state: "done", lines: past, undo: null };
+      if (gone?.type !== "PartRemoved") return { ok: true, state: "done", lines: [...past, await then(past)], undo: null };
       // back as it was: the payment it became joins again, else the same facts are added again
       const u: PayUndo = gone.toExpenseId
         ? { type: "AddPart", expenseId: gone.expenseId, fromExpenseId: gone.toExpenseId }

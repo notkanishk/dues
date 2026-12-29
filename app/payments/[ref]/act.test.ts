@@ -1990,7 +1990,7 @@ describe("one payment for several bills on the page", () => {
     const p = await act(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "separate" });
     expect(p.ok && p.state === "preview" && p.lines.map(W.plain)).toEqual(["Dues won't ask about these again.", W.NO_UNDO]);
     const r = await run(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "separate" });
-    expect(r.ok && r.state === "done" && r.lines.map(W.plain)[0]).toBe("Dues won't ask about these again.");
+    expect(r.ok && r.state === "done" && r.lines.map(W.plain)).toEqual(["Dues won't ask about these again.", "₹1,500.00 to Acme Gadget Works, paid 7 days ago. Add the bill."]);
     expect((await read(courage, ref))?.merge).toBeNull();
     expect(await run(courage, ref, { type: "AnswerMerge", expenseId: id, answer: "merge" })).toEqual({ ok: false });
   }, 30_000);
