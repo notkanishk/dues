@@ -13,7 +13,7 @@ import type { Money } from "@/src/money/money";
 import { FILE_NAME_MAX } from "@/src/books/core";
 import { fileNow } from "@/src/books/reminders";
 import { nameNow } from "@/src/claim-package/claim-package";
-import { safeName } from "@/src/claims/claims";
+import { madeName } from "@/src/claims/claims";
 import { clashGroups, clashWords, outcomeOf, savedLines, usualName } from "./names";
 import { namesOf, ownClaim, ownDraft } from "./load";
 import { checkHref } from "./view";
@@ -268,7 +268,7 @@ export async function renameFiles(books: Books, actor: Actor, claimId: string, r
   // its event, made safe as the build makes it, and the next step is the clash's, not making the files (that would be refused)
   const said = (e: (typeof named)[number]) => {
     if (e.to === null) return W.NAMES.usualAgain(ref(e.billId), usualName(names, new Map(), e.billId));
-    const used = safeName(e.to);
+    const used = madeName(e.to, names.lines.find((l) => l.billId === e.billId)!.kind);
     return used === e.to.normalize("NFC") ? W.NAMES.named(ref(e.billId), used) : W.NAMES.namedSafe(ref(e.billId), used, e.to);
   };
   return { ok: true, clash: true, lines: [...named.map(said), [W.REFUSED.clash(clashGroups(outcome, ref))]] };

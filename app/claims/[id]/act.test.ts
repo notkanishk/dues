@@ -733,6 +733,21 @@ describe("File names", () => {
     });
   });
 
+  it("#132 gap: in that retry, a name typed as only dots is said as the name the file gets, the kind word, with what was typed", async () => {
+    const mickey = await person("Mickey");
+    const [a, b, kept] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets"), await billed(mickey, 5_000, "Glue")];
+    await db.update(bills).set({ fileName: "Club Kit" }).where(eq(bills.id, kept.billId));
+    const id = await draft(mickey, a.billId, b.billId);
+    const d1 = (await read(mickey, id))!.linesDigest!;
+    const key = randomUUID();
+    const names = [{ billId: a.billId, name: "..." }, { billId: b.billId, name: "Club Kit" }];
+    expect((await rename(mickey, id, names, d1, key)).ok).toBe(true); // the answer lost
+    ok(await books.execute(mickey, { type: "AddBill", claimId: id, billId: kept.billId }));
+    const r = await rename(mickey, id, names, d1, key);
+    expect(r).toMatchObject({ ok: true, clash: true });
+    expect(r.ok && r.lines[0]).toEqual(W.NAMES.namedSafe(a.billRef, "Invoice", "..."));
+  });
+
   it("own only: another's claim, an admin's too, a bill off this claim, a No bill and a malformed list are refused, saving nothing", async () => {
     const [mickey, minnie] = [await person("Mickey"), await person("Minnie", true)];
     const [a, loose] = [await billed(mickey), await billed(mickey, 5_000, "Glue")];
