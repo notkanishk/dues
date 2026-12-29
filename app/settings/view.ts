@@ -3,7 +3,7 @@
 // Always the person's own: an admin's Settings leaves out every other person's methods, trips and private funds (owner
 // question 3), so every row here is one the person may act on.
 import type { AnyCommand } from "@/src/books/books";
-import type { Mail } from "@/src/books/funds";
+import { holdsOwnMail, type Mail } from "@/src/books/funds";
 import { DEFAULT_CLAIM_NAME } from "@/src/books/claim-names";
 import { preselect, startingMethod } from "@/src/books/purposes";
 import type { Money } from "@/src/money/money";
@@ -31,8 +31,11 @@ export type FundRow = {
   readonly line: string;
   readonly mail: Mail | null;
   readonly hint: string;
-  /** Not an editor: the person has their own copy of the mail, and whether the team changed it since. */
+  /** The person has their own copy of the mail (an editor too: one made before they could edit), offered "Use the team's again". */
   readonly mine: boolean;
+  /** That copy holds a mail, so their claims use it, not the team's (`holdsOwnMail`). */
+  readonly ownMail: boolean;
+  /** Not an editor: whether the team changed the mail since they made their copy. */
   readonly teamUpdated: boolean;
   /**
    * The person's own newest claim of this fund, any state (name null while unnamed); null: none yet; "unchecked": the
@@ -81,7 +84,8 @@ export function settingsView(raw: { readonly profile: ProfileRead; readonly clai
         line: W.fundLine({ team, first, advance: f.advance, hidden: f.hidden }),
         mail: used.mail,
         hint: used.whatForHint ?? "",
-        mine: !f.mayEditTeam && !!f.myVersion,
+        mine: !!f.myVersion,
+        ownMail: holdsOwnMail(f.myVersion),
         teamUpdated: !f.mayEditTeam && f.teamUpdated,
         lastClaim: raw.claims ? (lastClaim.get(f.id) ?? null) : "unchecked",
         namePattern: f.effective.claimNamePattern ?? DEFAULT_CLAIM_NAME,

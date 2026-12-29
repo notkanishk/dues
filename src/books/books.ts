@@ -2751,8 +2751,8 @@ export function createBooks({ db, now, enqueue }: Deps) {
      */
     async fundTemplates(actor: Actor, fundId: string, forClaimantId = actor.claimantId) {
       if (!mayEnter(actor) || !mayReadVersionOf(actor, forClaimantId)) return forbidden;
-      const templates = await templatesOf(db, actor, fundId, forClaimantId);
-      return templates ? { ok: true as const, templates } : notFound;
+      const read = await templatesOf(db, actor, fundId, forClaimantId);
+      return read ? { ok: true as const, templates: read.templates } : notFound;
     },
 
     /** StoreFormTemplate through execute (an admin only, audited), then the file's key, new or the same bytes' (owner F1). */

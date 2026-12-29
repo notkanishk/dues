@@ -50,7 +50,7 @@ const zip = () => {
 };
 const madeOk = (): Made => ({
   ok: true, name: "MS/1", folder: "MS-1", linesDigest: "d1", note: null, form: "Form.pdf", zip: zip(), page: null,
-  mail: { to: ["finance@example.test"], cc: [], subject: "Claim MS/1", body: "Please find attached." },
+  mail: { to: ["finance@example.test"], cc: [], subject: "Claim MS/1", body: "Please find attached." }, unknownInMail: [], mailFrom: { mine: false, mayEdit: true },
   files: [{ name: "Form.pdf", size: 9, was: null }, { name: "E-1.pdf", size: 8, was: null }, { name: "mail.txt", size: 5, was: null }],
 });
 
@@ -211,6 +211,43 @@ describe("the files", () => {
     await click(copy);
     expect(copy.textContent).toBe(W.MAIL.copied);
     expect(live(host)).toBe(W.COPIED);
+  });
+  it("Q14: an unknown mail variable is marked where it stands, named under the mail with where to fix it, and Copy copies it as typed", async () => {
+    const copiedText: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copiedText.push(t) } });
+    const host = await mount(view());
+    built = { ...madeOk(), mail: { to: ["finance@example.test"], cc: [], subject: "Claim MS/1 from {claimnt}", body: "Dear sir, {claimnt} asks." }, unknownInMail: ["claimnt"] } as Made;
+    await click(button(host, W.MAKE.button)!);
+    await run(async () => new Promise((r) => setTimeout(r, 0)));
+    expect([...host.querySelectorAll(".unk")].map((x) => x.textContent)).toEqual(["{claimnt}", "{claimnt}"]);
+    const said = host.querySelector(".mk.low")!.textContent;
+    expect(said).toContain("Not a variable: {claimnt}");
+    expect(said).toContain("Fix it in Settings, in the Makerspace fund's claim mail.");
+    expect(live(host)).toContain("Not a variable: {claimnt}");
+    await click(host.querySelector<HTMLButtonElement>(`button[aria-label="${W.copyName(W.COPY_WHAT.subject)}"]`)!);
+    await click(host.querySelector<HTMLButtonElement>(`button[aria-label="${W.copyName(W.COPY_WHAT.body)}"]`)!);
+    expect(copiedText).toEqual(["Claim MS/1 from {claimnt}", "Dear sir, {claimnt} asks."]);
+  });
+  // Review P1: where the fix is made follows whose mail it is (templatesOf) and who may edit the fund, as Settings shows them.
+  it.each([
+    ["a Claimant whose own copy holds the typo", { mine: true, mayEdit: false }, ["Fix it in Settings, in your copy of the Makerspace fund's claim mail.", "Fix them in Settings, in your copy of the Makerspace fund's claim mail."]],
+    ["an editor of the fund, on the team mail", { mine: false, mayEdit: true }, ["Fix it in Settings, in the Makerspace fund's claim mail.", "Fix them in Settings, in the Makerspace fund's claim mail."]],
+    ["a Claimant who isn't an editor, on the team mail", { mine: false, mayEdit: false }, ["Ask the person who added the Makerspace fund, or an admin, to fix its claim mail.", "Ask the person who added the Makerspace fund, or an admin, to fix its claim mail."]],
+    // an editor's own copy is not edited in Settings (editors edit the team's): the way out is the team's mail again
+    ["an editor whose own copy holds the typo", { mine: true, mayEdit: true }, ["Your claims use your own copy of the Makerspace fund's claim mail. In Settings, under Claim mail, choose Use the team's again.", "Your claims use your own copy of the Makerspace fund's claim mail. In Settings, under Claim mail, choose Use the team's again."]],
+  ] as const)("Q14: %s is told where the mail is fixed", async (_, mailFrom, [one, two]) => {
+    expect(W.fixMailIn("Makerspace", 1, mailFrom)).toBe(one);
+    expect(W.fixMailIn("Makerspace", 2, mailFrom)).toBe(two);
+    const host = await mount(view());
+    built = { ...madeOk(), mail: { to: ["finance@example.test"], cc: [], subject: "Claim from {claimnt}", body: "Hi" }, unknownInMail: ["claimnt"], mailFrom } as Made;
+    await click(button(host, W.MAKE.button)!);
+    await run(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(host.querySelector(".mk.low")!.textContent).toContain(one);
+  });
+  it("a mail with no unknown variable has no mark", async () => {
+    const host = await mount(view());
+    await makeFiles(host);
+    expect(host.querySelector(".unk, .mk.low")).toBeNull();
   });
   it("a change to the bills after the files were made clears them and asks to make them again", async () => {
     answers.push({ ok: true, state: "preview", lines: [], fingerprint: "fp" }, { ok: true, state: "done", lines: [], gone: false });

@@ -10,7 +10,7 @@ import { sampleClaim } from "@/src/claims/sample";
 import { claimTotal } from "@/src/money/money";
 import { Say } from "../_shared/also";
 import { MailPlate } from "../_shared/mail-plate";
-import { Err, failWords, G } from "../_home/home";
+import { Err, failWords } from "../_home/home";
 import * as CW from "../claims/[id]/words";
 import { type Previewed, preview } from "./actions";
 import type { FundRow } from "./view";
@@ -38,15 +38,6 @@ const formSaid = (form: Exclude<Made["form"], { ok: true }>, fund: string) =>
     : form.code === "missing_profile_field"
       ? { said: W.PREVIEW.profile(form.fields), retry: false }
       : { said: CW.REFUSED.template(fund), retry: false };
-
-/** The mark under a field and under the mail: the low glyph and the names as typed. */
-export const NotVariables = ({ names }: { names: readonly string[] }) =>
-  names.length > 0 && (
-    <div className="mk low">
-      <G n="low" />
-      <span>{W.PREVIEW.notVariables(names)}</span>
-    </div>
-  );
 
 /** active: the preview can be seen (a laptop, or Preview chosen): only then is the form asked for. */
 export function FundPreview({ fund, mail, editor, active, hidden }: { fund: FundRow; mail: Mail | null; editor: boolean; active: boolean; hidden: boolean }) {
@@ -168,7 +159,6 @@ export function FundPreview({ fund, mail, editor, active, hidden }: { fund: Fund
       </div>
       <div className="pvm">
         {filled ? <MailPlate mail={filled.mail} unknown={filled.ok ? [] : filled.unknown} plate={false} /> : <p className="fine pvn">{W.PREVIEW.noMail(editor)}</p>}
-        {filled && !filled.ok && <NotVariables names={filled.unknown} />}
       </div>
       <section className="pvf" aria-labelledby="pvf-h">
         <div className="ftl">

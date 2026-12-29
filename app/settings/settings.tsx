@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Money, parseAmount } from "@/src/money/money";
 import { Also, Say } from "../_shared/also";
+import { NotVariables } from "../_shared/mail-plate";
 import { same } from "../_shared/same";
 import { Toast } from "../_shared/toast";
 import { type Line, plainAll } from "../_shared/words";
@@ -16,7 +17,7 @@ import { BACK_HOME } from "../payments/[ref]/words";
 import { amountText } from "../payments/[ref]/view";
 import type { SettingsResult } from "./act";
 import { act } from "./actions";
-import { FundPreview, NotVariables, sampleMail, unknownIn } from "./preview";
+import { FundPreview, sampleMail, unknownIn } from "./preview";
 import { Reminders } from "./reminders";
 import type { FundRow, SettingsView } from "./view";
 import * as W from "./words";
@@ -667,7 +668,8 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
           <summary>{editor ? W.CLAIM_MAIL : W.MY_MAIL}</summary>
           {!editor && <p className="fine">{W.MY_MAIL_FINE}</p>}
           {mail}
-          {!editor && fund.mine && more([{ type: "ResetToTeamVersion", fundId: fid }], W.USE_TEAMS_AGAIN)}
+          {editor && fund.ownMail && <p className="fine">{W.OWN_COPY_USED}</p>}
+          {fund.mine && more([{ type: "ResetToTeamVersion", fundId: fid }], W.USE_TEAMS_AGAIN)}
         </details>
       )}
       {fund && (

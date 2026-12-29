@@ -80,8 +80,12 @@ export const ADD_FUND = "Add a fund";
 export const NOTES = "Notes";
 export const NOTES_FINE = "Shown in Dues only, never in the claim mail or form.";
 export const CLAIM_MAIL = "Claim mail";
-export const MY_MAIL = "Your copy of the claim mail";
+/** Settings' section for a non-editor's mail; the claim page names it too (claims/[id]/words fixMailIn). */
+export const YOUR_COPY = "Your copy of";
+export const MY_MAIL = `${YOUR_COPY} the ${CLAIM_MAIL.toLowerCase()}`;
 export const MY_MAIL_FINE = "Only you use your copy.";
+/** An editor who also holds an own copy (made before they could edit): it, not the mail above, goes on their claims. */
+export const OWN_COPY_USED = "Your claims use your own copy, not this mail.";
 export const MAIL = { to: "To", cc: "CC", subject: "Subject", body: "Message", hint: "Hint for What for?" } as const;
 export const MAIL_FINE = "Separate addresses with commas.";
 export const USE_TEAMS_AGAIN = "Use the team's again";
@@ -139,7 +143,6 @@ export const PREVIEW = {
   gone: "That claim is gone, so this shows the sample again.",
   unchecked: "Dues couldn't check your claims just now.",
   noMail: (editor: boolean) => `No claim mail yet. Write it under ${editor ? CLAIM_MAIL : MY_MAIL}.`,
-  notVariables: (names: readonly string[]) => `${names.length === 1 ? "Not a variable" : "Not variables"}: ${names.map((x) => `{${x}}`).join(", ")}`,
   updating: "Updating",
   notUpdated: "Not updated",
   making: "Making the form",

@@ -70,7 +70,6 @@
 .set .pv :is(.mf > div, .mb) { padding-inline: 0; }
 .set .pv .mb { padding-bottom: 12px; border-bottom: 1px solid var(--divider); }
 .set .pv .mb p::before { content: none; } /* no Copy body here */
-.set .pv .unk { text-decoration: underline dotted; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 .set .pvn { padding: 12px 0; }
 .set .pvm .mk { margin-top: 8px; }
 .set .pvf { margin-top: 24px; }
