@@ -109,7 +109,7 @@ describe("Delete and its Undo", () => {
     expect(await read(mickey, ref)).toBeNull();
     const back = await run(mickey, ref, { type: "UndoDeleteExpense", expenseId: id });
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
-    expect(said(back)).toEqual([`${ref} is back as it was.`]);
+    expect(said(back)).toEqual([`${ref} is back as it was. ₹2,770.00 for Solder wire, paid 8 days ago. Add the bill.`]);
     expect(await books.expense(mickey, id)).toEqual(before);
   });
 
@@ -1404,7 +1404,8 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     expect(await act(mickey, here.ref, done.undo)).toMatchObject({ ok: true, state: "preview", lines: [] });
     const back = await run(mickey, here.ref, done.undo);
     expect(back).toMatchObject({ ok: true, state: "done", undo: null });
-    expect(said(back)).toEqual([`Undone. ${here.billRef} is back on ${here.ref}.`]);
+    // ends with the page's next step, as every result does
+    expect(said(back)).toEqual([`Undone. ${here.billRef} is back on ${here.ref}. ${W.plain((await read(mickey, here.ref))!.status.text)}`]);
     expect(await state(mickey, here.id)).toEqual(was);
     expect(await state(mickey, there.id)).toEqual(wasThere);
   });
@@ -1426,7 +1427,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
     // fix round 1, item 1: the Undo carries the values and file as seen, so it never confirms one unseen
     expect(done.undo).toEqual({ type: "MoveBill", billId: here.billId, toExpenseId: here.id, confirm: ["total", "date", "billNo", "vendor", "gstin"], was: { checksum: null, values: expect.objectContaining({ total: 90000 }) } });
-    expect(said(await run(mickey, here.ref, done.undo))).toEqual([`Undone. ${here.billRef} is back on ${here.ref}.`]);
+    expect(said(await run(mickey, here.ref, done.undo))).toEqual([`Undone. ${here.billRef} is back on ${here.ref}. Nothing is missing on this payment. Prepare the claim from Home.`]);
     expect(await state(mickey, here.id)).toEqual(was);
     expect(await fieldsOf(here.billId)).toEqual(["total", "date", "billNo", "vendor", "gstin"]);
   });
