@@ -13,22 +13,49 @@ export const Say = ({ l }: { l: Line }) => (
   </>
 );
 
-export function Also({ lines, busy, onGo, onCancel }: { lines: readonly Line[]; busy: boolean; onGo(): void; onCancel(): void }) {
+/**
+ * ask: a question in place of Go ahead (Home, a Check's answer, Q1 29 Dec): its two answers, styled alike so neither is
+ * pre-chosen; each runs the command its own way. The question takes focus (data-go), so no answer is a keypress away.
+ */
+export function Also({ lines, busy, onGo, onCancel, ask }: { lines: readonly Line[]; busy: boolean; onGo(): void; onCancel(): void; ask?: { question: string; onAlways(): void; onOnce(): void } }) {
+  const go = (f: () => void) => () => !busy && f();
   return (
     <div className="also">
-      <div className="lbl">{ALSO}</div>
-      <ul>
-        {lines.map((l, i) => (
-          <li key={i}>
-            <Say l={l} />
-          </li>
-        ))}
-      </ul>
+      {(lines.length > 0 || !ask) && (
+        <>
+          <div className="lbl">{ALSO}</div>
+          <ul>
+            {lines.map((l, i) => (
+              <li key={i}>
+                <Say l={l} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {ask && (
+        <p className="q" tabIndex={-1} data-go>
+          {ask.question}
+        </p>
+      )}
       <div className="acts">
-        <button type="button" className="btn acc sm" data-go aria-disabled={busy || undefined} onClick={() => !busy && onGo()}>
-          {W.GO_AHEAD}
-        </button>
-        <button type="button" className="btn gh sm" onClick={onCancel}>
+        {ask ? (
+          <>
+            <button type="button" className="btn out sm" aria-disabled={busy || undefined} onClick={go(ask.onAlways)}>
+              {W.ALWAYS.always}
+            </button>
+            <button type="button" className="btn out sm" aria-disabled={busy || undefined} onClick={go(ask.onOnce)}>
+              {W.ALWAYS.once}
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn acc sm" data-go aria-disabled={busy || undefined} onClick={go(onGo)}>
+            {W.GO_AHEAD}
+          </button>
+        )}
+        {/* the question's Cancel on its own line below 1180 px, its text on the answers' start edge (#126 fix round 1, 6) */}
+        {ask && <span className="brk" aria-hidden />}
+        <button type="button" className={ask ? "btn gh sm end" : "btn gh sm"} onClick={onCancel}>
           {W.CANCEL}
         </button>
       </div>

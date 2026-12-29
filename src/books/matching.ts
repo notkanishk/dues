@@ -247,8 +247,8 @@ function proposeForBill(facts: BillFacts, candidates: readonly CandidateExpense[
   // "Exactly one candidate" counts every candidate, larger Orders included. An exact-amount candidate anywhere means
   // no other Expense is split: the bill may be that one, so a Check decides.
   const anyExact = fits.some((f) => f.exact);
-  // Matched through an alias only, it is the one only with no other fit of its kind (exact, or larger): else a Check.
-  const auto = fits.filter((f) => (f.auto && (f.exact || !anyExact) && !(f.aliased && fits.some((g) => g !== f && g.exact === f.exact))) || (fits.length === 1 && f.exact && f.days <= config.billWindowDays));
+  // Matched through an alias only, it never wins alone: any other fit (a larger online order with room included) is a Check (Q1, 29 Dec).
+  const auto = fits.filter((f) => (f.auto && (f.exact || !anyExact) && !(f.aliased && fits.some((g) => g !== f))) || (fits.length === 1 && f.exact && f.days <= config.billWindowDays));
   const byOrder = auto.filter((f) => f.order);
   // Another Payback awaiting this exact amount is a rival only a person can rule out, unless the order number decided.
   const paybackRival = (chosen: Fit) => fits.some((f) => f !== chosen && f.e.payback && f.exact);
@@ -261,12 +261,12 @@ function proposeForBill(facts: BillFacts, candidates: readonly CandidateExpense[
 /**
  * The one payment an order confirmation is Payment proof of (SPEC-people §4): the one with its order number; else the one
  * whose Payment is within ±₹1, paid within ±10 days of the order, to the shop (or a payee that stood for it). A payment
- * with another order number already set is never it, nor a Payback (its payee is a person), nor an invoice-only Expense (no
- * payment yet: its screenshot would then log a second one). Every one that fits, by ID: it is that payment's only when one
- * fits; two or more is never a guess.
+ * with another order number already set is never it, nor a Payback (its payee is a person). A payment logged from its
+ * invoice is one (invoice-first, Q7 29 Dec): the confirmation is no payment proof, so its screenshot still finds it (Books'
+ * invoiceOnly). Every one that fits, by ID: it is that payment's only when one fits; two or more is never a guess.
  */
 export function proposeForOrder(facts: OrderFacts, candidates: readonly CandidateExpense[], config: MatchingConfig = MATCHING): string[] {
-  const mine = candidates.filter((e) => !e.payback && !e.invoiceOnly && (readable(e.orderRef) === null || readable(facts.orderRef) === null || sameId(e.orderRef, facts.orderRef)));
+  const mine = candidates.filter((e) => !e.payback && (readable(e.orderRef) === null || readable(facts.orderRef) === null || sameId(e.orderRef, facts.orderRef)));
   const byNumber = mine.filter((e) => sameId(e.orderRef, facts.orderRef));
   const { amount, orderedOn } = facts;
   const fits = byNumber.length

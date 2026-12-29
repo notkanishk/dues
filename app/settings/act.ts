@@ -101,6 +101,6 @@ export async function act(deps: Deps, actor: Actor, raw: unknown, fingerprint?: 
   const word: Word = (_c, each, _refs, tense) => alsoLines(v, each.flatMap((x) => x.events), tense);
   const ran = await previewThenExecute(deps.books, actor, commands, fingerprint, one, [], null, word);
   if (ran.state === "refused") return refused(ran);
-  if (ran.state === "preview") return { ok: true, ...ran };
+  if (ran.state === "preview") return { ok: true, state: "preview", lines: ran.lines, fingerprint: ran.fingerprint };
   return { ok: true, state: "done", lines: resultLines(v, commands, ran.events, ran.past) };
 }

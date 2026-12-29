@@ -12,9 +12,12 @@ import { MOVE } from "@/app/payments/[ref]/words";
 import * as W from "./words";
 
 export type ActResult =
-  | { readonly ok: true; readonly state: "preview"; readonly lines: readonly W.Line[]; readonly fingerprint: string }
+  /** ask: a Check's answer asking "Is … always …?" (Q1, 29 Dec): its two choices, each the command with always set, run only with its own fingerprint. */
+  | { readonly ok: true; readonly state: "preview"; readonly lines: readonly W.Line[]; readonly fingerprint: string; readonly ask?: Ask }
   | { readonly ok: true; readonly state: "done"; readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly replay?: { readonly saved: W.Line; readonly notSaved: W.Line | null } }
   | { readonly ok: false; readonly said?: string };
+
+export type Ask = { readonly question: string; readonly always: string; readonly once: string };
 
 const id = z.string().min(1).max(64);
 const rupees = z.object({ paise: z.number().int(), currency: z.literal("INR") });
@@ -28,8 +31,8 @@ export const UNDO_KEEP_WHICH = z.object({ type: z.literal("UndoKeepWhich"), expe
 const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("AnswerPaybackLink"), billId: id, answer: z.enum(["yes", "no"]) }),
   z.object({ type: z.literal("AnswerSamePayment"), expenseId: id, answer: z.enum(["same", "different"]) }),
-  z.object({ type: z.literal("ConfirmMatch"), billId: id }),
-  z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id }),
+  z.object({ type: z.literal("ConfirmMatch"), billId: id, always: z.boolean().optional() }),
+  z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id, always: z.boolean().optional() }),
   z.object({ type: z.literal("OfferPaybackLink"), billId: id }),
   z.object({ type: z.literal("WithdrawPaybackOffer"), billId: id }),
   // The What for? step (SPEC-people §2): What for, and only when shown, Kind, Ordered by (a name; null: Me), Claim from, Trip or event.
@@ -266,6 +269,18 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     const refs = await readExpenses(books, actor, [notice.expenseId]);
     extra = notice.onUndo.map((c) => W.DONE.cut(c.amount, refs.get(notice.expenseId)?.reference ?? null));
   }
+  // A Check's answer that would teach Dues the payee is the bill's shop asks first (Q1, Q3, 29 Dec): "Always" and "Only this
+  // time" are the command with always true or false, each previewed (preview = result); the answer itself runs neither.
+  if ((command.type === "ConfirmMatch" || command.type === "MoveBill") && command.always === undefined) {
+    // Whether Always would learn, from the engine's own preview: its events stay on the server (no raw events in Ran).
+    const would = await books.preview(actor, { ...command, always: true });
+    const learns = would.ok ? would.events.find((e) => e.type === "PayeeAliasLearned" && e.shop) : undefined;
+    const yes = learns ? await previewThenExecute(books, actor, [{ ...command, always: true }], undefined, undefined, extra, name) : undefined;
+    if (yes?.state === "preview" && learns?.type === "PayeeAliasLearned") {
+      const once = await previewThenExecute(books, actor, [{ ...command, always: false }], undefined, undefined, extra, name);
+      if (once.state === "preview") return { ok: true, state: "preview", lines: once.lines, fingerprint: once.fingerprint, ask: { question: W.ALWAYS.ask(learns.payee, learns.shop), always: yes.fingerprint, once: once.fingerprint } };
+    }
+  }
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, name, command.type === "MoveAttach" ? moveWords : wordAll);
   if (ran.state === "refused") {
     // "Same" on a payment paid in several goes (the one asking closes; one with parts always has its amount)
@@ -283,7 +298,7 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     if (command.type === "MoveAttach" && (await takes(books, actor, { type: "UndoAttach", billId: command.billId }))) return { ok: false, said: MOVE.cant };
     return { ok: false };
   }
-  if (ran.state === "preview") return { ok: true, ...ran };
+  if (ran.state === "preview") return { ok: true, state: "preview", lines: ran.lines, fingerprint: ran.fingerprint };
   const { events, refs, past } = ran;
   const r = { events };
   const end: W.Line = [W.NOTHING];
@@ -305,8 +320,11 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
       const stays = W.RESULT.confirmed(refs.bill(e && "billId" in e ? e.billId : "") ?? "", refs.expense(e?.expenseId ?? "") ?? "", past.length > 0);
       return { ok: true, state: "done", lines: past.length ? [stays, ...past, end] : [stays], undo: null };
     }
-    case "OfferPaybackLink":
-      return { ok: true, state: "done", lines: [W.RESULT.offered(name), ...past], undo: null };
+    case "OfferPaybackLink": {
+      // Undo withdraws the question, only while the engine takes that now (Q4, 29 Dec; SPEC-undo §Home)
+      const back: HomeCommand = { type: "WithdrawPaybackOffer", billId: command.billId };
+      return { ok: true, state: "done", lines: [W.RESULT.offered(name), ...past], undo: (await takes(books, actor, back)) ? back : null };
+    }
     case "WithdrawPaybackOffer": {
       // Undo asks again, only while the engine takes the offer now
       const again: HomeCommand = { type: "OfferPaybackLink", billId: command.billId };

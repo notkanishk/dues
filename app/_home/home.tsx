@@ -15,7 +15,7 @@ import type { MovePick } from "../payments/[ref]/load";
 import { MOVE } from "../payments/[ref]/words";
 import { PREPARE } from "../claims/[id]/words";
 import { act, whatForPay } from "./actions";
-import type { ActResult } from "./act";
+import type { ActResult, Ask } from "./act";
 import { bounds, segments, ticks } from "./tube";
 import type { AdvanceView, DoneRow, HomeCommand, HomeView, NeedRow, SheetFund, WhatForPay } from "./view";
 import { needsCount, shortDate } from "./view";
@@ -77,18 +77,18 @@ export const hoverable = () => typeof matchMedia !== "undefined" && matchMedia("
 export const key = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 export const failWords = () => (typeof navigator !== "undefined" && navigator.onLine === false ? W.OFFLINE : W.FAILED);
 /**
- * Every command is previewed on the server first. A preview that changes nothing beyond the command is followed at once
- * with its fingerprint; one that does comes back for "This also happens".
+ * Every command is previewed on the server first. A preview that changes nothing beyond the command, and asks nothing, is
+ * followed at once with its fingerprint; one that does comes back for "This also happens" (or its question, Q1 29 Dec).
  */
 const send = async (command: HomeCommand, fingerprint?: string, k?: string): Promise<ActResult> => {
   const r = await act(command, fingerprint, k);
-  return r.ok && r.state === "preview" && !r.lines.length ? act(command, r.fingerprint, k) : r;
+  return r.ok && r.state === "preview" && !r.lines.length && !r.ask ? act(command, r.fingerprint, k) : r;
 };
 
 // ---------- the page ----------
 
 type Held = { readonly lines: readonly W.Line[]; readonly undo: HomeCommand | null; readonly height: number; readonly gone?: boolean };
-type Asking = { readonly row: string; readonly answer: number; readonly command: HomeCommand; readonly lines: readonly W.Line[]; readonly fingerprint: string; readonly key: string };
+type Asking = { readonly row: string; readonly answer: number; readonly command: HomeCommand; readonly lines: readonly W.Line[]; readonly fingerprint: string; readonly key: string; readonly ask?: Ask };
 type SheetState = { readonly mode: "pay" | "nobill"; readonly opener: HTMLElement | null } | { readonly mode: "whatfor"; readonly list: readonly WhatForPay[]; readonly opener: HTMLElement | null };
 type ToastState = { readonly t: number; readonly lines: readonly W.Line[] };
 
@@ -213,8 +213,8 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
     setBusy(null);
     if (!r.ok) return fail(row, r.said);
     if (r.state === "preview") {
-      setAsking({ row, answer, command, lines: r.lines, fingerprint: r.fingerprint, key: k });
-      say(`${W.ALSO}: ${W.plainAll(r.lines)}`);
+      setAsking({ row, answer, command, lines: r.lines, fingerprint: r.fingerprint, key: k, ...(r.ask && { ask: r.ask }) });
+      say([...(r.lines.length || !r.ask ? [`${W.ALSO}: ${W.plainAll(r.lines)}`] : []), ...(r.ask ? [r.ask.question] : [])].join(" "));
       return;
     }
     setAsking(null);
@@ -380,6 +380,7 @@ export function Home({ view, everyone = false }: { view: HomeView; everyone?: bo
                     error={errors[k]}
                     onAnswer={(cmd, i) => run(k, cmd, i)}
                     onGo={() => asking && run(k, asking.command, asking.answer, asking, held[k] ? undoDone(k) : undefined)}
+                    onChoose={(always) => asking?.ask && run(k, { ...asking.command, always } as HomeCommand, asking.answer, { ...asking, fingerprint: always ? asking.ask.always : asking.ask.once })}
                     onCancel={cancelAsk}
                     onUndo={(u) => undoHeld(k, u)}
                     onWhatFor={(e) => r.whatFor && setSheet({ mode: "whatfor", list: r.whatFor, opener: e })}
@@ -604,7 +605,7 @@ function List({ id, title, n, empty, children }: { id: string; title: string; n:
   );
 }
 
-/** A held result: ok glyph, the past-tense lines, Undo only where one of the six exists. */
+/** A held result: ok glyph, the past-tense lines, Undo only where an exact reverse exists. */
 function Result({ k, held, busy, onUndo, asking, onGo, onCancel, error }: { k: string; held: Held; busy: boolean; onUndo(u: HomeCommand): void; asking?: Asking | null; onGo?(): void; onCancel?(): void; error?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => ref.current?.focus({ preventScroll: true }), []); // once, as it lands
@@ -640,6 +641,8 @@ function NeedItem(p: {
   error: string | undefined;
   onAnswer(c: HomeCommand, i: number): void;
   onGo(): void;
+  /** Always (true) or Only this time (false), where the preview asks (a Check's answer, Q1 29 Dec). */
+  onChoose(always: boolean): void;
   onCancel(): void;
   onUndo(u: HomeCommand): void;
   onWhatFor(opener: HTMLElement): void;
@@ -678,7 +681,7 @@ function NeedItem(p: {
             )}
           </div>
         )}
-        {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} />}
+        {p.asking && <Also lines={p.asking.lines} busy={p.busy} onGo={p.onGo} onCancel={p.onCancel} ask={p.asking.ask && { question: p.asking.ask.question, onAlways: () => p.onChoose(true), onOnce: () => p.onChoose(false) }} />}
         {p.error && <Err text={p.error} />}
       </div>
       {row.href && <G n="chev" />}
