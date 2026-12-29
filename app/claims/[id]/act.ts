@@ -13,7 +13,7 @@ import type { Money } from "@/src/money/money";
 import { FILE_NAME_MAX } from "@/src/books/core";
 import { fileNow } from "@/src/books/reminders";
 import { nameNow } from "@/src/claim-package/claim-package";
-import { clashWords, outcomeOf, savedLines } from "./names";
+import { clashWords, outcomeOf, savedLines, usualName } from "./names";
 import { namesOf, ownClaim, ownDraft } from "./load";
 import { checkHref } from "./view";
 import * as W from "./words";
@@ -262,5 +262,7 @@ export async function renameFiles(books: Books, actor: Actor, claimId: string, r
   const from = new Map(named.map((e) => [e.billId, e.from]));
   const before = { ...names, lines: names.lines.map((l) => (from.has(l.billId) ? { ...l, fileName: from.get(l.billId)! } : l)) };
   const outcome = outcomeOf(before, named.map((e) => ({ billId: e.billId, name: e.to })));
-  return { ok: true, lines: outcome.ok ? savedLines(outcome, ref) : [] }; // Books stored it, so it never clashes
+  if (outcome.ok) return { ok: true, lines: savedLines(outcome, ref) };
+  // a retry whose claim changed since (a bill with a kept name came on): the whole outcome can't be rebuilt, so each stored name is said from its event
+  return { ok: true, lines: named.map((e) => (e.to === null ? W.NAMES.usualAgain(ref(e.billId), usualName(names, new Map(), e.billId)) : W.NAMES.named(ref(e.billId), e.to))) };
 }

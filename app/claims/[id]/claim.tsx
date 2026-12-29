@@ -679,7 +679,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
             setSheet(null);
             if (!lines) return;
             if (!lines.length) {
-              // Books held these names already: nothing changed, so the files in hand stay
+              // the names sent are the names stored: nothing changed, so the files in hand stay
               setToast({ t: Date.now(), lines: [[W.NAMES.already]] });
               return say(W.NAMES.already);
             }
@@ -1153,7 +1153,7 @@ function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: {
   };
   const save = async () => {
     if (busy) return;
-    if (!changes.length) return onClose(null);
+    if (!changes.length) return onClose([]); // the names stored: said as Books' no-change answer is
     if (!outcome.ok) {
       setErr({ text: clashWords(outcome, ref), bad: outcome.lines });
       document.getElementById(`fn-${fields.find((f) => outcome.lines.includes(f.billId))?.billId}`)?.focus({ preventScroll: true });

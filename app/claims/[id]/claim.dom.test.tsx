@@ -727,8 +727,20 @@ describe("File names", () => {
     await open(host);
     await type(field(host, "b-1"), "Club Kit");
     await save(host);
-    expect(host.ownerDocument.getElementById("toast")!.textContent).toBe("These names were already saved. Nothing for you to do.");
-    expect(live(host)).toContain("These names were already saved. Nothing for you to do.");
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toBe("These are already the files' names. Nothing for you to do.");
+    expect(live(host)).toContain("These are already the files' names. Nothing for you to do.");
+    expect(host.querySelector("#files-h")).not.toBeNull();
+  });
+
+  it("r4: Save with nothing different from what is stored says the same words, sends nothing, and the files in hand stay", async () => {
+    renames.length = 0;
+    const host = await mount(named());
+    await makeFiles(host);
+    await open(host);
+    await save(host);
+    expect(renames).toHaveLength(0);
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toBe("These are already the files' names. Nothing for you to do.");
+    expect(live(host)).toContain("These are already the files' names. Nothing for you to do.");
     expect(host.querySelector("#files-h")).not.toBeNull();
   });
 });
