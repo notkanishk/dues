@@ -183,6 +183,7 @@ describe("Make the files", () => {
     const f = await fund(kim);
     const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
     const first = async () => (await db.select({ first: claims.firstSentCopy }).from(claims).where(eq(claims.id, id)))[0]!.first;
+    ok(await books.execute(kim, { type: "NameClaim", claimId: id })); // named, no files made: no copy to keep
     ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-23" }));
     ok(await books.execute(kim, { type: "RecallClaim", claimId: id }));
     const made = await makeFiles(deps(), kim, id);
