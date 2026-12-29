@@ -122,8 +122,7 @@ describe("Withdraw an offer (28 Dec)", () => {
   };
 
   it("the payer's: previewed first, the result says the same change in the past, ends Nothing for you to do, and offers Undo", async () => {
-    const { mickey, dexter, withdraw } = await offer();
-    expect(await mine(mickey)).toMatchObject([{ next: "waiting", offered: true }]);
+    const { mickey, dexter, withdraw } = await offer(); // the offered state itself: src/books/paybacks.test.ts
     const p = await act(books, mickey, withdraw);
     if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
     expect(p.lines.map(W.plain)).toEqual(["Dexter won't be asked whether you paid them back."]);
@@ -132,9 +131,11 @@ describe("Withdraw an offer (28 Dec)", () => {
     if (!done.ok || done.state !== "done") throw new Error("expected done");
     expect(done.lines.map(W.plain)).toEqual(["You withdrew your question to Dexter.", ...p.lines.map(W.plain), "Nothing for you to do."]);
     expect(done.undo).toEqual({ type: "OfferPaybackLink", billId: withdraw.billId });
-    // Dexter's item is gone, and nothing of his says he was asked
-    expect(await asked(dexter)).toHaveLength(0);
-    expect(JSON.stringify(await mine(dexter))).not.toMatch(/offered/);
+    // Dexter's item is gone, and nothing of his says he was asked (one Home read: each is a full read)
+    const his = await books.items(dexter, NOW);
+    if (!his.ok) throw new Error("expected items");
+    expect(his.items.filter((i) => i.rule === "paid_you_back")).toHaveLength(0);
+    expect(JSON.stringify(his.items.filter((i) => i.rule === "link_as_payback"))).not.toMatch(/offered/);
     const after = await mine(mickey); // one Home read for both checks: each is a full read
     expect(after).toMatchObject([{ next: "offer" }]);
     expect(after[0]).not.toHaveProperty("offered");
