@@ -1424,7 +1424,8 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     expect(said(done)).toContain(recheck(here.billRef, true));
     expect(await fieldsOf(here.billId)).toEqual([]);
     if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
-    expect(done.undo).toEqual({ type: "MoveBill", billId: here.billId, toExpenseId: here.id, confirm: ["total", "date", "billNo", "vendor", "gstin"] });
+    // fix round 1, item 1: the Undo carries the values and file as seen, so it never confirms one unseen
+    expect(done.undo).toEqual({ type: "MoveBill", billId: here.billId, toExpenseId: here.id, confirm: ["total", "date", "billNo", "vendor", "gstin"], was: { checksum: null, values: expect.objectContaining({ total: 90000 }) } });
     expect(said(await run(mickey, here.ref, done.undo))).toEqual([`Undone. ${here.billRef} is back on ${here.ref}.`]);
     expect(await state(mickey, here.id)).toEqual(was);
     expect(await fieldsOf(here.billId)).toEqual(["total", "date", "billNo", "vendor", "gstin"]);
@@ -1439,6 +1440,65 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     const done = await run(mickey, here.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id });
     expect(done).toMatchObject({ ok: true, state: "done", undo: null });
     expect(said(done)).toEqual(expect.arrayContaining([`${here.billRef} came off your next claim.`, recheck(here.billRef, true)]));
+  });
+
+  // fix round 1, items 1, 3 and 7
+  const ALL5 = ["total", "date", "billNo", "vendor", "gstin"];
+  const movedAway = async () => {
+    const mickey = await person("Mickey");
+    const here = await billed(mickey, 900);
+    await db.update(bills).set({ confirmedFields: ALL5 }).where(eq(bills.id, here.billId));
+    const there = await on(mickey, "2026-12-20", 900);
+    const done = await run(mickey, here.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id });
+    if (!done.ok || done.state !== "done" || !done.undo) throw new Error("expected Undo");
+    return { mickey, here, there, undo: done.undo };
+  };
+  it("Undo refused once the bill changed since the move: said, with the next step, and nothing changes", async () => {
+    const { mickey, here, there, undo } = await movedAway();
+    await db.update(bills).set({ billNo: "DH-CHANGED" }).where(eq(bills.id, here.billId));
+    const wasThere = await state(mickey, there.id);
+    expect(await run(mickey, here.ref, undo)).toEqual({ ok: false, said: "This bill changed after it moved, so Undo can't put it back exactly. Check it on the payment it is on now, or move it again from there." });
+    expect(await state(mickey, there.id)).toEqual(wasThere);
+  });
+  it("Undo refused when this payment is now more than the bill: said, with the next step", async () => {
+    const { mickey, here, undo } = await movedAway();
+    ok(await books.execute(mickey, { type: "CorrectExpense", expenseId: here.id, amount: rs(1000) }));
+    expect(await run(mickey, here.ref, undo)).toEqual({ ok: false, said: "You paid more than this bill, so Undo can't confirm it again by itself. Move it here again from the payment it is on now, then say why you paid more when you check it." });
+  });
+  it("confirm is taken only as an Undo (a move back here), and never empty", async () => {
+    const mickey = await person("Mickey");
+    const here = await billed(mickey, 900);
+    const there = await on(mickey, "2026-12-20", 900);
+    const was = { values: { total: 90000 }, checksum: null };
+    expect(await act(mickey, here.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id, confirm: ALL5, was })).toEqual({ ok: false });
+    expect(await act(mickey, there.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id, confirm: [], was })).toEqual({ ok: false });
+    expect(await act(mickey, there.ref, { type: "MoveBill", billId: here.billId, toExpenseId: there.id, confirm: ["total"] })).toEqual({ ok: false });
+  });
+  // fix round 1, item 2: the entry's own bill, on the next claim, comes off it too; both said before and after
+  it("onto an entry whose no-bill line is on the next claim: both come off it, said before Go ahead and after", async () => {
+    const mickey = await person("Mickey");
+    const here = await billed(mickey, 900);
+    await db.update(bills).set({ confirmedFields: ALL5 }).where(eq(bills.id, here.billId));
+    const there = await on(mickey, "2026-12-20", 900);
+    const line = (await state(mickey, there.id)).bills[0]!;
+    await db.update(bills).set({ kind: "no_bill", remarks: "No bill (cash)", fulfilledOn: "2026-12-20" }).where(eq(bills.id, line.id));
+    ok(await books.execute(mickey, { type: "CreateClaim", billIds: [here.billId, line.id] }));
+    const move = { type: "MoveBill", billId: here.billId, toExpenseId: there.id };
+    const off = (ref: string, past: boolean) => `${ref} ${past ? "came" : "comes"} off your next claim.`;
+    expect(said(await act(mickey, here.ref, move))).toEqual(expect.arrayContaining([off(here.billRef, false), off(line.reference, false)]));
+    const done = await run(mickey, here.ref, move);
+    expect(said(done)).toEqual(expect.arrayContaining([off(here.billRef, true), off(line.reference, true)]));
+    expect((await state(mickey, there.id)).bills.find((b) => b.id === line.id)?.status).not.toBe("claimed");
+  });
+  // fix round 1, item 5: Detach is a move onto a new payment, so it is checked again too, listed
+  it("Make it its own payment: a confirmed bill goes back to To check, said before Go ahead", async () => {
+    const mickey = await person("Mickey");
+    const { id, ref } = await paid(mickey, 3000, "online");
+    const toCome = (await state(mickey, id)).bills[0]!.id;
+    ok(await books.execute(mickey, { type: "SplitExpectedBill", billId: toCome, amount: rs(1000), fulfilledOn: "2026-12-16" }));
+    const arrived = (await state(mickey, id)).bills.find((b) => b.id !== toCome)!;
+    await db.update(bills).set({ kind: "invoice", billNo: "DH-77", paperlessId: Math.floor(Math.random() * 1e9), confirmedFields: ALL5 }).where(eq(bills.id, arrived.id));
+    expect(said(await act(mickey, ref, { type: "DetachBill", billId: arrived.id }))).toContain(recheck(arrived.reference, false));
   });
 
   it("refusal: a bill with money back on it stays, said plainly with the next step; another's payment, or a move into this one of a bill not its own, changes nothing", async () => {

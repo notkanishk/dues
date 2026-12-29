@@ -30,7 +30,9 @@ const run = (slice: Slice, command: Command, newIds: string[] = []) => {
 const billOf = (slice: Slice, id: string) => Object.values(slice.expenses).flatMap((e) => e.bills).find((b) => b.id === id)!;
 const onDraft = (slice: Slice) => run(slice, { type: "CreateClaim", billIds: ["b-1"] }, ["c-1"]).after;
 const move = (billId = "b-1", toExpenseId = "e-2") => ({ type: "MoveBill", billId, toExpenseId }) as const;
-const unconfirmed = (billId: string, expenseId: string): Event => ({ type: "FieldsUnconfirmed", billId, expenseId, fields: ALL });
+/** What b-1 held as confirmed, recorded on the event so its Undo confirms only what was seen (fix round 1, item 1). */
+const WAS = { values: { total: 90000, date: "2026-11-19", billNo: "DH-b-1", vendor: "Duckburg Hardware", gstin: null }, checksum: null };
+const unconfirmed = (billId: string, expenseId: string, fields: readonly string[] = ALL, was: object = WAS): Event => ({ type: "FieldsUnconfirmed", billId, expenseId, fields, was }) as Event;
 const types = (events: readonly Event[]) => events.map((e) => e.type);
 
 describe("a moved bill is checked again (owner Q6)", () => {
@@ -61,12 +63,17 @@ describe("a moved bill is checked again (owner Q6)", () => {
     expect(lists(checked).flatMap((f) => fileNow({ billIds: f.bills.map((b) => b.billId), bills: f.bills }))).toContain("b-1");
   });
 
-  it("a bill not confirmed (some fields only, or none) moves as it is: on its draft, nothing unconfirmed", () => {
-    for (const confirmed of [[], ["total"]] as const) {
-      const { events, after } = run(onDraft(books(invoice("b-1", { confirmed }))), move());
-      expect(types(events)).not.toContain("FieldsUnconfirmed");
-      expect(billOf(after, "b-1")).toMatchObject({ claim: "draft", confirmed });
-    }
+  it("a bill with no field confirmed moves as it is: on its draft, nothing unconfirmed", () => {
+    const { events, after } = run(onDraft(books(invoice("b-1", { confirmed: [] }))), move());
+    expect(types(events)).not.toContain("FieldsUnconfirmed");
+    expect(billOf(after, "b-1")).toMatchObject({ claim: "draft", confirmed: [] });
+  });
+
+  // fix round 1, item 4: any confirmed field, not only all five
+  it("a bill with some fields confirmed: those become unconfirmed, with only their values recorded, and it comes off its draft", () => {
+    const { events, after } = run(onDraft(books(invoice("b-1", { confirmed: ["total", "vendor"] }))), move());
+    expect(events).toContainEqual(unconfirmed("b-1", "e-2", ["total", "vendor"], { values: { total: 90000, vendor: "Duckburg Hardware" }, checksum: null }));
+    expect(billOf(after, "b-1")).toMatchObject({ claim: null, confirmed: [] });
   });
 
   it("a no-bill entry (no document) moves as it is", () => {
@@ -83,7 +90,24 @@ describe("a moved bill is checked again (owner Q6)", () => {
       expect(events).toContainEqual(unconfirmed("b-2", "e-2"));
       expect(types(events)).not.toContain("BillAddedToClaim");
       expect(toCheck(billOf(after, "b-2"))).toBe(true);
+      // fix round 1, item 2: To check, the entry's bill stays on no draft; both come off, listed, and the emptied draft goes
+      expect(billOf(after, "b-2").claim).toBeNull();
     }
+    const both = run(withEntryOnDraft, move()).events;
+    expect(both).toEqual(expect.arrayContaining([
+      { type: "BillRemovedFromClaim", billId: "b-1", expenseId: "e-1" },
+      { type: "BillRemovedFromClaim", billId: "b-2", expenseId: "e-2" },
+    ]));
+    expect(types(both)).toContain("DraftClaimRemoved");
+  });
+
+  // fix round 1, item 5: Detach moves a bill onto a new payment, so it is checked again too
+  it("Detach: a confirmed bill on its own new payment is To check again", () => {
+    const order = (b1: BillState): Slice => ({ ...books(b1), expenses: { ...books(b1).expenses, "e-1": expense({ id: "e-1", kind: "online", bills: [b1] }) } });
+    const { events, after } = run(order(invoice("b-1")), { type: "DetachBill", billId: "b-1" }, ["e-7"]);
+    expect(events).toContainEqual(unconfirmed("b-1", "e-7"));
+    expect(toCheck(billOf(after, "b-1"))).toBe(true);
+    expect(types(run(order(invoice("b-1", { confirmed: [] })), { type: "DetachBill", billId: "b-1" }, ["e-7"]).events)).not.toContain("FieldsUnconfirmed");
   });
 
   it("a Check answered by Move: the Check clears and the bill is To check again", () => {
@@ -115,12 +139,26 @@ describe("a moved bill is checked again (owner Q6)", () => {
   it("Undo (the move back, with the fields it unconfirmed) puts back exactly the confirmations; refused once anything was confirmed since", () => {
     const before = books();
     const { after } = run(before, move());
-    const back = { ...move("b-1", "e-1"), confirm: ALL } as Command;
+    const back = { ...move("b-1", "e-1"), confirm: ALL, was: WAS } as Command;
     const undone = run(after, back);
     expect(undone.events.at(-1)).toEqual({ type: "FieldsConfirmed", billId: "b-1", expenseId: "e-1", fields: ALL });
     // every fact as before (the fold adds home and movedFrom as null, as a loaded row has them)
     expect(billOf(undone.after, "b-1")).toMatchObject(billOf(before, "b-1"));
     const touched = run(after, { type: "ConfirmFields", billId: "b-1", fields: ["date"] }).after;
     expect(decide(touched, back, mickey, now)).toMatchObject({ ok: false, reason: "invalid_transition", detail: "changed" });
+  });
+
+  // fix round 1, item 1: Undo never confirms a value the Claimant didn't see
+  it("Undo is refused (changed) once a value, the file, or a mark changed since the move", () => {
+    const after = run(books(invoice("b-1", { checksum: "a".repeat(64) })), move()).after;
+    const was = { ...WAS, checksum: "a".repeat(64) };
+    const back = { ...move("b-1", "e-1"), confirm: ALL, was } as Command;
+    expect(run(after, back).events.at(-1)).toMatchObject({ type: "FieldsConfirmed", fields: ALL });
+    const edit = (more: Partial<BillState>): Slice => {
+      const e2 = after.expenses["e-2"]!;
+      return { ...after, expenses: { ...after.expenses, "e-2": { ...e2, bills: e2.bills.map((b) => (b.id === "b-1" ? { ...b, ...more } : b)) } } };
+    };
+    for (const more of [{ billNo: "DH-9" }, { amount: rupees(80000) }, { vendor: "Gyro Gearloose" }, { checksum: "b".repeat(64) }, { differs: true }, { reread: true }, { newer: { checksum: "c".repeat(64), version: 2 } }] as Partial<BillState>[])
+      expect(decide(edit(more), back, mickey, now)).toMatchObject({ ok: false, reason: "invalid_transition", detail: "changed" });
   });
 });

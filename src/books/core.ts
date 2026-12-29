@@ -211,6 +211,17 @@ export type ConfirmDiffers = { readonly type: "ConfirmDiffers"; readonly billId:
 /** Bill review's fields (the review screen's FieldKey). A Bill with a document is confirmed once all of them are. */
 export const BILL_FIELDS = ["total", "date", "billNo", "vendor", "gstin"] as const;
 export type BillField = (typeof BILL_FIELDS)[number];
+/**
+ * What a Claimant had confirmed on a Bill, as it was (fix round 1, item 1): each confirmed field's value (total in paise) and
+ * its file's checksum. A moved Bill's FieldsUnconfirmed records it, so a Move's Undo confirms again only what was seen.
+ */
+export type BillSeen = { readonly values: Partial<Record<BillField, string | number | null>>; readonly checksum: string | null };
+const fieldValue = (b: BillState, f: BillField): string | number | null =>
+  f === "total" ? (b.amount?.paise ?? null) : f === "date" ? b.billDate : f === "billNo" ? b.billNo : (b[f] ?? null);
+const seenOf = (b: BillState, fields: readonly BillField[]): BillSeen => ({ values: Object.fromEntries(fields.map((f) => [f, fieldValue(b, f)])), checksum: b.checksum ?? null });
+/** Still exactly as seen: no field confirmed since, no mark, the same values and file. */
+const stillSeen = (b: BillState, was: BillSeen) =>
+  !b.confirmed?.length && !b.differs && !b.reread && !b.newer && (b.checksum ?? null) === was.checksum && Object.entries(was.values).every(([f, v]) => fieldValue(b, f as BillField) === v);
 /** Confirmed: the Claimant confirmed every review field (Bill review's "Confirm bill"). */
 export const billConfirmed = (bill: BillState) => BILL_FIELDS.every((f) => bill.confirmed?.includes(f));
 /** To check (GLOSSARY): a Bill with a document not yet confirmed; held or on a Draft Claim too. Home's counts and bill review's list read only this. */
@@ -318,7 +329,7 @@ export type UndoCloseOrder = { readonly type: "UndoCloseOrder" } & ({ readonly b
  * Bill with a document is checked again where it lands (movedRecheck). confirm: the move back that is a Move's Undo (the
  * payment page), with the fields that Move unconfirmed: confirmed again, refused ("changed") once any field was since.
  */
-export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string; readonly confirm?: readonly BillField[] };
+export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string; readonly confirm?: readonly BillField[]; readonly was?: BillSeen };
 /** "Detach" (W2.9): a Fulfilled Bill becomes its own invoice-only Expense, as an unmatched Invoice would (W4). */
 export type DetachBill = { readonly type: "DetachBill"; readonly billId: string };
 /**
@@ -923,7 +934,7 @@ export type Event =
   /** Review fields the Claimant confirmed, by ConfirmFields or by correcting them (CorrectBill). */
   | { readonly type: "FieldsConfirmed"; readonly billId: string; readonly expenseId: string; readonly fields: readonly BillField[] }
   /** FieldsConfirmed's inverse (UnconfirmFields): these fields wait to be checked again. */
-  | { readonly type: "FieldsUnconfirmed"; readonly billId: string; readonly expenseId: string; readonly fields: readonly BillField[] }
+  | { readonly type: "FieldsUnconfirmed"; readonly billId: string; readonly expenseId: string; readonly fields: readonly BillField[]; readonly was?: BillSeen }
   | { readonly type: "CheckRaised"; readonly billId: string; readonly expenseId: string; readonly couldAlsoBe: readonly string[] }
   /** Confirmed where it is, or moved to an Expense the Check named. */
   | { readonly type: "CheckCleared"; readonly billId: string; readonly expenseId: string; readonly by: "confirmed" | "moved" }
@@ -1942,12 +1953,13 @@ function leftBehind(expense: ExpenseState, bill: BillState, out: readonly Event[
 }
 /**
  * A moved bill is checked again (owner Q6, 29 Dec 2026): a confirmed Bill with a document that a Claimant moves onto
- * another payment (MoveBill, and so a close's Move, a Check's and a merge's) goes through review again, every field
- * unconfirmed on the Bill its document lands on (billId, expenseId), and off its draft Claim, joining none until confirmed.
- * One not confirmed, or with no document, moves as it is. MoveAttach never takes a confirmed field (attachRefusal).
+ * another payment (MoveBill, and so a close's Move, a Check's and a merge's; DetachBill) goes through review again: every
+ * field it had confirmed (any, not only all five) unconfirmed on the Bill its document lands on (billId, expenseId), with
+ * their values and file as seen (BillSeen), and off its draft Claim, joining none until confirmed. One with no field
+ * confirmed, or no document, moves as it is. MoveAttach never takes a confirmed field (attachRefusal).
  */
 const movedRecheck = (bill: BillState, billId: string, expenseId: string): Event[] =>
-  bill.paperlessId !== null && billConfirmed(bill) ? [{ type: "FieldsUnconfirmed", billId, expenseId, fields: [...BILL_FIELDS] }] : [];
+  bill.paperlessId !== null && bill.confirmed?.length ? [{ type: "FieldsUnconfirmed", billId, expenseId, fields: [...bill.confirmed], was: seenOf(bill, bill.confirmed) }] : [];
 /** A Bill's document with the values the Bill holds now, to land elsewhere (MoveAttach, MoveBill into an entry). */
 const docOf = (bill: BillState): AttachDoc => ({ kind: bill.kind!, billNo: bill.billNo, billDate: bill.billDate, paperlessId: bill.paperlessId!, remarks: bill.remarks, ...(bill.vendor && { vendor: bill.vendor }), ...(bill.gstin && { gstin: bill.gstin }) });
 const attachedFields = (b: BillState): AttachedFields => ({
@@ -2910,11 +2922,13 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
     case "MoveBill":
     case "DetachBill": {
       // A Move's Undo: the move back, then the fields that Move unconfirmed confirmed again (ConfirmFields' own rules), all
-      // or nothing; anything confirmed since, and it is no longer exactly what the Move left.
+      // or nothing; anything confirmed since, a mark (differs, reread, a newer file), or a value or file not as seen
+      // (was), and it is no longer exactly what the Move left.
       if (command.type === "MoveBill" && command.confirm !== undefined) {
-        const { confirm, ...back } = command;
+        const { confirm, was, ...back } = command;
+        if (!was) return rejectField("was");
         const at = findBill(slice, command.billId);
-        if (at.ok && at.bill.confirmed?.length) return { ...reject("invalid_transition"), detail: "changed" };
+        if (at.ok && !stillSeen(at.bill, was)) return { ...reject("invalid_transition"), detail: "changed" };
         const moved = decideOne(slice, back, actor, now);
         if (!moved.ok) return moved;
         const again = decideOne(moved.events.reduce(apply, slice), { type: "ConfirmFields", billId: command.billId, fields: confirm }, actor, now);
@@ -2964,6 +2978,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
             source: "manual",
           },
           { type: "BillMoved", billId: bill.id, fromExpenseId: expense.id, toExpenseId: expenseId },
+          ...movedRecheck(bill, bill.id, expenseId),
         ]);
       }
       const target = moveTarget(slice, expense, command.toExpenseId);
@@ -3002,6 +3017,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
         return ok(
           [
             ...offDraft(expense.id, [bill]),
+            // Checked again, the entry's own Bill (now holding the document) comes off its draft too (fix round 1, item 2).
+            ...(recheck.length ? offDraft(target.id, [entry]) : []),
             ...out,
             { type: "DocumentUnlinked", ...at, paperlessId: bill.paperlessId!, toExpenseId: target.id, over },
             { type: "BillWithdrawn", ...at, amount: bill.amount, ...repointed(slice, bill.id, entry.id) },

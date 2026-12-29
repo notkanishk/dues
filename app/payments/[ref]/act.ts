@@ -99,8 +99,17 @@ const COMMAND = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ReturnBill"), billId: id }).strict(),
   z.object({ type: z.literal("ExpectRefund"), billId: id, amount: rupees, reason: z.enum(["cancelled", "partial"]).optional(), claimAs: z.enum(["net", "full"]).optional() }).strict(),
   z.object({ type: z.literal("DetachBill"), billId: id }).strict(),
-  // confirm: only a Move's Undo, with the fields that Move unconfirmed (the engine refuses it once any was confirmed since)
-  z.object({ type: z.literal("MoveBill"), billId: id, toExpenseId: id, confirm: z.array(z.enum(BILL_FIELDS)).optional() }).strict(),
+  // confirm and was: only a Move's Undo (a move back here, payAct), with the fields that Move unconfirmed and their values
+  // and file as seen (the engine refuses it, "changed", once anything changed since)
+  z
+    .object({
+      type: z.literal("MoveBill"),
+      billId: id,
+      toExpenseId: id,
+      confirm: z.array(z.enum(BILL_FIELDS)).nonempty().optional(),
+      was: z.object({ values: z.partialRecord(z.enum(BILL_FIELDS), z.union([z.string(), z.number().int(), z.null()])), checksum: z.string().nullable() }).strict().optional(),
+    })
+    .strict(),
   z.object({ type: z.literal("CloseOrder"), billId: id, choice: z.enum(["refund_coming", "claim_without_bill", "not_claiming"]) }).strict(),
   z.object({ type: z.literal("UndoCloseOrder"), billId: id }).strict(),
   z.object({ type: z.literal("ClaimRefundShortfall"), refundId: id }).strict(),
@@ -135,6 +144,8 @@ export const parsePayCommand = (c: unknown): PayCommand | null => {
   const d = r.data;
   // AddPart is one of its two shapes, never a mix
   if (d.type === "AddPart" && (d.fromExpenseId ? d.amount || d.paidOn || d.paymentMethodId !== undefined : !d.amount || !d.paidOn)) return null;
+  // a Move's Undo carries both, or it is a plain move
+  if (d.type === "MoveBill" && !d.confirm !== !d.was) return null;
   return d as PayCommand;
 };
 
@@ -153,6 +164,9 @@ const said = (command: PayCommand, ref: string, r: { reason: string; field?: str
   if (command.type === "DeleteExpense" && r.detail === "parts") return { ok: false, said: W.PARTS.removeFirstToDelete(ref, e.parts.length) };
   if (command.type === "CloseExpense" && r.reason === "needs_choice") return { ok: false, said: W.CLOSE.answerFirst };
   // a move out of this payment (its Undo, a move back here, is offered only when the engine takes it)
+  // a Move's Undo refused: the bill changed since, or confirming it again here needs why you paid more (S4)
+  if (command.type === "MoveBill" && command.confirm && r.detail === "changed") return { ok: false, said: W.MOVE.undoChanged };
+  if (command.type === "MoveBill" && command.confirm && r.field === "paidMoreReason") return { ok: false, said: W.MOVE.undoPaidMore };
   if (command.type === "MoveBill" && e.bills.some((b) => b.id === command.billId)) return { ok: false, said: refundedOf(e, command.billId).paise > 0 ? W.MOVE.refundStays : W.MOVE.cant };
   if (command.type === "ExpectRefund" && r.field === "amount") return { ok: false, said: W.REFUND_COMING.tooMuch };
   if (command.type === "SetBillShare" && r.detail === "shares_exceed_bill") return { ok: false, said: W.ASK.share.tooMuch };
@@ -345,6 +359,8 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   if (!read.ok) return { ok: false };
   const e = read.expense;
   if (!onThis(command, e)) return { ok: false };
+  // confirm is only ever a Move's Undo: the move back here
+  if (command.type === "MoveBill" && command.confirm && command.toExpenseId !== e.id) return { ok: false };
   // The payment a part comes from (Add a part from one) or goes back to (Remove a part that was one): its number, named
   // while it is a part too, and whose bill to come goes with it
   const fromId = command.type === "AddPart" && "fromExpenseId" in command ? command.fromExpenseId : command.type === "RemovePart" ? e.parts.find((p) => p.id === command.partId)?.fromExpenseId : null;
@@ -556,7 +572,7 @@ async function done(command: PayCommand, events: Events, past: readonly HW.Line[
       // Undo (moving back can't put it on that claim again: no exact reverse)
       const rechecked = events.find((e) => e.type === "FieldsUnconfirmed");
       const offClaim = events.some((e) => e.type === "BillRemovedFromClaim" && e.billId === command.billId);
-      const u: PayUndo = { type: "MoveBill", billId: command.billId, toExpenseId: f.here, ...(rechecked?.type === "FieldsUnconfirmed" && { confirm: rechecked.fields }) };
+      const u: PayUndo = { type: "MoveBill", billId: command.billId, toExpenseId: f.here, ...(rechecked?.type === "FieldsUnconfirmed" && rechecked.was && { confirm: rechecked.fields, was: rechecked.was }) };
       // "E-183 kept the ₹900.00 you paid, now with no bill. Add a bill…" is already its next step
       const stepSaid = events.some((e) => e.type === "PaymentLeftWithoutBill" && e.expenseId === f.here);
       return { ok: true, state: "done", lines: stepSaid ? past : [...past, await then(past)], undo: !(rechecked && offClaim) && (await f.undoable(u)) ? u : null };

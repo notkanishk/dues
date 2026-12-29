@@ -253,6 +253,9 @@ export const MOVE = {
   back: (bill: string, ref: string): Line => [refPart(bill), " is back on ", refPart(ref), "."],
   refundStays: `Money came back on this bill, so it stays with this payment. ${NOTHING}`,
   cant: "That payment can't take this bill now. Pick another one.",
+  /** Its Undo refused (fix round 1, item 3): each ends with the next step. */
+  undoChanged: "This bill changed after it moved, so Undo can't put it back exactly. Check it on the payment it is on now, or move it again from there.",
+  undoPaidMore: "You paid more than this bill, so Undo can't confirm it again by itself. Move it here again from the payment it is on now, then say why you paid more when you check it.",
 };
 /** Refund coming: how much, and how the bill is claimed (#83, #84). net, before an amount is typed: no figure to show. */
 export const REFUND_COMING = {
