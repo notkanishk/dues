@@ -97,6 +97,10 @@ The reason an open Expense shows once nothing is expected or missing, no Refund 
 Where an Expense's money comes from and how it is claimed: a name, a mail and form template, and optionally the Claimant's own Advance. Each Fund files as its own Claim. Each Claimant orders their Funds, and the first in their order is the default Fund; Makerspace is first until they reorder.
 _Avoid_: Budget, account, pot
 
+**Template copy**:
+The mail and form templates a Claim's files were made with, kept with that Claim so a later edit to the Fund's templates, team or personal, never changes its record. Made again while the Claim is a draft; fixed once it is sent.
+_Avoid_: Snapshot, template version
+
 **Purpose**:
 An optional group inside a Fund that a Claimant puts Expenses into, such as a trip or an event. Its Expenses form one breakdown group in that Fund's Claim.
 _Avoid_: Category, project, tag
@@ -144,7 +148,7 @@ A Bill with a document whose values the Claimant has confirmed in bill review, f
 _Avoid_: Verified, approved, reviewed
 
 **To check** (of a Bill):
-A Bill with a document that is not yet confirmed: some of its values still wait for the Claimant. It stays to check while held or on a Draft Claim; checking never takes it off either.
+A Bill with a document that is not yet confirmed: some of its values still wait for the Claimant. It stays to check while held or on a Draft Claim; checking never takes it off either. A confirmed Bill the Claimant moves to another payment is to check again, and off any Claim until confirmed again.
 _Avoid_: Estimated (that is about the total only), unreviewed, pending
 
 **Not on the bill**:

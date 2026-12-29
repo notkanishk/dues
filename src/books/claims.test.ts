@@ -24,6 +24,8 @@ const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "adm
 const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 
+/** A form made with no Fund templates (the built-in form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
+const noTemplates = { mail: null, fileNamePattern: null, claimNamePattern: null, form: { key: "built-in", sha256: "0".repeat(64) } };
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;
@@ -887,13 +889,41 @@ describe("Submitting, recall and Reimbursement", () => {
       return read.claim.linesDigest;
     };
     const send = { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" } as const;
-    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest() }));
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }));
     // Another Claimant never attaches a form to it.
-    await refusedLeavesNoTrace(claimant(), { type: "AttachClaimForm", claimId, linesDigest: await digest() }, { ok: false, reason: "not_found" });
+    await refusedLeavesNoTrace(claimant(), { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }, { ok: false, reason: "not_found" });
     ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
     await refusedLeavesNoTrace(mickey, send, { ok: false, reason: "stale_form" });
-    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest() }));
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: await digest(), templates: noTemplates }));
     expect(ok(await books.execute(mickey, send)).events.map((e) => e.type)).toContain("ClaimSubmitted");
+  });
+
+  it("template copy (4.8f, owner Q9): the form attached keeps the templates it was made with; a later edit changes no copy; a draft's new form replaces it; a sent Claim's never changes", async () => {
+    const mickey = claimant();
+    const claimId = claimIdOf(await books.execute(mickey, create((await entry(mickey, 42000)).billId)));
+    await named(claimId);
+    const mail = (subject: string) => ({ to: ["grants@toontown.example.org"], cc: [], subject, body: "Please find {claim_name}." });
+    const myMail = async (subject: string) => ok(await books.execute(mickey, { type: "SetPersonalVersion", fundId: MAKERSPACE_ID, mail: mail(subject) }));
+    const attach = async () => {
+      const read = await books.claimForPackage(mickey, claimId);
+      const used = await books.fundTemplates(mickey, MAKERSPACE_ID);
+      if (!read.ok || !used.ok) throw new Error("expected the Claim and its templates");
+      const { formTemplate: _, ...rest } = used.templates;
+      return books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: read.claim.linesDigest, templates: { ...noTemplates, ...rest } });
+    };
+    const copy = async () => (await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, claimId)))[0]!.copy;
+
+    await myMail("First {claim_name}");
+    ok(await attach());
+    expect(await copy()).toMatchObject({ mail: mail("First {claim_name}") });
+    await myMail("Second {claim_name}"); // the template edited after the form was made
+    expect(await copy()).toMatchObject({ mail: mail("First {claim_name}") });
+    ok(await attach()); // still a draft: the new form's templates replace the copy
+    expect(await copy()).toMatchObject({ mail: mail("Second {claim_name}") });
+    ok(await books.execute(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25" }));
+    await myMail("Third {claim_name}");
+    expect(await attach()).toEqual({ ok: false, reason: "invalid_transition" });
+    expect(await copy()).toMatchObject({ mail: mail("Second {claim_name}") });
   });
 
   it("stale_form, fix round 1: two tabs' files, and a line moved to another Purpose, refuse the files mailed; the files of the lines now send", async () => {
@@ -911,7 +941,7 @@ describe("Submitting, recall and Reimbursement", () => {
     const make = async () => {
       const read = await books.claimForPackage(mickey, claimId);
       if (!read.ok) throw new Error("expected the Claim");
-      ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: read.claim.linesDigest }));
+      ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: read.claim.linesDigest, templates: noTemplates }));
       return read.claim.linesDigest;
     };
     const send = (formDigest: string) => ({ type: "SubmitClaim", claimId, submittedOn: "2026-11-25", formDigest }) as const;

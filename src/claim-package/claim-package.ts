@@ -4,7 +4,7 @@
 // Paperless (src/claims stays pure: claims.test.ts "No send path"). Nothing here sends mail; nothing calls it yet.
 import type { createBooks } from "@/src/books/books";
 import { type Actor, described } from "@/src/books/core";
-import { sha256Of } from "@/src/books/funds";
+import { sha256Of, type TemplateCopy } from "@/src/books/funds";
 import { build, type ClaimLine, type ClaimantProfile } from "@/src/claims/claims";
 import { type PdfConverter, renderForm } from "@/src/claims/form";
 import { type BillFile, mailEml, mailZip } from "@/src/claims/mail";
@@ -13,7 +13,7 @@ import type { Paperless } from "@/src/paperless/paperless";
 import type { TextLayer } from "@/src/reading/pdfium-text-layer";
 
 export type PackageDeps = {
-  readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claimForPackage" | "fundTemplates" | "formTemplateFile" | "purposes">;
+  readonly books: Pick<ReturnType<typeof createBooks>, "preview" | "execute" | "claimForPackage" | "formTemplateFile" | "purposes">;
   /** The Claim's Claimant's profile as the form prints it (Claimants' `profile`). */
   readonly profile: (claimantId: string) => Promise<ClaimantProfile>;
   readonly paperless: Pick<Paperless, "getDocument" | "download">;
@@ -90,21 +90,23 @@ function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<
 type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];
 
 async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name: string) {
-  const [templates, form, purposes, profile] = await Promise.all([
-    // The Claim's Claimant's version of the Fund, whoever builds it (an admin builds another Claimant's Claim as theirs).
-    deps.books.fundTemplates(actor, claim.fundId, claim.claimantId),
+  const [form, purposes, profile] = await Promise.all([
+    // The Claim's Claimant's version of the Fund and its form file, in one read, whoever builds it (an admin builds another
+    // Claimant's Claim as theirs).
     deps.books.formTemplateFile(actor, claim.fundId, claim.claimantId),
     deps.books.purposes(actor),
     deps.profile(claim.claimantId),
   ]);
-  if (!templates.ok) return templates;
   if (!form.ok) return form;
   if (!purposes.ok) return purposes;
   const purposeName = new Map(purposes.purposes.map((p) => [p.id, p.name]));
   const lines = packageLines(claim, purposeName);
-  const pkg = build({ claimName: name, lines }, templates.templates, profile);
+  const pkg = build({ claimName: name, lines }, form.templates, profile);
   if (!pkg.ok) return pkg;
-  const rendered = await renderForm(pkg, form.template ?? deps.genericForm, deps.converter);
+  const formFile = form.template ?? deps.genericForm;
+  const { formTemplate, ...rest } = form.templates;
+  const copy: TemplateCopy = { ...rest, form: { key: formTemplate ?? "built-in", sha256: sha256Of(formFile) } };
+  const rendered = await renderForm(pkg, formFile, deps.converter);
   if (!rendered.ok) return rendered;
 
   const lineOf = new Map(claim.lines.map((l) => [l.billId, l]));
@@ -130,6 +132,8 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
     name,
     /** Books' digest of the lines this package was built from, for the caller to attach with the form (AttachClaimForm). */
     linesDigest: claim.linesDigest,
+    /** The templates this package was made with, the form by the bytes filled: attached with the form as the Claim's copy (owner Q9). */
+    templates: copy,
     package: pkg,
     docx: rendered.docx,
     formPdf: rendered.pdf,

@@ -497,13 +497,22 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId
   };
 }
 
-/** The Actor's effective form template file for a Claim of this Fund, as the form builder fills it; null when none is set. */
-export async function formTemplateOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly template: Uint8Array | null } | null> {
+/**
+ * The templates a Claim's form was made with, kept with the Claim as its copy (owner Q9): the effective templates, the form
+ * named by its form_templates key ("built-in" for the bundled generic form) and the sha256 of the very bytes filled.
+ */
+export type TemplateCopy = Omit<FundTemplates, "formTemplate"> & { readonly form: { readonly key: string; readonly sha256: string } };
+
+/**
+ * The Actor's effective templates for a Claim of this Fund and the form file they name, read together so the form filled and
+ * the key a copy records are one read; template null when none is set.
+ */
+export async function formTemplateOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly templates: FundTemplates; readonly template: Uint8Array | null } | null> {
   const templates = await templatesOf(q, actor, fundId, claimantId);
   if (!templates) return null;
-  if (!templates.formTemplate) return { template: null };
+  if (!templates.formTemplate) return { templates, template: null };
   const [row] = await q.select({ content: formTemplates.content }).from(formTemplates).where(eq(formTemplates.id, templates.formTemplate));
-  return { template: row!.content };
+  return { templates, template: row!.content };
 }
 
 // ---- The Advance, read (expense-tracking "Advance balance", "Home lists and the Advance block") --------------------

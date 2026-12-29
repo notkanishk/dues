@@ -323,6 +323,8 @@ describe("Derivation on read", () => {
   });
 });
 
+/** A form made with no Fund templates (the generic form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
+const noTemplates = { mail: null, fileNamePattern: null, claimNamePattern: null, form: { key: "built-in", sha256: "0".repeat(64) } };
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;
@@ -1316,7 +1318,7 @@ describe("Authorization at the Actor Seam", () => {
     AddBill: { type: "AddBill", claimId: t.claimId, billId: t.readyBillId },
     RemoveBill: { type: "RemoveBill", billId: t.claimedBillId },
     DiscardClaim: { type: "DiscardClaim", claimId: t.claimId },
-    AttachClaimForm: { type: "AttachClaimForm", claimId: t.claimId, linesDigest: "0".repeat(64) },
+    AttachClaimForm: { type: "AttachClaimForm", claimId: t.claimId, linesDigest: "0".repeat(64), templates: noTemplates },
     SubmitClaim: { type: "SubmitClaim", claimId: t.claimId, submittedOn: "2026-11-25" },
     RecallClaim: { type: "RecallClaim", claimId: t.sentClaimId }, // with the named draft beside it, which joins it (C3)
     MarkReimbursed: { type: "MarkReimbursed", claimId: t.sentClaimId, reimbursedOn: "2026-11-30" },
