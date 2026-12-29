@@ -11,6 +11,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Defs, Err, failWords, Fig, Foot, G, initials, key, Mark, useSheet } from "@/app/_home/home";
 import * as HW from "@/app/_home/words";
 import { Also, Say } from "@/app/_shared/also";
+import { MailPlate } from "@/app/_shared/mail-plate";
 import { handOff, takeHandOff, Toast } from "@/app/_shared/toast";
 import { amountText } from "@/app/payments/[ref]/view";
 import { claimTotal, formatRupees, type Money, parseAmount } from "@/src/money/money";
@@ -944,49 +945,6 @@ const Refused = ({ e }: { e: { text: string; href?: string; link?: string } }) =
     )}
   </>
 );
-
-function MailPlate({ mail, copied, onCopy }: { mail: NonNullable<Extract<Made, { ok: true }>["mail"]>; copied: string | null; onCopy(what: string, text: string): void }) {
-  const cp = (what: keyof typeof W.COPY_WHAT, text: string, cls = "") => (
-    <button type="button" className={`tbtn cpy${cls}`} aria-label={W.copyName(W.COPY_WHAT[what])} onClick={() => onCopy(what, text)}>
-      {copied === what ? W.MAIL.copied : what === "body" ? W.MAIL.body : W.MAIL.copy}
-    </button>
-  );
-  const to = mail.to.join(", ");
-  const cc = mail.cc.join(", ");
-  return (
-    <section className="plate" aria-labelledby="mail-h">
-      <div className="ch">
-        <h2 className="ttl" id="mail-h">
-          {W.MAIL.title}
-        </h2>
-        <span className="fine">{W.MAIL.fine}</span>
-      </div>
-      <dl className="mf">
-        <div>
-          <dt>{W.MAIL.to}</dt>
-          <dd className="m">{to}</dd>
-          {cp("to", to)}
-        </div>
-        {cc && (
-          <div>
-            <dt>{W.MAIL.cc}</dt>
-            <dd className="m">{cc}</dd>
-            {cp("cc", cc)}
-          </div>
-        )}
-        <div>
-          <dt>{W.MAIL.subject}</dt>
-          <dd>{mail.subject}</dd>
-          {cp("subject", mail.subject)}
-        </div>
-      </dl>
-      <div className="mb">
-        {cp("body", mail.body, " cb")}
-        <p>{mail.body}</p>
-      </div>
-    </section>
-  );
-}
 
 function Made({ made, total, view }: { made: InHand; total: Money; view: ClaimView }) {
   const noBill = view.rows.filter((r) => r.on && r.noBill).map((r) => r.whatFor ?? r.ref);

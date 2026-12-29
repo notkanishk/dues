@@ -16,6 +16,7 @@ import { BACK_HOME } from "../payments/[ref]/words";
 import { amountText } from "../payments/[ref]/view";
 import type { SettingsResult } from "./act";
 import { act } from "./actions";
+import { FundPreview, NotVariables, sampleMail, unknownIn } from "./preview";
 import { Reminders } from "./reminders";
 import type { FundRow, SettingsView } from "./view";
 import * as W from "./words";
@@ -373,13 +374,14 @@ function useSave(onClose: (lines?: readonly Line[]) => void) {
 }
 type Save = ReturnType<typeof useSave>;
 
-function Shell({ title, sub, onClose, opener, s, go, onSubmit, children }: { title: string; sub?: ReactNode; onClose(): void; opener: HTMLElement; s: Save; go: string; onSubmit(): void; children: ReactNode }) {
+function Shell({ title, sub, onClose, opener, s, go, onSubmit, wide, body, children }: { title: string; sub?: ReactNode; onClose(): void; opener: HTMLElement; s: Save; go: string; onSubmit(): void; wide?: boolean; body?: React.Ref<HTMLFormElement>; children: ReactNode }) {
   const sheet = useSheet(opener, onClose);
   return (
-    <dialog className="sheet" ref={sheet.ref} aria-labelledby="st-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
+    <dialog className={`sheet${wide ? " wide" : ""}`} ref={sheet.ref} aria-labelledby="st-t" onCancel={sheet.onCancel} onClick={sheet.onClick}>
       <i className="pool" />
       <div className="grab" aria-hidden="true" />
       <form
+        ref={body}
         className="sh-body"
         id="st-form"
         noValidate
@@ -414,8 +416,21 @@ function Shell({ title, sub, onClose, opener, s, go, onSubmit, children }: { tit
   );
 }
 
+/** A laptop (1180 and wider): the fund sheet's preview sits beside its fields. */
+function useWide() {
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const mq = matchMedia("(min-width: 1180px)");
+    const read = () => setWide(mq.matches);
+    read();
+    mq.addEventListener("change", read);
+    return () => mq.removeEventListener("change", read);
+  }, []);
+  return wide;
+}
+
 /** A text field with its label and its own error line under it. */
-function Field(p: { id: string; label: string; value: string; onChange(v: string): void; err?: string | null; placeholder?: string; list?: string; first?: boolean; area?: boolean; fine?: string }) {
+function Field(p: { id: string; label: string; value: string; onChange(v: string): void; err?: string | null; placeholder?: string; list?: string; first?: boolean; area?: boolean; fine?: string; note?: ReactNode }) {
   const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     if (p.first) ref.current?.focus({ preventScroll: true });
@@ -429,6 +444,7 @@ function Field(p: { id: string; label: string; value: string; onChange(v: string
       <div className={`fld${p.area ? " ta" : ""}${p.err ? " bad" : ""}`}>{p.area ? <textarea rows={4} {...props} /> : <input list={p.list} {...props} />}</div>
       <div id={`${p.id}-m`}>
         {p.err && <Err text={p.err} />}
+        {p.note}
         {p.fine && <p className="fine fl">{p.fine}</p>}
       </div>
     </>
@@ -570,12 +586,33 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
     </button>
   );
   const fid = fund?.id ?? "";
+  // the preview (SPEC fund preview): only where the sheet shows its mail; beside the fields on a laptop, a pane on a phone
+  const previewed = !!fund && (editor || fund.team);
+  const wide = useWide();
+  const [pane, setPane] = useState("edit");
+  const body = useRef<HTMLFormElement>(null);
+  const anchor = useRef<HTMLElement>(null);
+  const restore = useRef<number | null>(null);
+  // steady: switching panes never moves the chips; stuck at the top, the new pane starts right under them
+  const choose = (next: string) => {
+    const b = body.current!;
+    const at = anchor.current!.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop;
+    if (b.scrollTop > at) restore.current = at;
+    setPane(next);
+  };
+  useLayoutEffect(() => {
+    if (restore.current !== null && body.current) body.current.scrollTop = restore.current;
+    restore.current = null;
+  }, [pane]);
+  const typed = mailOf(f);
+  const unknown = previewed ? unknownIn(typed, sampleMail(fund.namePattern)) : [];
+  const marks = (text: string) => <NotVariables names={unknown.filter((u) => text.includes(`{${u}}`))} />;
   const mail = (
     <>
       <Field id="mt" label={W.MAIL.to} value={f.to} onChange={set("to")} err={s.err("mail")} fine={W.MAIL_FINE} />
       <Field id="mc" label={W.MAIL.cc} value={f.cc} onChange={set("cc")} />
-      <Field id="ms" label={W.MAIL.subject} value={f.subject} onChange={set("subject")} />
-      <Field id="mb" label={W.MAIL.body} value={f.body} onChange={set("body")} area />
+      <Field id="ms" label={W.MAIL.subject} value={f.subject} onChange={set("subject")} note={marks(f.subject)} />
+      <Field id="mb" label={W.MAIL.body} value={f.body} onChange={set("body")} area note={marks(f.body)} />
       <Field id="mh" label={W.MAIL.hint} value={f.hint} onChange={set("hint")} err={s.err("whatForHint")} />
     </>
   );
@@ -587,6 +624,8 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
       s={s}
       go={fund ? W.SAVE : W.ADD}
       onSubmit={submit}
+      wide={previewed}
+      body={body}
       sub={
         fund?.teamUpdated && (
           <div className="tu">
@@ -602,6 +641,13 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
         )
       }
     >
+      <i ref={anchor} className="pva" />
+      {previewed && !wide && (
+        <div className="pvc">
+          <Chips id="pvc-l" name="pane" label={W.PREVIEW.show} options={[{ id: "edit", chip: W.PREVIEW.edit }, { id: "preview", chip: W.PREVIEW.title }]} value={pane} onPick={choose} />
+        </div>
+      )}
+      <div className="pe" hidden={previewed && !wide && pane !== "edit"}>
       {editor && (
         <>
           <Field id="fn" label={W.NAME} value={f.name} onChange={set("name")} err={s.err("name")} first={!fund} />
@@ -647,6 +693,8 @@ function FundSheet({ fund, order, opener, onClose }: { fund?: FundRow; order: re
           </div>
         </>
       )}
+      </div>
+      {previewed && <FundPreview fund={fund} mail={typed} editor={editor} active={wide || pane === "preview"} hidden={!wide && pane !== "preview"} />}
     </Shell>
   );
 }
