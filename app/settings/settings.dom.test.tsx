@@ -21,7 +21,7 @@ vi.mock("./actions", () => ({
   },
 }));
 
-const fund = (f: Partial<FundRow>): FundRow => ({ id: "f-1", name: "Makerspace", notes: "", team: true, archived: false, hidden: false, advance: null, mayEdit: false, first: true, line: "Everyone", mail: null, hint: "", mine: false, teamUpdated: false, ...f });
+const fund = (f: Partial<FundRow>): FundRow => ({ id: "f-1", name: "Makerspace", notes: "", team: true, archived: false, hidden: false, advance: null, mayEdit: false, first: true, line: "Everyone", mail: null, hint: "", mine: false, teamUpdated: false, lastClaim: null, namePattern: "{Month}{n}", ...f });
 const view = (funds: FundRow[]): SettingsView => ({
   name: "Dexter",
   you: { fullName: "Dexter Lab", employeeCode: "DL-1", designation: "Scholar", timeZone: "Asia/Kolkata", time: "4:12\u00a0pm", nudgeAt: "09:00" },

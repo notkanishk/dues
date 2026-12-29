@@ -1,6 +1,8 @@
 "use server";
 
 import { z } from "zod";
+import { formDeps } from "@/app/_shared/form-deps";
+import { previewForm } from "@/src/claim-package/claim-package";
 import { claimants } from "@/src/claimants";
 import { db } from "@/src/db";
 import { notifierFromEnv } from "@/src/notify/notifier";
@@ -43,4 +45,23 @@ export async function unsubscribePush(device: unknown): Promise<boolean> {
   if (!parsed.success || !notifier) return false;
   await notifier.unsubscribe(actor.claimantId, parsed.data);
   return true;
+}
+
+type Answer = Awaited<ReturnType<typeof previewForm>>;
+type Made = Extract<Answer, { ok: true }>;
+/** The Fund sheet's preview answer: the claim for its mail, and page 1 of the form as a PDF and a JPEG (or why not). Kept nowhere. */
+export type Previewed = Exclude<Answer, { ok: true }> | (Omit<Made, "form"> & { readonly form: Exclude<Made["form"], { ok: true }> | (Extract<Made["form"], { ok: true }> & { readonly page: Uint8Array | null }) });
+
+/**
+ * The Fund sheet's preview (SPEC fund preview §2): page 1 of this fund's form from the sample or, with last, from the
+ * person's own newest claim of it; made as "Make the files" makes it, read only, the bytes in the answer.
+ */
+export async function preview(fundId: string, last: boolean): Promise<Previewed> {
+  const actor = await homeActor();
+  if (typeof fundId !== "string") return { ok: false, reason: "not_found" };
+  const deps = formDeps(actor);
+  const r = await previewForm({ ...deps, books: homeBooks() }, actor, fundId, last === true);
+  if (!r.ok) return r;
+  if (!r.form.ok) return { ...r, form: r.form };
+  return { ...r, form: { ...r.form, page: await deps.pageImage(r.form.pdf) } };
 }

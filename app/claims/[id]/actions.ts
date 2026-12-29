@@ -1,13 +1,10 @@
 "use server";
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { homeActor, homeBooks } from "@/app/_home/load";
+import { formDeps } from "@/app/_shared/form-deps";
 import { DEFAULT_TIME_ZONE, todayIn } from "@/src/books/core";
 import { claimants } from "@/src/claimants";
 import type { PackageDeps } from "@/src/claim-package/claim-package";
-import { gotenberg } from "@/src/gotenberg/gotenberg";
-import { pageJpeg } from "@/src/images/jpeg";
 import { shrinker } from "@/src/images/shrinker";
 import { paperlessFromEnv } from "@/src/paperless/http";
 import { lazyTextLayer } from "@/src/reading/page-text";
@@ -41,7 +38,6 @@ export async function details(fields: unknown): Promise<DetailsResult> {
   return saveDetails((a, changes) => claimants().updateProfile(a, changes), actor, fields);
 }
 
-const unavailable = { ok: false, code: "converter_unavailable" } as const;
 /** No Paperless configured: every bill file is unavailable (never a guess). */
 const noPaperless: PackageDeps["paperless"] = { getDocument: async () => ({ status: "unavailable", reason: "network" }), download: async () => ({ status: "unavailable", reason: "network" }) };
 /** The PDF text layer, loaded only when a mail is over the limit (its WASM stays out of every other request). */
@@ -54,23 +50,9 @@ const textLayer: TextLayer = lazyTextLayer;
 export async function make(claimId: string): Promise<Made> {
   const actor = await homeActor();
   if (typeof claimId !== "string") return { ok: false, said: "" };
-  const url = process.env.GOTENBERG_URL;
-  const pdfs = url ? gotenberg({ baseUrl: url }) : null;
+  const { pdfs, unavailable, ...form } = formDeps(actor);
   return makeFiles(
-    {
-      books: homeBooks(),
-      profile: async () => {
-        const p = await claimants().profile(actor);
-        return { fullName: p.fullName, employeeCode: p.employeeCode, designation: p.designation };
-      },
-      paperless: paperlessFromEnv() ?? noPaperless,
-      converter: pdfs ?? { convert: async () => unavailable },
-      shrinker: shrinker(pdfs ?? { jpegsToPdf: async () => unavailable }),
-      textLayer,
-      genericForm: new Uint8Array(readFileSync(join(/* turbopackIgnore: true */ process.cwd(), "src/claims/claim-form.docx"))),
-      // 344 px of paper at twice the pixels: about 100 dpi of an A4 page
-      pageImage: (pdf) => pageJpeg(pdf, 1, 100, 80),
-    },
+    { ...form, books: homeBooks(), paperless: paperlessFromEnv() ?? noPaperless, shrinker: shrinker(pdfs ?? { jpegsToPdf: async () => unavailable }), textLayer },
     actor,
     claimId,
   );

@@ -12,7 +12,7 @@ const must = <T extends { ok: boolean }>(r: T) => {
 
 /** Settings' one read, the page's and its action's: always the person's own (funds they have, their own trips and methods). */
 export async function readSettings({ books, profiles }: Deps, actor: Actor, now = new Date()): Promise<SettingsView> {
-  const [profile, funds, purposes, prompt] = await Promise.all([profiles.profile(actor), books.funds(actor, "prompt"), books.purposes(actor), books.prompt(actor)]);
+  const [profile, funds, purposes, prompt, claims] = await Promise.all([profiles.profile(actor), books.funds(actor, "prompt"), books.purposes(actor), books.prompt(actor), books.claims(actor)]);
   const { ok: _ok, ...offered } = must(prompt);
-  return settingsView({ profile, claimantId: actor.claimantId, funds: must(funds).funds, purposes: must(purposes).purposes, prompt: offered, now });
+  return settingsView({ profile, claimantId: actor.claimantId, funds: must(funds).funds, purposes: must(purposes).purposes, prompt: offered, claims: must(claims).claims, now });
 }
