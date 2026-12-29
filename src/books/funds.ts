@@ -481,6 +481,8 @@ export async function writeFund(tx: Tx, event: FundEvent, at: Date, command: Fun
 export type FundTemplates = Pick<TeamFields, "mail" | "formTemplate" | "fileNamePattern" | "claimNamePattern">;
 /** Whose the mail is: the Claimant's own copy, or the team's; and whether the Actor may edit the Fund (where a fix is made). */
 export type MailFrom = { readonly mine: boolean; readonly mayEdit: boolean };
+/** A person's own copy holds a mail, so their claims use it, not the team's: the one rule (claim page, Settings). */
+export const holdsOwnMail = (copy: { readonly mail?: unknown } | null | undefined): boolean => copy?.mail != null;
 export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId = actor.claimantId): Promise<{ readonly templates: FundTemplates; readonly mailFrom: MailFrom } | null> {
   if (!isUuid(fundId) || !isUuid(claimantId)) return null; // either id malformed: not found, never a database error
   const [row] = await q
@@ -494,7 +496,7 @@ export async function templatesOf(q: Q, actor: Actor, fundId: string, claimantId
     .leftJoin(fundVersions, and(eq(fundVersions.fundId, funds.id), eq(fundVersions.claimantId, claimantId)))
     .where(and(eq(funds.id, fundId), reachable(actor)));
   if (!row) return null;
-  const mine = row.mine?.mail != null;
+  const mine = holdsOwnMail(row.mine);
   return {
     templates: {
       mail: (mine ? row.mine!.mail : row.team.mail) as Mail | null,
