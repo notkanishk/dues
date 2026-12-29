@@ -1,7 +1,7 @@
 // Books' imperative shell (design §1, D2–D6): one transaction per command, around the pure core.
 import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeAliases, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
@@ -1501,7 +1501,9 @@ const ORDER_ON = "blocked_duplicate: order ";
 /** That refusal read once the payment is gone (deleted or closed: no longer holding): never stored, so it never names it. */
 const ORDER_GONE = "order_gone";
 /** The one rule for a payment still holding its order confirmation against a second copy (orderOn): live and not closed. */
-const holdsOrder = and(live, isNull(expenses.closedReason));
+/** A payment that still holds an order confirmation: not deleted, not closed. One rule, for the guard and for Everyone's note. */
+const holdsOrderOf = (t: { deletedAt: AnyPgColumn; closedReason: AnyPgColumn }) => and(isNull(t.deletedAt), isNull(t.closedReason));
+const holdsOrder = holdsOrderOf(expenses);
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
  * again, by the admin's Send again on this note (Everyone) or the same root command on the Dues host (scripts/intake-resend.ts,
@@ -2471,9 +2473,12 @@ export function createBooks({ db, now, enqueue }: Deps) {
     // An admin's Everyone view also lists the documents Intake could not take: they belong to no Claimant yet.
     const everyone = isAdmin(viewer(actor, view));
     // The same file twice whose holding Bill's Expense was deleted: the file is held no longer, and is taken on its next intake.
+    // A second order confirmation's note names its payment only while that payment still holds the file: in the same query.
+    const held = alias(expenses, "held");
+    const orderHolder = db.select({ one: sql`1` }).from(held).where(and(eq(held.reference, sql`substr(${documentProblems.reason}, ${ORDER_ON.length + 1})`), holdsOrderOf(held)));
     const problems = everyone
       ? await db
-          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, differentBy: documentProblems.differentBy, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name })
+          .select({ paperlessId: documentProblems.paperlessId, reason: documentProblems.reason, since: documentProblems.updatedAt, differentBy: documentProblems.differentBy, reference: bills.reference, released: isNotNull(expenses.deletedAt), name: claimantsTable.name, orderHeld: sql<boolean>`exists (${orderHolder})` })
           .from(documentProblems)
           .leftJoin(bills, eq(bills.id, documentProblems.billId))
           .leftJoin(expenses, eq(expenses.id, bills.expenseId))
@@ -2485,12 +2490,9 @@ export function createBooks({ db, now, enqueue }: Deps) {
     // read is refused, so with nothing to read, no item; a periodic `dues-claude-status` check would show it sooner.
     const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
     // bill_id is set only for the same file twice (documentHeldBy), and follows the holding Bill through a withdraw.
-    // A second order confirmation's note names its payment only while that payment still holds the file (holdsOrder).
-    const orderRefs = problems.flatMap((p) => (p.reason.startsWith(ORDER_ON) ? [p.reason.slice(ORDER_ON.length)] : []));
-    const holding = new Set(orderRefs.length ? (await db.select({ reference: expenses.reference }).from(expenses).where(and(inArray(expenses.reference, orderRefs), holdsOrder))).map((r) => r.reference) : []);
     const notTaken = problems
       .filter((p) => !(signedOut && p.reason === SIGNED_OUT))
-      .map((p) => (p.reason.startsWith(ORDER_ON) && !holding.has(p.reason.slice(ORDER_ON.length)) ? { ...p, reason: ORDER_GONE } : p))
+      .map((p) => (p.reason.startsWith(ORDER_ON) && !p.orderHeld ? { ...p, reason: ORDER_GONE } : p))
       .map((p) => ({
         rule: "document_not_taken" as const,
         ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true }, name: p.name }),
