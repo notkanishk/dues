@@ -1,7 +1,7 @@
 // "Make the files" against a real Postgres, with fake Paperless, converter, shrinker and page image (never the real
 // Paperless: read only, and not here). Claim spec 23 Dec part 1, tests 6, 7, 9; brief: own only, plain words per refusal,
 // Dues keeps nothing. Invented shops and amounts; cartoon names.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import PizZip from "pizzip";
@@ -100,7 +100,15 @@ describe("Make the files", () => {
     expect(made.page).toEqual(new Uint8Array([0xff, 0xd8, 0xff]));
     // the claim keeps a copy of the templates the files were made with (4.8f, owner Q9)
     const [kept] = await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, id));
-    expect(kept!.copy).toEqual({ mail: MAIL, formTemplate: null, fileNamePattern: null, claimNamePattern: null });
+    // the fund sets no form file, so the copy names the built-in form by the sha256 of the bytes filled
+    const builtIn = { key: "built-in", sha256: createHash("sha256").update(readFileSync("src/claims/claim-form.docx")).digest("hex") };
+    expect(kept!.copy).toEqual({ mail: MAIL, fileNamePattern: null, claimNamePattern: null, form: builtIn });
+    // a template edit after the files were made (a new form file and a new mail) leaves the copy as it was
+    const gru = await person("Gru", true);
+    const stored = await books.storeFormTemplate(gru, new PizZip(readFileSync("src/claims/claim-form.docx")).file("customXml/edited.xml", randomUUID()).generate({ type: "uint8array" }));
+    if (!stored.ok) throw new Error("expected a stored form");
+    ok(await books.execute(kim, { type: "EditFund", fundId: f, formTemplate: stored.id, mail: { ...MAIL, subject: "Edited {claim_name}" } }));
+    expect((await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, id)))[0]!.copy).toEqual(kept!.copy);
     // made again in the same month: the name stays
     const again = await makeFiles(deps(), kim, id);
     expect(again.ok && again.name).toBe("2026/December1");
@@ -147,6 +155,22 @@ describe("Make the files", () => {
     expect(pre.lines.map(HW.plain)).toEqual(["Claim 2026/December1 moves to Sent, waiting for money.", "Its 2 bills can't change until the money comes or you take the claim back.", "Its name is fixed from now on."]);
     const done = await sendWith(made.linesDigest, pre.fingerprint);
     expect(done.ok && done.state === "done" && done.lines.map(HW.plain)).toEqual(["Claim 2026/December1 is sent, waiting for money.", "Its 2 bills can't change until the money comes or you take the claim back.", "Its name is fixed from now on.", "Nothing for you to do until it comes."]);
+  });
+
+  it("4.8f (owner Q9): sent, recalled and made again, the claim's copy is the new files' templates", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
+    const copy = async () => (await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, id)))[0]!.copy;
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    ok(await books.execute(kim, { type: "SubmitClaim", claimId: id, submittedOn: "2026-12-23", formDigest: made.linesDigest }));
+    expect((await copy())?.mail).toEqual(MAIL);
+    ok(await books.execute(kim, { type: "RecallClaim", claimId: id }));
+    ok(await books.execute(kim, { type: "EditFund", fundId: f, mail: { ...MAIL, subject: "Second try {claim_name}" } }));
+    expect((await copy())?.mail).toEqual(MAIL); // recalled, not yet made again: the copy is still the sent files'
+    expect((await makeFiles(deps(), kim, id)).ok).toBe(true);
+    expect((await copy())?.mail).toEqual({ ...MAIL, subject: "Second try {claim_name}" });
   });
 
   it("a fund with no mail: no mail.txt and no mail", async () => {

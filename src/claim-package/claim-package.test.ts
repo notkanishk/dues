@@ -1,7 +1,7 @@
 // The Claim package build through its one function, on a real Postgres with fake converter, Paperless and shrinker
 // (claims "Claim naming", "Claim form", "Mail attachments fit Gmail's limit"; tasks 4.5, 4.7, 4.8). Fresh Claimants in
 // every test; invented shops, numbers and amounts; cartoon names.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import PizZip from "pizzip";
@@ -178,11 +178,14 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     // The generic file's parts with a body of its own, so the form shows which file was filled.
     const zip = new PizZip(GENERIC);
     zip.file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Duckburg form {fullName} {total}</w:t></w:r></w:p></w:body></w:document>`);
-    const stored = await books.storeFormTemplate(admin(), zip.generate({ type: "uint8array" }));
+    const file = zip.generate({ type: "uint8array" });
+    const stored = await books.storeFormTemplate(admin(), file);
     if (!stored.ok) throw new Error("expected a stored template");
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey, { formTemplate: stored.id }), 10_000, "Solder"));
-    must(await buildClaimPackage(deps(), mickey, claimId));
+    const built = must(await buildClaimPackage(deps(), mickey, claimId));
     expect(documentXml(converted.at(-1)!)).toContain("Duckburg form Johnny Bravo 100.00/-");
+    // the copy names the file filled, by its key and the sha256 of its bytes (4.8f)
+    expect(built.templates.form).toEqual({ key: stored.id, sha256: createHash("sha256").update(file).digest("hex") });
   });
 
   it("the general Claim read keeps its lines as before: no payee, Payback or document, which only the package reads", async () => {

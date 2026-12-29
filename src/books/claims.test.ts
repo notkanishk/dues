@@ -24,8 +24,8 @@ const admin = (): Actor => ({ claimantId: randomUUID(), roles: ["claimant", "adm
 const intake = (actor: Actor): Actor => ({ ...actor, via: "intake" });
 const rupees = (paise: number) => ({ paise, currency: "INR" as const });
 
-/** A form made with no Fund templates (the generic form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
-const noTemplates = { mail: null, formTemplate: null, fileNamePattern: null, claimNamePattern: null };
+/** A form made with no Fund templates (the built-in form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
+const noTemplates = { mail: null, fileNamePattern: null, claimNamePattern: null, form: { key: "built-in", sha256: "0".repeat(64) } };
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;
@@ -908,7 +908,8 @@ describe("Submitting, recall and Reimbursement", () => {
       const read = await books.claimForPackage(mickey, claimId);
       const used = await books.fundTemplates(mickey, MAKERSPACE_ID);
       if (!read.ok || !used.ok) throw new Error("expected the Claim and its templates");
-      return books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: read.claim.linesDigest, templates: used.templates });
+      const { formTemplate: _, ...rest } = used.templates;
+      return books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: read.claim.linesDigest, templates: { ...noTemplates, ...rest } });
     };
     const copy = async () => (await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, claimId)))[0]!.copy;
 

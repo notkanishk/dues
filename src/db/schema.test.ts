@@ -586,7 +586,10 @@ describe("Migration 0056: template_copy", () => {
     const client = await pool.connect();
     try {
       await client.query("begin");
-      await client.query("alter table claims drop column if exists template_copy"); // main's schema
+      // main's schema
+      await client.query("alter table claims drop column if exists template_copy");
+      await client.query("drop trigger if exists form_templates_never_change on form_templates");
+      await client.query("drop function if exists form_templates_never_change()");
       const before = (await client.query("select count(*)::int as n from claims")).rows[0];
       await client.query(migration());
       await client.query(migration());
@@ -596,5 +599,13 @@ describe("Migration 0056: template_copy", () => {
       await client.query("rollback");
       client.release();
     }
+  });
+
+  it("refuses to change or delete a stored form file, so a copy's key always names the bytes it was made with", async () => {
+    const { rows } = await pool.query("insert into form_templates (content) values ($1) returning id", [Buffer.from(`PK fictional form ${randomUUID()}`)]);
+    const id = rows[0].id;
+    await expect(pool.query("update form_templates set content = $2 where id = $1", [id, Buffer.from(`PK another form ${randomUUID()}`)])).rejects.toMatchObject({ message: expect.stringMatching(/form files never change/) });
+    await expect(pool.query("delete from form_templates where id = $1", [id])).rejects.toMatchObject({ message: expect.stringMatching(/form files never change/) });
+    expect((await pool.query("select count(*)::int as n from form_templates where id = $1", [id])).rows[0]).toEqual({ n: 1 });
   });
 });

@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
-import type { FundTemplates } from "./funds";
+import type { TemplateCopy } from "./funds";
 import { gstinValid } from "@/src/reading/validators";
 import { type BillFacts, type CandidateExpense, MATCHING, type OrderFacts, type PaymentFacts, propose, proposeForOrder, sameName } from "./matching";
 
@@ -429,8 +429,8 @@ export type AttachClaimForm = {
   readonly type: "AttachClaimForm";
   readonly claimId: string;
   readonly linesDigest: string;
-  /** The effective templates the form was made with (the build's `templates`), kept with the Claim as its copy (owner Q9). */
-  readonly templates: FundTemplates;
+  /** The templates the form was made with (the build's `templates`), kept with the Claim as its copy (owner Q9). */
+  readonly templates: TemplateCopy;
 };
 /** Back to draft for editing and resending (claims "Recall"); its name is kept. */
 export type RecallClaim = { readonly type: "RecallClaim"; readonly claimId: string };
@@ -690,7 +690,7 @@ export type ClaimEvent = ClaimRef &
   (
     // Every other name in CLAIM_EVENTS carries ClaimRef alone, so the list and the union cannot drift apart.
     | { readonly type: Exclude<(typeof CLAIM_EVENTS)[number], "ClaimFormAttached" | "ClaimSubmitted" | "ClaimReimbursed"> }
-    | { readonly type: "ClaimFormAttached"; readonly linesDigest: string; readonly templates: FundTemplates }
+    | { readonly type: "ClaimFormAttached"; readonly linesDigest: string; readonly templates: TemplateCopy }
     | { readonly type: "ClaimSubmitted"; readonly name: string; readonly submittedOn: string; readonly total: Money }
     | { readonly type: "ClaimReimbursed"; readonly reimbursedOn: string; readonly received: Money }
   );

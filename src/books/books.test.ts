@@ -324,7 +324,7 @@ describe("Derivation on read", () => {
 });
 
 /** A form made with no Fund templates (the generic form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
-const noTemplates = { mail: null, formTemplate: null, fileNamePattern: null, claimNamePattern: null };
+const noTemplates = { mail: null, fileNamePattern: null, claimNamePattern: null, form: { key: "built-in", sha256: "0".repeat(64) } };
 const ok = (result: Result): Extract<Result, { ok: true }> => {
   if (!result.ok) throw new Error(`expected Ok, got ${JSON.stringify(result)}`);
   return result;

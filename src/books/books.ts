@@ -2726,7 +2726,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       return { ok: true as const, id: row!.id };
     },
 
-    /** The effective form template file for a Claim of this Fund, for the form builder (fillForm, renderForm); null when none is set. Whose: as fundTemplates. */
+    /** The effective templates for a Claim of this Fund with the form file they name, read once for the package build; template null when none is set. Whose: as fundTemplates. */
     async formTemplateFile(actor: Actor, fundId: string, forClaimantId = actor.claimantId) {
       if (!mayEnter(actor) || !mayReadVersionOf(actor, forClaimantId)) return forbidden;
       const read = await formTemplateOf(db, actor, fundId, forClaimantId);
