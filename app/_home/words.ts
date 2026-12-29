@@ -334,6 +334,9 @@ export function changeLine(e: ChangeEvent, refs: Refs, tense: Tense, ctx: { name
     case "ExpenseClosed": return line([E(e.expenseId), t(tense, " is closed.", " was closed.")]); // #118
     case "ExpenseClosedAsDuplicate": return line([E(e.expenseId), t(tense, " is closed as the same payment as ", " was closed as the same payment as "), E(e.keptExpenseId), "."]); // #118
     case "OrderRefSaved": return line([E(e.expenseId), t(tense, " gets order number ", " now has order number "), e.orderRef, "."]);
+    // The order confirmation follows its bill (owner Q1, 29 Dec 2026)
+    case "OrderConfirmationMoved": return line([t(tense, "The order confirmation goes with it to ", "The order confirmation went with it to "), E(e.toExpenseId), "."]);
+    case "OrderConfirmationMoveUndone": return line([t(tense, "The order confirmation goes back with it to ", "The order confirmation went back with it to "), E(e.toExpenseId), "."]);
     case "ProofMovedFromDuplicate": return line([t(tense, "Its proof of payment moves to ", "Its proof of payment moved to "), E(e.toExpenseId), "."]);
     case "PaybackLinked": return line([E(e.expenseId), t(tense, ` is closed: ${ctx.name ?? "they"} paid you back.`, ` was closed: ${ctx.name ?? "they"} paid you back.`)]); // #123, from this side
     case "BillMerged": case "BillMergedAsDuplicate": return line(["Your copy of ", B(e.billId), t(tense, " joins the other one.", " joined the other one.")]); // #123

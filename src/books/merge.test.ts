@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { pool, db } from "@/src/db/index";
+import { documents } from "@/src/db/schema";
 import { createBooks, type Result } from "./books";
 import type { Actor, Command, Job } from "./core";
 import { writeBack } from "@/src/reactions/paperless";
@@ -259,9 +261,12 @@ describe("AnswerMerge: paise apart within ±₹1, as one bill that differs from 
 describe("An order confirmation on an invoice-only payment is no payment proof (paysFor)", () => {
   /** The order confirmation for that invoice (amount and shop; no order number), taken by Intake. */
   const confirm = async (p: ReturnType<typeof someone>, expenseId: string, paise: number) => {
-    const r = ok(await books.execute(p.intake, { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "order", amount: rupees(paise), orderedOn: "2026-11-14", shop: "Acme Gadget Works", orderRef: null } }));
+    const paperlessId = nextPaperlessId++;
+    const r = ok(await books.execute(p.intake, { type: "LogDocument", paperlessId, read: { type: "order", amount: rupees(paise), orderedOn: "2026-11-14", shop: "Acme Gadget Works", orderRef: null } }));
     expect(r.events).toContainEqual(expect.objectContaining({ type: "PaymentProofAttached", expenseId }));
+    return paperlessId;
   };
+  const held = async (paperlessId: number) => (await db.select().from(documents).where(eq(documents.paperlessId, paperlessId)))[0];
   /** The payment the Claimant recorded by hand, for the invoice's amount. */
   const recorded = async (p: ReturnType<typeof someone>, paise: number) => {
     const r = ok(await p.execute({ type: "LogExpense", kind: "shop", amount: rupees(paise), paidOn: "2026-11-18", payee: "Acme Gadget Works" } as Command));
@@ -288,7 +293,9 @@ describe("An order confirmation on an invoice-only payment is no payment proof (
     it(`${how}: the invoice-only payment leaves as it does with no confirmation, no ghost`, async () => {
       const without = await chain(false, how);
       const withIt = await chain(true, how);
-      expect(withIt).toEqual(without);
+      // the same, but that a Move's removed payment gives its order confirmation to the bill's new one (owner Q1); a close keeps it
+      expect({ ...withIt, types: withIt.types.filter((t) => t !== "OrderConfirmationMoved") }).toEqual(without);
+      expect(withIt.types.includes("OrderConfirmationMoved")).toBe(how === "move");
       expect(withIt.types).not.toContain("PaymentLeftWithoutBill");
       expect(withIt.onReal).toBe(true);
     });
@@ -303,6 +310,27 @@ describe("An order confirmation on an invoice-only payment is no payment proof (
     ok(await mickey.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" }));
     expect(await books.expense(mickey.owner, a)).toMatchObject({ ok: false });
     expect(await books.expense(mickey.owner, b)).toMatchObject({ ok: false });
+  });
+
+  it("the order confirmation goes with its bill to the payment, and the delete's Undo brings both back (owner Q1)", async () => {
+    const p = someone();
+    const a = await p.invoice(90000);
+    const doc = await confirm(p, a, 90000);
+    const real = await recorded(p, 90000);
+    ok(await p.execute({ type: "MoveBill", billId: (await p.read(a)).bills[0]!.id, toExpenseId: real }));
+    expect(await held(doc)).toMatchObject({ expenseId: real, movedFrom: a, orderConfirmation: true });
+    const undone = ok(await p.execute({ type: "UndoDeleteExpense", expenseId: a }));
+    expect(undone.events).toContainEqual({ type: "OrderConfirmationMoveUndone", paperlessId: doc, fromExpenseId: real, toExpenseId: a });
+    expect(await held(doc)).toMatchObject({ expenseId: a, movedFrom: null, orderConfirmation: true });
+  });
+
+  it("AnswerMerge: the invoice's order confirmation goes with its bill to the payment (owner Q1)", async () => {
+    const mickey = someone();
+    const [a] = [await mickey.invoice(90000), await mickey.invoice(60000, "2026-11-16")];
+    const doc = await confirm(mickey, a, 90000);
+    const paid = await mickey.pay(150000);
+    ok(await mickey.execute({ type: "AnswerMerge", expenseId: paid, answer: "merge" }));
+    expect(await held(doc)).toMatchObject({ expenseId: paid, movedFrom: a });
   });
 
   it("invoice, order confirmation, then the payment screenshot: ONE payment", async () => {
