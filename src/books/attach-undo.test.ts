@@ -558,6 +558,31 @@ describe("Add a bill on an entry (AddBillToEntry, 2.8a/2.8b)", () => {
     expect(taken.events[0]).toEqual({ type: "BillRemovedFromClaim", billId: read.billId, expenseId: read.expenseId, sameFile: true });
     expect(await billRow(read.billId)).toMatchObject({ kind: "invoice", billNo: no, claimId: null });
   });
+
+  // The guard still refuses the Claimant's own copy (core "duplicate && !another"): another person's never does (Q10).
+  it("on a Draft Claim, an invoice whose number and amount the Claimant's own Claim line or own Ledger line holds is refused; the entry stays as it was", async () => {
+    const mickey = await named("Mickey");
+    const no = `SI-${randomInt(10 ** 6)}`;
+    const first = await entry(mickey);
+    const claimId = await draft(mickey, [first.billId]);
+    ok(await invoice(mickey, paperlessId(), 60000, { expenseId: first.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no }));
+    const read = await entry(mickey);
+    ok(await books.execute(mickey, { type: "AddBill", claimId, billId: read.billId }));
+    const id = paperlessId();
+    expect(await invoice(mickey, id, 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: no })).toEqual({ ok: false, reason: "blocked_duplicate", blocker: "on_claim" });
+    expect(await billRow(read.billId)).toMatchObject({ billNo: null, paperlessId: null, claimId });
+    expect(await documentRow(id)).toBeUndefined();
+
+    const old = `SI-${randomInt(10 ** 6)}`;
+    await db.insert(ledgerLines).values({ claimantId: mickey.claimantId, claimName: "2026/October1", billNo: old, amountPaise: 60000, source: "import" });
+    expect(await invoice(mickey, paperlessId(), 60000, { expenseId: read.expenseId, vendor: "Gizmo Parts Bazaar", billNo: old })).toEqual({
+      ok: false,
+      reason: "blocked_duplicate",
+      blocker: "ledger",
+      differentFor: { billNo: old, paise: 60000, lines: [expect.any(String)] }, // the admin's say-so offer (P5a)
+    });
+    expect(await billRow(read.billId)).toMatchObject({ billNo: null, claimId });
+  });
 });
 
 describe("Same file (duplicate-guard \"Block rules\"; document-intake \"Same file twice\")", () => {
