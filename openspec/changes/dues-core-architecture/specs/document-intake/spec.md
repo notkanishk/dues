@@ -84,7 +84,7 @@ The system SHALL log an Expense immediately, open and not draft, for each paymen
 - **THEN** that Payment method is recorded on the Expense
 
 #### Scenario: Order confirmation shared
-- **WHEN** an order confirmation arrives and exactly one open payment of the Claimant's matches it: its Payment within ±₹1, paid within ±10 days, and the shop or a learned alias; or its order number
+- **WHEN** an order confirmation arrives and exactly one open payment of the Claimant's matches it, a payment logged from its invoice included: its order number first; else its Payment within ±₹1, paid within ±10 days, and the shop or a learned alias
 - **THEN** it attaches to that payment as Payment proof and is not treated as a Bill
 - **AND** it fills the order number only when none is set, and a kind Intake guessed becomes Online order
 
@@ -92,7 +92,15 @@ The system SHALL log an Expense immediately, open and not draft, for each paymen
 - **WHEN** an order confirmation matches no payment, or the payment that fits already has another order number
 - **THEN** nothing is logged, the document stays in paperless's Inbox, and an admin is told no payment matches it
 - **AND** (owner Q4, open: whether it should log a new online payment instead)
-- **AND** an Expense logged from an invoice with no payment yet is no payment: its later screenshot completes it, one payment
+
+#### Scenario: Order confirmation after its invoice
+- **WHEN** an invoice was logged as a payment, then its order confirmation arrives, then its payment screenshot
+- **THEN** the confirmation is Payment proof of that payment, yet no proof that it was paid: the screenshot still finds the same payment
+- **AND** there is ONE payment holding both proofs
+
+#### Scenario: The same order confirmation twice
+- **WHEN** the same order confirmation file arrives again under another Paperless number
+- **THEN** it is not added again, and the admin's note says "This order confirmation is already on E-12. Nothing for you to do."
 
 #### Scenario: Order confirmation two payments fit
 - **WHEN** two payments fit an order confirmation equally

@@ -21,7 +21,7 @@ export type PromptRead = Omit<Ok<ReturnType<Books["prompt"]>>, "ok">;
 
 /** The only commands Home sends (the server action checks every one again). */
 export type HomeCommand = AnswerPaybackLink | AnswerSamePayment | ConfirmMatch | MoveAttach | MoveBill | OfferPaybackLink | WithdrawPaybackOffer | CorrectExpense | AcknowledgeNotice | UndoAttach | UndoPaybackLink | UndoKeepWhich | LogExpense | LogNoBillEntry;
-/** The six commands that undo (facts 4). Home offers Undo through these, it reaches three of them, and through OfferPaybackLink, a withdrawn offer's Undo. */
+/** The six commands that undo (facts 4). Home offers Undo through three of them, and where another exact reverse exists: OfferPaybackLink (a withdrawn offer's Undo) and WithdrawPaybackOffer (an offer's, Q4 29 Dec). */
 export const UNDO_COMMANDS = ["UndoClaimRefundShortfall", "UndoCloseOrder", "UndoPaybackLink", "UndoKeepWhich", "UndoDeleteExpense", "UndoAttach"] as const;
 
 /** quiet: a secondary action, a text button (Withdraw). */

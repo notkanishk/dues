@@ -412,7 +412,7 @@ export async function payAct(books: Books, actor: Actor, ctx: PayCtx, ref: strin
   if (billGoes) extra.push(W.PARTS.billGoes(billGoes, false));
   const ran = await previewThenExecute(books, actor, [command], fingerprint, key, extra, null, word);
   if (ran.state === "refused") return command.type === "CloseExpense" && ran.field === "bills" ? closeRefused(books, actor, command) : said(command, ref, ran, e, command.type === "UndoMarkAsPayback" && ran.detail === "offered" ? await after.name("waiting") : command.type === "UndoMarkAsPayback" ? await after.name() : null);
-  if (ran.state === "preview") return { ok: true, ...ran };
+  if (ran.state === "preview") return { ok: true, state: "preview", lines: ran.lines, fingerprint: ran.fingerprint };
   return done(command, ran.events, ran.past, after, null);
 }
 

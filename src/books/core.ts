@@ -86,18 +86,20 @@ export const standsFor = (aliases: Aliases | undefined, payee: string | null) =>
   return shop ? [shop] : [];
 };
 /**
- * The one way an alias is learned (SPEC-people §3), from an answer to a Check only (Confirm, or a Move the Check offered,
- * whichever command carries it): the payment's payee, when it is not the Bill's shop, stands for that shop. A later answer
- * naming another shop for the same payee (a gateway for many shops, or a wrong alias) makes it none, never again. Never a
- * Payback's: its payee is a person, its bill from any shop.
+ * The one way an alias is learned or cleared (SPEC-people §3), from an answer to a Check only (Confirm, or a Move the Check
+ * offered, whichever command carries it). Learned only when the owner said it always holds (always: "Always", Q1 Q3 29 Dec):
+ * the payment's payee, when it is not the Bill's shop and stands for none yet, stands for that shop. Any answer naming another
+ * shop for a payee that stands for one (a gateway for many shops, or a wrong alias) makes it none, never again, and says which
+ * (was, instead). Never a Payback's: its payee is a person, its bill from any shop.
  */
-function aliasLearned(slice: Slice, expense: ExpenseState, bill: { readonly vendor?: string | null }): Event[] {
+function aliasLearned(slice: Slice, expense: ExpenseState, bill: { readonly vendor?: string | null }, always = false): Event[] {
   const payee = expense.payee?.trim();
   const shop = bill.vendor?.trim();
   if (!payee || !shop || expense.payback || sameName(payee, shop)) return [];
   const known = slice.aliases?.[payeeKey(payee)];
   if (known === "" || (known !== undefined && sameName(known, shop))) return [];
-  return [{ type: "PayeeAliasLearned", expenseId: expense.id, payee, shop: known === undefined ? shop : "" }];
+  if (known !== undefined) return [{ type: "PayeeAliasLearned", expenseId: expense.id, payee, shop: "", was: known, instead: shop }];
+  return always ? [{ type: "PayeeAliasLearned", expenseId: expense.id, payee, shop }] : [];
 }
 /** The Persons going by this name (payeeKey). */
 const named = (people: People | undefined, name: string) => (people?.persons ?? []).filter((p) => payeeKey(p.name) === payeeKey(name));
@@ -315,7 +317,8 @@ export type UndoCloseOrder = { readonly type: "UndoCloseOrder" } & ({ readonly b
  * "Move to another payment" (W2.9): a Fulfilled Bill belongs to another of the Claimant's Expenses. While either Expense
  * still expects goods, its expected Bill takes the difference (moving it back undoes an auto-attach's split).
  */
-export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string };
+/** always: on a Check's answer, the owner said the payee is always the bill's shop (Always), so Dues learns it (aliasLearned). */
+export type MoveBill = { readonly type: "MoveBill"; readonly billId: string; readonly toExpenseId: string; readonly always?: boolean };
 /** "Detach" (W2.9): a Fulfilled Bill becomes its own invoice-only Expense, as an unmatched Invoice would (W4). */
 export type DetachBill = { readonly type: "DetachBill"; readonly billId: string };
 /**
@@ -325,7 +328,7 @@ export type DetachBill = { readonly type: "DetachBill"; readonly billId: string 
  */
 export type RaiseCheck = { readonly type: "RaiseCheck"; readonly billId: string; readonly couldAlsoBe: readonly string[] };
 /** The Claimant confirms the Bill belongs where it is: its Check is cleared. A move to an Expense the Check names clears it too (MoveBill). */
-export type ConfirmMatch = { readonly type: "ConfirmMatch"; readonly billId: string };
+export type ConfirmMatch = { readonly type: "ConfirmMatch"; readonly billId: string; readonly always?: boolean };
 /**
  * A paperless document Intake read (document-intake; design §5, D5): the fact, never the match. Books decides under the
  * Claimant's lock what it means (Matching's propose): a Payment proof of an Expense, a Bill attached to one (with a Check
@@ -853,7 +856,8 @@ export type Event =
   /** The payment's Claimant's answer for its payee (payee: as the payment names it), remembered by payeeKey. */
   | { readonly type: "PayeeKindSet"; readonly expenseId: string; readonly payee: string; readonly kind: PayeeKind }
   /** The payment's Claimant's payee (as the payment names it) stands for this shop from now on; shop "": for none, ever (SPEC-people §3). */
-  | { readonly type: "PayeeAliasLearned"; readonly expenseId: string; readonly payee: string; readonly shop: string }
+  /** shop "": made none, never again; was: the shop it stood for, instead: the one this answer named (words only). */
+  | { readonly type: "PayeeAliasLearned"; readonly expenseId: string; readonly payee: string; readonly shop: string; readonly was?: string; readonly instead?: string }
   | {
       readonly type: "BillCorrected";
       readonly billId: string;
@@ -1415,6 +1419,8 @@ export type Slice = {
    * UndoDeleteExpense: a live Bill of its Claimant now holding the file one of its Bills holds.
    */
   readonly sameFile?: string;
+  /** For LogDocument of an order confirmation: the Reference of the Actor's payment already holding a file with its checksum. */
+  readonly orderOn?: string;
   /** For LogDocument of a bill with a checksum: other Claimants' live Bills holding that file on a Draft Claim (sameFileOff). */
   readonly firstCopies?: readonly string[];
   /** For DeleteExpense: the documents Intake parked as the same file as one of its Bills (document_problems.bill_id). */
@@ -1684,6 +1690,8 @@ function logDocument(slice: Slice, command: LogDocument, actor: Actor, now: Date
  */
 function orderConfirmation(slice: Slice, command: LogDocument, read: OrderFacts): Decision {
   if (read.amount !== null && !isPayment(read.amount)) return rejectField("amount");
+  // The same file under another Paperless number (Q2, 29 Dec) is not added again; the refusal names the payment holding it.
+  if (slice.orderOn) return { ok: false, reason: "blocked_duplicate", field: `order ${slice.orderOn}` };
   const orderRef = read.orderRef?.trim() || null;
   const fits = proposeForOrder({ ...read, orderRef }, slice.candidates ?? []);
   // Two or more that fit: not a guess, an open choice a Check would ask, so refused as one (blocked_check: order).
@@ -3007,7 +3015,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // Fund with an open Check").
       const answered: Event[] = bill.couldAlsoBe?.includes(target.id) ? [{ type: "CheckCleared", billId: bill.id, expenseId: expense.id, by: "moved" }] : [];
       // A move the Check offered teaches the payee it lands on (SPEC-people §3); any other move does not.
-      const learned = answered.length ? aliasLearned(slice, target, bill) : [];
+      const learned = answered.length ? aliasLearned(slice, target, bill, command.type === "MoveBill" && command.always === true) : [];
       return ok([...restored, ...off, ...out, ...answered, moved, ...into, ...onto, ...emptied, ...learned]);
     }
     case "RaiseCheck": {
@@ -3032,7 +3040,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
       if (!openCheck(found.bill)) return reject("invalid_transition");
-      return ok([{ type: "CheckCleared", billId: found.bill.id, expenseId: found.expense.id, by: "confirmed" }, ...aliasLearned(slice, found.expense, found.bill)]);
+      return ok([{ type: "CheckCleared", billId: found.bill.id, expenseId: found.expense.id, by: "confirmed" }, ...aliasLearned(slice, found.expense, found.bill, command.always === true)]);
     }
     case "MarkRefundReceived": {
       // Not refused on a closed Expense: closing may leave a Refund still expected (FUNCTIONAL §3.1).

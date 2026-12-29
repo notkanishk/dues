@@ -25,11 +25,11 @@ What a Claimant said a payee is: a shop, an online order, a service, or someone 
 _Avoid_: Payee type, category
 
 **Alias**:
-A Claimant's own note that a payee stands for one shop, such as a payment gateway's name for the shop paid through it. Learned only from an answer to a Check (Confirm, or a move the Check offered), and only when the payee is not that shop; said as "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools." A later answer naming another shop for the same payee leaves it with no Alias, for good. Matching then counts the payee as the shop's name, never as a reason to pick one of two payments that fit.
+A Claimant's own note that a payee stands for one shop, such as a payment gateway's name for the shop paid through it. Learned only when the Claimant answers a Check and, asked "Is GatewayPay Merchant 78 always Sample Tools?", chooses Always ("Only this time" learns nothing); said as "From now on, Dues knows GatewayPay Merchant 78 is Sample Tools." A later answer naming another shop for the same payee leaves it with no Alias, for good, and says so: "Dues no longer takes GatewayPay Merchant 78 as Sample Tools: this one was Duckburg Components." Matching then counts the payee as the shop's name, never as a reason to pick one of two payments that fit, and a payment that fits only through it never takes a bill alone while any other payment could.
 _Avoid_: Mapping, nickname
 
 **Order confirmation**:
-A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (amount within ₹1, within 10 days, the shop or its Alias; or its order number), filling the order number if none is set; never a Bill, and never an Expense logged from an invoice with no payment yet. One that matches no payment, or two, is not added.
+A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (its order number; else amount within ₹1, within 10 days, the shop or its Alias), a payment logged from its invoice included, filling the order number if none is set; never a Bill, and never proof that the payment was made, so that payment's screenshot still finds it. One that matches no payment, or two, is not added; the same file again under another Paperless number is not added twice.
 _Avoid_: Order receipt, invoice
 
 **Owner**:

@@ -298,13 +298,42 @@ describe("Intake: order confirmations (3.8b)", () => {
     expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: e!.id }]);
   });
 
-  it("only a real payment: an invoice that came first is no match, so invoice, confirmation, then screenshot is one payment (fix round 1, P1)", async () => {
-    const { actor, username } = await claimant();
+  // Invoice-first (Q7, 29 Dec): a payment logged from its invoice takes its order confirmation, and a payment screenshot
+  // after it still finds that same payment (#123's P1): the confirmation is no payment proof.
+  const proofsOf = (expenseId: string) => db.select({ paperlessId: documents.paperlessId }).from(documents).where(eq(documents.expenseId, expenseId)).orderBy(documents.paperlessId);
+  const invoiceFirst = async (username: string, actor: Actor) => {
     await handle(arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Electronics", bill_number: `SE-${Date.now()}`, bill_date: "5 Dec 2026", grand_total: "2,500.00" }), { type: "Invoice" }));
     const [invoiceOnly] = await expensesOf(actor);
-    expect(await handle(arrives(username, ...order({ grand_total: "₹2,500.00" }, "SE-909090")))).toEqual({ kind: "rejected", reason: "not_found", field: "order" });
-    expect(await handle(arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "₹2,500.00", bill_number: `${Date.now()}`.slice(-12).padStart(12, "6"), bill_date: "6 Dec 2026" })))).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: invoiceOnly!.id }] });
-    expect(await expensesOf(actor)).toHaveLength(1);
+    const confirmation = arrives(username, ...order({ grand_total: "₹2,500.00" }, "SE-909090"));
+    expect(await handle(confirmation)).toMatchObject({ kind: "logged", events: expect.arrayContaining([expect.objectContaining({ type: "PaymentProofAttached", expenseId: invoiceOnly!.id })]) });
+    return { invoiceOnly: invoiceOnly!, confirmation };
+  };
+  it("invoice then its order confirmation: one payment, the confirmation its proof and its order number filled", async () => {
+    const { actor, username } = await claimant();
+    const { invoiceOnly, confirmation } = await invoiceFirst(username, actor);
+    expect(await expensesOf(actor)).toMatchObject([{ id: invoiceOnly.id, orderRef: "SE-909090" }]);
+    expect(await proofsOf(invoiceOnly.id)).toEqual([{ paperlessId: confirmation }]);
+  });
+  it("invoice, order confirmation, then payment screenshot: ONE payment holding both proofs", async () => {
+    const { actor, username } = await claimant();
+    const { invoiceOnly, confirmation } = await invoiceFirst(username, actor);
+    const shot = arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "₹2,500.00", bill_number: `${Date.now()}`.slice(-12).padStart(12, "6"), bill_date: "6 Dec 2026" }));
+    expect(await handle(shot)).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: invoiceOnly.id }] });
+    expect(await expensesOf(actor)).toMatchObject([{ id: invoiceOnly.id, paidOn: "2026-12-06" }]);
+    expect(await proofsOf(invoiceOnly.id)).toEqual([{ paperlessId: confirmation }, { paperlessId: shot }]);
+  });
+
+  it("the same confirmation file under a second Paperless number is not added again: the admin note names the payment (Q2, 29 Dec)", async () => {
+    const { actor, username } = await claimant();
+    const e = await screenshot(username, actor);
+    const first = arrives(username, ...order({ grand_total: "₹2,500.00" }, "SE-121212"));
+    expect(await handle(first)).toMatchObject({ kind: "logged" });
+    const [answer, text] = order({ grand_total: "₹2,500.00" }, "SE-121212");
+    const again = arrives(username, answer, { ...text, checksum: docs.get(first)!.checksum });
+    expect(await handle(again)).toMatchObject({ kind: "rejected" });
+    expect(await proofsOf(e.id)).toHaveLength(2); // its screenshot and the first confirmation, never the second
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, again))).toEqual([]);
+    expect(await notTaken(again)).toMatchObject([{ text: `This order confirmation is already on ${e.reference}. Nothing for you to do.`, resend: false }]);
   });
 
   it("another order number already set is no match, and no match logs no payment: noted for an admin, in words", async () => {
