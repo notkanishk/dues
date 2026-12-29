@@ -195,7 +195,7 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const claimId = await draft(mickey, await billed(mickey, await fund(mickey), 10_000, "Solder"));
     const read = await books.claim(mickey, claimId);
     if (!read.ok) throw new Error("expected the Claim");
-    expect(Object.keys(read.claim.lines[0]!).sort()).toEqual(["amount", "billId", "expenseId", "kind", "purposeId", "reference", "remark", "whatFor"]);
+    expect(Object.keys(read.claim.lines[0]!).sort()).toEqual(["amount", "billId", "expenseId", "fileName", "kind", "purposeId", "reference", "remark", "whatFor"]);
   });
 
   it("returns a digest of the lines it read: the same on a rebuild, another once a line changes", async () => {
@@ -244,6 +244,21 @@ describe("Claim package build (tasks 4.5–4.8)", () => {
     const own = await billed(mickey, fundId, 10_000, "Solder");
     const built = must(await buildClaimPackage(deps(), mickey, await draft(mickey, paidBack, own)));
     expect(built.package.groups.flatMap((g) => g.lines.map((l) => l.file))).toEqual(["Servo Dexter Invoice", "Solder Invoice"]);
+  });
+
+  it("a name stored with NameBillFile reaches the build, made safe and listed in renamed; two stored that clash refuse naming both lines (4.8i/4.8j)", async () => {
+    now = new Date("2026-11-20T10:00:00.000Z");
+    const mickey = claimant();
+    const fundId = await fund(mickey);
+    const [flux, kit, other] = [await billed(mickey, fundId, 18_050, "Solder"), await billed(mickey, fundId, 9_000, "Rivets"), await billed(mickey, fundId, 7_000, "Wire")];
+    const claimId = await draft(mickey, flux, kit, other);
+    ok(await books.execute(mickey, { type: "NameBillFile", billId: flux, name: "Solder: flux" }));
+    const built = must(await buildClaimPackage(deps(), mickey, claimId));
+    expect(built.package.renamed).toEqual([{ billId: flux, typed: "Solder: flux", used: "Solder flux" }]);
+    expect(built.zip && Object.keys(new PizZip(built.zip).files)).toContain("Solder flux.pdf");
+    ok(await books.execute(mickey, { type: "NameBillFile", billId: kit, name: "Club Kit" }));
+    ok(await books.execute(mickey, { type: "NameBillFile", billId: other, name: "club kit" }));
+    expect(await buildClaimPackage(deps(), mickey, claimId)).toMatchObject({ ok: false, code: "file_name_clash", lines: [kit, other] });
   });
 
   it("an admin building Mickey's Claim gets Mickey's version of the Fund: his mail and his form file, not the admin's", async () => {

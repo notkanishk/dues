@@ -1492,3 +1492,67 @@ describe("Money answers, 15 Dec 2026", () => {
     expect([await expenseOf(mickey, a.expenseId), await expenseOf(mickey, c.expenseId)]).toMatchObject([{ openAmount: rupees(0) }, { openAmount: rupees(0) }]);
   });
 });
+
+// Tasks 4.8i/4.8j (SPEC file names 29 Dec §7): NameBillFile keeps the name a Claimant gives a Bill's file, as typed.
+describe("NameBillFile", () => {
+  const name = (billId: string, to: string | null): Command => ({ type: "NameBillFile", billId, name: to });
+  const stored = async (billId: string) => (await db.select({ fileName: bills.fileName }).from(bills).where(eq(bills.id, billId)))[0]!.fileName;
+  /** A bill number of its own: one used before, by an earlier run's Claimant, would make it a duplicate. */
+  const no = () => `GPB-${randomUUID().slice(0, 8)}`;
+
+  it("on a draft: stores the name as typed, BillFileNamed audited on the bill; the same name again changes nothing; null is the usual name again", async () => {
+    const mickey = claimant();
+    const a = await invoice(mickey, 18000, no());
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    const key = randomUUID();
+    expect(ok(await books.execute(mickey, name(a.billId, "Solder: flux"), { idempotencyKey: key })).events).toEqual([
+      { type: "BillFileNamed", billId: a.billId, expenseId: a.expenseId, claimId, from: null, to: "Solder: flux" },
+    ]);
+    expect(await stored(a.billId)).toBe("Solder: flux");
+    expect(await commandRows(mickey, "NameBillFile")).toMatchObject([{ event: "BillFileNamed", entity: "bill", entityId: a.billId, ownerId: mickey.claimantId }]);
+    // A lost answer retried with its key saves once.
+    expect(ok(await books.execute(mickey, name(a.billId, "Solder: flux"), { idempotencyKey: key })).events).toHaveLength(1);
+    expect(ok(await books.execute(mickey, name(a.billId, "Solder: flux"))).events).toEqual([]);
+    expect(await commandRows(mickey, "NameBillFile")).toHaveLength(1);
+    expect(ok(await books.execute(mickey, name(a.billId, null))).events).toMatchObject([{ type: "BillFileNamed", from: "Solder: flux", to: null }]);
+    expect(await stored(a.billId)).toBeNull();
+  });
+
+  it("is refused, writing nothing: a sent Claim's bill and a bill on no Claim (invalid_transition), a No bill, a blank or over-500 name (validation fileName), another person's bill (not_found)", async () => {
+    const mickey = claimant();
+    const sent = await invoice(mickey, 18000, no());
+    await sentClaim(mickey, sent.billId);
+    await refusedLeavesNoTrace(mickey, name(sent.billId, "Club Kit"), { ok: false, reason: "invalid_transition" });
+    const loose = await invoice(mickey, 9000, no());
+    await refusedLeavesNoTrace(mickey, name(loose.billId, "Club Kit"), { ok: false, reason: "invalid_transition" });
+    const cash = await entry(mickey, 4000);
+    const draft = await invoice(mickey, 7000, no());
+    claimIdOf(await books.execute(mickey, create(cash.billId, draft.billId)));
+    await refusedLeavesNoTrace(mickey, name(cash.billId, "Auto"), { ok: false, reason: "invalid_transition" });
+    for (const bad of ["", "   ", "a".repeat(501)]) await refusedLeavesNoTrace(mickey, name(draft.billId, bad), { ok: false, reason: "validation", field: "fileName" });
+    await refusedLeavesNoTrace(claimant(), name(draft.billId, "Club Kit"), { ok: false, reason: "not_found" });
+    expect(await stored(draft.billId)).toBeNull();
+    // An admin may name it, as any bill rule allows.
+    expect(ok(await books.execute(admin(), name(draft.billId, "Club Kit"))).events).toHaveLength(1);
+  });
+
+  it("the read carries each line's name, and a rename makes the lines' digest new: files made before are refused stale_form", async () => {
+    const mickey = claimant();
+    const a = await invoice(mickey, 18000, no());
+    const claimId = claimIdOf(await books.execute(mickey, create(a.billId)));
+    await named(claimId);
+    const read = async () => {
+      const r = await books.claimForPackage(mickey, claimId);
+      if (!r.ok) throw new Error("expected the Claim");
+      return r.claim;
+    };
+    const before = await read();
+    expect(before.lines.map((l) => l.fileName)).toEqual([null]);
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId, linesDigest: before.linesDigest, templates: noTemplates }));
+    ok(await books.execute(mickey, name(a.billId, "Club Kit")));
+    const after = await read();
+    expect(after.lines.map((l) => l.fileName)).toEqual(["Club Kit"]);
+    expect(after.linesDigest).not.toBe(before.linesDigest);
+    await refusedLeavesNoTrace(mickey, { type: "SubmitClaim", claimId, submittedOn: "2026-11-25", formDigest: before.linesDigest }, { ok: false, reason: "stale_form" });
+  });
+});

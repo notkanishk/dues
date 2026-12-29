@@ -234,7 +234,6 @@ export const readings = pgTable(
 export const billReferenceSeq = pgSequence("bill_reference_seq");
 
 // Status (expected, ready, claimed, reimbursed, cancelled) is derived from these facts (design D3).
-// Claim membership, review and file name arrive with Claims and Bill review.
 /** Postgres's SQLSTATE for an exclusion constraint refusing a row, as bills_on_claim_number does (migration 0046 last defined it). */
 export const EXCLUSION_VIOLATION = "23P01";
 
@@ -329,6 +328,9 @@ export const bills = pgTable(
     // picked (passed_over_off_draft: and this one was taken off its Draft Claim); picked, this one was; pick_ended, the
     // copy picked instead is gone. Null: none.
     pickNotice: text("pick_notice", { enum: PICK_NOTICES }),
+    // The name its Claimant gave its file on the claim page (NameBillFile), exactly as typed; the build makes it safe
+    // (fileNames). Null: the usual name from the Fund's pattern. Kept with the Bill when it leaves or moves its Claim.
+    fileName: text("file_name"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -345,6 +347,7 @@ export const bills = pgTable(
     check("bills_confirmed_fields", sql`${t.confirmedFields} <@ array[${sql.raw(BILL_FIELDS.map((f) => `'${f}'`).join(", "))}]::text[]`),
     check("bills_share", sql`${t.sharePaise} is null or ${t.sharePaise} > 0`),
     check("bills_pick_notice", sql`${t.pickNotice} in (${sql.raw(PICK_NOTICES.map((n) => `'${n}'`).join(", "))})`),
+    check("bills_file_name", sql`${t.fileName} is null or (btrim(${t.fileName}) <> '' and char_length(${t.fileName}) <= 500)`),
     check("bills_could_also_be", sql`cardinality(${t.couldAlsoBe}) > 0`), // a Check names at least one; none open is null
     unique("bills_id_expense_id_unique").on(t.id, t.expenseId), // target of write_offs' (bill_id, expense_id) key
     unique("bills_from_refund_id_unique").on(t.fromRefundId),

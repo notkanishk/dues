@@ -578,6 +578,14 @@ export type SetBillShare = { readonly type: "SetBillShare"; readonly billId: str
  * claimed, its Claimant told by a Notice. Picking again moves the pick. Refused while another copy is on a sent Claim.
  */
 export type PickWhoClaims = { readonly type: "PickWhoClaims"; readonly billId: string };
+/**
+ * The name a Bill's file gets in its Claim's package (claims "File names from the Fund's pattern", "Edited name kept"; tasks
+ * 4.8i/4.8j): stored exactly as typed, made safe only when the files are made (fileNames); null, the usual name again. Only
+ * while the Bill is on a draft Claim, never a No bill (it has no file). No clash check here: fileNames is the one rule.
+ */
+export type NameBillFile = { readonly type: "NameBillFile"; readonly billId: string; readonly name: string | null };
+/** The longest file name a Bill keeps (bills_file_name); the build cuts it to fit a file system. */
+export const FILE_NAME_MAX = 500;
 /** A pick's Notice on a Bill (bills.pick_notice; books.notices says each). */
 export const PICK_NOTICES = ["passed_over", "passed_over_off_draft", "picked", "pick_ended"] as const;
 export type PickNotice = (typeof PICK_NOTICES)[number];
@@ -691,6 +699,7 @@ export type Command =
   | ReadNewerFile
   | SetBillShare
   | PickWhoClaims
+  | NameBillFile
   | LogDocument;
 /** A corrected field's value before and after, for the audit log. */
 export type Change<T> = { readonly from: T; readonly to: T };
@@ -1033,6 +1042,8 @@ export type Event =
   | { readonly type: "AutoAttached"; readonly billId: string; readonly expenseId: string; readonly paperlessId: number; readonly attach: AutoAttach }
   /** notice "pick": a pick's Notice on the Bill (BillState.pickNotice); different: the "added as a different bill" Notice. */
   | { readonly type: "NoticeAcknowledged"; readonly billId: string; readonly expenseId: string; readonly paperlessId?: number; readonly different?: true; readonly notice?: "pick"; readonly pair?: string }
+  /** A Bill's file named (NameBillFile), from and to as typed; null: the usual name. */
+  | { readonly type: "BillFileNamed"; readonly billId: string; readonly expenseId: string; readonly claimId: string; readonly from: string | null; readonly to: string | null }
   /** "I paid only part of this bill": its Claimant's share, from was; null, all of it (SetBillShare). */
   | { readonly type: "BillShareSet"; readonly billId: string; readonly expenseId: string; readonly share: Money | null; readonly was: Money | null }
   /**
@@ -1229,6 +1240,8 @@ export type BillState = {
   claim: ClaimStatus | null;
   /** The Claim it is on; absent or null when on none. */
   claimId?: string | null;
+  /** The name its Claimant gave its file, as typed (NameBillFile); absent or null: the usual name. */
+  fileName?: string | null;
   /**
    * An open Check (bill-matching "Anything else raises a Check"): the other Expenses it could also be, in Matching's order.
    * It keeps the Bill off every Claim until confirmed or moved to one of them. Absent or null: no open Check.
@@ -3700,6 +3713,18 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!found.bill.autoAttach?.notice) return reject("invalid_transition");
       return ok([{ type: "NoticeAcknowledged", billId: found.bill.id, expenseId: found.expense.id }]);
     }
+    case "NameBillFile": {
+      const expense = Object.values(slice.expenses).find((e) => e.bills.some((b) => b.id === command.billId));
+      const bill = expense?.bills.find((b) => b.id === command.billId);
+      if (!expense || !bill) return reject("not_found");
+      // The files exist only for a draft: a sent Claim's names went with it (Take back makes it a draft again).
+      if (bill.claim !== "draft" || !bill.claimId || bill.kind === "no_bill") return reject("invalid_transition");
+      const to = command.name;
+      if (to !== null && (typeof to !== "string" || !to.trim() || to.length > FILE_NAME_MAX)) return rejectField("fileName");
+      const from = bill.fileName ?? null;
+      if (to === from) return ok([]); // the same name again: nothing changes
+      return ok([{ type: "BillFileNamed", billId: bill.id, expenseId: expense.id, claimId: bill.claimId, from, to }]);
+    }
     case "SetBillShare": {
       const found = findBill(slice, command.billId);
       if (!found.ok) return found;
@@ -3974,8 +3999,8 @@ export function claimView(slice: Slice, claimId: string) {
 
 /**
  * SHA-256 of a Claim's lines as its form and files carry them (design §6; claims "Claim form"): each line's amount and
- * remark, the Bill's and Payment's fields the form and file names read (the Purpose by its name), and the Bill's file (its
- * Paperless id and checksum), in claimView's order. The one rule for "this form is these
+ * remark, the Bill's and Payment's fields the form and file names read (the Purpose by its name), the Bill's file (its
+ * Paperless id and checksum) and the name its Claimant gave it (NameBillFile), in claimView's order. The one rule for "this form is these
  * lines": the package build returns it (claimForPackage), AttachClaimForm stores it, SubmitClaim compares it (stale_form).
  * Null when the Claim is not in the slice.
  */
@@ -3988,7 +4013,7 @@ export function linesDigest(slice: Slice, claimId: string) {
     // The bill's file is its document and that document's version (a newer file keeps the Paperless id); the Purpose by the
     // name the form prints.
     const file = [b.paperlessId, b.checksum ?? null];
-    return [billId, amount.paise, remark, b.kind, b.description ?? null, b.billNo, b.billDate, b.vendor ?? null, e.whatFor ?? null, e.purposeName ?? null, e.paidOn, e.vendor ?? null, e.payee ?? null, e.payback === true, file];
+    return [billId, amount.paise, remark, b.kind, b.description ?? null, b.billNo, b.billDate, b.vendor ?? null, e.whatFor ?? null, e.purposeName ?? null, e.paidOn, e.vendor ?? null, e.payee ?? null, e.payback === true, file, b.fileName ?? null];
   });
   return createHash("sha256").update(JSON.stringify(lines)).digest("hex");
 }
@@ -4839,6 +4864,8 @@ export function apply(slice: Slice, event: Event): Slice {
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
     case "BillShareSet":
       return updateBill(slice, event.expenseId, event.billId, { share: event.share });
+    case "BillFileNamed":
+      return updateBill(slice, event.expenseId, event.billId, { fileName: event.to });
     case "PickedToClaim":
       return updateBill(slice, event.expenseId, event.billId, { pickedInstead: null, pickNotice: "picked" });
     case "BillPassedOver":

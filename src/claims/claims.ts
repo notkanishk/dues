@@ -211,7 +211,8 @@ export type TemplateInvalid = { readonly ok: false; readonly code: "template_inv
 /** design §6 `missing_profile_field`: a profile field the form prints is blank; the Claimant fills it in. */
 export type MissingProfileField = { readonly ok: false; readonly code: "missing_profile_field"; readonly fields: readonly (keyof ClaimantProfile)[] };
 /** design §6 `file_name_clash`: two names edited at the filing review are one file name (case and Unicode form ignored); the Claimant fixes one there. */
-export type FileNameClash = { readonly ok: false; readonly code: "file_name_clash"; readonly lines: readonly string[] };
+/** groups (fileNames): each name the clashing lines share; a group of one met the form's name or mail.txt. */
+export type FileNameClash = { readonly ok: false; readonly code: "file_name_clash"; readonly lines: readonly string[]; readonly groups?: readonly { readonly name: string; readonly lines: readonly string[] }[] };
 /** An edited file name as typed and as used, when making it safe changed it. */
 export type Renamed = { readonly billId: string; readonly typed: string; readonly used: string };
 /** One line's file in the package: a No bill has none. */
@@ -255,7 +256,8 @@ function fillName(pattern: string, values: Readonly<Record<string, string>>): st
 const MAX_CHARS = 120;
 const MAX_BYTES = 200; // under the 255-byte name limit of ext4 and APFS, with room for a number and an extension
 /** Within both caps: 120 characters and 200 UTF-8 bytes (a Devanagari letter is 3 bytes). */
-const fits = (name: string) => Array.from(name).length <= MAX_CHARS && Buffer.byteLength(name) <= MAX_BYTES;
+const UTF8 = new TextEncoder(); // not Buffer: the claim page runs these rules too
+const fits = (name: string) => Array.from(name).length <= MAX_CHARS && UTF8.encode(name).length <= MAX_BYTES;
 /** The longest start of the name that fits, cut between characters (never inside one). */
 const cut = (name: string, tail = "") => {
   const chars = Array.from(name);
@@ -318,8 +320,11 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string, form: st
     withFile.filter((s) => s.edited),
     (s) => key(s.name),
   );
-  const clashing = withFile.filter((s) => s.edited && (edited.get(key(s.name))!.length > 1 || RESERVED.has(key(s.name)))).map((s) => s.line.billId);
-  if (clashing.length) return { ok: false, code: "file_name_clash", lines: clashing };
+  const clashes = withFile.filter((s) => s.edited && (edited.get(key(s.name))!.length > 1 || RESERVED.has(key(s.name))));
+  if (clashes.length) {
+    const groups = [...Map.groupBy(clashes, (s) => key(s.name)).values()].map((same) => ({ name: same[0]!.name, lines: same.map((s) => s.line.billId) }));
+    return { ok: false, code: "file_name_clash", lines: clashes.map((s) => s.line.billId), groups };
+  }
   const generated = withFile.filter((s) => !s.edited);
   const shared = new Set([...Map.groupBy(generated, (s) => key(s.name))].filter(([, same]) => same.length > 1).map(([k]) => k));
   const needsNumber = (name: string) => shared.has(key(name)) || edited.has(key(name)) || RESERVED.has(key(name));
@@ -346,6 +351,9 @@ export function fileNames(lines: readonly ClaimLine[], pattern: string, form: st
   return { ok: true, names, renamed };
 }
 
+/** The Claim's file names (fileNames) under its name and the Fund's pattern (null: the default): the build's, and the claim page's. */
+export const claimFileNames = (claimName: string, lines: readonly ClaimLine[], pattern: string | null) => fileNames(lines, pattern ?? DEFAULT_FILE_NAME, formName(claimName));
+
 /**
  * The package's data, built from a Claim, the Claimant's effective templates and profile (design §6 `build`, without the
  * PDF): the profile for the form; the lines grouped by Purpose for the form and the mail breakdown, each with its file
@@ -366,7 +374,7 @@ export function build(
   const blank = blankProfileFields(profile);
   if (blank.length) return { ok: false, code: "missing_profile_field", fields: blank };
   const form = formName(claim.claimName);
-  const files = fileNames(claim.lines, pattern, form);
+  const files = claimFileNames(claim.claimName, claim.lines, pattern);
   if (!files.ok) return files;
 
   // The lines of no Purpose together and first, with no heading; then each Purpose in the order first met (spec claims "File one Claim per Fund", Claim form).

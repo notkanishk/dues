@@ -228,6 +228,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         fromRefundId: b.fromRefundId,
         claim: claimStatus as ClaimStatus | null, // the claims_status check keeps it one of these
         claimId: b.claimId,
+        fileName: b.fileName,
         couldAlsoBe: b.couldAlsoBe,
         leftOnClaim: b.leftOnClaim as CloseReason | null, // the bills_left_on_claim check keeps it one of these
         paidBackInto: b.paidBackInto,
@@ -451,6 +452,8 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
       const [doc] = await tx.select({ billId: documents.billId }).from(documents).where(eq(documents.paperlessId, command.paperlessId));
       return [0, doc?.billId ? await expenseOf(tx, bills, doc.billId) : []];
     }
+    case "NameBillFile":
+      return [0, await expenseOf(tx, bills, command.billId)];
     case "SetBillShare": // the other holders' shares are Slice.peers, their Claimants locked (ownersOf)
       return [0, await expenseOf(tx, bills, command.billId)];
     case "PickWhoClaims": {
@@ -1394,6 +1397,7 @@ function entityOf(event: Event): [Entity, string] {
       return ["bill", event.billId];
     case "PaybackOffered":
     case "PaybackOfferCleared":
+    case "BillFileNamed":
     case "BillShareSet":
     case "PickedToClaim":
     case "BillPassedOver":
@@ -2084,6 +2088,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "BillShareSet":
       await tx.update(bills).set({ sharePaise: event.share?.paise ?? null }).where(eq(bills.id, event.billId));
       return;
+    case "BillFileNamed":
+      await tx.update(bills).set({ fileName: event.to }).where(eq(bills.id, event.billId));
+      return;
     case "PickedToClaim":
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "picked" }).where(eq(bills.id, event.billId));
       return;
@@ -2418,7 +2425,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       lines: view.lines.map((line) => {
         const { state: expense, bills: expenseBills, row: paid } = loaded.find((e) => e.state.id === line.expenseId)!;
         const bill = expenseBills.find((b) => b.id === line.billId)!;
-        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId }, expense, bill, expenseReference: paid.reference };
+        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId, fileName: bill.fileName ?? null }, expense, bill, expenseReference: paid.reference };
       }),
     };
   };

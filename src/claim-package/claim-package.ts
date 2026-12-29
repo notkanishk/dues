@@ -93,15 +93,15 @@ export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | 
 }
 
 /** The name Make the files gives a Claim now: NameClaim's ClaimNamed, else the name it keeps (null: none). Reads only. */
-async function nameNow(books: PackageDeps["books"], actor: Actor, claim: Pick<ClaimRead, "id" | "name">) {
+export async function nameNow(books: PackageDeps["books"], actor: Actor, claim: Pick<ClaimRead, "id" | "name">) {
   const naming = await books.preview(actor, { type: "NameClaim", claimId: claim.id });
   if (!naming.ok) return naming;
   const event = naming.events[0];
   return { ok: true as const, name: event?.type === "ClaimNamed" ? event.name : (claim.name ?? null) };
 }
 
-/** The form's lines of a Claim as claimForPackage reads it: what a build is made from. */
-function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
+/** The form's lines of a Claim as claimForPackage reads it: what a build is made from (the claim page's names too). */
+export function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
   return claim.lines.map((l): ClaimLine => {
     // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
     if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
@@ -120,7 +120,7 @@ function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<
       vendor: l.vendor,
       // {person}: the colleague a Payback paid (FUNCTIONAL §2 Person); no Orderer is stored yet.
       person: l.payback ? l.payee : null,
-      fileName: null, // ponytail: no edited name is stored yet (bills.file_name waits on the filing review, tasks 4.8j)
+      fileName: l.fileName,
     };
   });
 }
