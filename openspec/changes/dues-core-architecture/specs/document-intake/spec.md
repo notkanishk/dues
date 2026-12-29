@@ -97,10 +97,16 @@ The system SHALL log an Expense immediately, open and not draft, for each paymen
 - **WHEN** an invoice was logged as a payment, then its order confirmation arrives, then its payment screenshot
 - **THEN** the confirmation is Payment proof of that payment, yet no proof that it was paid: the screenshot still finds the same payment
 - **AND** there is ONE payment holding both proofs
+- **AND** the confirmation says it is one itself (its proof is an order confirmation), never by how it was read
+
+#### Scenario: Its bill moves to the real payment
+- **WHEN** an invoice was logged as a payment and its order confirmation taken, then its bill moves to the payment the Claimant recorded (a Check's move, the payment page's Move, Close, or a merge)
+- **THEN** the payment made from the invoice goes, as it would with no confirmation: its money is never counted twice
 
 #### Scenario: The same order confirmation twice
 - **WHEN** the same order confirmation file arrives again under another Paperless number
 - **THEN** it is not added again, and the admin's note says "This order confirmation is already on E-12. Nothing for you to do."
+- **AND** once E-12 is deleted or closed, the note names no payment and offers Send again, which adds it to the payment it fits
 
 #### Scenario: Order confirmation two payments fit
 - **WHEN** two payments fit an order confirmation equally

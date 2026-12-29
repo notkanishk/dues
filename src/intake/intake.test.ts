@@ -336,6 +336,28 @@ describe("Intake: order confirmations (3.8b)", () => {
     expect(await notTaken(again)).toMatchObject([{ text: `This order confirmation is already on ${e.reference}. Nothing for you to do.`, resend: false }]);
   });
 
+  // Fix round 1 (#126, P2): a duplicate refused for a payment that is gone since is not stuck: its note names no gone
+  // payment and offers Send again, which takes it to the payment it now fits.
+  for (const gone of ["deleted", "closed"] as const) {
+    it(`a duplicate confirmation refused for a payment ${gone} since: Send again takes it to the right payment`, async () => {
+      const { actor, username } = await claimant();
+      const e = await screenshot(username, actor);
+      const first = arrives(username, ...order({ grand_total: "₹2,500.00" }, null));
+      expect(await handle(first)).toMatchObject({ kind: "logged" });
+      const [answer, text] = order({ grand_total: "₹2,500.00" }, null);
+      const again = arrives(username, answer, { ...text, checksum: docs.get(first)!.checksum });
+      expect(await handle(again)).toMatchObject({ kind: "rejected" });
+      ok(await books.execute(actor, gone === "deleted" ? { type: "DeleteExpense", expenseId: e.id } : { type: "CloseExpense", expenseId: e.id, reason: "written_off", refunds: {} }));
+      const [note] = await notTaken(again);
+      expect(note).toMatchObject({ resend: true });
+      expect(note!.text).not.toContain(e.reference);
+      const right = await books.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(250000), paidOn: "2026-12-09", payee: "Sample Electronics" });
+      if (!right.ok) throw new Error("setup");
+      const rightId = (right.events[0] as { expenseId: string }).expenseId;
+      expect(await handle(again)).toMatchObject({ kind: "logged", events: expect.arrayContaining([expect.objectContaining({ type: "PaymentProofAttached", expenseId: rightId })]) });
+    });
+  }
+
   it("another order number already set is no match, and no match logs no payment: noted for an admin, in words", async () => {
     const { actor, username } = await claimant();
     ok(await books.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(250000), paidOn: "2026-12-09", payee: "Sample Electronics", orderRef: "SE-111111" }));

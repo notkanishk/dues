@@ -536,6 +536,7 @@ describe("A Check's answer asks whether the payee is always the shop", () => {
     const done = await act(books, mickey, confirm, p.fingerprint, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
     expect(done.lines.map(W.plain)).toContain(`Dues no longer takes ${payee} as Sample Tools: this one was Courage Hardware.`);
+    expect(done.lines.map(W.plain).at(-1)).toBe("Nothing for you to do."); // fix round 1, 5: a result clearing a name ends with a next step
   });
 });
 

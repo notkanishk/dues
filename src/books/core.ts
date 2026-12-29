@@ -786,6 +786,8 @@ export type Event =
       };
       /** The added Payment part it is the screenshot of (goFor); absent: the first part. It then fills nothing. */
       readonly partId?: string;
+      /** An order confirmation (orderConfirmation), held but no payment proof itself (paysFor). */
+      readonly order?: true;
     }
   /**
    * Payment parts (owner P1). paid: the Payment's total before and after, worked out once in decide: the writer stores
@@ -1253,6 +1255,13 @@ export type ClaimStatus = "draft" | "submitted" | "reimbursed";
 export type PartFacts = { readonly amount: Money; readonly paidOn: string; readonly paymentMethodId: string | null };
 /** An added Payment part (payment_parts): its facts, and the payment it was (AddPart from a payment). */
 export type PartState = PartFacts & { readonly id: string; readonly fromExpenseId: string | null };
+/** A document held as an Expense's Payment proof; order: an order confirmation, which proves no payment (paysFor). */
+export type Proof = { readonly paperlessId: number; readonly movedFrom: string | null; readonly partId?: string; readonly checksum?: string; readonly order?: true };
+/**
+ * The one rule for "is this proof a payment proof" (#126 fix round 1): every document held as one is, but an order
+ * confirmation (invoice-first, Q7): it says what was ordered, not that it was paid. Books' candidates and core alike ask it.
+ */
+export const paysFor = (proof: { readonly order?: boolean | null }) => !proof.order;
 /**
  * A part as partsOf gives it: id null and amount, day or method possibly blank for the first, and its screenshots.
  * screenshot: the first of them Dues can show (its file's checksum is known; one from before 0036 has none), else null.
@@ -1265,7 +1274,7 @@ export type PaymentPart = { readonly id: string | null; readonly amount: Money |
 export function partsOf(expense: ExpenseState): PaymentPart[] {
   const added = [...(expense.parts ?? [])].sort((a, b) => (a.paidOn < b.paidOn ? -1 : a.paidOn > b.paidOn ? 1 : a.id < b.id ? -1 : 1));
   const shots = (id: string | null) => {
-    const own = (expense.proofs ?? []).filter((p) => (p.partId ?? null) === id);
+    const own = (expense.proofs ?? []).filter((p) => (p.partId ?? null) === id && paysFor(p));
     return { proofs: own.map((p) => p.paperlessId), screenshot: own.find((p) => p.checksum)?.paperlessId ?? null };
   };
   const first = expense.amount && minus(expense.amount, sum([zero, ...added.map((p) => p.amount)]));
@@ -1336,7 +1345,7 @@ export type ExpenseState = {
   vendor?: string | null;
   orderRef?: string | null;
   /** Its Payment proofs (documents with no Bill), each with the Expense "Same payment" moved it from and its added part (absent: the first); absent: none. */
-  proofs?: readonly { readonly paperlessId: number; readonly movedFrom: string | null; readonly partId?: string; readonly checksum?: string }[];
+  proofs?: readonly Proof[];
   /** Its added Payment parts (payment_parts), in no order; read them through partsOf. Absent: none. */
   parts?: readonly PartState[];
   /** Deleted as a Payment part of that Expense (ExpenseDeleted.partOf); absent: not. */
@@ -1698,7 +1707,7 @@ function orderConfirmation(slice: Slice, command: LogDocument, read: OrderFacts)
   if (fits.length > 1) return { ok: false, reason: "blocked_check", field: "order" };
   const expense = fits[0] ? slice.expenses[fits[0]] : undefined;
   if (!expense) return { ok: false, reason: "not_found", field: "order" };
-  const proof: Event = { type: "PaymentProofAttached", expenseId: expense.id, paperlessId: command.paperlessId, upiRef: null, couldntRead: command.couldntRead ?? null, changes: {} };
+  const proof: Event = { type: "PaymentProofAttached", expenseId: expense.id, paperlessId: command.paperlessId, upiRef: null, couldntRead: command.couldntRead ?? null, changes: {}, order: true };
   const saved: Event[] = orderRef && !expense.orderRef ? [{ type: "OrderRefSaved", expenseId: expense.id, orderRef }] : [];
   const guessed = expense.source === "document" && expense.kind !== "online" && !(expense.payee && own(slice.people?.kinds ?? {}, payeeKey(expense.payee)));
   const online = guessed ? asKind(slice, expense, "online", slice.newIds[0]!) : undefined;
@@ -1934,7 +1943,7 @@ function leftBehind(expense: ExpenseState, bill: BillState, out: readonly Event[
   // An own line the moved lines used up comes back once they go (ownLinesDerived), so the Payment still has its line.
   const rest = expense.bills.some((b) => b.id !== bill.id && (!b.cancelled || (b.usedUp && ownNoBill(b) && !b.home)));
   if (rest || out.length || !expense.amount || expense.refunds.length || expense.writtenOff.paise || expense.payback || expense.paidBackBy) return [];
-  const madeFromBill = expense.source === "document" && !expense.proofs?.length && expense.amount.paise === bill.amount!.paise;
+  const madeFromBill = expense.source === "document" && !expense.proofs?.some(paysFor) && expense.amount.paise === bill.amount!.paise;
   return madeFromBill
     ? [{ type: "ExpenseDeleted", expenseId: expense.id, billMovedTo: toExpenseId, byMoveOf: bill.id }]
     : [{ type: "PaymentLeftWithoutBill", expenseId: expense.id, amount: expense.amount }];
@@ -3016,7 +3025,8 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const answered: Event[] = bill.couldAlsoBe?.includes(target.id) ? [{ type: "CheckCleared", billId: bill.id, expenseId: expense.id, by: "moved" }] : [];
       // A move the Check offered teaches the payee it lands on (SPEC-people §3); any other move does not.
       const learned = answered.length ? aliasLearned(slice, target, bill, command.type === "MoveBill" && command.always === true) : [];
-      return ok([...restored, ...off, ...out, ...answered, moved, ...into, ...onto, ...emptied, ...learned]);
+      // What it taught (learned) before what it left behind (emptied): the payment left with no bill ends with its next step (#126 fix round 1, 5).
+      return ok([...restored, ...off, ...out, ...answered, moved, ...into, ...onto, ...learned, ...emptied]);
     }
     case "RaiseCheck": {
       // Only Intake raises a Check, as it attaches the Bill (owner C2); a Claimant, an admin or a token is forbidden, first.
@@ -4726,7 +4736,7 @@ export function apply(slice: Slice, event: Event): Slice {
     case "PaymentProofAttached": {
       const expense = slice.expenses[event.expenseId]!;
       const { upiRef: _, ...changes } = event.changes;
-      const proofs = [...(expense.proofs ?? []), { paperlessId: event.paperlessId, movedFrom: null, ...(event.partId && { partId: event.partId }) }];
+      const proofs = [...(expense.proofs ?? []), { paperlessId: event.paperlessId, movedFrom: null, ...(event.partId && { partId: event.partId }), ...(event.order && { order: event.order }) }];
       return { ...slice, expenses: { ...slice.expenses, [expense.id]: { ...expense, ...after(changes), proofs } } };
     }
     case "PartAdded": {
@@ -4765,7 +4775,8 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ProofMoveFromDuplicateUndone": {
       const from = slice.expenses[event.fromExpenseId]!;
       const to = slice.expenses[event.toExpenseId]!;
-      const proof = { paperlessId: event.paperlessId, movedFrom: event.type === "ProofMovedFromDuplicate" ? event.fromExpenseId : null };
+      const order = from.proofs?.find((p) => p.paperlessId === event.paperlessId)?.order;
+      const proof = { paperlessId: event.paperlessId, movedFrom: event.type === "ProofMovedFromDuplicate" ? event.fromExpenseId : null, ...(order && { order }) };
       return {
         ...slice,
         expenses: {

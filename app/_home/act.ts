@@ -155,7 +155,7 @@ export async function undoKeepWhich(books: Pick<Books, "preview">, actor: Actor,
 export const fingerprintOf = (lines: readonly W.Line[], commands: readonly AnyCommand[]) => createHash("sha256").update(JSON.stringify([lines, commands])).digest("base64url");
 
 export type Ran =
-  | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string; readonly events: Events }
+  | { readonly state: "preview"; readonly lines: W.Line[]; readonly fingerprint: string }
   | { readonly state: "done"; readonly events: Events; readonly refs: W.Refs; readonly past: W.Line[] }
   | { readonly state: "refused"; readonly reason: string; readonly field?: string; readonly detail?: string; readonly billIds?: readonly string[]; readonly keepOther?: true };
 
@@ -171,7 +171,7 @@ export async function previewThenExecute(books: Books, actor: Actor, commands: r
   const before = await refsFor(books, actor, p.each.flatMap((r) => r.events));
   const also = [...word(commands, p.each, before, "now", name), ...extra];
   const now = fingerprintOf(also, commands);
-  if (fingerprint !== now) return { state: "preview", lines: also, fingerprint: now, events: p.each.flatMap((r) => r.events) };
+  if (fingerprint !== now) return { state: "preview", lines: also, fingerprint: now };
   const r = await books.executeAll(actor, commands, key ? { idempotencyKey: key } : {});
   if (!r.ok) return { state: "refused", ...refusedOf(r) };
   const events = r.each.flatMap((x) => x.events);
@@ -272,9 +272,11 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
   // A Check's answer that would teach Dues the payee is the bill's shop asks first (Q1, Q3, 29 Dec): "Always" and "Only this
   // time" are the command with always true or false, each previewed (preview = result); the answer itself runs neither.
   if ((command.type === "ConfirmMatch" || command.type === "MoveBill") && command.always === undefined) {
-    const yes = await previewThenExecute(books, actor, [{ ...command, always: true }], undefined, undefined, extra, name);
-    const learns = yes.state === "preview" ? yes.events.find((e) => e.type === "PayeeAliasLearned" && e.shop) : undefined;
-    if (yes.state === "preview" && learns?.type === "PayeeAliasLearned") {
+    // Whether Always would learn, from the engine's own preview: its events stay on the server (no raw events in Ran).
+    const would = await books.preview(actor, { ...command, always: true });
+    const learns = would.ok ? would.events.find((e) => e.type === "PayeeAliasLearned" && e.shop) : undefined;
+    const yes = learns ? await previewThenExecute(books, actor, [{ ...command, always: true }], undefined, undefined, extra, name) : undefined;
+    if (yes?.state === "preview" && learns?.type === "PayeeAliasLearned") {
       const once = await previewThenExecute(books, actor, [{ ...command, always: false }], undefined, undefined, extra, name);
       if (once.state === "preview") return { ok: true, state: "preview", lines: once.lines, fingerprint: once.fingerprint, ask: { question: W.ALWAYS.ask(learns.payee, learns.shop), always: yes.fingerprint, once: once.fingerprint } };
     }

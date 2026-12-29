@@ -1937,3 +1937,60 @@ describe("one payment for several bills on the page", () => {
     expect((await read(courage, ref))?.merge?.answers).toHaveLength(2);
   }, 30_000);
 });
+
+// Fix round 1 (#126, P2 4 and 5): a learned shop name cleared on this page is said in its preview and its result, in Home's
+// words (changeLine, the one helper), and the result ends with a next step.
+describe("A learned shop name cleared from the payment page is never silent", () => {
+  const cleared = (payee: string, tense: "is" | "was") => `Dues no longer takes ${payee} as Sample Tools: this one ${tense} Courage Hardware.`;
+
+  it("Move: a Check's bill moved to the payment whose payee stood for another shop", async () => {
+    const mickey = await person("Mickey");
+    const payee = `GatewayPay Merchant ${randomUUID().slice(0, 6)}`;
+    const amount = { paise: 61_000 + Math.floor(Math.random() * 1000), currency: "INR" as const };
+    const pay = async (to: string, paidOn: string) => {
+      const e = ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount, paidOn, payee: to, whatFor: "Solder" })).events[0];
+      if (e?.type !== "ExpenseLogged") throw new Error("expected a payment");
+      return e.expenseId;
+    };
+    const bill = async (shop: string) => {
+      const read = { type: "bill" as const, total: amount, billDate: "2026-12-15", vendor: shop, platform: null, orderRef: null, expenseId: null };
+      const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: 700_000_000 + Math.floor(Math.random() * 10 ** 8), read, billKind: "invoice", billNo: `SI-${randomUUID().slice(0, 6)}` }));
+      const raised = r.events.find((e) => e.type === "CheckRaised");
+      if (raised?.type !== "CheckRaised") throw new Error("expected a Check");
+      return raised.billId;
+    };
+    // learned with Always: the payee is Sample Tools
+    await pay(payee, "2026-12-15");
+    await pay("Duckburg Components", "2026-12-10");
+    ok(await books.execute(mickey, { type: "ConfirmMatch", billId: await bill("Sample Tools"), always: true }));
+    // a Courage Hardware bill lands with a Check on the Duckburg payment; the payee's is the other that fits
+    const to = await pay(payee, "2026-12-10");
+    await pay("Duckburg Components", "2026-12-15");
+    const billId = await bill("Courage Hardware");
+    const [{ from }] = (await db.select({ from: bills.expenseId }).from(bills).where(eq(bills.id, billId))) as [{ from: string }];
+    const held = await books.expense(mickey, from);
+    const fromRef = held.ok ? held.expense.reference : "";
+    const command = { type: "MoveBill", billId, toExpenseId: to };
+    const p = await act(mickey, fromRef, command, undefined, randomUUID());
+    if (!p.ok || p.state !== "preview") throw new Error(`expected a preview, got ${JSON.stringify(p)}`);
+    expect(p.lines.map(W.plain)).toContain(cleared(payee, "is"));
+    const done = await act(mickey, fromRef, command, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
+    expect(done.lines.map(W.plain)).toContain(cleared(payee, "was"));
+    expect(done.lines.map(W.plain).at(-1), JSON.stringify(done.lines.map(W.plain))).not.toBe(cleared(payee, "was")); // a next step after it
+  });
+
+  // Close, Undo of Delete and a merge reach a clear only through a move the engine makes (core MoveBill): each says it.
+  const refs: W.Refs = { bill: () => "B-12", expense: () => "E-31", purpose: () => null };
+  const clear = { type: "PayeeAliasLearned", expenseId: "e-2", payee: "GatewayPay Merchant 80", shop: "", was: "Sample Tools", instead: "Courage Hardware" } as const;
+  for (const command of [
+    { type: "CloseExpense", expenseId: "e-1", reason: "duplicate", refunds: {} },
+    { type: "UndoDeleteExpense", expenseId: "e-1" },
+    { type: "AnswerMerge", expenseId: "e-1", answer: "merge" },
+  ] as const)
+    it(`${command.type}: the clear is said before and after`, () => {
+      const mine = { id: "e-1", bills: [] };
+      expect(pageLines(command, [clear], refs, "now", mine).map(W.plain)).toEqual([cleared("GatewayPay Merchant 80", "is")]);
+      expect(pageLines(command, [clear], refs, "past", mine).map(W.plain)).toEqual([cleared("GatewayPay Merchant 80", "was")]);
+    });
+});

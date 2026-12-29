@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeAliases, payeeKinds, paymentMethods, persons, purposes, readings, refunds, writeOffs, live } from "@/src/db/schema";
+import { auditLog, bills, claimants as claimantsTable, EXCLUSION_VIOLATION, claims, documentProblems, documents, readerSignedOut, expenses, paymentParts, formTemplates, funds as fundsTable, idempotencyKeys, ledgerLines, nameKey, payeeAliases, payeeKinds, paymentMethods, persons, purposes, refunds, writeOffs, live } from "@/src/db/schema";
 import { claimLabel } from "@/src/claims/claims";
 import { PAPERLESS_RETRY } from "@/src/intake/intake";
 import { MAX_BYTES } from "@/src/reading/page-text";
@@ -49,6 +49,7 @@ import {
   locked,
   type ExpenseState,
   partsOf,
+  paysFor,
   type ExpenseStatus,
   fileBlock,
   type Job,
@@ -281,7 +282,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
       ...(row.source === "document" && { source: "document" as const }),
       vendor: row.vendor,
       orderRef: row.orderRef,
-      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom, ...(d.partId && { partId: d.partId }), ...(d.checksum && { checksum: d.checksum }) })),
+      proofs: (proofsOf.get(row.id) ?? []).map((d) => ({ paperlessId: d.paperlessId, movedFrom: d.movedFrom, ...(d.partId && { partId: d.partId }), ...(d.checksum && { checksum: d.checksum }), ...(d.orderConfirmation && { order: true as const }) })),
       ...(partsOfRow.has(row.id) && {
         parts: partsOfRow.get(row.id)!.map((p) => ({ id: p.id, amount: money(p.amountPaise, p.currency)!, paidOn: p.paidOn, paymentMethodId: p.paymentMethodId, fromExpenseId: p.fromExpenseId })),
       }),
@@ -1002,11 +1003,8 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
   const matchableIds = matchable.map((e) => e.state.id);
   const proofs = matchableIds.length ? await tx.select().from(documents).where(inArray(documents.expenseId, matchableIds)).orderBy(documents.createdAt) : [];
   // An order confirmation is no payment proof (invoice-first, Q7 29 Dec): a payment logged from its invoice stays waiting for
-  // its screenshot, which still finds it. Only a proof with a UPI ref, or that was not read as an order confirmation, counts.
-  const orders = proofs.length
-    ? new Set((await tx.selectDistinct({ id: readings.paperlessId }).from(readings).where(and(inArray(readings.paperlessId, proofs.map((p) => p.paperlessId)), sql`${readings.extraction}->'invoices'->0->>'kind' = 'order_confirmation'`))).map((r) => r.id))
-    : new Set<number>();
-  const paid = proofs.filter((p) => p.upiRef || !orders.has(p.paperlessId));
+  // its screenshot, which still finds it. The proof says what it is (paysFor), never its reading.
+  const paid = proofs.filter((p) => paysFor({ order: p.orderConfirmation }));
   // Each joined go's shops (vendor and payee), on the part it became: a screenshot paid to one is paid for that part only.
   const goShops = matchableIds.length
     ? await tx
@@ -1048,7 +1046,7 @@ async function documentSlice(tx: Tx, actor: Actor, command: LogDocument) {
           .select({ reference: expenses.reference })
           .from(documents)
           .innerJoin(expenses, eq(expenses.id, documents.expenseId))
-          .where(and(eq(expenses.claimantId, actor.claimantId), live, eq(documents.checksum, command.checksum.toLowerCase()), ne(documents.paperlessId, command.paperlessId)))
+          .where(and(eq(expenses.claimantId, actor.claimantId), holdsOrder, eq(documents.checksum, command.checksum.toLowerCase()), ne(documents.paperlessId, command.paperlessId)))
           .limit(1)
       : [];
   const [said] = await tx.select({ by: documentProblems.differentBy, for: documentProblems.differentFor }).from(documentProblems).where(eq(documentProblems.paperlessId, command.paperlessId));
@@ -1500,6 +1498,10 @@ const NO_PAYMENT = "not_found: order";
 const TWO_PAYMENTS = "blocked_check: order";
 /** Its refusal as the same file as a payment's order confirmation, followed by that payment's Reference (core.ts orderConfirmation). */
 const ORDER_ON = "blocked_duplicate: order ";
+/** That refusal read once the payment is gone (deleted or closed: no longer holding): never stored, so it never names it. */
+const ORDER_GONE = "order_gone";
+/** The one rule for a payment still holding its order confirmation against a second copy (orderOn): live and not closed. */
+const holdsOrder = and(live, isNull(expenses.closedReason));
 /**
  * Who acts on a document Dues will not take again by itself: a fix in Dues re-takes nothing until the document is sent
  * again, by the admin's Send again on this note (Everyone) or the same root command on the Dues host (scripts/intake-resend.ts,
@@ -1519,7 +1521,7 @@ const NOT_TWICE = `Nothing to do if it is that bill; if it is a different one, $
  * always"): what is true now, and what fixes it and who acts, or that nothing is needed. Never the code. Keyed by the
  * stored codes, so a code renamed in DocumentReason fails the typecheck here.
  */
-const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | typeof NO_PAYMENT | typeof TWO_PAYMENTS | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}`]: (id: number, name: string | null) => string } = {
+const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" | typeof NO_PAYMENT | typeof TWO_PAYMENTS | `validation: ${"amount" | "total"}` | `blocked_duplicate: ${Exclude<Duplicate, "file">}` | typeof ORDER_GONE]: (id: number, name: string | null) => string } = {
   // Each fix ends in the resend, which takes it in once its owner is the person (a resend while Dues owns it changes nothing).
   handover_refused: (id, name) =>
     `Dues sent it to Paperless for ${name ?? "its owner"}, but Paperless didn't let Dues make it theirs. Set its owner in Paperless to ${name ?? "the person who paid"}, then ${RESEND}. So it doesn't happen again, give Dues' Paperless account permission to change owners.`,
@@ -1546,6 +1548,8 @@ const DOCUMENT_WORDS: { readonly [R in ParkedReason | HandoverReason | "failed" 
     `It is an order confirmation, and no payment of ${name ? `${name}'s` : "its owner's"} matches it (amount, date and shop, or its order number), so Dues didn't add it. Once its payment is in Dues, ${RESEND}.`,
   [TWO_PAYMENTS]: (id, name) =>
     `It is an order confirmation, and two payments of ${name ? `${name}'s` : "its owner's"} fit it (amount, date and shop), so Dues didn't guess which and didn't add it. Once one of them has its order number, ${RESEND}.`,
+  // The payment holding the same file went (#126 fix round 1, P2): this copy is no longer the same money twice.
+  [ORDER_GONE]: () => `It is an order confirmation whose same file was on another payment, so Dues didn't add it. That payment is gone now (deleted or closed), so ${RESEND} and Dues adds it to the payment it fits.`,
   paperless_unavailable: (id) => `Dues couldn't reach Paperless for about ${PAPERLESS_HOURS} hours and stopped trying. Once Paperless works, ${RESEND}.`,
   // The dead job keeps the error 60 days (whyNotTaken); the worker's log has its kind only.
   failed: (id) =>
@@ -1810,7 +1814,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       await takeDocument(tx, event.paperlessId, event.expenseId, { billId: event.billId }, at, unlinked);
       return;
     case "PaymentProofAttached": {
-      await takeDocument(tx, event.paperlessId, event.expenseId, { expenseId: event.expenseId, upiRef: event.upiRef, couldntRead: event.couldntRead, partId: event.partId ?? null }, at, unlinked);
+      await takeDocument(tx, event.paperlessId, event.expenseId, { expenseId: event.expenseId, upiRef: event.upiRef, couldntRead: event.couldntRead, partId: event.partId ?? null, orderConfirmation: !!event.order }, at, unlinked);
       const { paidOn, paymentMethodId, payee, upiRef } = event.changes;
       if (paidOn || paymentMethodId || payee || upiRef)
         await tx
@@ -2481,8 +2485,12 @@ export function createBooks({ db, now, enqueue }: Deps) {
     // read is refused, so with nothing to read, no item; a periodic `dues-claude-status` check would show it sooner.
     const signedOut = everyone && (await db.select({ one: readerSignedOut.one }).from(readerSignedOut)).length > 0;
     // bill_id is set only for the same file twice (documentHeldBy), and follows the holding Bill through a withdraw.
+    // A second order confirmation's note names its payment only while that payment still holds the file (holdsOrder).
+    const orderRefs = problems.flatMap((p) => (p.reason.startsWith(ORDER_ON) ? [p.reason.slice(ORDER_ON.length)] : []));
+    const holding = new Set(orderRefs.length ? (await db.select({ reference: expenses.reference }).from(expenses).where(and(inArray(expenses.reference, orderRefs), holdsOrder))).map((r) => r.reference) : []);
     const notTaken = problems
       .filter((p) => !(signedOut && p.reason === SIGNED_OUT))
+      .map((p) => (p.reason.startsWith(ORDER_ON) && !holding.has(p.reason.slice(ORDER_ON.length)) ? { ...p, reason: ORDER_GONE } : p))
       .map((p) => ({
         rule: "document_not_taken" as const,
         ...documentNote({ paperlessId: p.paperlessId, reason: p.reason, heldBy: p.reference === null ? null : { reference: p.reference, released: p.released === true }, name: p.name }),

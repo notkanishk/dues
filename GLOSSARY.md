@@ -29,7 +29,7 @@ A Claimant's own note that a payee stands for one shop, such as a payment gatewa
 _Avoid_: Mapping, nickname
 
 **Order confirmation**:
-A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (its order number; else amount within ₹1, within 10 days, the shop or its Alias), a payment logged from its invoice included, filling the order number if none is set; never a Bill, and never proof that the payment was made, so that payment's screenshot still finds it. One that matches no payment, or two, is not added; the same file again under another Paperless number is not added twice.
+A shop's confirmation that an online order was placed. Taken as Payment proof of the one payment it matches (its order number; else amount within ₹1, within 10 days, the shop or its Alias), a payment logged from its invoice included, filling the order number if none is set; never a Bill, and never proof that the payment was made, so that payment's screenshot still finds it, and a payment made from its invoice still goes when its bill moves to the real payment. One that matches no payment, or two, is not added; the same file again under another Paperless number is not added twice while the payment holding it is open (deleted or closed since: Send again adds it).
 _Avoid_: Order receipt, invoice
 
 **Owner**:

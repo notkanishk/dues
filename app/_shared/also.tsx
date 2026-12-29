@@ -53,7 +53,9 @@ export function Also({ lines, busy, onGo, onCancel, ask }: { lines: readonly Lin
             {W.GO_AHEAD}
           </button>
         )}
-        <button type="button" className="btn gh sm" onClick={onCancel}>
+        {/* the question's Cancel on its own line below 1180 px, its text on the answers' start edge (#126 fix round 1, 6) */}
+        {ask && <span className="brk" aria-hidden />}
+        <button type="button" className={ask ? "btn gh sm end" : "btn gh sm"} onClick={onCancel}>
           {W.CANCEL}
         </button>
       </div>

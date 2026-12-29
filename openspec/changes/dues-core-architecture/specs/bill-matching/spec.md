@@ -277,7 +277,7 @@ The system SHALL, when the Claimant answers a Check on Home (confirms it, or mov
 #### Scenario: Alias made none
 - **WHEN** the Claimant later answers a Check putting a bill from Courage Hardware on a payment to "GatewayPay Merchant 77"
 - **THEN** that payee has no alias from then on, and none is ever learned for it again
-- **AND** the preview and the result say "Dues no longer takes GatewayPay Merchant 77 as Sample Tools: this one was Courage Hardware."
+- **AND** the preview and the result say "Dues no longer takes GatewayPay Merchant 77 as Sample Tools: this one was Courage Hardware.", in the same words on every path that moves the bill (Home, the payment page's Move, and any Close, merge or Undo of a delete whose move answers the Check), and the result ends with its next step or "Nothing for you to do."
 
 ### Requirement: A Bill on a submitted or reimbursed Claim never moves
 The system MUST lock a Bill that is on a submitted or reimbursed Claim so that it can never move to another Expense. When a reimbursed invoice later turns out to belong to the payment of an old Order, the Claimant SHALL close that Order with "No more invoices", then "Not claiming", with a remark, for example "reimbursed under E-x".
