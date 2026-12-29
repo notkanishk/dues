@@ -720,6 +720,21 @@ describe("File names", () => {
     expect(keys[1]).not.toBe(keys[0]);
   });
 
+  it("r5: a retry that finds the names clash now ends with the clash words, never a make-the-files step that would be refused", async () => {
+    const clash = "E-1 and E-3 would both be named Club Kit. Change one of them under File names. Then make the files.";
+    renamed = { ok: true, clash: true, lines: [W.NAMES.named("E-1", "Club Kit"), [clash]] };
+    const host = await mount(named());
+    await makeFiles(host);
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    const toast = host.ownerDocument.getElementById("toast")!.textContent!;
+    expect(toast.endsWith(clash)).toBe(true);
+    expect(toast).not.toContain(W.NAMES.outOfDate);
+    expect(live(host)).toContain(clash);
+    expect(host.querySelector("#files-h")).toBeNull(); // the files in hand are out of date all the same
+  });
+
   it("names Books already holds: said in the past with no step, and the files in hand stay", async () => {
     renamed = { ok: true, lines: [] };
     const host = await mount(named());

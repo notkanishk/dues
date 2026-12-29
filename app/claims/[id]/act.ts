@@ -13,7 +13,8 @@ import type { Money } from "@/src/money/money";
 import { FILE_NAME_MAX } from "@/src/books/core";
 import { fileNow } from "@/src/books/reminders";
 import { nameNow } from "@/src/claim-package/claim-package";
-import { clashWords, outcomeOf, savedLines, usualName } from "./names";
+import { safeName } from "@/src/claims/claims";
+import { clashGroups, clashWords, outcomeOf, savedLines, usualName } from "./names";
 import { namesOf, ownClaim, ownDraft } from "./load";
 import { checkHref } from "./view";
 import * as W from "./words";
@@ -225,7 +226,7 @@ export async function saveDetails(update: (actor: Actor, changes: z.infer<typeof
   return saved.ok ? { ok: true } : saved.reason === "validation" ? { ok: false, tooLong: true } : { ok: false };
 }
 
-export type RenameResult = { readonly ok: true; readonly lines: readonly HW.Line[] } | { readonly ok: false; readonly said?: string; readonly billIds?: readonly string[] };
+export type RenameResult = { readonly ok: true; readonly lines: readonly HW.Line[]; /** the names clash now: lines end with the clash words, the next step */ readonly clash?: true } | { readonly ok: false; readonly said?: string; readonly billIds?: readonly string[] };
 const RENAME = z
   .object({
     names: z.array(z.object({ billId: id, name: z.string().max(FILE_NAME_MAX).nullable() }).strict()).min(1).max(200),
@@ -263,6 +264,12 @@ export async function renameFiles(books: Books, actor: Actor, claimId: string, r
   const before = { ...names, lines: names.lines.map((l) => (from.has(l.billId) ? { ...l, fileName: from.get(l.billId)! } : l)) };
   const outcome = outcomeOf(before, named.map((e) => ({ billId: e.billId, name: e.to })));
   if (outcome.ok) return { ok: true, lines: savedLines(outcome, ref) };
-  // a retry whose claim changed since (a bill with a kept name came on): the whole outcome can't be rebuilt, so each stored name is said from its event
-  return { ok: true, lines: named.map((e) => (e.to === null ? W.NAMES.usualAgain(ref(e.billId), usualName(names, new Map(), e.billId)) : W.NAMES.named(ref(e.billId), e.to))) };
+  // a retry whose claim changed since (a bill with a kept name came on): the names clash now, so each stored name is said from
+  // its event, made safe as the build makes it, and the next step is the clash's, not making the files (that would be refused)
+  const said = (e: (typeof named)[number]) => {
+    if (e.to === null) return W.NAMES.usualAgain(ref(e.billId), usualName(names, new Map(), e.billId));
+    const used = safeName(e.to);
+    return used === e.to.normalize("NFC") ? W.NAMES.named(ref(e.billId), used) : W.NAMES.namedSafe(ref(e.billId), used, e.to);
+  };
+  return { ok: true, clash: true, lines: [...named.map(said), [W.REFUSED.clash(clashGroups(outcome, ref))]] };
 }

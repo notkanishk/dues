@@ -297,7 +297,7 @@ const unreserved = (name: string) => name.replace(/^(con|prn|aux|nul|com[1-9]|lp
 /** A file extension Dues puts on a Bill file itself (mail.ts) is never part of a name: the Claimant may type it, the pattern may end in it. */
 const noExtension = (name: string) => clean(name.replace(/(\.(pdf|jpe?g|png|webp|heic|gif))+$/i, ""));
 /** A name every file system takes: clean, cut to fit (120 characters, 200 bytes) and re-trimmed, no known extension, not reserved. */
-const safeName = (name: string) => unreserved(noExtension(clean(cut(clean(name)))));
+export const safeName = (name: string) => unreserved(noExtension(clean(cut(clean(name)))));
 /** Month names as claimName writes them. */
 const MONTH_NAMES = Array.from({ length: 12 }, (_, m) => new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(Date.UTC(2026, m, 1)));
 const MONTH_CLAIM = new RegExp(`^(.*(?:${MONTH_NAMES.join("|")}))[ -]?(\\d+)$`);

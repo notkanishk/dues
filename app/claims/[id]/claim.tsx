@@ -675,7 +675,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
           digest={view.linesDigest ?? ""}
           inHand={!!made}
           opener={sheet.opener}
-          onClose={(lines) => {
+          onClose={(lines, clash) => {
             setSheet(null);
             if (!lines) return;
             if (!lines.length) {
@@ -684,7 +684,9 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
               return say(W.NAMES.already);
             }
             // the files in hand no longer carry these names; said here, once (the read that follows finds none in hand)
-            const all = [...lines, [outOfDate("names") ? W.NAMES.outOfDate : `${W.NEXT.make}.`]];
+            // the names clash now (a retry found a kept name came on): the lines end with the clash words, the true next step
+            const stale = outOfDate("names");
+            const all = clash ? lines : [...lines, [stale ? W.NAMES.outOfDate : `${W.NEXT.make}.`]];
             setToast({ t: Date.now(), lines: all });
             say(HW.plainAll(all));
             router.refresh();
@@ -1127,7 +1129,7 @@ function DetailsSheet({ profile, opener, onClose }: { profile: ClaimView["profil
  * Save, lists any other file numbered because of it and the files in hand going out of date. Save names stores them all or
  * none; a clash is caught here first, by the same rule, and sends nothing.
  */
-function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: { names: Names; rows: readonly Row[]; claimId: string; digest: string; inHand: boolean; opener: HTMLElement | null; onClose(lines: readonly HW.Line[] | null): void }) {
+function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: { names: Names; rows: readonly Row[]; claimId: string; digest: string; inHand: boolean; opener: HTMLElement | null; onClose(lines: readonly HW.Line[] | null, clash?: true): void }) {
   const [texts, setTexts] = useState<ReadonlyMap<string, string>>(new Map());
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<{ text: string; bad: readonly string[] } | null>(null);
@@ -1166,7 +1168,7 @@ function NamesSheet({ names, rows, claimId, digest, inHand, opener, onClose }: {
       if (pending.current?.action !== action) pending.current = { action, k: key() };
       const r = await rename(claimId, changes, digest, pending.current.k);
       setBusy(false);
-      if (r.ok) return onClose(r.lines);
+      if (r.ok) return onClose(r.lines, r.clash);
       setErr({ text: r.said ?? failWords(), bad: r.billIds ?? [] });
     } catch {
       setBusy(false);

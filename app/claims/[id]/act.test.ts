@@ -711,18 +711,26 @@ describe("File names", () => {
     expect(await rename(mickey, id, [{ billId: a.billId, name: "Club Kit" }], d2)).toEqual({ ok: true, lines: [] });
   });
 
-  it("r4: a retry whose stored names now clash (a bill with a kept name came on) still lists each name Books stored", async () => {
+  it("r4/r5: a retry whose stored names now clash (a bill with a kept name came on) lists each name the file gets, then the clash words as the next step", async () => {
     const mickey = await person("Mickey");
     const [a, b, kept] = [await billed(mickey, 90_000, "Solder"), await billed(mickey, 40_000, "Rivets"), await billed(mickey, 5_000, "Glue")];
-    await db.update(bills).set({ fileName: "Club Kit" }).where(eq(bills.id, kept.billId));
+    await db.update(bills).set({ fileName: "Solder flux" }).where(eq(bills.id, kept.billId));
     await db.update(bills).set({ fileName: "Wire" }).where(eq(bills.id, b.billId));
     const id = await draft(mickey, a.billId, b.billId);
     const d1 = (await read(mickey, id))!.linesDigest!;
     const key = randomUUID();
-    const names = [{ billId: a.billId, name: "Club Kit" }, { billId: b.billId, name: null }];
+    const names = [{ billId: a.billId, name: "Solder: flux" }, { billId: b.billId, name: null }];
     expect((await rename(mickey, id, names, d1, key)).ok).toBe(true); // the answer lost
     ok(await books.execute(mickey, { type: "AddBill", claimId: id, billId: kept.billId }));
-    expect(await rename(mickey, id, names, d1, key)).toEqual({ ok: true, lines: [W.NAMES.named(a.billRef, "Club Kit"), W.NAMES.usualAgain(b.billRef, "Rivets Invoice")] });
+    expect(await rename(mickey, id, names, d1, key)).toEqual({
+      ok: true,
+      clash: true,
+      lines: [
+        W.NAMES.namedSafe(a.billRef, "Solder flux", "Solder: flux"),
+        W.NAMES.usualAgain(b.billRef, "Rivets Invoice"),
+        [`${a.billRef} and ${kept.billRef} would both be named Solder flux. Change one of them under File names. Then make the files.`],
+      ],
+    });
   });
 
   it("own only: another's claim, an admin's too, a bill off this claim, a No bill and a malformed list are refused, saving nothing", async () => {
