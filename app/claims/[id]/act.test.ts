@@ -20,6 +20,8 @@ const person = async (name: string, admin = false): Promise<Actor> => {
   await db.insert(claimants).values({ id: actor.claimantId, sub: randomUUID(), name, email: `${name.toLowerCase()}-${randomUUID()}@example.org` });
   return actor;
 };
+/** A form made with no Fund templates (the generic form, no mail): the copy AttachClaimForm keeps when nothing else is under test. */
+const noTemplates = { mail: null, formTemplate: null, fileNamePattern: null, claimNamePattern: null };
 const ok = (r: Result) => {
   if (!r.ok) throw new Error(`expected Ok, got ${JSON.stringify(r)}`);
   return r;
@@ -296,7 +298,7 @@ const named = async (actor: Actor, ...billIds: string[]) => {
   ok(await books.execute(actor, { type: "NameClaim", claimId: id }));
   const read = await books.claimForPackage(actor, id);
   if (!read.ok) throw new Error("expected the claim");
-  ok(await books.execute(actor, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest }));
+  ok(await books.execute(actor, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest, templates: noTemplates }));
   return { id, made: read.claim.linesDigest };
 };
 const send = (id: string, on = TODAY) => ({ type: "SubmitClaim", claimId: id, submittedOn: on });
@@ -346,7 +348,7 @@ describe("Yes, I sent it", () => {
     ok(await books.execute(mickey, { type: "RemoveBill", billId: b.billId }));
     const read = await books.claimForPackage(mickey, id);
     if (!read.ok) throw new Error("expected the claim");
-    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest })); // tab B
+    ok(await books.execute(mickey, { type: "AttachClaimForm", claimId: id, linesDigest: read.claim.linesDigest, templates: noTemplates })); // tab B
     expect(await run2(mickey, id, send(id), d1)).toEqual({ ok: false, said: W.SEND_REFUSED.changed });
     expect(await statusOf(mickey, id)).toBe("draft");
     expect(await run2(mickey, id, send(id), read.claim.linesDigest)).toMatchObject({ ok: true, state: "done" });

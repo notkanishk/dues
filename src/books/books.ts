@@ -1682,7 +1682,7 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
       // Its Bills' Notices are spent by decide (NoticeAcknowledged), so a recall does not bring them back.
       return;
     case "ClaimFormAttached":
-      await tx.update(claims).set({ formDigest: event.linesDigest }).where(eq(claims.id, event.claimId));
+      await tx.update(claims).set({ formDigest: event.linesDigest, templateCopy: event.templates }).where(eq(claims.id, event.claimId));
       return;
     case "ClaimRecalled":
       // A draft's total is derived (D3), so the stored one goes; submitted-on stays until the resubmission (claims "Recall").

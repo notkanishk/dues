@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { claimTotal, formatRupees, type Money, minus, sum, zero } from "@/src/money/money";
+import type { FundTemplates } from "./funds";
 import { gstinValid } from "@/src/reading/validators";
 import { type BillFacts, type CandidateExpense, MATCHING, type OrderFacts, type PaymentFacts, propose, proposeForOrder, sameName } from "./matching";
 
@@ -424,7 +425,13 @@ export type SubmitClaim = {
  * SubmitClaim refuses `stale_form` once the lines no longer give it. A digest of other lines than the Claim's now is refused
  * `stale_form` here too. No paperless id yet: nothing uploads the form (tasks 4.8m).
  */
-export type AttachClaimForm = { readonly type: "AttachClaimForm"; readonly claimId: string; readonly linesDigest: string };
+export type AttachClaimForm = {
+  readonly type: "AttachClaimForm";
+  readonly claimId: string;
+  readonly linesDigest: string;
+  /** The effective templates the form was made with (the build's `templates`), kept with the Claim as its copy (owner Q9). */
+  readonly templates: FundTemplates;
+};
 /** Back to draft for editing and resending (claims "Recall"); its name is kept. */
 export type RecallClaim = { readonly type: "RecallClaim"; readonly claimId: string };
 /**
@@ -683,7 +690,7 @@ export type ClaimEvent = ClaimRef &
   (
     // Every other name in CLAIM_EVENTS carries ClaimRef alone, so the list and the union cannot drift apart.
     | { readonly type: Exclude<(typeof CLAIM_EVENTS)[number], "ClaimFormAttached" | "ClaimSubmitted" | "ClaimReimbursed"> }
-    | { readonly type: "ClaimFormAttached"; readonly linesDigest: string }
+    | { readonly type: "ClaimFormAttached"; readonly linesDigest: string; readonly templates: FundTemplates }
     | { readonly type: "ClaimSubmitted"; readonly name: string; readonly submittedOn: string; readonly total: Money }
     | { readonly type: "ClaimReimbursed"; readonly reimbursedOn: string; readonly received: Money }
   );
@@ -3096,7 +3103,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (!claim) return reject("not_found");
       if (claim.status !== "draft") return reject("invalid_transition");
       if (command.linesDigest !== linesDigest(slice, claim.id)) return reject("stale_form");
-      return ok([{ type: "ClaimFormAttached", ...claimRef(claim), linesDigest: command.linesDigest }]);
+      return ok([{ type: "ClaimFormAttached", ...claimRef(claim), linesDigest: command.linesDigest, templates: command.templates }]);
     }
     case "SubmitClaim": {
       const claim = own(slice.claims ?? {}, command.claimId);

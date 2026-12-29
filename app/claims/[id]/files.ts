@@ -51,7 +51,7 @@ export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string):
     return refused(built as Refusal, (id) => refOf.get(id) ?? "", fund);
   }
   // The form made is the one "Yes, I sent it" sends (design §6): Books refuses SubmitClaim once the lines no longer give it.
-  const attached = await deps.books.execute(actor, { type: "AttachClaimForm", claimId, linesDigest: built.linesDigest });
+  const attached = await deps.books.execute(actor, { type: "AttachClaimForm", claimId, linesDigest: built.linesDigest, templates: built.templates });
   if (!attached.ok) return { ok: false, said: attached.reason === "stale_form" ? W.SEND_REFUSED.changed : W.REFUSED.failed };
   const zip = new PizZip(built.zip);
   const fileOf = new Map(built.package.groups.flatMap((g) => g.lines.flatMap((l) => (l.file === null ? [] : [[l.billId, l.file] as const]))));

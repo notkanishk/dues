@@ -130,6 +130,8 @@ async function assemble(deps: PackageDeps, actor: Actor, claim: ClaimRead, name:
     name,
     /** Books' digest of the lines this package was built from, for the caller to attach with the form (AttachClaimForm). */
     linesDigest: claim.linesDigest,
+    /** The effective templates this package was made with, attached with the form as the Claim's copy (owner Q9). */
+    templates: templates.templates,
     package: pkg,
     docx: rendered.docx,
     formPdf: rendered.pdf,

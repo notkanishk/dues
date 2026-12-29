@@ -98,6 +98,9 @@ describe("Make the files", () => {
     expect(made.mail).toMatchObject({ to: MAIL.to, cc: MAIL.cc, subject: "Reimbursement 2026/December1" });
     expect(made.linesDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(made.page).toEqual(new Uint8Array([0xff, 0xd8, 0xff]));
+    // the claim keeps a copy of the templates the files were made with (4.8f, owner Q9)
+    const [kept] = await db.select({ copy: claims.templateCopy }).from(claims).where(eq(claims.id, id));
+    expect(kept!.copy).toEqual({ mail: MAIL, formTemplate: null, fileNamePattern: null, claimNamePattern: null });
     // made again in the same month: the name stays
     const again = await makeFiles(deps(), kim, id);
     expect(again.ok && again.name).toBe("2026/December1");

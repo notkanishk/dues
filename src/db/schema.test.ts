@@ -576,3 +576,25 @@ describe("Migration 0055: drop landed_by_move", () => {
     }
   });
 });
+
+// Task 4.8f (owner Q9): each Claim keeps a copy of the templates its form was made with.
+describe("Migration 0056: template_copy", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0056_template_copy.sql", import.meta.url), "utf8");
+  const column = "select data_type, is_nullable from information_schema.columns where table_schema = 'public' and table_name = 'claims' and column_name = 'template_copy'";
+
+  it("adds a nullable jsonb column on a database at main's schema, keeps existing Claims, and runs again harmlessly", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("alter table claims drop column if exists template_copy"); // main's schema
+      const before = (await client.query("select count(*)::int as n from claims")).rows[0];
+      await client.query(migration());
+      await client.query(migration());
+      expect((await client.query(column)).rows).toEqual([{ data_type: "jsonb", is_nullable: "YES" }]);
+      expect((await client.query("select count(*)::int as n from claims")).rows[0]).toEqual(before);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+});
