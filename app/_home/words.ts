@@ -243,8 +243,8 @@ export const DONE = {
   moved: (amount: Money | null, from: string, to: string, past: boolean): Line => ["The ", ...(amount ? [amountPart(amount), " "] : []), past ? "bill moved from " : "bill moves from ", refPart(from), " to ", refPart(to), "."],
   /** It landed keeping the payment's own amount (differs): the bill is to check. */
   toCheck: (to: string): Line => ["The bill on ", refPart(to), " waits for you to check it."],
-  /** Move has no Undo (MoveBill back is no exact reverse): its result's next step. */
-  moveBack: (to: string): Line => ["To move it back, use Move bill on ", refPart(to), "."],
+  /** Move and a Check's move have no Undo (MoveBill back is no exact reverse): the result's next step, named as the payment page's own. */
+  moveBack: (to: string): Line => ["To move it back, open ", refPart(to), " and use Move to another payment."],
   over: (to: string, by: Money, past: boolean): Line => ["The bills on ", refPart(to), past ? " now come to " : " come to ", amountPart(by), " more than you paid."],
   pickEnded: (ref: string) => ({ title: `The admin's choice for ${ref} no longer stands`, text: ["Say how much you paid, or ask an admin to choose again."] as Line }), // #66
 };

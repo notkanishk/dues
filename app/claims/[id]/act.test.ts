@@ -124,7 +124,7 @@ describe("the page's action", () => {
     expect(said(pre)).toEqual([`${a.billRef} goes back to Ready to claim.`, "Your next claim from Makerspace has no bills left, so it goes."]);
     expect(await read(mickey, id)).not.toBeNull();
     const done = await act(mickey, id, { type: "RemoveBill", billId: a.billId }, pre.fingerprint);
-    expect(said(done)).toEqual([`${a.billRef} went back to Ready to claim.`, "Your next claim from Makerspace had no bills left, so it is gone."]);
+    expect(said(done)).toEqual([`${a.billRef} went back to Ready to claim.`, "Your next claim from Makerspace had no bills left, so it is gone.", "Prepare the claim again from Home."]);
     expect(done).toMatchObject({ gone: true });
     expect(await read(mickey, id)).toBeNull();
   });

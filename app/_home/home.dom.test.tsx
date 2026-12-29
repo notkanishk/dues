@@ -129,11 +129,11 @@ describe("Move on a bill Dues added", () => {
     expect(calls[0]!.command).toEqual({ type: "MoveAttach", billId: "b-1", toExpenseId: "e-9" });
     expect(host.textContent).not.toContain("Which payment is it for?");
     expect(document.activeElement?.textContent).toBe(W.GO_AHEAD);
-    answer = { ok: true, state: "done", lines: [["The ₹2,100.00 bill moved from E-1 to E-9."], ["To move it back, use Move bill on ", { m: "E-9" }, "."]], undo: null };
+    answer = { ok: true, state: "done", lines: [["The ₹2,100.00 bill moved from E-1 to E-9."], ["To move it back, open ", { m: "E-9" }, " and use Move to another payment."]], undo: null };
     await click(button(host, W.GO_AHEAD)!);
     expect(calls[1]).toMatchObject({ command: { type: "MoveAttach" }, fingerprint: "fp-1" });
     expect(host.textContent).toContain("The ₹2,100.00 bill moved from E-1 to E-9.");
-    expect(host.textContent).toContain("To move it back, use Move bill on E-9.");
+    expect(host.textContent).toContain("To move it back, open E-9 and use Move to another payment.");
     expect(button(host, W.UNDO)).toBeUndefined(); // Move has no Undo (round 2)
   });
   it("Esc closes the picker and gives focus back to Move", async () => {

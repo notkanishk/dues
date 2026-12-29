@@ -555,3 +555,24 @@ describe("Migration 0030: Same thing (KeepWhich)", () => {
     await refusedWith(CHECK_VIOLATION, db.update(expenses).set({ closedReason: null }).where(eq(expenses.id, closed.id)));
   });
 });
+
+// Task 8.7: contract step for bills.landed_by_move (unused since owner Q6, 14 Dec 2026; gone from the schema in #121).
+describe("Migration 0055: drop landed_by_move", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0055_drop_landed_by_move.sql", import.meta.url), "utf8");
+  const present = "select count(*)::int as n from information_schema.columns where table_schema = 'public' and table_name = 'bills' and column_name = 'landed_by_move'";
+
+  it("drops the column on a database at main's schema, and runs again harmlessly", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(`alter table bills add column if not exists landed_by_move boolean default false not null`);
+      await client.query(migration());
+      expect((await client.query(present)).rows[0]).toEqual({ n: 0 });
+      await client.query(migration());
+      expect((await client.query(present)).rows[0]).toEqual({ n: 0 });
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+});

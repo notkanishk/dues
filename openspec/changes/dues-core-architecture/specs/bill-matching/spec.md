@@ -205,7 +205,7 @@ The system SHALL, after an automatic attach, say once "₹2,100 invoice added to
 #### Scenario: Move has no Undo
 - **WHEN** the Claimant moves the ₹2,100.00 invoice to E-12 (round 2, 28 Dec 2026)
 - **THEN** before Go ahead Dues names the bill by its own amount ("The ₹2,100.00 bill moves from E-11 to E-12.") and says "There's no Undo for this.", since moving it back is no exact reverse
-- **AND** the result ends "To move it back, use Move bill on E-12." and offers no Undo
+- **AND** the result ends "To move it back, open E-12 and use Move to another payment." (the payment page's own step) and offers no Undo
 - **AND** where it lands on an entry on a Draft Claim, which keeps the entry's own amount, Dues also says "The bill on E-12 waits for you to check it."
 
 #### Scenario: Undo after confirming
@@ -223,6 +223,10 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 - **WHEN** a bill fits two Expenses with no vendor or order match
 - **THEN** it is attached to the better fit
 - **AND** the Check "could also be" the other Expense is raised
+
+#### Scenario: Moving a Check's bill has no Undo
+- **WHEN** the Claimant answers a Check with "Move to E-12" (29 Dec 2026, SPEC-undo §2)
+- **THEN** the result offers no Undo, since moving it back would not bring the Check back, and ends "To move it back, open E-12 and use Move to another payment."
 
 #### Scenario: Check ranking
 - **WHEN** a bill fits two Expenses, one matching on vendor and one matching on exact amount within the window, and neither matches on order number
