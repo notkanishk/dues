@@ -113,6 +113,7 @@ When one action of a Claimant changes other things too (a Bill leaves a draft Cl
 #### Scenario: Named in the result
 - **WHEN** a Claimant removes the last Bill from the Makerspace draft
 - **THEN** the result says the Bill is back in Ready to file and the draft had no Bills left and is gone, with Undo
+- **AND** it ends "Prepare the claim again from Home.", as Take all off does (29 Dec 2026, SPEC-undo §2)
 
 #### Scenario: Nothing unnamed
 - **WHEN** an action makes a change its confirm step did not list

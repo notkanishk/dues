@@ -319,8 +319,11 @@ export async function act(books: Books, actor: Actor, raw: unknown, fingerprint?
     case "UndoPaybackLink":
     case "UndoKeepWhich":
       return { ok: true, state: "done", lines: [W.UNDONE], undo: null };
-    case "MoveBill":
-      return { ok: true, state: "done", lines: [...past, end], undo: null };
+    case "MoveBill": {
+      // No Undo: moving it back would not bring the Check back, so the result says how (SPEC-undo-29dec §2)
+      const to = refs.expense(command.toExpenseId);
+      return { ok: true, state: "done", lines: [...past, to ? W.DONE.moveBack(to) : end], undo: null };
+    }
     case "MoveAttach": {
       // No Undo (round 2): MoveBill back is no exact reverse (the other payment kept with no bill, the given-back bill
       // cancelled, the auto-attach record lost), so the result says how to move it back instead.

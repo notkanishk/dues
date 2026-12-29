@@ -105,7 +105,7 @@ export const wordOn =
 const done = (command: ClaimCommand, events: Events, past: readonly HW.Line[]): ClaimResult => {
   // a claim of this page's goes only by its own removal; a next claim joining a claim taken back is not this one
   const gone = command.type === "DiscardClaim" || (command.type === "RemoveBill" && events.some((e) => e.type === "DraftClaimRemoved"));
-  const end = command.type === "DiscardClaim" ? [[W.AGAIN_FROM_HOME]] : command.type === "SubmitClaim" ? [[W.UNTIL_MONEY]] : [];
+  const end = gone ? [[W.AGAIN_FROM_HOME]] : command.type === "SubmitClaim" ? [[W.UNTIL_MONEY]] : [];
   return { ok: true, state: "done", lines: [...past, ...end], gone };
 };
 

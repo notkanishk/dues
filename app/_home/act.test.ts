@@ -434,7 +434,7 @@ describe("Move on the invoice-added notice", () => {
     expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]); // the preview changed nothing
     const done = await act(books, mickey, move, p.fingerprint, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
-    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, `To move it back, use Move bill on ${toRef}.`]);
+    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, `To move it back, open ${toRef} and use Move to another payment.`]);
     expect(await waiting(mickey, from)).toEqual([[487_000, "expected"]]);
     // MoveBill back is no exact reverse (the other payment kept with no bill, the auto-attach record lost): no Undo
     expect(done.undo).toBeNull();
@@ -490,5 +490,28 @@ describe("Confirm teaches an alias", () => {
     const done = await act(books, mickey, { type: "ConfirmMatch", billId: check.billId }, p.fingerprint, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
     expect(done.lines.map(W.plain)).toContain(said);
+  });
+});
+
+// SPEC-undo-29dec §2: moving a Check's bill has no Undo (it would not bring the Check back), so it says how to move it back.
+describe("Move on a Check", () => {
+  it("ends with the payment page's own step for moving it back, and offers no Undo", async () => {
+    const mickey = await named("Mickey");
+    const rs = (paise: number) => ({ paise, currency: "INR" as const });
+    const paise = 53_000 + randomInt(1000);
+    const pay = async (payee: string, paidOn: string) => ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(paise), paidOn, payee, whatFor: "Solder" }));
+    await pay("GatewayPay Merchant 78", "2026-11-20");
+    const other = (await pay("Duckburg Components", "2026-11-15")).events.find((e) => e.type === "ExpenseLogged") as { expenseId: string };
+    const read = { type: "bill" as const, total: rs(paise), billDate: "2026-11-20", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
+    const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read, billKind: "invoice", billNo: `SI-${randomInt(10 ** 6)}` }));
+    const check = r.events.find((e) => e.type === "CheckRaised") as { billId: string };
+    const move = { type: "MoveBill", billId: check.billId, toExpenseId: other.expenseId };
+    const p = await act(books, mickey, move);
+    if (!p.ok || p.state !== "preview") throw new Error(`expected preview, got ${JSON.stringify(p)}`);
+    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error(`expected done, got ${JSON.stringify(done)}`);
+    const [{ reference }] = await db.select({ reference: expenses.reference }).from(expenses).where(eq(expenses.id, other.expenseId));
+    expect(done.lines.map(W.plain).at(-1)).toBe(`To move it back, open ${reference} and use Move to another payment.`);
+    expect(done.undo).toBeNull();
   });
 });
