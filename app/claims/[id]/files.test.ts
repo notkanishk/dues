@@ -201,6 +201,29 @@ describe("Make the files", () => {
     expect(made.ok && made.mail).toBeNull();
   });
 
+  it("Q14: an unknown mail variable makes the files; the mail keeps it as typed and names it for marking", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim, { ...MAIL, subject: "Reimbursement {claim_name} from {claimnt}", body: "Dear sir, {claimnt} asks {total}." });
+    const id = await draft(kim, (await billed(kim, f, 10_000, "Solder wire")).billId);
+    const made = await makeFiles(deps(), kim, id);
+    expect(made).toMatchObject({ ok: true, unknownInMail: ["claimnt"], mail: { body: "Dear sir, {claimnt} asks ₹100.00." } });
+    expect(made.ok && made.mail?.subject).toMatch(/^Reimbursement .+ from \{claimnt\}$/);
+  });
+
+  it("Q14: an unknown file-name variable refuses in the file names' words, naming it; a bad Word file keeps the form's words", async () => {
+    const kim = await person("Kim");
+    const name = `Toontown grant ${randomUUID().slice(0, 6)}`;
+    const e = ok(await books.execute(kim, { type: "CreateFund", name, mail: MAIL, fileNamePattern: "{whatt} {kind}" })).events[0];
+    if (e?.type !== "FundCreated") throw new Error("expected a fund");
+    const id = await draft(kim, (await billed(kim, e.fundId, 10_000, "Solder wire")).billId);
+    expect(await makeFiles(deps(), kim, id)).toEqual({ ok: false, said: W.REFUSED.fileNames(name, ["whatt"]) });
+    expect(W.REFUSED.fileNames("Makerspace", ["whatt"])).toBe("The Makerspace fund's file names use {whatt}, which Dues doesn't fill. Ask an admin to fix the fund's file names.");
+    const f2 = await fund(kim);
+    const id2 = await draft(kim, (await billed(kim, f2, 10_000, "Solder wire")).billId);
+    expect(await makeFiles(deps({ genericForm: new Uint8Array([1, 2, 3]) }), kim, id2)).toMatchObject({ ok: false, said: expect.stringContaining("form can't be filled") });
+    expect(await nameOf(id)).toBeNull();
+  });
+
   it("own only: another's claim, an admin's look too, is refused and stays unnamed", async () => {
     const [kim, minnie] = [await person("Kim"), await person("Minnie", true)];
     const f = await fund(kim);

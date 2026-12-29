@@ -26,6 +26,7 @@ export type Made =
       readonly linesDigest: string;
       readonly note: string | null;
       readonly mail: ClaimPackage["mail"];
+      readonly unknownInMail: ClaimPackage["unknownInMail"];
       readonly form: string;
       readonly files: readonly MadeFile[];
       readonly zip: Uint8Array;
@@ -33,7 +34,7 @@ export type Made =
     }
   | { readonly ok: false; readonly said: string; readonly profile?: true };
 
-type Refusal = { readonly ok: false; readonly reason?: string; readonly field?: string; readonly code?: string; readonly lines?: readonly string[]; readonly billId?: string; readonly fields?: readonly string[] };
+type Refusal = { readonly ok: false; readonly reason?: string; readonly field?: string; readonly code?: string; readonly lines?: readonly string[]; readonly billId?: string; readonly fields?: readonly string[]; readonly unknown?: readonly string[] };
 
 export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string): Promise<Made> {
   const file = await ownDraft(deps.books, actor, claimId);
@@ -64,6 +65,7 @@ export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string):
     linesDigest: built.linesDigest,
     note: built.note,
     mail: built.mail,
+    unknownInMail: built.package.unknownInMail,
     form: `${built.package.form}.pdf`,
     files,
     zip: built.zip,
@@ -79,6 +81,8 @@ function refused(r: Refusal, ref: (billId: string) => string, fund: string): Mad
       return { ok: false, said: W.REFUSED.profile((r.fields ?? []) as W.ProfileField[]), profile: true };
     case "template_invalid":
       return { ok: false, said: W.REFUSED.template(fund) };
+    case "file_name_pattern_invalid":
+      return { ok: false, said: W.REFUSED.fileNames(fund, r.unknown ?? []) };
     case "converter_unavailable":
       return { ok: false, said: W.REFUSED.converter };
     case "paperless_unavailable":

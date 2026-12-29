@@ -152,6 +152,10 @@ export const NOT_SAVED = "No files were saved. Try again.";
 // ---- Mail, form, files ----
 export const MAIL = { title: "Mail", fine: "For your own mail", to: "To", cc: "CC", subject: "Subject", copy: "Copy", copied: "Copied", body: "Copy body" };
 export const copyName = (what: string) => `Copy ${what}`;
+/** The mark under a mail with a variable Dues does not fill (owner Q14), the claim page's and the Fund sheet's. */
+export const notVariables = (names: readonly string[]) => `${names.length === 1 ? "Not a variable" : "Not variables"}: ${names.map((x) => `{${x}}`).join(", ")}`;
+/** The claim page's: where the unknown variables are fixed. */
+export const fixMailIn = (fund: string, count: number) => `Fix ${count === 1 ? "it" : "them"} in Settings, in the ${fund} fund's claim mail.`;
 export const COPY_WHAT = { to: "To", cc: "CC", subject: "the subject", body: "the body" };
 export const FORM = { title: "Form", open: "Open the form", page: "The filled form, page 1" };
 export const formRounded = (total: Money): Line => ["Rounded up to ", amountPart(total)];
@@ -201,6 +205,8 @@ export const REFUSED = {
   failed: "That didn't go through. Nothing changed. Try again.",
   profile: (fields: readonly ProfileField[]) => `Dues couldn't fill the form: your ${list(fields.map((f) => FIELD[f]))} ${fields.length === 1 ? "is" : "are"} missing. Add ${fields.length === 1 ? "it" : "them"} under Your details, then make the files.`,
   template: (fund: string) => `The ${fund} form can't be filled as it is. Ask an admin to fix the fund's form.`,
+  fileNames: (fund: string, unknown: readonly string[]) =>
+    `The ${fund} fund's file names use ${list(unknown.map((x) => `{${x}}`))}, which Dues doesn't fill. Ask an admin to fix the fund's file names.`,
   namePattern: (fund: string) => `The ${fund} claim name can't be made as it is. Ask an admin to fix the fund's claim name.`,
   converter: "Dues couldn't turn the form into a PDF just now. Nothing changed. Try again in a minute.",
   paperless: "Dues couldn't fetch the bill files just now. Nothing changed. Try again in a minute.",

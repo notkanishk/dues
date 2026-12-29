@@ -228,6 +228,10 @@ The system SHALL fill the mail's To, CC, subject and body from the Fund's mail b
 - **WHEN** the body contains {breakdown} and a line comes from a no-bill Bill
 - **THEN** that line is marked "no bill": "Bill 1 – Auto to hardware market (no bill)."
 
+#### Scenario: Unknown variable at filing
+- **WHEN** the Fund's subject or body holds a variable Dues does not fill, such as the typo {claimnt}, and the Claimant makes the files
+- **THEN** the files are made; the mail prints {claimnt} as typed, the rest filled; the claim page marks it where it stands and says under the mail "Not a variable: {claimnt}. Fix it in Settings, in the fund's claim mail."; Copy copies it as typed (owner Q14)
+
 #### Scenario: Edit before it is made
 - **WHEN** the Claimant changes a word in the draft body
 - **THEN** the draft that is made carries the change and the Fund's template is unchanged
@@ -380,6 +384,10 @@ The system SHALL name each Bill's file that has one in the package from the Fund
 #### Scenario: Edited names clash
 - **WHEN** the Claimant edits two file names at the filing review to "Club Kit" and "club kit", or to "Café" typed in two Unicode forms
 - **THEN** the package is not built, the case and Unicode form being ignored, and both lines are named so the Claimant can fix one
+
+#### Scenario: Unknown variable in the file-name pattern
+- **WHEN** the Fund's file-name pattern holds a variable Dues does not fill, such as {whatt}
+- **THEN** "Make the files" is refused and nothing is named: "The Makerspace fund's file names use {whatt}, which Dues doesn't fill. Ask an admin to fix the fund's file names." The form's words ("can't be filled as it is") are kept for a Word form that can't be filled
 
 #### Scenario: Names the package keeps
 - **WHEN** a name, edited or generated, ends in .pdf, .jpg, .jpeg, .png, .webp, .heic or .gif, or is the form's own name (as the zip names it) or "mail"

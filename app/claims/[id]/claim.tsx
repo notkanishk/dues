@@ -321,7 +321,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
     setStale(false);
     setSaved(null);
     setSaveErr(null);
-    say(W.madeSaid(view.billFiles, r.name));
+    say(r.unknownInMail.length ? `${W.madeSaid(view.billFiles, r.name)} ${W.notVariables(r.unknownInMail)}.` : W.madeSaid(view.billFiles, r.name));
     requestAnimationFrame(() => document.getElementById("s1")?.focus({ preventScroll: true }));
     router.refresh(); // the claim now has its name
   };
@@ -647,7 +647,7 @@ export function Claim({ view, look }: { view: ClaimView; look?: { readonly name:
             {step2}
             {step3}
           </ol>
-          {made?.mail && <MailPlate mail={made.mail} copied={copied} onCopy={copy} />}
+          {made?.mail && <MailPlate mail={made.mail} copied={copied} onCopy={copy} unknown={made.unknownInMail} fix={W.fixMailIn(view.fund, made.unknownInMail.length)} />}
         </div>
         <div className={`c3${made ? " land" : ""}`}>{made && <Made made={made} total={view.total} view={view} />}</div>
 

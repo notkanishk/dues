@@ -139,7 +139,6 @@ export const PREVIEW = {
   gone: "That claim is gone, so this shows the sample again.",
   unchecked: "Dues couldn't check your claims just now.",
   noMail: (editor: boolean) => `No claim mail yet. Write it under ${editor ? CLAIM_MAIL : MY_MAIL}.`,
-  notVariables: (names: readonly string[]) => `${names.length === 1 ? "Not a variable" : "Not variables"}: ${names.map((x) => `{${x}}`).join(", ")}`,
   updating: "Updating",
   notUpdated: "Not updated",
   making: "Making the form",
