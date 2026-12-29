@@ -161,4 +161,11 @@ describe("a moved bill is checked again (owner Q6)", () => {
     for (const more of [{ billNo: "DH-9" }, { amount: rupees(80000) }, { vendor: "Gyro Gearloose" }, { checksum: "b".repeat(64) }, { differs: true }, { reread: true }, { newer: { checksum: "c".repeat(64), version: 2 } }] as Partial<BillState>[])
       expect(decide(edit(more), back, mickey, now)).toMatchObject({ ok: false, reason: "invalid_transition", detail: "changed" });
   });
+
+  it("Undo confirms again only fields whose values it recorded", () => {
+    const after = run(books(), move()).after;
+    const date = (WAS as { values: Record<string, unknown> }).values.date;
+    const back = { ...move("b-1", "e-1"), confirm: ALL, was: { ...WAS, values: { date } } } as Command;
+    expect(decide(after, back, mickey, now)).toMatchObject({ ok: false, reason: "validation" });
+  });
 });

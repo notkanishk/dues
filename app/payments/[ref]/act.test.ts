@@ -1457,7 +1457,7 @@ describe("Move to another payment (owner H2, 28 Dec): MoveBill from a bill's Mor
     const { mickey, here, there, undo } = await movedAway();
     await db.update(bills).set({ billNo: "DH-CHANGED" }).where(eq(bills.id, here.billId));
     const wasThere = await state(mickey, there.id);
-    expect(await run(mickey, here.ref, undo)).toEqual({ ok: false, said: "This bill changed after it moved, so Undo can't put it back exactly. Check it on the payment it is on now, or move it again from there." });
+    expect(await run(mickey, here.ref, undo)).toEqual({ ok: false, said: "This bill changed, or was checked again, after it moved, so Undo can't put it back exactly. Open it on the payment it is on now." });
     expect(await state(mickey, there.id)).toEqual(wasThere);
   });
   it("Undo refused when this payment is now more than the bill: said, with the next step", async () => {

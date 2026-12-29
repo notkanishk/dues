@@ -2926,7 +2926,7 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       // (was), and it is no longer exactly what the Move left.
       if (command.type === "MoveBill" && command.confirm !== undefined) {
         const { confirm, was, ...back } = command;
-        if (!was) return rejectField("was");
+        if (!was || !confirm.every((f) => f in was.values)) return rejectField("was"); // confirms again only what was seen
         const at = findBill(slice, command.billId);
         if (at.ok && !stillSeen(at.bill, was)) return { ...reject("invalid_transition"), detail: "changed" };
         const moved = decideOne(slice, back, actor, now);
