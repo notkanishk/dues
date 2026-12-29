@@ -393,6 +393,13 @@
       "when": 1798502710627,
       "tag": "0055_drop_landed_by_move",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1798519452953,
+      "tag": "0056_template_copy",
+      "breakpoints": true
     }
   ]
 }
