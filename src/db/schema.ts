@@ -34,7 +34,10 @@ export const expenses = pgTable(
   {
     id: key(),
     reference: reference(),
-    claimantId: uuid("claimant_id").notNull(), // FK once the Claimants table exists (task 2.7)
+    // Every Payment names a real person; one with Payments is never deleted (task 2.7, migration 0060).
+    claimantId: uuid("claimant_id")
+      .notNull()
+      .references((): AnyPgColumn => claimants.id, { onDelete: "restrict" }),
     paidOn: date("paid_on"),
     amountPaise: amountPaise(),
     currency: currency(),
@@ -584,9 +587,8 @@ export const paymentMethods = pgTable(
 // on the Zitadel subject, never on email. Name and email are refreshed at every sign-in. Demo subjects are `demo:<id>`.
 // Full name, employee code and designation are the Claimant's own (identity-access "Claimant profile"); null when blank.
 // Only the first sign-in writes one: the full name, from the sign-in name (PR1).
-// ponytail: Books' claimant_id columns, those above and claims.claimant_id and ledger_lines.claimant_id below, stay
-// without a foreign key: every Books test makes Actors with random Claimant IDs and no row behind them. Add the FKs
-// once those tests create their Claimants here.
+// Only expenses.claimant_id references this table (task 2.7). The other claimant_id columns stay unlinked on purpose:
+// every person comes from sign-in, and Payments carry their Bills, Refunds and write-offs.
 export const claimants = pgTable("claimants", {
   id: key(),
   sub: text("sub").notNull().unique(),

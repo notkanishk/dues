@@ -5,15 +5,17 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { normaliseBillNo } from "@/src/books/bill-numbers";
 import { MAKERSPACE } from "@/src/books/core";
+import { named } from "@/test/people";
 import { db, pool } from "./index";
-import { auditLog, bills, claims, EXCLUSION_VIOLATION, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
+import { auditLog, bills, claimants, claims, EXCLUSION_VIOLATION, expenseReferenceSeq, expenses, refunds, writeOffs } from "./schema";
 
 // Needs a real Postgres: DATABASE_URL (CI service container, or a scratch postgres:19.0).
 // Keys and References, platform-foundations spec and ADR 0005.
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const mickey = randomUUID();
-const dexter = randomUUID();
+// Payments need their person's row (task 2.7): made once, before any test.
+let mickey: string;
+let dexter: string;
 
 const logExpense = async (claimantId: string) =>
   (await db.insert(expenses).values({ claimantId, amountPaise: 25050 , fundId: MAKERSPACE }).returning())[0]!;
@@ -36,11 +38,14 @@ const auditEntry = (entityId: string, idempotencyKey?: string) => ({
 const refusedWith = (code: string, query: Promise<unknown>) => expect(query).rejects.toMatchObject({ cause: { code } });
 const CHECK_VIOLATION = "23514";
 const GENERATED_ALWAYS = "428C9";
+const RESTRICT_VIOLATION = "23001"; // ON DELETE RESTRICT
 const refusedAsImmutable = (query: Promise<unknown>) => refusedWith(CHECK_VIOLATION, query);
 
-beforeAll(() => {
+beforeAll(async () => {
   // Migrated once by test/migrate-once.ts (vitest globalSetup).
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set; these tests need a real Postgres");
+  mickey = (await named("Mickey")).claimantId;
+  dexter = (await named("Dexter")).claimantId;
 });
 
 afterAll(() => pool.end());
@@ -655,6 +660,35 @@ describe("Migration 0059: bills.file_name", () => {
         await client.query("rollback to savepoint s");
       }
       await client.query("update bills set file_name = $2 where id = $1", [bill, "a".repeat(500)]);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+});
+
+// Task 2.7 (owner, 29 Dec 2026): every Payment names a real person, and a person with Payments is never deleted.
+describe("Migration 0060: expenses.claimant_id references claimants", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0060_expenses_claimant_fk.sql", import.meta.url), "utf8");
+  const constraint = "select confdeltype from pg_constraint where conname = 'expenses_claimant_id_claimants_id_fk'";
+
+  it("refuses a Payment for no one, and refuses deleting a person who has Payments", async () => {
+    await refusedWith("23503", logExpense(randomUUID()));
+    const expense = await logExpense(mickey);
+    await refusedWith(RESTRICT_VIOLATION, db.delete(claimants).where(eq(claimants.id, mickey)));
+    expect((await db.select().from(expenses).where(eq(expenses.id, expense.id))).length).toBe(1);
+  });
+
+  it("adds the restricting key on a database at main's schema, keeps existing Payments, and runs again harmlessly", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("alter table expenses drop constraint if exists expenses_claimant_id_claimants_id_fk"); // main's schema
+      const before = (await client.query("select count(*)::int as n from expenses")).rows[0];
+      await client.query(migration());
+      await client.query(migration());
+      expect((await client.query(constraint)).rows).toEqual([{ confdeltype: "r" }]);
+      expect((await client.query("select count(*)::int as n from expenses")).rows[0]).toEqual(before);
     } finally {
       await client.query("rollback");
       client.release();
