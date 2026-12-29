@@ -439,10 +439,10 @@ describe("Move on the invoice-added notice", () => {
     const { mickey, billId, from, to, fromRef, toRef } = await attached();
     const move = { type: "MoveAttach", billId, toExpenseId: to };
     const p = await act(books, mickey, move);
-    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error("expected the question");
     expect(p.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moves from ${fromRef} to ${toRef}.`, `${fromRef} waits for ₹2,100.00 more.`, `${toRef} gets order number ORD-88.`, "There's no Undo for this."]);
     expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]); // the preview changed nothing
-    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    const done = await act(books, mickey, { ...move, always: false }, p.ask.once, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
     expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, `To move it back, open ${toRef} and use Move to another payment.`]);
     expect(await waiting(mickey, from)).toEqual([[487_000, "expected"]]);
@@ -458,11 +458,45 @@ describe("Move on the invoice-added notice", () => {
     const ref = await refOf(e.expenseId);
     const move = { type: "MoveAttach", billId, toExpenseId: e.expenseId };
     const p = await act(books, mickey, move);
-    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error("expected the question");
     expect(p.lines.map(W.plain)).toEqual(expect.arrayContaining([`The ₹2,100.00 bill moves from ${fromRef} to ${ref}.`, `The bill on ${ref} waits for you to check it.`]));
-    const done = await act(books, mickey, move, p.fingerprint, randomUUID());
+    const done = await act(books, mickey, { ...move, always: false }, p.ask.once, randomUUID());
     if (!done.ok || done.state !== "done") throw new Error("expected done");
     expect(done.lines.map(W.plain)).toEqual(expect.arrayContaining([`The ₹2,100.00 bill moved from ${fromRef} to ${ref}.`, `The bill on ${ref} waits for you to check it.`]));
+  });
+
+  // Owner, 29 Dec evening: Home's Move asks as a Check's Move does; each answer's preview is its result, and only Always learns.
+  it("asks Is … always …? in place of Go ahead; Always previews what Dues will know and says it after", async () => {
+    const { mickey, billId, to, fromRef, toRef } = await attached();
+    const move = { type: "MoveAttach", billId, toExpenseId: to };
+    const p = await act(books, mickey, move);
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error(`expected the question, got ${JSON.stringify(p)}`);
+    expect(p.ask.question).toBe("Is Duckburg Components always Sample Tools?");
+    const learnt = "From now on, Dues knows Duckburg Components is Sample Tools.";
+    expect(p.lines.map(W.plain)).not.toContain(learnt);
+    // Always's own preview: the fingerprint the question carries, and the line it will teach
+    const yes = await act(books, mickey, { ...move, always: true });
+    if (!yes.ok || yes.state !== "preview") throw new Error("expected Always's preview");
+    expect(yes.fingerprint).toBe(p.ask.always);
+    expect(yes.lines.map(W.plain)).toContain(learnt);
+    // the question's fingerprint runs nothing without its choice
+    expect(await act(books, mickey, move, p.ask.always, randomUUID())).toMatchObject({ ok: true, state: "preview", ask: p.ask });
+    const done = await act(books, mickey, { ...move, always: true }, p.ask.always, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toEqual([`The ₹2,100.00 bill moved from ${fromRef} to ${toRef}.`, `${fromRef} now waits for ₹2,100.00 more.`, `${toRef} now has order number ORD-88.`, learnt, `To move it back, open ${toRef} and use Move to another payment.`]);
+  });
+
+  it("Only this time: moved, and nothing learned or said", async () => {
+    const { mickey, billId, to } = await attached();
+    const move = { type: "MoveAttach", billId, toExpenseId: to };
+    const p = await act(books, mickey, move);
+    if (!p.ok || p.state !== "preview" || !p.ask) throw new Error("expected the question");
+    const once = await act(books, mickey, { ...move, always: false });
+    if (!once.ok || once.state !== "preview") throw new Error("expected Only this time's preview");
+    expect([once.fingerprint, once.lines]).toEqual([p.ask.once, p.lines]);
+    const done = await act(books, mickey, { ...move, always: false }, p.ask.once, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain).join(" ")).not.toMatch(/From now on/);
   });
 
   it("over what the other payment was: says by how much its bills now exceed it", async () => {

@@ -87,8 +87,8 @@ export const standsFor = (aliases: Aliases | undefined, payee: string | null) =>
   return shop ? [shop] : [];
 };
 /**
- * The one way an alias is learned or cleared (SPEC-people §3), from an answer to a Check only (Confirm, or a Move the Check
- * offered, whichever command carries it). Learned only when the owner said it always holds (always: "Always", Q1 Q3 29 Dec):
+ * The one way an alias is learned or cleared (SPEC-people §3), from an answer to a Check (Confirm, or a Move the Check
+ * offered, whichever command carries it) or Home's Move of a bill Dues added (MoveAttach, owner 29 Dec evening). Learned only when the owner said it always holds (always: "Always", Q1 Q3 29 Dec):
  * the payment's payee, when it is not the Bill's shop and stands for none yet, stands for that shop. Any answer naming another
  * shop for a payee that stands for one (a gateway for many shops, or a wrong alias) makes it none, never again, and says which
  * (was, instead). Never a Payback's: its payee is a person, its bill from any shop.
@@ -533,7 +533,8 @@ export type UndoAttach = { readonly type: "UndoAttach"; readonly billId: string 
  * else it is an extra Bill, and how far the Expense's Bills then exceed its Payment is reported (over): a Mismatch, never a
  * block on filing (owner Q6). All or nothing.
  */
-export type MoveAttach = { readonly type: "MoveAttach"; readonly billId: string; readonly toExpenseId: string };
+/** always: Home's Move asks as a Check's Move does (owner, 29 Dec evening); Always teaches the payee it lands on (aliasLearned). */
+export type MoveAttach = { readonly type: "MoveAttach"; readonly billId: string; readonly toExpenseId: string; readonly always?: boolean };
 /**
  * The Claimant acknowledges a Notice (GLOSSARY): it is said once. Undo and Move stay open while attachRefusal allows them.
  * paperlessId: the same file twice's Notice on the Bill that holds the file, for that refused document. pair: another
@@ -3655,7 +3656,9 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       const attached: Event[] = over || extra ? [...placed.slice(0, -1), { ...landed, movedOff: expense.id }] : placed;
       // An entry on a Draft Claim keeping its own amount stays in paperless's Inbox for review, as from Intake.
       const held = landed.type === "BillDocumentAttached" && landed.differs;
-      return ok([...attachUndone(slice, expense, bill, to, over), ...attached, ...saves], held ? [] : [readyJob(landed.billId, paperlessId)]);
+      // It teaches the payment it lands on as a Check's Move does (SPEC-people §3), after the move itself.
+      const learned = aliasLearned(slice, target, bill, command.always === true);
+      return ok([...attachUndone(slice, expense, bill, to, over), ...attached, ...saves, ...learned], held ? [] : [readyJob(landed.billId, paperlessId)]);
     }
     case "FindNewerFile": {
       if (actor.via !== "intake") return reject("forbidden");

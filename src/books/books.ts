@@ -345,8 +345,8 @@ async function aliasesOf(tx: NodePgDatabase | Tx, claimantId: string): Promise<A
   const rows = await tx.select({ payee: payeeAliases.payee, shop: payeeAliases.shop }).from(payeeAliases).where(eq(payeeAliases.claimantId, claimantId));
   return Object.fromEntries(rows.map((r) => [r.payee, r.shop]));
 }
-/** The commands that can answer a Check, so learn an alias (aliasLearned): the named Bill's or Expense's Claimant's aliases load with them. */
-const LEARNS = new Set<Command["type"]>(["ConfirmMatch", "MoveBill", "CloseExpense", "AnswerMerge", "UndoDeleteExpense"]);
+/** The commands that can answer a Check, or Home's Move, so learn an alias (aliasLearned): the named Bill's or Expense's Claimant's aliases load with them. */
+const LEARNS = new Set<Command["type"]>(["ConfirmMatch", "MoveBill", "CloseExpense", "AnswerMerge", "UndoDeleteExpense", "MoveAttach"]);
 const PEOPLE = new Set<Command["type"]>(["LogExpense", "LogNoBillEntry", "LogDocument", "CorrectExpense", "MarkAsPayback", "AnswerPaybackLink"]);
 
 // How many new rows each command may create, which Expenses it names, and which Claims it names.

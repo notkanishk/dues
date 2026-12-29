@@ -136,6 +136,23 @@ describe("Move on a bill Dues added", () => {
     expect(host.textContent).toContain("To move it back, open E-9 and use Move to another payment.");
     expect(button(host, W.UNDO)).toBeUndefined(); // Move has no Undo (round 2)
   });
+  // Owner, 29 Dec evening: Home's Move asks as a Check's answer does, in its This also happens.
+  it("asks Is … always …? in place of Go ahead; each choice sends MoveAttach with always and its own fingerprint", async () => {
+    for (const [label, always, fingerprint] of [[W.ALWAYS.always, true, "fp-always"], [W.ALWAYS.once, false, "fp-once"]] as const) {
+      calls.length = 0;
+      const host = await mount(<Home view={homeView(withPayment())} />);
+      await click(button(host, W.DONE.MOVE)!);
+      await run(async () => {});
+      answer = { ...preview([["The ₹2,100.00 bill moves from E-1 to E-9."]]), ask: { question: "Is Duckburg Components always Sample Tools?", always: "fp-always", once: "fp-once" } };
+      await click(document.activeElement as HTMLElement);
+      expect(host.querySelector(".also")!.textContent).toContain("Is Duckburg Components always Sample Tools?");
+      expect(button(host, W.GO_AHEAD)).toBeUndefined();
+      answer = { ok: true, state: "done", lines: [["The ₹2,100.00 bill moved from E-1 to E-9."]], undo: null };
+      await click(button(host, label)!);
+      expect(calls[1]).toMatchObject({ command: { type: "MoveAttach", billId: "b-1", toExpenseId: "e-9", always }, fingerprint, key: calls[0]!.key });
+      expect(host.textContent).toContain("The ₹2,100.00 bill moved from E-1 to E-9.");
+    }
+  });
   it("Esc closes the picker and gives focus back to Move", async () => {
     const host = await mount(<Home view={homeView(withPayment())} />);
     await click(button(host, W.DONE.MOVE)!);
