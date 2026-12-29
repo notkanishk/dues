@@ -76,6 +76,10 @@ beforeAll(() => {
 });
 afterAll(() => pool.end());
 
+/** A name stored on a bill as NameBillFiles keeps it; straight to the row, so names that clash (stored before a later
+ * month renamed the claim, or on a bill moved onto the draft) can be set up too: NameBillFiles itself never stores a clash. */
+const storeName = (billId: string, fileName: string) => db.update(bills).set({ fileName }).where(eq(bills.id, billId));
+
 describe("Make the files", () => {
   it("9: names the claim and returns the files the package holds, in its order, with their sizes, the mail, the zip and the bills' digest", async () => {
     const kim = await person("Kim");
@@ -242,6 +246,32 @@ describe("Make the files", () => {
     expect(await nameOf(id)).toBeNull();
     ok(await books.execute(kim, { type: "RemoveBill", billId: b.billId }));
     expect((await makeFiles(deps(), kim, id)).ok).toBe(true);
+  });
+
+  it("file names (SPEC 29 Dec §3, §7): each bill file names its bill, renamed with what was typed when Dues changed it; a clash of names is refused in the new words", async () => {
+    const kim = await person("Kim");
+    const f = await fund(kim);
+    const [a, b, c] = [await billed(kim, f, 10_000, "Solder"), await billed(kim, f, 20_000, "Rivets"), await billed(kim, f, 30_000, "Wire")];
+    const id = await draft(kim, a.billId, b.billId, c.billId);
+    await storeName(a.billId, "Solder: flux");
+    await storeName(b.billId, "Club Kit");
+    const made = await makeFiles(deps(), kim, id);
+    if (!made.ok) throw new Error(JSON.stringify(made));
+    expect(made.files.map((x) => [x.name, x.billId, x.typed])).toEqual([
+      ["December_Reimbursement_Form-1.pdf", null, null],
+      ["Solder flux.pdf", a.billId, { text: "Solder: flux", changed: true }],
+      ["Club Kit.pdf", b.billId, { text: "Club Kit", changed: false }],
+      ["Wire Invoice.pdf", c.billId, null],
+      ["mail.txt", null, null],
+    ]);
+    await storeName(c.billId, "club kit");
+    // the words are built per group: one on mail.txt's name, two on another
+    await storeName(a.billId, "mail");
+    expect(await makeFiles(deps(), kim, id)).toEqual({
+      ok: false,
+      said: `${a.ref}'s file can't be named mail: the form or mail.txt has that name. Change it under File names. ${b.ref} and ${c.ref} would both be named Club Kit. Change one of them under File names. Then make the files.`,
+    });
+    expect(W.REFUSED.clash([{ name: "Club Kit", refs: ["B-1", "B-2", "B-3"] }])).toBe("B-1, B-2 and B-3 would all be named Club Kit. Change all but one under File names. Then make the files.");
   });
 
   it("7: each refusal is said in plain words, naming the bill; nothing is named", async () => {

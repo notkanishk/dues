@@ -5,6 +5,7 @@ import { days, shortDate } from "@/app/_home/view";
 import type { Line } from "@/app/_home/words";
 import { claimTotal, type Money, sum } from "@/src/money/money";
 import { BILL_LIMIT } from "@/src/review/state";
+import type { Names } from "./names";
 import * as W from "./words";
 
 type ReadyFile = HomeRead["readyToFile"][number];
@@ -60,6 +61,8 @@ export type ClaimView = {
   readonly profile: ProfileFields;
   /** The claim's lines now, digested as a build digests them: made files from other lines are out of date. */
   readonly linesDigest: string | null;
+  /** What the File names sheet names, while the claim is being prepared; null otherwise. */
+  readonly names: Names | null;
 };
 
 type ClaimLine = { readonly billId: string; readonly expenseId: string; readonly amount: Money; readonly remark: string | null; readonly kind: string | null; readonly whatFor: string | null; readonly purposeId: string | null; readonly reference: string };
@@ -82,6 +85,7 @@ export type Raw = {
   readonly naming: { readonly name: string; readonly previous: string | null } | null;
   readonly profile: ProfileFields;
   readonly linesDigest: string | null;
+  readonly names?: Names | null;
 };
 
 export type LineExpense = Pick<ExpenseRead, "reference" | "paidOn" | "vendor" | "payee" | "whatFor" | "purposeId"> & { readonly bills: readonly Pick<ExpenseRead["bills"][number], "id" | "reference" | "kind">[] };
@@ -148,5 +152,6 @@ export function claimView(raw: Raw): ClaimView {
     billFiles: on.filter((r) => !r.noBill).length,
     profile: raw.profile,
     linesDigest: raw.linesDigest,
+    names: draft ? (raw.names ?? null) : null,
   };
 }

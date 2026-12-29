@@ -325,7 +325,7 @@ describe("Claim package build", () => {
 
     it("Two edited names that clash, whatever the case, refuse the build naming both lines", () => {
       const lines = [line({ billId: "b-kit-1", fileName: "Club Kit" }), line({ billId: "b-other" }), line({ billId: "b-kit-2", fileName: "club kit" })];
-      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toMatchObject({
         ok: false,
         code: "file_name_clash",
         lines: ["b-kit-1", "b-kit-2"],
@@ -359,7 +359,7 @@ describe("Claim package build", () => {
 
     it("Unicode form ignored: two edited \"Café\", composed and decomposed, refuse the build naming both lines", () => {
       const lines = [line({ billId: "b-cafe-1", fileName: "Café" }), line({ billId: "b-cafe-2", fileName: "CAFÉ" })];
-      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toMatchObject({
         ok: false,
         code: "file_name_clash",
         lines: ["b-cafe-1", "b-cafe-2"],
@@ -462,7 +462,49 @@ describe("Claim package build", () => {
       expect(files([line({ what: "november_reimbursement_form-1.pdf" })], "{what}")).toEqual(["november_reimbursement_form-1 1"]);
       expect(files([line({ what: "Claim form" })], "{what}")).toEqual(["Claim form"]);
       const lines = [line({ billId: "ok" }), line({ billId: "bad-form", fileName: "NOVEMBER_Reimbursement_Form-1" }), line({ billId: "bad-mail", fileName: "mail.PDF" })];
-      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toEqual({ ok: false, code: "file_name_clash", lines: ["bad-form", "bad-mail"] });
+      expect(build({ claimName: "2026/November1", lines }, { mail: null, fileNamePattern: MAKERSPACE_FILES }, PROFILE)).toMatchObject({ ok: false, code: "file_name_clash", lines: ["bad-form", "bad-mail"] });
+    });
+  });
+
+  // tasks 4.8i/4.8j (SPEC file names 29 Dec §7): the claim page's sheet and the build read one rule.
+  describe("claimFileNames: the build's names, for the page", () => {
+    it("is the build's names over the Claim's name and the Fund's pattern (none: the default), with each edited name made safe", () => {
+      const lines = [line({ billId: "b-flux", fileName: "Solder: flux" }), line({ billId: "b-gen" }), line({ billId: "b-nb", kind: "no_bill" })];
+      expect(claims.claimFileNames("2026/November1", lines, null)).toEqual({
+        ok: true,
+        names: [{ name: "Solder flux" }, { name: "Solder Invoice" }, { file: null }],
+        renamed: [{ billId: "b-flux", typed: "Solder: flux", used: "Solder flux" }],
+      });
+      expect(claims.claimFileNames("2026/November1", [line({ what: "Rivets" })], "{what}")).toMatchObject({ names: [{ name: "Rivets" }] });
+    });
+
+    it("a clash names each group of lines and the name they share: two edited, or one meeting the form or mail.txt", () => {
+      const lines = [line({ billId: "b-3", fileName: "Club Kit" }), line({ billId: "b-5", fileName: "mail" }), line({ billId: "b-7", fileName: "club kit" })];
+      expect(claims.claimFileNames("2026/November1", lines, null)).toEqual({
+        ok: false,
+        code: "file_name_clash",
+        lines: ["b-3", "b-5", "b-7"],
+        groups: [
+          { name: "Club Kit", lines: ["b-3", "b-7"] },
+          { name: "mail", lines: ["b-5"] },
+        ],
+      });
+    });
+
+    it("names and the mail run in a browser without Map.groupBy (the claim page and the fund sheet run them; Next's default targets, Safari 16.4 and Chrome 111, lack it)", () => {
+      const groupBy = Map.groupBy;
+      // @ts-expect-error: the browsers the build targets have none
+      delete Map.groupBy;
+      try {
+        const lines = [line({ billId: "b-3", fileName: "Club Kit" }), line({ billId: "b-g" }), line({ billId: "b-h" }), line({ billId: "b-7", fileName: "club kit" })];
+        expect(claims.claimFileNames("2026/November1", lines, null)).toMatchObject({ groups: [{ name: "Club Kit", lines: ["b-3", "b-7"] }] });
+        expect(claims.claimFileNames("2026/November1", lines.slice(1, 3), null)).toMatchObject({ names: [{ name: "Solder Invoice 1" }, { name: "Solder Invoice 2" }] });
+        // the fund sheet fills the mail as you type
+        const mailed = fillMail({ to: [], cc: [], subject: "{purpose}", body: "" }, { claimant: "Dexter", claimName: "2026/November1", lines: [line({ purpose: "Robot" }), line()] });
+        expect(mailed).toMatchObject({ ok: true, mail: { subject: "Robot" } });
+      } finally {
+        Map.groupBy = groupBy;
+      }
     });
   });
 

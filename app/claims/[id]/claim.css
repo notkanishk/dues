@@ -108,7 +108,12 @@
 .clm .pre li { font: 400 13px/1.45 var(--f-t); color: var(--ink-2); margin-top: 2px; }
 .clm .stp .acts { margin-top: 10px; }
 .clm .stp .acts .tbtn { padding: 0 6px 0 0; }
-.clm .stp .acts .dt { margin-left: auto; padding: 0 0 0 6px; font-weight: 500; color: var(--ink-2); } /* quiet: on the row's inner edge */
+.clm .stp .acts .dt { padding: 0 0 0 6px; font-weight: 500; color: var(--ink-2); } /* quiet: on the row's inner edge */
+/* File names and Your details, 16 apart, at the row's inner edge; where the row is too narrow for them (measured: 322 px
+   with Make the files), on their own line from its start, so nothing on the first line moves (SPEC file names §1) */
+.clm .stp .acts { container-type: inline-size; }
+.clm .stp .acts .dts { display: flex; gap: 16px; margin-left: auto; }
+@container (width < 330px) { .clm .stp .acts .dts.two { flex-basis: 100%; margin-left: 0; } .clm .stp .acts .dts.two .dt:first-child { margin-left: -6px; } }
 /* a step's opener while its block is open: Home's chosen look, so Go ahead is the one filled button (polish 2) */
 .clm .stp .btn[aria-expanded="true"], .clm .stp .btn[aria-expanded="true"]:hover { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
 .clm .mkf { margin-top: 8px; }
@@ -130,6 +135,14 @@
 .clm .sslot .fld .r { font: 400 16px/1 var(--f-t); color: var(--ink-3); margin-right: 6px; }
 .clm .sslot .err { margin-top: 6px; }
 
+/* File names (SPEC file names 29 Dec): the line under a field, only when it has something to say; its button's hit area
+   reaches past the line without moving it */
+.clm .sheet .fns { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-2); margin-top: 6px; }
+.clm .sheet .fns:empty { display: none; }
+.clm .sheet .fns .tbtn { height: auto; padding: 8px 0; margin: -8px 0; }
+.clm .sheet :is(.fns, .lbl, .pre) .m { overflow-wrap: anywhere; }
+.clm .sh-foot .pre { margin: 0; }
+
 /* mail and files (board 5.11), the form's paper (board 5.10, never restyled); the mail and the paper also in Settings' fund preview (its own wrapper only, at the old weight) */
 :is(.clm, :where(.set .pv)) .ch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; height: 48px; }
 :is(.clm, :where(.set .pv)) .mf > div { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 8px; align-content: start; align-items: baseline; min-height: 36px; padding: 9px 16px 8px; border-top: 1px solid var(--divider); }
@@ -149,7 +162,7 @@
 .clm .fl .g { color: var(--ink-3); margin-top: 1.5px; }
 .clm .fl .nmf { overflow-wrap: anywhere; }
 .clm .fl .sz { font: 400 12.5px/1.4 var(--f-t); color: var(--ink-3); font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
-.clm .fl .tg { display: flex; align-items: center; gap: 12px; margin: 5px 0 3px; }
+.clm .fl .tg { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 5px 0 3px; }
 .clm .fnote { padding: 10px 16px 12px; border-top: 1px solid var(--divider); }
 :is(.clm, :where(.set .pv)) .ftl { display: flex; align-items: baseline; justify-content: space-between; padding: 0; max-width: 368px; margin-bottom: 14px; }
 :is(.clm, :where(.set .pv)) .paper { width: min(100%, 368px); aspect-ratio: 344 / 486; margin: 0; background: #fff; border-radius: 2px; box-shadow: var(--shadow-paper, 0 18px 40px rgba(40, 30, 80, .14)); overflow: hidden; }

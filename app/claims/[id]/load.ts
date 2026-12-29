@@ -1,6 +1,8 @@
 import { readExpenses } from "@/app/_home/act";
 import type { Books } from "@/app/_home/view";
 import { type Actor, DEFAULT_TIME_ZONE, todayIn } from "@/src/books/core";
+import { packageLines } from "@/src/claim-package/claim-package";
+import type { Names } from "./names";
 import { type ClaimView, claimView, type ProfileFields } from "./view";
 
 const must = <T extends { ok: boolean }>(r: T) => {
@@ -31,6 +33,16 @@ export async function ownClaim(books: Pick<Books, "claim">, actor: Actor, id: st
   return read.ok && read.claim.claimantId === actor.claimantId ? read.claim : null;
 }
 
+type ClaimRead = Extract<Awaited<ReturnType<Books["claimForPackage"]>>, { ok: true }>["claim"];
+/**
+ * What the File names sheet and its action read (SPEC file names §7): the claim's name (claimName: the one it has, or the
+ * one Make the files gives it), its Claimant's file-name pattern for the Fund, by the rule the build reads it, and its lines.
+ */
+export async function namesOf(books: Pick<Books, "fundTemplates">, actor: Actor, c: ClaimRead, purposes: ReadonlyMap<string, string>, claimName: string): Promise<Names> {
+  const t = await books.fundTemplates(actor, c.fundId, c.claimantId);
+  return { claimName, pattern: t.ok ? t.templates.fileNamePattern : null, lines: packageLines(c, purposes) };
+}
+
 /**
  * The person's OWN claim by its id: being prepared (with the fund's other ready bills), sent or finished (its bills only).
  * null: not found, or another's (an admin's look too), which the route answers with the not-found page.
@@ -49,6 +61,8 @@ export async function readClaimPage(books: Books, admin: Actor, id: string, prof
     file ? books.preview(actor, { type: "NameClaim", claimId: id }) : null,
   ]);
   const named = naming?.ok ? naming.events.find((e) => e.type === "ClaimNamed") : undefined;
+  const purposeName = new Map(purposes.map((p) => [p.id, p.name]));
+  const names = file ? await namesOf(books, actor, c, purposeName, (named?.type === "ClaimNamed" ? named.name : c.name) ?? "") : null;
   return claimView({
     name: profile.name,
     today: todayIn(profile.timeZone ?? DEFAULT_TIME_ZONE, now),
@@ -60,9 +74,10 @@ export async function readClaimPage(books: Books, admin: Actor, id: string, prof
     claim: { id: c.id, name: c.name ?? null, total: c.total, lines: c.lines },
     file,
     expenses,
-    purposes: new Map(purposes.map((p) => [p.id, p.name])),
+    purposes: purposeName,
     linesDigest: c.linesDigest,
     naming: named?.type === "ClaimNamed" ? { name: named.name, previous: named.previous } : null,
     profile: { fullName: profile.fullName ?? "", employeeCode: profile.employeeCode ?? "", designation: profile.designation ?? "" },
+    names,
   });
 }

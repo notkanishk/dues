@@ -631,3 +631,33 @@ describe("Migration 0058: first_sent_copy", () => {
     }
   });
 });
+
+// Tasks 4.8i/4.8j (SPEC file names 29 Dec §7): a Bill keeps the file name its Claimant typed.
+describe("Migration 0059: bills.file_name", () => {
+  const migration = () => readFileSync(new URL("../../drizzle/0059_bill_file_name.sql", import.meta.url), "utf8");
+  const column = "select data_type, is_nullable, column_default from information_schema.columns where table_schema = 'public' and table_name = 'bills' and column_name = 'file_name'";
+
+  it("adds a nullable text column on a database at main's schema, old rows read null, and runs again harmlessly", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("alter table bills drop column if exists file_name"); // main's schema
+      const expense = (await client.query("insert into expenses (claimant_id, amount_paise, fund_id) values ($1, 25050, $2) returning id", [mickey, MAKERSPACE])).rows[0].id;
+      const bill = (await client.query("insert into bills (expense_id) values ($1) returning id", [expense])).rows[0].id;
+      await client.query(migration());
+      await client.query(migration());
+      expect((await client.query(column)).rows).toEqual([{ data_type: "text", is_nullable: "YES", column_default: null }]);
+      expect((await client.query("select file_name from bills where id = $1", [bill])).rows).toEqual([{ file_name: null }]);
+      await client.query("update bills set file_name = $2 where id = $1", [bill, "Solder: flux"]);
+      for (const bad of ["", "   ", "a".repeat(501)]) {
+        await client.query("savepoint s");
+        await expect(client.query("update bills set file_name = $2 where id = $1", [bill, bad])).rejects.toMatchObject({ code: CHECK_VIOLATION });
+        await client.query("rollback to savepoint s");
+      }
+      await client.query("update bills set file_name = $2 where id = $1", [bill, "a".repeat(500)]);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+});

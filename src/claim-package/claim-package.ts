@@ -3,7 +3,7 @@
 // the Paperless port and fills through src/claims' pure parts; it lives outside src/claims because it reaches Postgres and
 // Paperless (src/claims stays pure: claims.test.ts "No send path"). Nothing here sends mail; nothing calls it yet.
 import type { createBooks } from "@/src/books/books";
-import { type Actor, described } from "@/src/books/core";
+import { type Actor, claimLine } from "@/src/books/core";
 import { sha256Of, type TemplateCopy } from "@/src/books/funds";
 import { DEFAULT_CLAIM_NAME } from "@/src/books/claim-names";
 import { build, type ClaimLine, type ClaimantProfile, type MailClaim, type PackageClaim } from "@/src/claims/claims";
@@ -82,7 +82,8 @@ export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | 
     if (!read.ok || !purposes.ok) return { ok: false as const, reason: "claim_gone" as const };
     // the name Make the files would give it now (a sent claim refuses naming and keeps its own)
     const naming = await nameNow(deps.books, actor, read.claim);
-    claim = { claimName: (naming.ok ? naming.name : read.claim.name) ?? newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))) };
+    // The preview shows the form and the mail, never the bill files: their stored names (which may clash) are left out.
+    claim = { claimName: (naming.ok ? naming.name : read.claim.name) ?? newest.label, lines: packageLines(read.claim, new Map(purposes.purposes.map((p) => [p.id, p.name]))).map((l) => ({ ...l, fileName: null })) };
     profile = await deps.profile(actor.claimantId);
   } else ({ claim, profile } = sampleClaim(form.templates.claimNamePattern ?? DEFAULT_CLAIM_NAME));
   const mailClaim: MailClaim = { claimant: profile.fullName, claimName: claim.claimName, lines: claim.lines };
@@ -93,36 +94,16 @@ export async function previewForm(deps: Pick<PackageDeps, "books" | "profile" | 
 }
 
 /** The name Make the files gives a Claim now: NameClaim's ClaimNamed, else the name it keeps (null: none). Reads only. */
-async function nameNow(books: PackageDeps["books"], actor: Actor, claim: Pick<ClaimRead, "id" | "name">) {
+export async function nameNow(books: PackageDeps["books"], actor: Actor, claim: Pick<ClaimRead, "id" | "name">) {
   const naming = await books.preview(actor, { type: "NameClaim", claimId: claim.id });
   if (!naming.ok) return naming;
   const event = naming.events[0];
   return { ok: true as const, name: event?.type === "ClaimNamed" ? event.name : (claim.name ?? null) };
 }
 
-/** The form's lines of a Claim as claimForPackage reads it: what a build is made from. */
-function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
-  return claim.lines.map((l): ClaimLine => {
-    // As claimView's amount guard: neither is ever on a draft (filing and the move rule block a Bill without them).
-    if (!l.kind) throw new Error(`Bill ${l.billId} is on a Claim without a kind`);
-    const what = [l.description, l.whatFor].find(described);
-    if (!what) throw new Error(`Bill ${l.billId} is on a Claim without a What for`);
-    return {
-      billId: l.billId,
-      kind: l.kind,
-      what,
-      amount: l.amount,
-      remark: l.remark,
-      billNo: l.billNo,
-      billDate: l.billDate,
-      paidOn: l.paidOn,
-      purpose: l.purposeId ? (purposeName.get(l.purposeId) ?? null) : null,
-      vendor: l.vendor,
-      // {person}: the colleague a Payback paid (FUNCTIONAL §2 Person); no Orderer is stored yet.
-      person: l.payback ? l.payee : null,
-      fileName: null, // ponytail: no edited name is stored yet (bills.file_name waits on the filing review, tasks 4.8j)
-    };
-  });
+/** The form's lines of a Claim as claimForPackage reads it: what a build is made from (the claim page's names too). */
+export function packageLines(claim: Pick<ClaimRead, "lines">, purposeName: ReadonlyMap<string, string>) {
+  return claim.lines.map((l) => claimLine(l, l.purposeId ? (purposeName.get(l.purposeId) ?? null) : null));
 }
 
 type ClaimRead = Extract<Awaited<ReturnType<PackageDeps["books"]["claimForPackage"]>>, { ok: true }>["claim"];

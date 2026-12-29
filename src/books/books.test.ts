@@ -1346,6 +1346,8 @@ describe("Authorization at the Actor Seam", () => {
     ReadNewerFile: { type: "ReadNewerFile", billId: t.fulfilledBillId },
     SetBillShare: { type: "SetBillShare", billId: t.fulfilledBillId, share: rupees(100) },
     PickWhoClaims: { type: "PickWhoClaims", billId: t.fulfilledBillId },
+    // Its digest is the package read's (claimForPackage), as AttachClaimForm's: refused stale_form here (claims.test.ts "NameBillFiles").
+    NameBillFiles: { type: "NameBillFiles", claimId: t.claimId, linesDigest: "x", names: [{ billId: t.claimedBillId, name: "Club Kit" }] },
     // A fresh document each time it is built, so two worlds never share one (a repeat is a no-op).
     LogDocument: { type: "LogDocument", paperlessId: nextPaperlessId++, read: { type: "payment", amount: rupees(100), paidOn: "2026-11-20", payee: "Gizmo Parts Bazaar", payeeStandsFor: [], upiRef: null, receivedAt: NOW.toISOString() } },
   });
@@ -1741,8 +1743,8 @@ describe("Authorization at the Actor Seam", () => {
     // commands, which need two Claimants holding one Bill (paybacks.test.ts); and KeepWhich, which needs an open Possible
     // duplicate, and UndoKeepWhich, which needs a KeepWhich first (keep-which.test.ts); and SetBillShare and PickWhoClaims,
     // which need two and three Claimants holding one Bill (shares.test.ts). The auto-attach's Undo, Move and
-    // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts). AnswerMerge needs a merge offer, which only Intake makes (merge.test.ts). AttachClaimForm needs the package build's lines digest (claims.test.ts "stale_form").
-    const unreachable = ["CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile", "CorrectPart", "RemovePart", "AnswerMerge", "AttachClaimForm"];
+    // Notice, and AnswerSamePayment, are reached from attached()'s setup. A newer file's commands need a Bill's document too (intake.test.ts). AnswerMerge needs a merge offer, which only Intake makes (merge.test.ts). AttachClaimForm needs the package build's lines digest (claims.test.ts "stale_form"). NameBillFile needs a Bill with a file on a draft, and the drafts here hold only no-bill entries (claims.test.ts "NameBillFile").
+    const unreachable = ["NameBillFiles", "CorrectBill", "ConfirmDiffers", "ConfirmFields", "UnconfirmFields", "MarkNotOnBill", "ReviseExtraction", "MarkAsPayback", "UndoMarkAsPayback", "OfferPaybackLink", "WithdrawPaybackOffer", "AnswerPaybackLink", "UndoPaybackLink", "KeepWhich", "UndoKeepWhich", "SetBillShare", "PickWhoClaims", "FindNewerFile", "UseNewerFile", "KeepFirstFile", "ReadNewerFile", "CorrectPart", "RemovePart", "AnswerMerge", "AttachClaimForm", "NameBillFile"];
     const accepted = names.filter((n) => outcomes.has(`${n}:ok`));
     expect(accepted).toEqual(names.filter((n) => !unreachable.includes(n)));
   }, 500_000); // every command from every start (quadratic in commands), four Actors each, against a remote test database: ~162 s at main's 35 commands (as main), ~215 s at 39, ~240 s at 41; three more with payment parts

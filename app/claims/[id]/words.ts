@@ -49,6 +49,7 @@ export const MAKE = {
   again: "Make the files again",
   text: (files: number) => `Dues fills the form and collects the ${n(files, "bill file")}.`,
   stale: "The bills changed, so the files made before are out of date.",
+  staleNames: "A file name changed, so the files made before are out of date.",
   making: "Making the files. This can take half a minute.",
   button: "Make the files",
   working: "Working",
@@ -230,7 +231,8 @@ export const REFUSED = {
     refs.length === 1
       ? `Bill ${refs[0]} isn't checked yet, so Dues won't make the files. Check it, or take it off this claim.`
       : `Bills ${list(refs)} aren't checked yet, so Dues won't make the files. Check them, or take them off this claim.`,
-  clash: (refs: readonly string[]) => `Two files would get the same name, for bills ${list(refs)}. Take one of them off this claim, or ask an admin.`,
+  /** A clash of the names Dues keeps, found when making the files: the sheet's words, saying where to change them. */
+  clash: (groups: Clashes) => `${clashSaid(groups, " under File names")} Then make the files.`,
 };
 
 // ---- Your details (the form's profile fields; brief: a small sheet, plain words) ----
@@ -245,3 +247,40 @@ export const DETAILS = {
   tooLong: "Keep each one under 120 letters.",
 };
 
+
+// ---- File names (SPEC file names 29 Dec §2: the sheet, its lines and its results) ----
+export const NAMES = {
+  open: "File names",
+  title: "File names",
+  sub: "The files Dues makes get these names. Change any of them; Dues keeps your name with the bill.",
+  /** The field's label: the bill's number, then its What for, as the seat names it. */
+  label: (ref: string, whatFor: string | null): Line => [refPart(ref), whatFor ? `, ${whatFor}` : ""],
+  yours: "Your name.",
+  usual: "Use the usual name",
+  willBe: (name: string): Line => ["The file will be named ", refPart(name), "."],
+  empty: (name: string): Line => ["Left empty, it gets the usual name, ", refPart(name), "."],
+  numbered: (ref: string, name: string): Line => [refPart(ref), "'s file will be named ", refPart(name), ", so no two files share a name."],
+  inHand: "The files made before go out of date. Make them again after saving.",
+  save: "Save names",
+  none: "No bill on this claim has a file, so there are no names to change.",
+  clash: (refs: readonly string[], name: string, where = "") =>
+    refs.length === 2 ? `${refs[0]} and ${refs[1]} would both be named ${name}. Change one of them${where}.` : `${list(refs)} would all be named ${name}. Change all but one${where}.`,
+  reserved: (ref: string, name: string, where = "") => `${ref}'s file can't be named ${name}: the form or mail.txt has that name. Change it${where}.`,
+  changed: "This claim changed since this page was read. Nothing was saved. Close this and open File names again.",
+  // The result (past): each name changed, then any other file numbered because of it.
+  named: (ref: string, name: string): Line => [refPart(ref), "'s file is now named ", refPart(name), "."],
+  namedSafe: (ref: string, name: string, typed: string): Line => [refPart(ref), "'s file is now named ", refPart(name), ". You typed ", refPart(typed), "."],
+  usualAgain: (ref: string, name: string): Line => [refPart(ref), "'s file has its usual name again, ", refPart(name), "."],
+  outOfDate: "The files made before are out of date. Make the files again.",
+  /** Save with every name already stored: the sheet had nothing to send, or Books changed nothing (a retry, another tab's). */
+  already: "These are already the files' names. Nothing for you to do.",
+  /** The Files list: a file whose name its Claimant gave, and what they typed when Dues changed it. */
+  renamed: "renamed",
+  typedAs: "typed as",
+};
+
+/** A file-name clash, by group: bills sharing a name, or one bill on the form's or mail.txt's. */
+export type Clashes = readonly { readonly name: string; readonly refs: readonly string[] }[];
+/** The one wording of a clash, a sentence per group: the sheet says it on Save, Make the files adds where to change them. */
+export const clashSaid = (groups: Clashes, where = "") =>
+  groups.map((g) => (g.refs.length === 1 ? NAMES.reserved(g.refs[0]!, g.name, where) : NAMES.clash(g.refs, g.name, where))).join(" ");

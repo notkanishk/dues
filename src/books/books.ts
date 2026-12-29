@@ -228,6 +228,7 @@ async function loadExpenses(q: NodePgDatabase | Tx, actor: Actor, ids: readonly 
         fromRefundId: b.fromRefundId,
         claim: claimStatus as ClaimStatus | null, // the claims_status check keeps it one of these
         claimId: b.claimId,
+        fileName: b.fileName,
         couldAlsoBe: b.couldAlsoBe,
         leftOnClaim: b.leftOnClaim as CloseReason | null, // the bills_left_on_claim check keeps it one of these
         paidBackInto: b.paidBackInto,
@@ -357,6 +358,7 @@ async function namedBy(tx: Tx, command: Command): Promise<Touched> {
     case "RemoveBill":
       return [0, await expenseOf(tx, bills, command.billId)];
     case "DiscardClaim":
+    case "NameBillFiles":
     case "AttachClaimForm":
     case "SubmitClaim":
     case "RecallClaim":
@@ -1394,6 +1396,7 @@ function entityOf(event: Event): [Entity, string] {
       return ["bill", event.billId];
     case "PaybackOffered":
     case "PaybackOfferCleared":
+    case "BillFileNamed":
     case "BillShareSet":
     case "PickedToClaim":
     case "BillPassedOver":
@@ -2084,6 +2087,9 @@ async function write(tx: Tx, event: Event, at: Date, unlinked: Unlinked) {
     case "BillShareSet":
       await tx.update(bills).set({ sharePaise: event.share?.paise ?? null }).where(eq(bills.id, event.billId));
       return;
+    case "BillFileNamed":
+      await tx.update(bills).set({ fileName: event.to }).where(eq(bills.id, event.billId));
+      return;
     case "PickedToClaim":
       await tx.update(bills).set({ pickedInstead: null, pickNotice: "picked" }).where(eq(bills.id, event.billId));
       return;
@@ -2174,7 +2180,10 @@ type Staged =
   | Rejected;
 
 async function stageExpense(tx: Tx, actor: Actor, command: Command, owners: string[], at: Date, enqueue: Deps["enqueue"]): Promise<Staged> {
-  const slice = await loadSlice(tx, actor, command);
+  const loaded = await loadSlice(tx, actor, command);
+  // File names reserve the form's, which is the Claim's name now: NameClaim's rule, as Make the files names it (nameNow).
+  const naming = command.type === "NameBillFiles" ? decideClaimName(await loadNameSlice(tx, actor, { type: "NameClaim", claimId: command.claimId }, (id) => zoneOf(tx, id)), at) : null;
+  const slice: Slice = naming?.ok && naming.events[0] ? { ...loaded, claimNameNow: naming.events[0].name } : loaded;
   // Nothing is decided on a Claimant whose lock is not held: a Bill changed owner after the owners were read. Rerun.
   if ([...Object.values(slice.expenses), ...Object.values(slice.claims ?? {})].some((e) => !owners.includes(e.claimantId))) throw new OwnersMoved();
   const decision = decide(slice, command, actor, at);
@@ -2418,7 +2427,7 @@ export function createBooks({ db, now, enqueue }: Deps) {
       lines: view.lines.map((line) => {
         const { state: expense, bills: expenseBills, row: paid } = loaded.find((e) => e.state.id === line.expenseId)!;
         const bill = expenseBills.find((b) => b.id === line.billId)!;
-        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId }, expense, bill, expenseReference: paid.reference };
+        return { line: { ...line, kind: bill.kind, whatFor: expense.whatFor, purposeId: expense.purposeId, fileName: bill.fileName ?? null }, expense, bill, expenseReference: paid.reference };
       }),
     };
   };

@@ -5,10 +5,11 @@
 import PizZip from "pizzip";
 import type { Actor } from "@/src/books/core";
 import { buildClaimPackage, type PackageDeps } from "@/src/claim-package/claim-package";
-import type { ClaimPackage } from "@/src/claims/claims";
+import type { ClaimPackage, FileNameClash } from "@/src/claims/claims";
 import type { MailFrom } from "@/src/books/funds";
 import type { Books } from "@/app/_home/view";
 import { ownDraft } from "./load";
+import { clashGroups } from "./names";
 import * as W from "./words";
 
 export type FilesDeps = PackageDeps & {
@@ -16,7 +17,16 @@ export type FilesDeps = PackageDeps & {
   /** The form's first page as a JPEG for the paper on screen; null when it can't be drawn (the page offers "Open the form"). */
   readonly pageImage: (pdf: Uint8Array) => Promise<Uint8Array | null>;
 };
-export type MadeFile = { readonly name: string; readonly size: number; /** Its size before Dues made it smaller. */ readonly was: number | null };
+export type MadeFile = {
+  readonly name: string;
+  readonly size: number;
+  /** Its size before Dues made it smaller. */
+  readonly was: number | null;
+  /** The bill it is the file of; null for the form and mail.txt. */
+  readonly billId: string | null;
+  /** The name its Claimant gave it (renamed), and whether Dues changed what was typed; null: the usual name. */
+  readonly typed: { readonly text: string; readonly changed: boolean } | null;
+};
 export type Made =
   | {
       readonly ok: true;
@@ -36,7 +46,7 @@ export type Made =
     }
   | { readonly ok: false; readonly said: string; readonly profile?: true };
 
-type Refusal = { readonly ok: false; readonly reason?: string; readonly field?: string; readonly code?: string; readonly lines?: readonly string[]; readonly billId?: string; readonly fields?: readonly string[]; readonly unknown?: readonly string[] };
+type Refusal = { readonly ok: false; readonly reason?: string; readonly field?: string; readonly code?: string; readonly lines?: readonly string[]; readonly billId?: string; readonly fields?: readonly string[]; readonly unknown?: readonly string[]; readonly groups?: FileNameClash["groups"] };
 
 export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string): Promise<Made> {
   const file = await ownDraft(deps.books, actor, claimId);
@@ -44,6 +54,7 @@ export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string):
   const read = await deps.books.claim(actor, claimId);
   if (!read.ok || read.claim.claimantId !== actor.claimantId) return { ok: false, said: W.REFUSED.gone };
   const refOf = new Map(read.claim.lines.map((l) => [l.billId, l.reference]));
+  const typedOf = new Map(read.claim.lines.map((l) => [l.billId, l.fileName]));
   // A bill not yet checked never goes on a claim (brief r2): one that became to check on it holds the build until it is checked or off.
   const toCheck = file.draft?.toCheck ?? [];
   if (toCheck.length) return { ok: false, said: W.REFUSED.toCheck(toCheck.map((b) => refOf.get(b.billId) ?? "")) };
@@ -57,9 +68,14 @@ export async function makeFiles(deps: FilesDeps, actor: Actor, claimId: string):
   const attached = await deps.books.execute(actor, { type: "AttachClaimForm", claimId, linesDigest: built.linesDigest, templates: built.templates });
   if (!attached.ok) return { ok: false, said: attached.reason === "stale_form" ? W.SEND_REFUSED.changed : W.REFUSED.failed };
   const zip = new PizZip(built.zip);
-  const fileOf = new Map(built.package.groups.flatMap((g) => g.lines.flatMap((l) => (l.file === null ? [] : [[l.billId, l.file] as const]))));
-  const was = new Map(built.shrunk.map((s) => [fileOf.get(s.billId), s.from]));
-  const files = Object.values(zip.files).map((e) => ({ name: e.name, size: e.asUint8Array().length, was: was.get(e.name.replace(/\.[^.]+$/, "")) ?? null }));
+  // Each bill's file by its name in the package (the form and mail.txt are no bill's); then everything by the bill.
+  const billOf = new Map(built.package.groups.flatMap((g) => g.lines.flatMap((l) => (l.file === null ? [] : [[l.file, l.billId] as const]))));
+  const was = new Map(built.shrunk.map((s) => [s.billId, s.from]));
+  const files = Object.values(zip.files).map((e): MadeFile => {
+    const billId = billOf.get(e.name.replace(/\.[^.]+$/, "")) ?? null;
+    const text = billId ? typedOf.get(billId) : null;
+    return { name: e.name, size: e.asUint8Array().length, was: billId ? (was.get(billId) ?? null) : null, billId, typed: text ? { text, changed: built.package.renamed.some((r) => r.billId === billId) } : null };
+  });
   return {
     ok: true,
     name: built.name,
@@ -101,7 +117,7 @@ function refused(r: Refusal, ref: (billId: string) => string, fund: string): Mad
     case "too_big":
       return { ok: false, said: W.REFUSED.tooBig(first) };
     case "file_name_clash":
-      return { ok: false, said: W.REFUSED.clash((r.lines ?? []).map(ref)) };
+      return { ok: false, said: W.REFUSED.clash(clashGroups(r, ref)) };
     case "name_moved":
       return { ok: false, said: W.REFUSED.nameMoved };
     case "validation":

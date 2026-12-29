@@ -9,7 +9,7 @@ import { shrinker } from "@/src/images/shrinker";
 import { paperlessFromEnv } from "@/src/paperless/http";
 import { lazyTextLayer } from "@/src/reading/page-text";
 import type { TextLayer } from "@/src/reading/pdfium-text-layer";
-import { type ClaimResult, claimAct, type DetailsResult, type Prepared, prepareClaim, saveDetails } from "./act";
+import { type ClaimResult, claimAct, type DetailsResult, type Prepared, prepareClaim, type RenameResult, renameFiles, saveDetails } from "./act";
 import { type Made, makeFiles } from "./files";
 
 /**
@@ -36,6 +36,12 @@ export async function prepare(fundId: string, key: string): Promise<Prepared> {
 export async function details(fields: unknown): Promise<DetailsResult> {
   const actor = await homeActor();
   return saveDetails((a, changes) => claimants().updateProfile(a, changes), actor, fields);
+}
+
+/** File names' Save names, on the person's own claim being prepared: digest, the lines the page read; key, one per save, reused until it succeeds. */
+export async function rename(claimId: string, names: unknown, digest: unknown, key: unknown): Promise<RenameResult> {
+  const actor = await homeActor();
+  return renameFiles(homeBooks(), actor, claimId, { names, digest, key });
 }
 
 /** No Paperless configured: every bill file is unavailable (never a guess). */

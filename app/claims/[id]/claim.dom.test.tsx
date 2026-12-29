@@ -5,10 +5,11 @@ import { act as run } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as HW from "@/app/_home/words";
-import type { ClaimResult } from "./act";
+import type { ClaimResult, RenameResult } from "./act";
 import { Claim } from "./claim";
 import type { Made } from "./files";
 import type { ClaimView, Row } from "./view";
+import type { ClaimLine } from "@/src/claims/claims";
 import * as W from "./words";
 import { footLinks } from "@/test/foot";
 
@@ -29,7 +30,16 @@ vi.mock("./actions", () => ({
   },
   make: async () => built,
   details: async () => ({ ok: true }),
+  rename: async (_id: string, names: unknown, digest: string, key: string) => {
+    renames.push({ names, digest });
+    keys.push(key);
+    if (renamed instanceof Error) throw renamed;
+    return renamed;
+  },
 }));
+const renames: { names: unknown; digest: string }[] = [];
+const keys: string[] = [];
+let renamed: RenameResult | Error = { ok: true, lines: [] };
 
 const rs = (rupees: number) => ({ paise: rupees * 100, currency: "INR" as const });
 const row = (i: number, more: Partial<Row> = {}): Row => ({
@@ -39,7 +49,7 @@ const row = (i: number, more: Partial<Row> = {}): Row => ({
 const view = (rows: Row[] = [row(1), row(2)]): ClaimView => ({
   id: "c-1", status: "draft", today: "2026-12-23", sent: null, received: null, name: "Kim Possible", fund: "Makerspace", claimName: null, naming: null, total: rs(300), exact: rs(300), rows,
   on: rows.filter((r) => r.on).length, off: rows.filter((r) => !r.on).length, notOn: null, tube: { on: 30_000, all: 30_000 }, billFiles: 2,
-  profile: { fullName: "Kim Possible", employeeCode: "KP1", designation: "Agent" }, linesDigest: "d1",
+  profile: { fullName: "Kim Possible", employeeCode: "KP1", designation: "Agent" }, linesDigest: "d1", names: null,
 });
 const zip = () => {
   const z = new PizZip();
@@ -51,7 +61,7 @@ const zip = () => {
 const madeOk = (): Made => ({
   ok: true, name: "MS/1", folder: "MS-1", linesDigest: "d1", note: null, form: "Form.pdf", zip: zip(), page: null,
   mail: { to: ["finance@example.test"], cc: [], subject: "Claim MS/1", body: "Please find attached." }, unknownInMail: [], mailFrom: { mine: false, mayEdit: true },
-  files: [{ name: "Form.pdf", size: 9, was: null }, { name: "E-1.pdf", size: 8, was: null }, { name: "mail.txt", size: 5, was: null }],
+  files: [{ name: "Form.pdf", size: 9, was: null, billId: null, typed: null }, { name: "E-1.pdf", size: 8, was: null, billId: "b-1", typed: null }, { name: "mail.txt", size: 5, was: null, billId: null, typed: null }],
 });
 
 let root: ReturnType<typeof createRoot> | undefined;
@@ -534,5 +544,218 @@ describe("a finished claim", () => {
   it("its foot links to Finished beside Home (finished spec Q12); a sent claim's only to Home", async () => {
     expect(footLinks(await mount(sent({ status: "done", received: { on: "23 Dec", amount: rs(300) } })))).toEqual([["Home", "/", "Everything that needs you"], ["Finished", "/finished", "Payments and claims that are done"]]);
     expect(footLinks(await mount(sent()))).toEqual([["Home", "/", "Everything that needs you"]]);
+  });
+});
+
+// SPEC file names 29 Dec: the File names sheet beside Your details, live "name used", the list before Save, the result.
+describe("File names", () => {
+  const line = (billId: string, what: string, fileName: string | null = null): ClaimLine => ({
+    billId, kind: "invoice", what, amount: rs(100), remark: null, billNo: null, billDate: null, paidOn: "2026-12-03", purpose: null, vendor: null, person: null, fileName,
+  });
+  const named = (lines = [line("b-1", "Solder"), line("b-2", "Rivets")]): ClaimView => ({ ...view([row(1, { whatFor: "Solder" }), row(2, { whatFor: "Rivets" })]), names: { claimName: "2026/December1", pattern: null, lines } });
+  const field = (host: HTMLElement, billId: string) => host.ownerDocument.getElementById(`fn-${billId}`) as HTMLInputElement;
+  const under = (host: HTMLElement, billId: string) => host.ownerDocument.getElementById(`fn-${billId}-say`)!.textContent ?? "";
+  const type = (el: HTMLInputElement, text: string) =>
+    run(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const open = async (host: HTMLElement) => {
+    await click(button(host, W.NAMES.open)!);
+    return host.ownerDocument.querySelector<HTMLDialogElement>("dialog.sheet")!;
+  };
+  const save = (host: HTMLElement) => run(async () => void host.ownerDocument.querySelector<HTMLFormElement>("#fn-form")!.requestSubmit());
+  beforeEach(() => {
+    renames.length = 0;
+    renamed = { ok: true, lines: [] };
+  });
+
+  it("opens from step 1 beside Your details; each file's field holds its name now, the first focused; nothing is said under an untouched field", async () => {
+    const host = await mount(named());
+    const acts = host.querySelector("#s1 .acts")!;
+    expect([...acts.querySelectorAll("button.dt")].map((b) => b.textContent)).toEqual([W.NAMES.open, W.YOUR_DETAILS]);
+    const sheet = await open(host);
+    expect(sheet.querySelector("h2")!.textContent).toBe(W.NAMES.title);
+    expect(field(host, "b-1").value).toBe("Solder Invoice");
+    expect(field(host, "b-2").value).toBe("Rivets Invoice");
+    expect(document.activeElement).toBe(field(host, "b-1"));
+    expect(under(host, "b-1")).toBe("");
+  });
+
+  it("live: a name made safe says the name used; your own name says so; Use the usual name fills it back, focus kept in the field", async () => {
+    const host = await mount(named());
+    await open(host);
+    await type(field(host, "b-1"), "Solder: flux");
+    expect(under(host, "b-1")).toContain("The file will be named Solder flux.");
+    expect(under(host, "b-1")).toContain(W.NAMES.usual);
+    await type(field(host, "b-1"), "Club Kit");
+    expect(under(host, "b-1")).toContain(W.NAMES.yours);
+    await click(button(host, W.NAMES.usual)!);
+    expect(field(host, "b-1").value).toBe("Solder Invoice");
+    expect(under(host, "b-1")).toBe("");
+    expect(document.activeElement).toBe(field(host, "b-1"));
+    await type(field(host, "b-1"), "  ");
+    expect(under(host, "b-1")).toBe("Left empty, it gets the usual name, Solder Invoice.");
+  });
+
+  it("before Save, This also happens lists the other file that gets a number; Save sends the names with the page's digest, closes, and the toast ends with what's next", async () => {
+    renamed = { ok: true, lines: [W.NAMES.named("E-1", "Rivets Invoice"), W.NAMES.named("E-2", "Rivets Invoice 1")] };
+    const host = await mount(named());
+    const sheet = await open(host);
+    expect(sheet.querySelector(".sh-foot .pre")).toBeNull();
+    await type(field(host, "b-1"), "Rivets Invoice");
+    expect(sheet.querySelector(".sh-foot .pre")!.textContent).toContain("E-2's file will be named Rivets Invoice 1, so no two files share a name.");
+    await save(host);
+    expect(renames).toEqual([{ names: [{ billId: "b-1", name: "Rivets Invoice" }], digest: "d1" }]);
+    expect(host.ownerDocument.querySelector("dialog.sheet")).toBeNull();
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toContain("E-1's file is now named Rivets Invoice.");
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toContain(W.NEXT.make);
+    expect(live(host)).toContain("E-2's file is now named Rivets Invoice 1.");
+  });
+
+  it("the usual name, or nothing changed, stores null or sends nothing; Save then closes like Cancel", async () => {
+    const host = await mount(named([line("b-1", "Solder", "Club Kit"), line("b-2", "Rivets")]));
+    await open(host);
+    expect(field(host, "b-1").value).toBe("Club Kit");
+    expect(under(host, "b-1")).toContain(W.NAMES.yours);
+    await click(button(host, W.NAMES.usual)!);
+    await save(host);
+    expect(renames).toEqual([{ names: [{ billId: "b-1", name: null }], digest: "d1" }]);
+    renames.length = 0;
+    await open(host);
+    await save(host);
+    expect(renames).toEqual([]);
+    expect(host.ownerDocument.querySelector("dialog.sheet")).toBeNull();
+  });
+
+  it("a clash sends nothing, names both bills and marks both fields; focus goes to the first", async () => {
+    const host = await mount(named());
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await type(field(host, "b-2"), "club kit");
+    field(host, "b-2").focus();
+    await save(host);
+    expect(renames).toEqual([]);
+    expect(host.ownerDocument.querySelector("dialog.sheet")!.textContent).toContain("E-1 and E-2 would both be named Club Kit. Change one of them.");
+    expect([field(host, "b-1"), field(host, "b-2")].map((f) => f.getAttribute("aria-invalid"))).toEqual(["true", "true"]);
+    expect(document.activeElement).toBe(field(host, "b-1"));
+    await type(field(host, "b-1"), "Club: Kit"); // made safe, it still clashes: the line says the name used all the same
+    expect(under(host, "b-1")).toContain("The file will be named Club Kit.");
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    expect(host.ownerDocument.querySelector("dialog.sheet [aria-live]")!.textContent).toContain("would both be named Club Kit");
+  });
+
+  it("names stored that already clash: an untouched field shows its usual name, and emptying it names that name", async () => {
+    const lines = [line("b-1", "Solder", "Club Kit"), line("b-2", "Rivets", "club kit"), line("b-3", "Wire")];
+    const host = await mount({ ...named(lines), ...view([row(1, { whatFor: "Solder" }), row(2, { whatFor: "Rivets" }), row(3, { whatFor: "Wire" })]), names: { claimName: "2026/December1", pattern: null, lines } });
+    await open(host);
+    expect([1, 2, 3].map((i) => field(host, `b-${i}`).value)).toEqual(["Club Kit", "club kit", "Wire Invoice"]);
+    await type(field(host, "b-3"), "");
+    expect(under(host, "b-3")).toBe("Left empty, it gets the usual name, Wire Invoice.");
+    await type(field(host, "b-1"), "");
+    expect(under(host, "b-1")).toBe("Left empty, it gets the usual name, Solder Invoice.");
+  });
+
+  it("with files in hand: listed before Save; after it the files go, step 1 says a file name changed, said once", async () => {
+    renamed = { ok: true, lines: [W.NAMES.named("E-1", "Club Kit")] };
+    const host = await mount(named());
+    await makeFiles(host);
+    const sheet = await open(host);
+    expect(sheet.querySelector(".sh-foot .pre")).toBeNull(); // nothing changed yet: nothing goes out of date
+    await type(field(host, "b-1"), "Club Kit");
+    expect(sheet.querySelector(".sh-foot .pre")!.textContent).toContain(W.NAMES.inHand);
+    await save(host);
+    expect(host.querySelector("#files-h")).toBeNull();
+    expect(host.querySelector("#s1")!.textContent).toContain(W.MAKE.again);
+    expect(host.querySelector("#s1")!.textContent).toContain(W.MAKE.staleNames);
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toContain(W.NAMES.outOfDate);
+    expect(live(host).split(W.NAMES.outOfDate)).toHaveLength(2);
+    await reread({ ...named(), linesDigest: "d2" }); // the page read again: nothing more is said
+    expect(live(host).split(W.NAMES.outOfDate)).toHaveLength(2);
+  });
+
+  it("the Files list tags a renamed file, with what was typed only when Dues changed it", async () => {
+    const host = await mount(named());
+    const z = new PizZip();
+    z.file("Solder flux.pdf", "%PDF a");
+    z.file("Club Kit.pdf", "%PDF b");
+    built = { ...(madeOk() as Extract<Made, { ok: true }>), mail: null, zip: z.generate({ type: "uint8array" }), files: [{ name: "Solder flux.pdf", size: 6, was: null, billId: "b-1", typed: { text: "Solder: flux", changed: true } }, { name: "Club Kit.pdf", size: 6, was: null, billId: "b-2", typed: { text: "Club Kit", changed: false } }] };
+    await click(button(host, W.MAKE.button)!);
+    await run(async () => new Promise((r) => setTimeout(r, 0)));
+    const rows = [...host.querySelectorAll(".fl .nmf")].map((x) => x.textContent);
+    expect(rows).toEqual(["Solder flux.pdf" + W.NAMES.renamed + W.NAMES.typedAs + " Solder: flux", "Club Kit.pdf" + W.NAMES.renamed]);
+  });
+
+  it("a refused save stays open with the words under the fields; saved again, the same names go with the same key, other names with a new one; nowhere on a sent claim", async () => {
+    renamed = { ok: false, said: W.NAMES.changed };
+    keys.length = 0;
+    const host = await mount(named());
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    expect(host.ownerDocument.querySelector("dialog.sheet")!.textContent).toContain(W.NAMES.changed);
+    await save(host);
+    await type(field(host, "b-1"), "Club Kits");
+    await save(host);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    const sent = await mount({ ...named(), status: "sent", names: null, sent: { on: "20 Dec", days: 3, day: "2026-12-20" } });
+    expect(button(sent, W.NAMES.open)).toBeUndefined();
+  });
+
+  it("a lost answer, then the page reads again: the retry goes with the new digest under a new key", async () => {
+    keys.length = 0;
+    renamed = new Error("lost");
+    const host = await mount(named());
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    await reread({ ...named(), linesDigest: "d2" });
+    renamed = { ok: true, lines: [W.NAMES.named("E-1", "Club Kit")] };
+    await save(host);
+    expect(renames.map((r) => r.digest)).toEqual(["d1", "d2"]);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("r5: a retry that finds the names clash now ends with the clash words, never a make-the-files step that would be refused", async () => {
+    const clash = "E-1 and E-3 would both be named Club Kit. Change one of them under File names. Then make the files.";
+    renamed = { ok: true, clash: true, lines: [W.NAMES.named("E-1", "Club Kit"), [clash]] };
+    const host = await mount(named());
+    await makeFiles(host);
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    const toast = host.ownerDocument.getElementById("toast")!.textContent!;
+    expect(toast.endsWith(clash)).toBe(true);
+    expect(toast).not.toContain(W.NAMES.outOfDate);
+    expect(live(host)).toContain(clash);
+    expect(host.querySelector("#files-h")).toBeNull(); // the files in hand are out of date all the same
+  });
+
+  it("names Books already holds: said in the past with no step, and the files in hand stay", async () => {
+    renamed = { ok: true, lines: [] };
+    const host = await mount(named());
+    await makeFiles(host);
+    await open(host);
+    await type(field(host, "b-1"), "Club Kit");
+    await save(host);
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toBe("These are already the files' names. Nothing for you to do.");
+    expect(live(host)).toContain("These are already the files' names. Nothing for you to do.");
+    expect(host.querySelector("#files-h")).not.toBeNull();
+  });
+
+  it("r4: Save with nothing different from what is stored says the same words, sends nothing, and the files in hand stay", async () => {
+    renames.length = 0;
+    const host = await mount(named());
+    await makeFiles(host);
+    await open(host);
+    await save(host);
+    expect(renames).toHaveLength(0);
+    expect(host.ownerDocument.getElementById("toast")!.textContent).toBe("These are already the files' names. Nothing for you to do.");
+    expect(live(host)).toContain("These are already the files' names. Nothing for you to do.");
+    expect(host.querySelector("#files-h")).not.toBeNull();
   });
 });

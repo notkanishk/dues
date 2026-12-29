@@ -10,8 +10,12 @@ import { same } from "@/app/_shared/same";
 import type { AnyCommand } from "@/src/books/books";
 import type { Actor, AddBill, DiscardClaim, MarkReimbursed, RecallClaim, RemoveBill, SubmitClaim } from "@/src/books/core";
 import type { Money } from "@/src/money/money";
+import { FILE_NAME_MAX } from "@/src/books/core";
 import { fileNow } from "@/src/books/reminders";
-import { ownClaim, ownDraft } from "./load";
+import { nameNow } from "@/src/claim-package/claim-package";
+import { safeName } from "@/src/claims/claims";
+import { clashGroups, clashWords, outcomeOf, savedLines, usualName } from "./names";
+import { namesOf, ownClaim, ownDraft } from "./load";
 import { checkHref } from "./view";
 import * as W from "./words";
 
@@ -220,4 +224,52 @@ export async function saveDetails(update: (actor: Actor, changes: z.infer<typeof
   if (!r.success) return { ok: false };
   const saved = await update(actor, r.data);
   return saved.ok ? { ok: true } : saved.reason === "validation" ? { ok: false, tooLong: true } : { ok: false };
+}
+
+export type RenameResult = { readonly ok: true; readonly lines: readonly HW.Line[]; /** the names clash now: lines end with the clash words, the next step */ readonly clash?: true } | { readonly ok: false; readonly said?: string; readonly billIds?: readonly string[] };
+const RENAME = z
+  .object({
+    names: z.array(z.object({ billId: id, name: z.string().max(FILE_NAME_MAX).nullable() }).strict()).min(1).max(200),
+    digest: z.string().max(128),
+    key: z.string().min(1).max(100),
+  })
+  .strict();
+/**
+ * File names' Save names (SPEC file names 29 Dec §7): on the person's OWN claim being prepared, one NameBillFiles under the
+ * sheet's key. Books refuses it, saving nothing, when the lines changed since the page read them (digest) or when the
+ * claim's names after it clash (the build's rule); the clash is said with every line named. What changed is said from what
+ * it changed from (the command's events), so a lost answer retried with the same key answers exactly as the first time.
+ */
+export async function renameFiles(books: Books, actor: Actor, claimId: string, raw: unknown): Promise<RenameResult> {
+  const parsed = RENAME.safeParse(raw);
+  if (!parsed.success || typeof claimId !== "string") return { ok: false };
+  const own: Actor = { ...actor, roles: actor.roles.filter((r) => r !== "admin") };
+  const { names: sent, digest, key } = parsed.data;
+  const r = await books.execute(own, { type: "NameBillFiles", claimId, linesDigest: digest, names: sent }, { idempotencyKey: key });
+  // idempotency_conflict: this key went with other lines (the claim changed and the page read it again in between)
+  if (!r.ok && (r.reason === "stale_form" || r.reason === "idempotency_conflict")) return { ok: false, said: W.NAMES.changed };
+  if (!r.ok && r.detail !== "file_name_clash") return { ok: false };
+  const [read, purposes] = await Promise.all([books.claimForPackage(own, claimId), books.purposes(own)]);
+  if (!read.ok || !purposes.ok) return { ok: false };
+  const c = read.claim;
+  const naming = await nameNow(books, own, c);
+  const names = await namesOf(books, own, c, new Map(purposes.purposes.map((p) => [p.id, p.name])), (naming.ok ? naming.name : c.name) ?? "");
+  const ref = (billId: string) => c.lines.find((l) => l.billId === billId)?.reference ?? "";
+  if (!r.ok) {
+    const clash = outcomeOf(names, sent);
+    return clash.ok ? { ok: false, said: W.NAMES.changed } : { ok: false, said: clashWords(clash, ref), billIds: clash.lines };
+  }
+  const named = r.events.flatMap((e) => (e.type === "BillFileNamed" ? [e] : []));
+  const from = new Map(named.map((e) => [e.billId, e.from]));
+  const before = { ...names, lines: names.lines.map((l) => (from.has(l.billId) ? { ...l, fileName: from.get(l.billId)! } : l)) };
+  const outcome = outcomeOf(before, named.map((e) => ({ billId: e.billId, name: e.to })));
+  if (outcome.ok) return { ok: true, lines: savedLines(outcome, ref) };
+  // a retry whose claim changed since (a bill with a kept name came on): the names clash now, so each stored name is said from
+  // its event, made safe as the build makes it, and the next step is the clash's, not making the files (that would be refused)
+  const said = (e: (typeof named)[number]) => {
+    if (e.to === null) return W.NAMES.usualAgain(ref(e.billId), usualName(names, new Map(), e.billId));
+    const used = safeName(e.to);
+    return used === e.to.normalize("NFC") ? W.NAMES.named(ref(e.billId), used) : W.NAMES.namedSafe(ref(e.billId), used, e.to);
+  };
+  return { ok: true, clash: true, lines: [...named.map(said), [W.REFUSED.clash(clashGroups(outcome, ref))]] };
 }

@@ -6,6 +6,7 @@ import {
   apply,
   type BillState,
   claimable,
+  claimLine,
   CLOSE_REASONS,
   closeChoices,
   type Command,
@@ -6368,5 +6369,18 @@ describe("Money answers, 15 Dec 2026", () => {
       expect(decision.ok && decision.events.filter((e) => "billId" in e && e.billId === "i-1")).toEqual([{ type: "PickEnded", billId: "i-1", expenseId: "e-2", claimantId: mickey.claimantId, pickedBillId: "x-9" }]);
       expect(slice.expenses["e-2"]!.bills[0]).toMatchObject({ pickNotice: "pick_ended", amount: rupees(600000), share: rupees(300000) });
     });
+  });
+});
+
+// Review of 20c9679: one rule from a Claim line's facts to what the build and NameBillFiles' clash check read.
+describe("claimLine", () => {
+  const facts = { billId: "b-1", kind: "invoice" as const, description: null, whatFor: "Solder", amount: { paise: 9_000, currency: "INR" as const }, remark: null, billNo: "7", billDate: "2026-12-02", paidOn: "2026-12-03", vendor: "Duckburg Hardware", payee: "Donald", payback: false, fileName: "Club Kit" };
+  it("what: the bill's description, else the What for; person: the payee only on a Payback; the purpose and file name as given", () => {
+    expect(claimLine(facts, "Robotics")).toEqual({ billId: "b-1", kind: "invoice", what: "Solder", amount: facts.amount, remark: null, billNo: "7", billDate: "2026-12-02", paidOn: "2026-12-03", purpose: "Robotics", vendor: "Duckburg Hardware", person: null, fileName: "Club Kit" });
+    expect(claimLine({ ...facts, description: "Solder wire", payback: true }, null)).toMatchObject({ what: "Solder wire", person: "Donald", purpose: null });
+  });
+  it("a line with no kind or no What for is never on a draft: it throws", () => {
+    expect(() => claimLine({ ...facts, kind: null }, null)).toThrow();
+    expect(() => claimLine({ ...facts, whatFor: " " }, null)).toThrow();
   });
 });
