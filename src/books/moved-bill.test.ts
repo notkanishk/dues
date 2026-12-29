@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Actor, apply, BILL_FIELDS, type BillState, type Command, decide, type Event, type ExpenseState, MAKERSPACE, NO_LINKS, type Slice, toCheck } from "./core";
+import { type Actor, apply, BILL_FIELDS, type BillState, type Command, decide, type Event, type ExpenseState, MAKERSPACE, NO_LINKS, paysFor, type Slice, toCheck } from "./core";
 import { fileNow, homeLists } from "./reminders";
 
 // A moved bill is checked again (owner Q6, 29 Dec 2026): a confirmed Bill with a document, moved onto another payment by
@@ -213,5 +213,26 @@ describe("the order confirmation follows its bill (owner Q1)", () => {
     expect(events).toContainEqual({ type: "OrderConfirmationMoveUndone", paperlessId: 51, fromExpenseId: "e-2", toExpenseId: "e-1" });
     expect(after.expenses["e-1"]!.proofs).toEqual(before.expenses["e-1"]!.proofs);
     expect(after.expenses["e-2"]!.proofs ?? []).toEqual([]);
+  });
+
+  // fix round 1, P1: the move back can already return it (B goes too, leftBehind); it comes back once, still an order confirmation
+  it("Undo after its holder's own bill moved on: the confirmation comes back once, by one path, still an order confirmation", () => {
+    const b = expense({ id: "e-3", source: "document", bills: [invoice("b-3", { paperlessId: 42, confirmed: [] })] });
+    const start: Slice = { ...withConfirmation(), expenses: { ...withConfirmation().expenses, "e-3": b } };
+    const onB = run(start, move("b-1", "e-3")).after; // A goes, 51 to B
+    const moved = run(onB, move("b-3", "e-2")).after; // B's own bill to the recorded payment; B keeps A's bill
+    const { events, after } = run(moved, { type: "UndoDeleteExpense", expenseId: "e-1" });
+    const about51 = events.filter((e) => "paperlessId" in e && e.paperlessId === 51);
+    expect(about51).toHaveLength(1); // one line before Go ahead and in the result
+    const copies = Object.values(after.expenses).flatMap((e) => (e.proofs ?? []).filter((p) => p.paperlessId === 51).map((p) => ({ on: e.id, ...p })));
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ on: "e-1", order: true });
+    expect(after.expenses["e-1"]!.proofs!.some(paysFor)).toBe(false);
+  });
+
+  it("apply never makes a second copy, nor one without its flag: it moves the one document, as the writer does", () => {
+    const at = withConfirmation(); // 51 on e-1; a stale event names e-2 as where it is
+    const after = apply(at, { type: "OrderConfirmationMoveUndone", paperlessId: 51, fromExpenseId: "e-2", toExpenseId: "e-1" });
+    expect(Object.values(after.expenses).flatMap((e) => (e.proofs ?? []).filter((p) => p.paperlessId === 51))).toEqual([{ paperlessId: 51, movedFrom: null, order: true }]);
   });
 });

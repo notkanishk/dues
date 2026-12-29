@@ -3532,9 +3532,11 @@ function decideOne(slice: Slice, command: Command, actor: Actor, now: Date): Dec
       if (stays(moved.expense, moved.bill)) return { ...reject("invalid_transition"), detail: "money_back", billIds };
       const back = decideOne(apply(slice, restored), { type: "MoveBill", billId: moved.bill.id, toExpenseId: expense.id }, actor, now);
       if (!back.ok) return back;
-      // The order confirmations that went with it come back too, from wherever they are now (the shell loads their holder).
+      // The order confirmations that went with it come back too, from wherever they are after the move back (the shell
+      // loads their holder): one the move back already returned (its holder went too, leftBehind) is not returned twice.
       // ponytail: one a later Same payment moved on (movedFrom rewritten) is not followed; it stays there.
-      const orders = Object.values(slice.expenses).flatMap((e) =>
+      const backed = back.events.reduce(apply, apply(slice, restored));
+      const orders = Object.values(backed.expenses).flatMap((e) =>
         (e.proofs ?? []).filter((p) => p.order && p.movedFrom === expense.id).map((p): Event => ({ type: "OrderConfirmationMoveUndone", paperlessId: p.paperlessId, fromExpenseId: e.id, toExpenseId: expense.id })),
       );
       return ok([restored, ...back.events, ...orders], [...jobs, ...back.jobs]);
@@ -4926,18 +4928,14 @@ export function apply(slice: Slice, event: Event): Slice {
     case "ProofMoveFromDuplicateUndone":
     case "OrderConfirmationMoved":
     case "OrderConfirmationMoveUndone": {
-      const from = slice.expenses[event.fromExpenseId]!;
-      const to = slice.expenses[event.toExpenseId]!;
-      const order = from.proofs?.find((p) => p.paperlessId === event.paperlessId)?.order;
+      // The one document moves from whichever Expense holds it, with its flag, as the writer moves its one row: never a copy.
+      const order = Object.values(slice.expenses).some((e) => e.proofs?.some((p) => p.paperlessId === event.paperlessId && p.order));
       const proof = { paperlessId: event.paperlessId, movedFrom: movedFromOf(event), ...(order && { order }) };
-      return {
-        ...slice,
-        expenses: {
-          ...slice.expenses,
-          [from.id]: { ...from, proofs: (from.proofs ?? []).filter((p) => p.paperlessId !== event.paperlessId) },
-          [to.id]: { ...to, proofs: [...(to.proofs ?? []), proof] },
-        },
-      };
+      const expenses = Object.fromEntries(
+        Object.entries(slice.expenses).map(([id, e]) => [id, e.proofs?.some((p) => p.paperlessId === event.paperlessId) ? { ...e, proofs: e.proofs.filter((p) => p.paperlessId !== event.paperlessId) } : e]),
+      );
+      const to = expenses[event.toExpenseId]!;
+      return { ...slice, expenses: { ...expenses, [to.id]: { ...to, proofs: [...(to.proofs ?? []), proof] } } };
     }
     case "AutoAttached":
       return updateBill(slice, event.expenseId, event.billId, { autoAttach: event.attach });
