@@ -646,6 +646,19 @@ export const payeeKinds = pgTable(
   (t) => [primaryKey({ columns: [t.claimantId, t.payee] }), check("payee_kinds_kind", sql`${t.kind} in ('online', 'shop', 'service', 'payback')`)],
 );
 
+// Aliases (SPEC-people §3; bill-matching "Confirmed matches teach payee aliases"): per Claimant, the one shop a payee
+// (payeeKey) stands for; shop "": answers named two shops, so none, never again. Written only by PayeeAliasLearned (an
+// answer to a Check); Matching reads it as the shop's name.
+export const payeeAliases = pgTable(
+  "payee_aliases",
+  {
+    claimantId: uuid("claimant_id").notNull(),
+    payee: text("payee").notNull(),
+    shop: text("shop").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.claimantId, t.payee] })],
+);
+
 // Server-side sessions (ADR 0010): the cookie holds a random token, this table only its SHA-256 (hex). Roles are read
 // once at sign-in. A session ends 7 days after last use, 30 days after sign-in, or when the Zitadel token's lifetime
 // passes (zitadel_expires_at; null for a demo session, which is refused wherever OIDC settings exist).

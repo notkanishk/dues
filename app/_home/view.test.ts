@@ -165,6 +165,12 @@ describe("words", () => {
     expect(say({ type: "PartCorrected", expenseId: "e-213", partId: "p-1", changes: { paidOn: { from: "2026-12-19", to: "2026-12-18" } } })).toBe("A part of E-213 changes.");
     expect(say({ type: "PartRemoved", ...facts, paid: { from: rs(6000), to: rs(3000) } }, "past")).toBe("₹3,000.00 came off E-213.");
   });
+  it("aliases (SPEC-people §3): learned, said; made none by a second shop, nothing to say", () => {
+    const refs = { bill: () => null, expense: () => null, purpose: () => null };
+    const say = (shop: string) => { const l = W.changeLine({ type: "PayeeAliasLearned", expenseId: "e-1", payee: "GatewayPay Merchant 77", shop } as never, refs, "now"); return l && W.plain(l); };
+    expect(say("Sample Tools")).toBe("From now on, Dues treats GatewayPay Merchant 77 as Sample Tools.");
+    expect(say("")).toBeNull();
+  });
   it("word sheet #115 and #116: a refund no longer waited for, and the part of a payment that won't be claimed, named by its payment", () => {
     const refs = { bill: () => "B-12", expense: () => "E-12", purpose: () => null };
     const off = { type: "RefundWrittenOff", refundId: "r-1", expenseId: "e-1", amount: rs(200) } as const;

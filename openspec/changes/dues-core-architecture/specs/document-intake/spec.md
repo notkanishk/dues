@@ -84,8 +84,19 @@ The system SHALL log an Expense immediately, open and not draft, for each paymen
 - **THEN** that Payment method is recorded on the Expense
 
 #### Scenario: Order confirmation shared
-- **WHEN** an order-confirmation screenshot is shared for an Expense
-- **THEN** the Expense's order reference is filled from it and it is not treated as a Bill
+- **WHEN** an order confirmation arrives and exactly one open payment of the Claimant's matches it: its Payment within ±₹1, paid within ±10 days, and the shop or a learned alias; or its order number
+- **THEN** it attaches to that payment as Payment proof and is not treated as a Bill
+- **AND** it fills the order number only when none is set, and a kind Intake guessed becomes Online order
+
+#### Scenario: Order confirmation with no payment
+- **WHEN** an order confirmation matches no payment, or the payment that fits already has another order number
+- **THEN** nothing is logged, the document stays in paperless's Inbox, and an admin is told no payment matches it
+- **AND** (owner Q4, open: whether it should log a new online payment instead)
+- **AND** an Expense logged from an invoice with no payment yet is no payment: its later screenshot completes it, one payment
+
+#### Scenario: Order confirmation two payments fit
+- **WHEN** two payments fit an order confirmation equally
+- **THEN** nothing is logged, and an admin is told two payments fit it, never which one Dues guessed
 
 #### Scenario: Method unmatched
 - **WHEN** no Payment method hint matches

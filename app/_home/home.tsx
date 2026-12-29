@@ -1036,14 +1036,14 @@ export function Chips({ id, name, label, options, value, onPick }: { id: string;
  * retry of this draft sends it, so a save that went through but whose answer was lost is never saved twice. A new key
  * comes only with a new draft, after a save succeeds.
  */
-type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; methodId: string | null; kind: keyof typeof W.KIND; key: string };
+type Draft = { amount: string; to: string; on: string; whatFor: string; fundId: string; methodId: string | null; kind: keyof typeof W.KIND; key: string } & Ordered;
 const drafts: Record<string, Draft> = {};
 
 export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobill"; s: HomeView["sheet"]; opener: HTMLElement | null; onClose(lines?: readonly W.Line[]): void }) {
   const words = W.SHEET[mode];
   const [f, setF] = useState<Draft>(() => {
     const kept = drafts[mode];
-    if (!kept) return { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, methodId: s.paymentMethodId, kind: "shop", key: key() };
+    if (!kept) return { amount: "", to: "", on: s.today, whatFor: "", fundId: s.fundId, methodId: s.paymentMethodId, kind: "shop", key: key(), ...orderedFrom(null, s.people.picked) };
     // a method stopped since the draft was kept is no choice any more: the one new payments start with instead
     return kept.methodId && !s.methods.some((m) => m.id === kept.methodId) ? { ...kept, methodId: s.paymentMethodId } : kept;
   });
@@ -1094,6 +1094,8 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
       ...(f.whatFor.trim() && { whatFor: f.whatFor.trim() }),
       ...(fund && { fundId: fund.id, purposeId: s.purpose?.fundId === fund.id ? s.purpose.id : null }),
       ...(f.methodId && { paymentMethodId: f.methodId }),
+      // 2.8a: a payment with no bill says who ordered it here, as the What for? step does (null: Me, sent as nothing)
+      ...(mode === "nobill" && f.kind !== "payback" && orderedName(f) && { orderedBy: orderedName(f) }),
     };
     try {
       const r = await send(command, pending?.fingerprint, f.key);
@@ -1175,6 +1177,7 @@ export function PaymentSheet({ mode, s, opener, onClose }: { mode: "pay" | "nobi
           <input id="wf" name="what-for" autoComplete="off" placeholder={words.whatFor} value={f.whatFor} onChange={set("whatFor")} />
         </div>
         <Chips id="ck" name="kind" label={W.FIELD.kind} options={KIND_CHIPS} value={f.kind} onPick={(kind) => pick({ kind: kind as Draft["kind"] })} />
+        {mode === "nobill" && f.kind !== "payback" && <OrderedBy id="nb" people={s.people} value={f} onPick={pick} />}
         {s.funds.length > 0 && <Chips id="cf" name="fund" label={W.FIELD.fund} options={s.funds} value={fund?.id} onPick={(fundId) => pick({ fundId })} />}
         {s.methods.length > 0 && <Chips id="cm" name="method" label={W.FIELD.paidWith} options={s.methods} value={f.methodId ?? undefined} onPick={(methodId) => pick({ methodId })} />}
       </form>

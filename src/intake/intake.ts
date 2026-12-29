@@ -221,6 +221,11 @@ export function createIntake({ books, claimantsFor, paperless, reader: billReade
     const expenseId = typeof field === "string" && field.trim() ? field.trim() : null;
     // The version only when the file is not the document's first (its root): null on the record means the root.
     const base = { type: "LogDocument" as const, paperlessId: doc.id, checksum: file.checksum, ...(file.version !== doc.id && { version: file.version }) };
+    // An order confirmation is Payment proof of the payment it matches, never a bill (SPEC-people §4); its order number as
+    // a bill's is read, from the text with its label.
+    if (invoice?.kind === "order_confirmation") {
+      return { ...base, read: { type: "order", amount: amount && amount.paise > 0 ? amount : null, orderedOn: date, shop: name, orderRef: orderRefIn(doc.text) } };
+    }
     const isBill = invoice
       ? invoice.kind !== "payment_confirmation" && (invoice.kind !== "other" || doc.type !== "Payment proof")
       : doc.type === "Invoice" || doc.type === "Informal bill";

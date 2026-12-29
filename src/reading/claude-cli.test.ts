@@ -121,7 +121,7 @@ describe("claude-cli Adapter", () => {
       "bill_date", "bill_date_label", "grand_total", "grand_total_label",
     ]);
     expect(item.properties.kind.enum).toEqual([
-      "tax_invoice", "ecommerce_invoice", "receipt", "handwritten_bill", "payment_confirmation", "other",
+      "tax_invoice", "ecommerce_invoice", "receipt", "handwritten_bill", "payment_confirmation", "order_confirmation", "other",
     ]);
   });
 

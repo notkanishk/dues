@@ -255,7 +255,7 @@ The system SHALL attach any bill that is not auto-attached to the best candidate
 - **THEN** the order number match attaches it, a Fulfilled Bill of ₹1,200.00 is created and the expected Bill is ₹1,800.00 (see "A smaller invoice splits the Order")
 
 ### Requirement: Confirmed matches teach payee aliases
-The system SHALL, whenever the Claimant confirms or moves a match, remember the payee-to-vendor alias (for example a gateway name stands for a shop) and use it in later matches.
+The system SHALL, whenever the Claimant answers a Check (confirms it, or moves the bill to a payment the Check offered, by whichever command: Move, Close's move, a merge's move), remember that payment's payee as an alias of the bill's shop (for example a gateway name stands for a shop) and use it in later matches. Home's Move of an automatically attached bill answers no Check and teaches nothing. An alias is per Claimant, one shop per payee, never learned when the payee is the shop or for a Payback, and said before and after: "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools." An answer naming another shop for a payee that has an alias leaves that payee with no alias, never learned again (a gateway for many shops, or a wrong alias), and says nothing. An alias only stands in for the shop's name: it never loosens the day or amount limits, and two fitting payments still raise a Check, with the alias's payment first.
 
 #### Scenario: Alias learned
 - **WHEN** the Claimant confirms a bill from Sample Tools against an Expense whose payee is "GatewayPay Merchant 77"
@@ -264,6 +264,11 @@ The system SHALL, whenever the Claimant confirms or moves a match, remember the 
 #### Scenario: Alias used
 - **WHEN** a later bill from Sample Tools meets an Expense with payee "GatewayPay Merchant 77"
 - **THEN** the vendor counts as matching
+- **AND** when another payment fits as well, a Check is raised with that Expense first, never an automatic attach
+
+#### Scenario: Alias made none
+- **WHEN** the Claimant later answers a Check putting a bill from Courage Hardware on a payment to "GatewayPay Merchant 77"
+- **THEN** that payee has no alias from then on, and none is ever learned for it again; nothing is said
 
 ### Requirement: A Bill on a submitted or reimbursed Claim never moves
 The system MUST lock a Bill that is on a submitted or reimbursed Claim so that it can never move to another Expense. When a reimbursed invoice later turns out to belong to the payment of an old Order, the Claimant SHALL close that Order with "No more invoices", then "Not claiming", with a remark, for example "reimbursed under E-x".

@@ -43,6 +43,15 @@ export type PaymentFacts = {
   readonly receivedAt: string; // ISO instant the confirmation arrived (the "now" of this decision)
 };
 
+/** What was read from an online order confirmation (SPEC-people §4): Payment proof, never a Bill. */
+export type OrderFacts = {
+  readonly type: "order";
+  readonly amount: Money | null;
+  readonly orderedOn: string | null;
+  readonly shop: string | null;
+  readonly orderRef: string | null;
+};
+
 export type DocumentFacts = BillFacts | PaymentFacts;
 
 /** The slice of one of the Claimant's Expenses that matching reads. */
@@ -89,7 +98,7 @@ const words = (name: string) => {
 
 // ponytail: names match only when equal after case, punctuation and legal suffixes; learned aliases cover gateways.
 // Add fuzzy matching only if confirmed matches show aliases are not enough.
-const sameName = (a: string | null, b: string | null) => a !== null && b !== null && words(a) !== "" && words(a) === words(b);
+export const sameName = (a: string | null, b: string | null) => a !== null && b !== null && words(a) !== "" && words(a) === words(b);
 
 /** The bill's shop is one of the Expense's vendor, its payee, or a vendor its payee has stood for. */
 const shopMatches = (shop: string | null, e: CandidateExpense) => [e.vendor, e.payee, ...e.payeeStandsFor].some((name) => sameName(name, shop));
@@ -105,7 +114,7 @@ const sameId = (a: string | null, b: string | null) => a !== null && b !== null 
 
 const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, "en", { numeric: true });
 
-type Fit = { e: CandidateExpense; order: boolean; vendor: boolean; exact: boolean; inWindow: boolean; days: number; auto: boolean };
+type Fit = { e: CandidateExpense; order: boolean; vendor: boolean; exact: boolean; inWindow: boolean; days: number; auto: boolean; aliased: boolean };
 
 /** Better fit first: an order number match (the spec prefers it), then the exact amount in the window, then the vendor, then the nearer date, then the lower Expense ID. */
 const lead = (f: Fit) => Number(f.exact && f.inWindow);
@@ -214,9 +223,11 @@ function proposeForBill(facts: BillFacts, candidates: readonly CandidateExpense[
       const larger = e.kind === "online" && e.openAmount.paise > facts.total.paise;
       const order = sameId(facts.orderRef, e.orderRef);
       const shopMatched = shopMatches(shop, e);
+      // A learned alias stands in for the shop's name, but never breaks a tie (SPEC-people §3): see auto below.
+      const aliased = shopMatched && !order && ![e.vendor, e.payee].some((name) => sameName(name, shop));
       // A Payback expects a bill of its amount from any vendor (W9): the vendor check is skipped for that amount only.
       // Skipped is not passed: it ranks the Payback, but never auto-attaches it.
-      const fit = { e, order, vendor: shopMatched || (e.payback && exact), exact, inWindow, days, auto: false };
+      const fit = { e, order, vendor: shopMatched || (e.payback && exact), exact, inWindow, days, auto: false, aliased };
       // A candidate: exact amount in the window, a larger online Order in the window, or the same order number.
       return (inWindow && (exact || larger)) || order ? { ...fit, auto: inWindow && (exact || larger) && (order || shopMatched) } : null;
     })
@@ -236,7 +247,8 @@ function proposeForBill(facts: BillFacts, candidates: readonly CandidateExpense[
   // "Exactly one candidate" counts every candidate, larger Orders included. An exact-amount candidate anywhere means
   // no other Expense is split: the bill may be that one, so a Check decides.
   const anyExact = fits.some((f) => f.exact);
-  const auto = fits.filter((f) => (f.auto && (f.exact || !anyExact)) || (fits.length === 1 && f.exact && f.days <= config.billWindowDays));
+  // Matched through an alias only, it is the one only with no other fit of its kind (exact, or larger): else a Check.
+  const auto = fits.filter((f) => (f.auto && (f.exact || !anyExact) && !(f.aliased && fits.some((g) => g !== f && g.exact === f.exact))) || (fits.length === 1 && f.exact && f.days <= config.billWindowDays));
   const byOrder = auto.filter((f) => f.order);
   // Another Payback awaiting this exact amount is a rival only a person can rule out, unless the order number decided.
   const paybackRival = (chosen: Fit) => fits.some((f) => f !== chosen && f.e.payback && f.exact);
@@ -244,4 +256,21 @@ function proposeForBill(facts: BillFacts, candidates: readonly CandidateExpense[
   if (chosen) return { type: "attach", expenseId: chosen.e.id };
   const [best, ...rest] = fits;
   return { type: "attachWithCheck", expenseId: best.e.id, others: rest.map((f) => f.e.id) };
+}
+
+/**
+ * The one payment an order confirmation is Payment proof of (SPEC-people §4): the one with its order number; else the one
+ * whose Payment is within ±₹1, paid within ±10 days of the order, to the shop (or a payee that stood for it). A payment
+ * with another order number already set is never it, nor a Payback (its payee is a person), nor an invoice-only Expense (no
+ * payment yet: its screenshot would then log a second one). Every one that fits, by ID: it is that payment's only when one
+ * fits; two or more is never a guess.
+ */
+export function proposeForOrder(facts: OrderFacts, candidates: readonly CandidateExpense[], config: MatchingConfig = MATCHING): string[] {
+  const mine = candidates.filter((e) => !e.payback && !e.invoiceOnly && (readable(e.orderRef) === null || readable(facts.orderRef) === null || sameId(e.orderRef, facts.orderRef)));
+  const byNumber = mine.filter((e) => sameId(e.orderRef, facts.orderRef));
+  const { amount, orderedOn } = facts;
+  const fits = byNumber.length
+    ? byNumber
+    : mine.filter((e) => !!amount && !!orderedOn && !!e.payment && Math.abs(minus(amount, e.payment).paise) <= config.proofTolerancePaise && daysApart(e.paidOn, orderedOn) <= config.proofWindowDays && shopMatches(readable(facts.shop), e));
+  return fits.map((e) => e.id).sort((a, b) => byId({ id: a }, { id: b }));
 }

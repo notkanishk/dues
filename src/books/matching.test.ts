@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type BillFacts, type CandidateExpense, type PaymentFacts, type Proposal, propose } from "./matching";
+import { type BillFacts, type CandidateExpense, type OrderFacts, type PaymentFacts, type Proposal, propose, proposeForOrder } from "./matching";
 
 // bill-matching spec. Figures are hand-typed fictional amounts; shops are invented, people are cartoon characters.
 const rs = (rupees: number, paise = 0) => ({ paise: rupees * 100 + paise, currency: "INR" as const });
@@ -134,13 +134,19 @@ describe("Auto-attach only on a strong match, anything else raises a Check", () 
   });
 });
 
+// An alias only stands in for the shop's name (fix round 1, P2): it ranks, never loosens a limit, never turns a tie into an attach.
 describe("Confirmed matches teach payee aliases", () => {
-  it("a learned alias makes the gateway payee count as the vendor", () => {
-    const candidates = [
-      expense("E-301", { payee: "GatewayPay Merchant 77", payeeStandsFor: ["Sample Tools"] }),
-      expense("E-302", { payee: "GatewayPay Merchant 12", paidOn: "2026-03-03" }),
-    ];
-    expect(propose(bill(), candidates)).toEqual({ type: "attach", expenseId: "E-301" });
+  const gateway = (id: string, over: Partial<CandidateExpense> = {}) => expense(id, { payee: "GatewayPay Merchant 77", payeeStandsFor: ["Sample Tools"], ...over });
+  it("a learned alias makes the gateway payee count as the vendor: first, but two fitting payments still raise a Check", () => {
+    const candidates = [gateway("E-301"), expense("E-302", { payee: "GatewayPay Merchant 12", paidOn: "2026-03-03" })];
+    expect(propose(bill(), candidates)).toEqual({ type: "attachWithCheck", expenseId: "E-301", others: ["E-302"] });
+  });
+  it("the one fitting payment takes the bill, as it would with no alias", () => {
+    expect(propose(bill(), [gateway("E-301")])).toEqual({ type: "attach", expenseId: "E-301" });
+  });
+  it("never loosens the day limit: a payment outside the window is no fit, and the no-fit branch takes only an Order", () => {
+    expect(propose(bill(), [gateway("E-301", { paidOn: "2026-02-01" })])).toEqual({ type: "newExpense", askVendor: false });
+    expect(propose(bill(), [gateway("E-301", { kind: "online", paidOn: "2026-02-01" })])).toEqual({ type: "attachWithCheck", expenseId: "E-301", others: [] });
   });
 });
 
@@ -614,4 +620,25 @@ describe("propose properties", () => {
     expect(strong).toBeGreaterThan(50);
   });
 
+});
+
+// Order confirmations (SPEC-people §4): the one payment matching amount ±₹1, ±10 days and shop (or a learned alias), or its order number.
+describe("An order confirmation finds its payment", () => {
+  const confirmation = (over: Partial<OrderFacts> = {}): OrderFacts => ({ type: "order", amount: rs(1180), orderedOn: "2026-03-04", shop: "Sample Tools", orderRef: null, ...over });
+  const paid = (id: string, over: Partial<CandidateExpense> = {}) => expense(id, { payee: "Sample Tools", ...over });
+  it.each<[string, OrderFacts, CandidateExpense[], string[]]>([
+    ["amount ±₹1, ±10 days and shop", confirmation({ amount: rs(1181) }), [paid("E-1")], ["E-1"]],
+    ["₹1.01 off is no match", confirmation({ amount: rs(1181, 1) }), [paid("E-1")], []],
+    ["day 11 is no match", confirmation({ orderedOn: "2026-03-12" }), [paid("E-1")], []],
+    ["another shop is no match", confirmation({ shop: "Duckburg Components" }), [paid("E-1")], []],
+    ["a learned alias is the shop", confirmation(), [paid("E-1", { payee: "GatewayPay Merchant 77", payeeStandsFor: ["Sample Tools"] })], ["E-1"]],
+    ["its order number alone", confirmation({ amount: rs(9), shop: null, orderRef: "SO-77" }), [paid("E-1", { orderRef: "SO-77" })], ["E-1"]],
+    ["another order number already set is no match", confirmation({ orderRef: "SO-78" }), [paid("E-1", { orderRef: "SO-77" })], []],
+    ["two that fit: both, never a guess", confirmation(), [paid("E-1"), paid("E-2")], ["E-1", "E-2"]],
+    ["a Payback is no order's payment", confirmation(), [paid("E-1", { payback: true })], []],
+    ["an invoice-only Expense is no payment, by amount", confirmation(), [paid("E-1", { invoiceOnly: true, payee: null, vendor: "Sample Tools" })], []],
+    ["nor by its order number", confirmation({ orderRef: "SO-77" }), [paid("E-1", { invoiceOnly: true, orderRef: "SO-77" })], []],
+  ])("%s", (_, facts, candidates, expected) => {
+    expect(proposeForOrder(facts, candidates)).toEqual(expected);
+  });
 });

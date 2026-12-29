@@ -9,12 +9,13 @@ const printed = z.string().nullable();
 /**
  * RawExtraction, contract 2 (frozen, task 1.6). Values exactly as printed, each with its printed label. One addition
  * (28 Dec 2026, SPEC-people §1), optional so every earlier Reading still parses: payee_is_person, whether a payment's payee
- * is a person rather than a shop; absent or "unknown" counts as a shop, never asked.
+ * is a person rather than a shop; absent or "unknown" counts as a shop, never asked. One more kind (29 Dec 2026, SPEC-people §4):
+ * order_confirmation, an online order's confirmation, Payment proof of the payment it matches, never a bill.
  */
 export const RawExtraction = z.strictObject({
   invoices: z.array(
     z.strictObject({
-      kind: z.enum(["tax_invoice", "ecommerce_invoice", "receipt", "handwritten_bill", "payment_confirmation", "other"]),
+      kind: z.enum(["tax_invoice", "ecommerce_invoice", "receipt", "handwritten_bill", "payment_confirmation", "order_confirmation", "other"]),
       vendor_name: printed,
       vendor_gstin: printed,
       bill_number: printed,

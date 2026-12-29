@@ -97,7 +97,7 @@ const LABEL: Partial<Record<FoldField, "grand_total_label" | "bill_date_label" |
 
 /** design (Bill review UX §2.1): total, date and vendor always; a bill number on an invoice, not on an Informal bill or Payment proof; GSTIN never. */
 const required = (field: FoldField, kind: Kind) =>
-  field === "vendor_gstin" ? false : field === "bill_number" ? kind !== "payment_confirmation" && kind !== "handwritten_bill" : true;
+  field === "vendor_gstin" ? false : field === "bill_number" ? kind !== "payment_confirmation" && kind !== "order_confirmation" && kind !== "handwritten_bill" : true;
 /** A label as the page's label words are compared: lower case, currency words and brackets dropped. */
 const said = (label: string | null) => labelWords(label ?? "").join(" ");
 /**

@@ -470,3 +470,25 @@ describe("Move on the invoice-added notice", () => {
     expect(await waiting(mickey, from)).toEqual([[277_000, "expected"], [210_000, "ready"]]);
   });
 });
+
+// Aliases (SPEC-people §3): Confirm on a Check says what Dues learns, the same words before and after.
+describe("Confirm teaches an alias", () => {
+  it("previews and then says: From now on, Dues treats the payee as the shop", async () => {
+    const mickey = await named("Mickey");
+    const rs = (paise: number) => ({ paise, currency: "INR" as const });
+    const paise = 52_000 + randomInt(1000);
+    const pay = async (payee: string, paidOn: string) => ok(await books.execute(mickey, { type: "LogExpense", kind: "shop", amount: rs(paise), paidOn, payee, whatFor: "Solder" }));
+    await pay("GatewayPay Merchant 77", "2026-11-20");
+    await pay("Duckburg Components", "2026-11-15");
+    const read = { type: "bill" as const, total: rs(paise), billDate: "2026-11-20", vendor: "Sample Tools", platform: null, orderRef: null, expenseId: null };
+    const r = ok(await books.execute({ ...mickey, via: "intake" }, { type: "LogDocument", paperlessId: randomInt(10 ** 6, 2 ** 31 - 1), read, billKind: "invoice", billNo: `SI-${randomInt(10 ** 6)}` }));
+    const check = r.events.find((e) => e.type === "CheckRaised") as { billId: string };
+    const said = "From now on, Dues treats GatewayPay Merchant 77 as Sample Tools.";
+    const p = await act(books, mickey, { type: "ConfirmMatch", billId: check.billId });
+    if (!p.ok || p.state !== "preview") throw new Error("expected a preview");
+    expect(p.lines.map(W.plain)).toEqual([said]);
+    const done = await act(books, mickey, { type: "ConfirmMatch", billId: check.billId }, p.fingerprint, randomUUID());
+    if (!done.ok || done.state !== "done") throw new Error("expected done");
+    expect(done.lines.map(W.plain)).toContain(said);
+  });
+});

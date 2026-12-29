@@ -209,7 +209,7 @@ describe("Intake: payment confirmations (3.7)", () => {
   it("an admin never reads a raw code: every stored reason, and an unknown one, comes as a title and a sentence", async () => {
     const reasons: DocumentReason[] = [
       "signed_out", "queued", "no_owner", "owner_no_email", "unknown_owner", "owner_email_shared", "not_found", "paperless_unavailable", "failed", "same_file",
-      "validation: amount", "validation: total", "validation: checksum", "blocked_duplicate: ledger", "blocked_duplicate: on_claim", "blocked_duplicate: shared", "blocked_duplicate: picked", "forbidden",
+      "validation: amount", "validation: total", "validation: checksum", "blocked_duplicate: ledger", "blocked_duplicate: on_claim", "blocked_duplicate: shared", "blocked_duplicate: picked", "not_found: order", "blocked_check: order", "forbidden",
     ];
     const ids = [...reasons, "some_future_code" as DocumentReason].map((reason) => [arrives(null, read({})), reason] as const); // a code a later version writes
     await Promise.all(ids.map(([id, reason]) => books.documentNotTaken(id, reason)));
@@ -260,6 +260,71 @@ describe("Intake: payment confirmations (3.7)", () => {
     const id = arrives(username, { status: "unavailable", reason: "transient" });
     expect(await handle(id, 1)).toEqual({ kind: "retry", afterMs: 120_000, attempt: 2, outages: 0 });
     expect(await expensesOf(actor)).toHaveLength(0);
+  });
+});
+
+// Order confirmations (SPEC-people §4; task 3.8b): Payment proof of the one payment they match, never a Bill; no match logs
+// nothing (owner Q4 is open), noted for an admin as any document Dues can't place.
+describe("Intake: order confirmations (3.8b)", () => {
+  const order = (r: Read, orderNo: string | null) => [read({ kind: "order_confirmation", vendor_name: "Sample Electronics", bill_date: "5 Dec 2026", ...r }), { text: orderNo ? `Thanks for your order. Order Number: ${orderNo}` : "Thanks for your order." }] as const;
+  /** A screenshot of a ₹2,500.00 payment to Sample Electronics on 9 Dec: Intake guesses Shop. */
+  const screenshot = async (username: string, actor: Actor) => {
+    await handle(arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "₹2,500.00", bill_number: `${Date.now()}`.slice(-12).padStart(12, "7"), bill_date: "9 Dec 2026" })));
+    const [e] = await expensesOf(actor);
+    return e!;
+  };
+  const billsOf = (expenseId: string) => db.select().from(bills).where(eq(bills.expenseId, expenseId));
+
+  it("attaches to the one payment matching amount ±₹1, ±10 days and shop: Payment proof, its order number filled, a guessed kind made Online order; never a Bill", async () => {
+    const { actor, username } = await claimant();
+    const e = await screenshot(username, actor);
+    expect(e.kind).toBe("shop");
+    const id = arrives(username, ...order({ grand_total: "₹2,500.80" }, "SE-778812"));
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const after = await expensesOf(actor);
+    expect(after).toHaveLength(1); // no new payment
+    expect(after[0]).toMatchObject({ id: e.id, orderRef: "SE-778812", kind: "online", amountPaise: 250000 });
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: e.id, billId: null }]);
+    expect(await billsOf(e.id)).toMatchObject([{ paperlessId: null, fulfilledOn: null }]); // its one bill still to come, now with the goods
+  });
+
+  it("its order number alone finds the payment; an order number set is never overwritten", async () => {
+    const { actor, username } = await claimant();
+    ok(await books.execute(actor, { type: "LogExpense", kind: "shop", amount: rupees(90000), paidOn: "2026-11-01", payee: "Dexter's Lab Supplies", orderRef: "DL-445566" }));
+    const id = arrives(username, ...order({ grand_total: "₹1,500.00", vendor_name: "Somewhere Else" }, "DL-445566"));
+    expect(await handle(id)).toMatchObject({ kind: "logged" });
+    const [e] = await expensesOf(actor);
+    expect(e).toMatchObject({ orderRef: "DL-445566", kind: "shop" }); // typed by its Claimant: not a guess
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, id))).toMatchObject([{ expenseId: e!.id }]);
+  });
+
+  it("only a real payment: an invoice that came first is no match, so invoice, confirmation, then screenshot is one payment (fix round 1, P1)", async () => {
+    const { actor, username } = await claimant();
+    await handle(arrives(username, read({ kind: "tax_invoice", vendor_name: "Sample Electronics", bill_number: `SE-${Date.now()}`, bill_date: "5 Dec 2026", grand_total: "2,500.00" }), { type: "Invoice" }));
+    const [invoiceOnly] = await expensesOf(actor);
+    expect(await handle(arrives(username, ...order({ grand_total: "₹2,500.00" }, "SE-909090")))).toEqual({ kind: "rejected", reason: "not_found", field: "order" });
+    expect(await handle(arrives(username, read({ vendor_name: "Sample Electronics", grand_total: "₹2,500.00", bill_number: `${Date.now()}`.slice(-12).padStart(12, "6"), bill_date: "6 Dec 2026" })))).toMatchObject({ kind: "logged", events: [{ type: "PaymentProofAttached", expenseId: invoiceOnly!.id }] });
+    expect(await expensesOf(actor)).toHaveLength(1);
+  });
+
+  it("another order number already set is no match, and no match logs no payment: noted for an admin, in words", async () => {
+    const { actor, username } = await claimant();
+    ok(await books.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(250000), paidOn: "2026-12-09", payee: "Sample Electronics", orderRef: "SE-111111" }));
+    const other = arrives(username, ...order({ grand_total: "₹2,500.00" }, "SE-222222"));
+    expect(await handle(other)).toEqual({ kind: "rejected", reason: "not_found", field: "order" });
+    const nothing = arrives(username, ...order({ grand_total: "₹77.00" }, null));
+    expect(await handle(nothing)).toEqual({ kind: "rejected", reason: "not_found", field: "order" });
+    expect(await expensesOf(actor)).toMatchObject([{ orderRef: "SE-111111" }]); // the one payment, its number kept
+    expect(await db.select().from(documents).where(eq(documents.paperlessId, nothing))).toEqual([]);
+    expect(await notTaken(nothing)).toMatchObject([{ text: expect.stringContaining("no payment") }]);
+  });
+
+  it("two payments that fit: no guess, nothing added, and the admin note says two payments fit (fix round 1, P3)", async () => {
+    const { actor, username } = await claimant();
+    for (const payee of ["Sample Electronics", "SAMPLE ELECTRONICS"]) ok(await books.execute(actor, { type: "LogExpense", kind: "online", amount: rupees(250000), paidOn: "2026-12-09", payee }));
+    const both = arrives(username, ...order({ grand_total: "₹2,500.00" }, null));
+    expect(await handle(both)).toEqual({ kind: "rejected", reason: "blocked_check", field: "order" });
+    expect(await notTaken(both)).toMatchObject([{ text: expect.stringContaining("two payments of") }]);
   });
 });
 
